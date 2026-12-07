@@ -289,6 +289,17 @@
     return `page-${kindOf(node.name)}`;
   }
 
+  /** Whether a row draws a change stat and a status letter or unsaved dot.
+      A row with neither gives their columns to its name. */
+  function columnsOf(node: TreeNode): { stat: boolean; letter: boolean } {
+    if (node.dir) return { stat: false, letter: false };
+    const entry = node.entry;
+    return {
+      stat: Boolean(entry && (entry.add || entry.del)),
+      letter: (entry?.status ?? null) !== null || unsaved?.(node.path) === true,
+    };
+  }
+
   /** The names too long for their row, by path, cut in the middle so the
       end and the extension stay in view. A name not here is drawn whole. */
   let cuts = $state.raw(new Map<string, string>());
@@ -331,23 +342,28 @@
     const spacing = parseFloat(style.letterSpacing) || 0;
     const width = spacing === 0 ? measure : (text: string) => measure(text) + spacing * text.length;
 
-    // The first row's name and stat together: the room a name has at its
-    // depth before a stat takes its share.
+    // The room a name spanning the row's last three columns has at the
+    // first row's depth, read once; one with a stat or a letter gives up
+    // the letter's column, the gaps and the stat.
     const step = parseFloat(getComputedStyle(root).getPropertyValue("--tree-step"));
-    const firstDepth = Number(first.parentElement?.style.getPropertyValue("--depth")) || 0;
-    const firstStat = first.nextElementSibling?.getBoundingClientRect().width ?? 0;
-    const base = first.getBoundingClientRect().width + firstStat;
+    const firstRow = first.parentElement!;
+    const firstDepth = Number(firstRow.style.getPropertyValue("--depth")) || 0;
+    const rowStyle = getComputedStyle(firstRow);
+    const gap = parseFloat(rowStyle.columnGap) || 0;
+    const letter = parseFloat(rowStyle.gridTemplateColumns.split(" ").at(-1) ?? "") || 0;
+    const wide = firstRow.getBoundingClientRect().right - parseFloat(rowStyle.paddingRight) - first.getBoundingClientRect().left;
 
     const unsure: TreeNode[] = [];
     for (const row of rows) {
       const node = row.node;
       if (field?.rename === node.path) continue;
-      if (Number.isFinite(step)) {
-        let room = base - (row.depth - firstDepth) * step;
-        const entry = node.dir ? undefined : node.entry;
+      if (Number.isFinite(step) && Number.isFinite(wide)) {
+        let room = wide - (row.depth - firstDepth) * step;
+        const shown = columnsOf(node);
+        if (shown.stat || shown.letter) room -= 2 * gap + letter;
         // The stat's text in the name's font, which is larger than its own,
         // and the gap between its two counts, with a little to spare.
-        if (entry && (entry.add || entry.del)) room -= width(`+${entry.add} −${entry.del}`) + 8;
+        if (shown.stat) room -= width(`+${node.entry!.add} −${node.entry!.del}`) + 8;
         if (width(node.name) <= room - 1) continue;
       }
       unsure.push(node);
@@ -385,7 +401,8 @@
   // the look, the interface font, the user's stylesheet, the tree's width
   // or a font that has arrived changes what fits.
   $effect(() => {
-    rows;
+    // Unsaved edits give a row its letter's column, taking it from the name.
+    for (const row of rows) if (!row.node.dir) unsaved?.(row.node.path);
     field?.rename;
     untrack(recutLater);
   });
@@ -643,24 +660,30 @@
           />
         </span>
       {:else}
-        <span class="name" data-path={node.path} title={cut === undefined ? undefined : node.name}
-          >{cut ?? node.name}</span
+        {@const shown = columnsOf(node)}
+        <span
+          class="name"
+          class:wide={!shown.stat && !shown.letter}
+          data-path={node.path}
+          title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
         >
-        {#if !node.dir && node.entry && (node.entry.add || node.entry.del)}
-          <span class="stat" aria-hidden="true" data-testid="tree-stat">
-            {#if node.entry.add}<span class="add">+{node.entry.add}</span>{/if}
-            {#if node.entry.del}<span class="del">−{node.entry.del}</span>{/if}
-          </span>
-        {:else}
-          <span></span>
-        {/if}
-        <span class="letter" aria-hidden="true" data-testid="tree-letter">
-          {#if !node.dir && unsaved?.(node.path)}
-            <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
-          {:else if !node.dir && status !== null}
-            {status}
+        {#if shown.stat || shown.letter}
+          {#if shown.stat}
+            <span class="stat" aria-hidden="true" data-testid="tree-stat">
+              {#if node.entry?.add}<span class="add">+{node.entry.add}</span>{/if}
+              {#if node.entry?.del}<span class="del">−{node.entry.del}</span>{/if}
+            </span>
+          {:else}
+            <span></span>
           {/if}
-        </span>
+          <span class="letter" aria-hidden="true" data-testid="tree-letter">
+            {#if unsaved?.(node.path)}
+              <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
+            {:else}
+              {status}
+            {/if}
+          </span>
+        {/if}
       {/if}
     </div>
     {#if field !== null && field.rename === node.path && field.problem}
@@ -865,6 +888,11 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* A row with no stat and no status: the name takes their columns. */
+  .name.wide {
+    grid-column: 3 / -1;
   }
 
   .row[data-status="D"] .name {

@@ -114,6 +114,18 @@ test("lines the status letters up in one column at the end, tinted by kind", asy
   expect(letter.x).toBeGreaterThan(stat.x + stat.width);
 });
 
+test("gives a row with no status the stat's and letter's room, keeping the letters in line", async ({ page }) => {
+  await open(page, "modern");
+  await page.locator(TREE).evaluate((tree) => ((tree as HTMLElement).style.maxWidth = "220px"));
+  const folder = rowOf(page, "github-roles/customer-volvo-dev").locator(".name");
+  await expect(folder).toHaveText("customer-volvo-dev");
+  await expect(folder).not.toHaveAttribute("title");
+  const letter = (await rowOf(page, "github-roles/main.tf").getByTestId("tree-letter").boundingBox())!;
+  const name = (await folder.boundingBox())!;
+  expect(name.x + name.width).toBeGreaterThan(letter.x);
+  await expect(rowOf(page, "github-roles/outputs.tf").getByTestId("tree-letter")).toHaveCount(0);
+});
+
 test("badges a changed file's icon and a folded folder holding a change, not an open one", async ({ page }) => {
   await open(page, "modern");
   await expect(rowOf(page, "github-roles/main.tf").getByTestId("tree-badge")).toBeVisible();
@@ -124,7 +136,7 @@ test("badges a changed file's icon and a folded folder holding a change, not an 
   await expect(rowOf(page, "github-roles")).toHaveAttribute("aria-expanded", "false");
   await expect(rowOf(page, "github-roles").getByTestId("tree-badge")).toBeVisible();
   // A folded folder carries no letter.
-  await expect(rowOf(page, "github-roles").getByTestId("tree-letter")).toHaveText("");
+  await expect(rowOf(page, "github-roles").getByTestId("tree-letter")).toHaveCount(0);
 });
 
 test("draws a folder holding no change quieter than one that holds one", async ({ page }) => {

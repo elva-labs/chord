@@ -612,7 +612,8 @@ open, and a folder with no change beneath it a step fainter; a file's icon
 says its kind: text, code, a hidden file or any other. A changed file ends
 its row with the lines added and removed and its status letter, in a column
 of its own: M in yellow for modified, A in green for added, D in red for
-deleted, and a dot of the same colour on the corner of its icon. A deleted
+deleted, and a dot of the same colour on the corner of its icon. A row with
+no status, a folder or an unchanged file, gives that room to its name. A deleted
 file's name is struck through in the faint ink. A folded folder with a
 change beneath it carries a dot on its icon. Rows with a change at or
 beneath them have their names in the full ink and the rest a step quieter,
