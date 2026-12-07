@@ -7,6 +7,7 @@ use crate::agents::{
     fits_title, frontmatter, lies_within, read_small, Agents, Field, InstalledAgent, Source,
     MOST_INSTALLED,
 };
+use crate::antigravity_install::PROJECT_DIRS;
 
 /// Antigravity CLI's agents: the project's, read in the project's folder
 /// and each folder above it up to its repository's root, then its own
@@ -16,11 +17,6 @@ use crate::agents::{
 pub struct AntigravityAgents;
 
 pub static ANTIGRAVITY_AGENTS: AntigravityAgents = AntigravityAgents;
-
-/// The folders Antigravity CLI reads its customizations from in each folder
-/// of a project, the first that holds an agent of a name standing for the
-/// others.
-const ANTIGRAVITY_PROJECT: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
 
 /// The tools of Antigravity CLI's that only read. An agent of its reads
 /// only when it names its tools and each is one of these.
@@ -54,7 +50,7 @@ impl Agents for AntigravityAgents {
         let places = folders
             .into_iter()
             .flat_map(|folder| {
-                ANTIGRAVITY_PROJECT
+                PROJECT_DIRS
                     .iter()
                     .map(move |name| (folder.join(name).join("agents"), Some(root)))
             })

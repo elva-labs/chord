@@ -398,7 +398,8 @@ pub struct AntigravityInstaller;
 pub static ANTIGRAVITY_INSTALLER: AntigravityInstaller = AntigravityInstaller;
 
 /// The daemon commands installed in the hook set, including the first
-/// prompt and stop commands that require the session log's path.
+/// prompt and stop commands that require the session log's path. The harness
+/// reads their standard output, so a handler with nothing to say prints nothing.
 static HOOK_COMMANDS: [crate::installer::HookCommand; 4] = [
     crate::installer::HookCommand {
         name: START_COMMAND,

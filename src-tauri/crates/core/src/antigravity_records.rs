@@ -82,11 +82,11 @@ impl Records for AntigravityRecords {
     }
 }
 
-/// How an Antigravity CLI conversation is taken up again, from its
-/// readable record, with the
-/// readings [`crate::antigravity_history::standing`] takes where the CLI
-/// does not say. The briefing names the record that holds every step whole.
-/// A record that does not say how the conversation stands is resumed whole.
+/// How an Antigravity CLI conversation is taken up again, from its readable
+/// record, with the readings [`crate::antigravity_history::standing`] takes
+/// where the CLI does not say. The briefing names the record that holds
+/// every step whole. A record that does not say how the conversation stands
+/// is resumed whole.
 fn judge_transcript(
     transcript: &Path,
     notes: impl FnOnce(Option<i64>) -> Option<String>,

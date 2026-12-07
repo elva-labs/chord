@@ -293,6 +293,8 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
             None
         },
         link: Cow::Borrowed("https://antigravity.google/docs/install?tab=cli"),
+        // The oldest version its terminal sessions, records, limits and
+        // protocol driver were verified on.
         oldest: Some((1, 5, 20)),
     },
     sign_in: crate::adapter::SignIn {
