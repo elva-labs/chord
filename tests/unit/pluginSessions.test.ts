@@ -713,6 +713,12 @@ describe("a plugin's line", () => {
     chordAccount.overview.movedAway = [{ ...chordAccount.overview.movedAway[0], stage: "done" }];
     expect(await pluginSendAsked(line({ text: "Go on" }))).toBe("refused");
     expect(written).toHaveLength(0);
+    // At rest after a restart, the stage saved in its turn runs no turn here.
+    row.status = "dormant";
+    row.ptyId = null;
+    chordAccount.overview.movedAway = [{ ...chordAccount.overview.movedAway[0], stage: "turn" }];
+    expect(await pluginSendAsked(line({ text: "Go on" }))).toBe("refused");
+    expect(byKey(row.key)!.status).toBe("dormant");
     chordAccount.overview.movedAway = [];
   });
 

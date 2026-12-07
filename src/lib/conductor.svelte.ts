@@ -102,6 +102,7 @@ import {
   type Session,
   type SessionStatus,
 } from "$lib/sessions.svelte";
+import { heldHere, heldWords, movedAwayOf } from "$lib/movedAway.svelte";
 import type { HarnessId, ReviewStep, Workflow, WorkflowStep, WorkStep } from "$lib/core";
 import type { Command } from "$lib/conversation.svelte";
 import { HARNESS_DEFAULT } from "$lib/models";
@@ -289,6 +290,8 @@ export async function typeLine(
     .catch(() => {})
     .then(async () => {
       if (held?.() === true) throw new Error("held before the line");
+      const row = byKey(key);
+      if (row !== null && heldHere(row) !== null) throw new Error("held on another machine");
       const wait = await typeWhole(key, ptyId, line);
       await pause(wait);
       if (held?.() === true) {
@@ -2386,6 +2389,7 @@ const wakeTurns = new Map<string, ReturnType<typeof setTimeout> | null>();
 export function idle(starter: Session): boolean {
   if (starter.status !== "running" || starter.working || starter.needs !== null) return false;
   if (reopeningRow(starter.key)) return false;
+  if (heldHere(starter) !== null) return false;
   if (starter.turnEnd !== "done") return false;
   if ((conductor.listening[starter.token] ?? 0) > 0) return false;
   if (starter.kind === "integrated")
@@ -3653,6 +3657,8 @@ async function resumeSession(
       `Session ${id} is not one you started. The sessions tool lists the ones you can resume.`,
     );
   const open = byId(id);
+  const away = open === null ? null : movedAwayOf(open.token);
+  if (away !== null) return refused(heldWords(`Session ${id}`, away));
   if (open !== null && isLive(open))
     return refused(
       `Session ${id} is running already. Send it a line, or wait for it.`,
@@ -3934,6 +3940,8 @@ async function sendText(request: Placed): Promise<Answered> {
     return refused(`Session ${id} is being reopened and is not up yet. Send it again in a moment.`);
   // An integrated session takes the message whole, as the user's own; one
   // sent while it works waits for its turn. A terminal one takes a line.
+  const away = heldHere(session);
+  if (away !== null) return refused(heldWords(`Session ${id}`, away));
   const integrated = session.kind === "integrated";
   const reachable = (row: Session) =>
     integrated ? takesMessage(row.key) : row.status === "running" && row.ptyId !== null;

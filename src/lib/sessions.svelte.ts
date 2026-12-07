@@ -1,3 +1,4 @@
+import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
   isHeld,
@@ -2764,6 +2765,8 @@ export function onWake(handler: (session: Session) => void) {
 export function wake(key: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
+  // It went on on another machine: it starts there, not here.
+  if (heldHere(session) !== null) return;
   waking(session);
   session.activeAt = knownActive(session);
   renewToken(session);

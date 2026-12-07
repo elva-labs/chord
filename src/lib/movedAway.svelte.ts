@@ -14,6 +14,7 @@
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { core, type MovedAway } from "$lib/core";
 import { clock } from "$lib/elsewhere.svelte";
+import type { Session } from "$lib/sessions.svelte";
 
 export const movedAway = $state({
   /** The token whose newer work is being taken. */
@@ -33,6 +34,20 @@ export function movedAwayOf(token: string): MovedAway | null {
 export function heldAway(token: string): boolean {
   const one = movedAwayOf(token);
   return one !== null && one.stage !== "turn";
+}
+
+/** The move that holds the row here: it went on on another machine and
+    runs no turn here, either past its turn or at rest, whatever stage was
+    saved. Nothing types into it, sends to it or starts it here. */
+export function heldHere(row: Pick<Session, "token" | "status">): MovedAway | null {
+  const one = movedAwayOf(row.token);
+  if (one === null) return null;
+  return one.stage !== "turn" || row.status === "dormant" ? one : null;
+}
+
+/** Why a held row takes nothing here, for the one asking. */
+export function heldWords(name: string, one: MovedAway): string {
+  return `${name} continues on ${movedMachine(one)}. Bring it back here first.`;
 }
 
 /** The machine it went on on, by name when the machines were listed. */

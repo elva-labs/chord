@@ -1,12 +1,16 @@
 import { isStartedFolded, resetStartedFolds, setStartedFolded } from "$lib/startedFolds.svelte";
 import { describeMadeUp, madeUp } from "../madeUpHarness";
 import { heardCatalog, resetCatalogs } from "$lib/modelCatalog.svelte";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { chordAccount } from "$lib/chordAccount.svelte";
+import type { MovedAway } from "$lib/core";
+import { canSend } from "$lib/orchestrator.svelte";
 import { flushSync } from "svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import type { ConductRequest, HarnessId } from "$lib/core";
 import { byKey as shellByKey, create as createShell, reset as resetShells } from "$lib/terminals.svelte";
 import {
+  typeLine,
   CAP,
   cancelled,
   ENTER_AFTER,
@@ -3010,6 +3014,16 @@ describe("waking an idle starter", () => {
     await wakeGoes();
     expect(typedInto("pty-0").split(" | ")).toHaveLength(6);
     expect(typedInto("pty-0")).toContain("Session sid-5 stopped working. It has left no line. | Still at work: sid-6.");
+  });
+
+  it("wakes no starter that went on on another machine, though it is idle here", async () => {
+    const starter = idleStarter();
+    goneOn(starter.token);
+    const kid = atWork("pty-1", "sid-1");
+    stops(kid, "the cache is fixed");
+    await wakeGoes();
+    expect(typedInto("pty-0")).toBe("");
+    expect(unheard(starter)).toEqual([kid]);
   });
 
   it("wakes a moment after the last of them comes to rest", async () => {
@@ -8116,5 +8130,62 @@ describe("a harness the window knows by its description alone", () => {
     const kept = JSON.parse(localStorage.getItem("chord.started")!) as Record<string, { id: string }[]>;
     expect(kept["minted-a"].map((known) => known.id)).toEqual(["kid-a"]);
     expect(kept["plain-b"]).toBeUndefined();
+  });
+});
+
+/** The session `token` as gone on on Studio MacBook, past its turn here. */
+function goneOn(token: string, stage: MovedAway["stage"] = "done") {
+  chordAccount.overview.movedAway = [
+    {
+      token,
+      machineId: "d2",
+      machine: "Studio MacBook",
+      at: Date.now(),
+      stage,
+      kept: null,
+      laid: false,
+      laidThere: false,
+      offer: false,
+      why: null,
+    },
+  ];
+  onTestFinished(() => {
+    chordAccount.overview.movedAway = [];
+  });
+}
+
+describe("a session that went on on another machine", () => {
+  const GONE = "Session sid-1 continues on Studio MacBook. Bring it back here first.";
+
+  it("takes no line sent to it, though it is up and idle here", async () => {
+    const row = own(A, "pty-1", "sid-1");
+    exact("sid-1", "prompt");
+    exact("sid-1", "stop");
+    flushSync();
+    goneOn(row.token);
+    await handle(call("send", { session: "sid-1", text: "hello" }));
+    expect(last().error).toBe(GONE);
+    expect(canSend(row)).toBe(false);
+    await expect(typeLine(row.key, "pty-1", "hello")).rejects.toThrow();
+    expect(written).toHaveLength(0);
+  });
+
+  it("is not started here by a start naming it, up or at rest", async () => {
+    const id = "5f3c9a12-0000-4000-8000-0000000000a1";
+    const row = await startAllowed(call("start", { project: B, prompt: "Fix it" }), "pty-1", id);
+    exact(id, "stop");
+    flushSync();
+    goneOn(row.token);
+    const gone = `Session ${id} continues on Studio MacBook. Bring it back here first.`;
+    await handle(call("start", { session: id }));
+    expect(last().error).toBe(gone);
+    // At rest after a restart, with the turn the stage was saved in.
+    row.status = "dormant";
+    goneOn(row.token, "turn");
+    await handle(call("start", { session: id }));
+    expect(last().error).toBe(gone);
+    wake(row.key);
+    expect(row.status).toBe("dormant");
+    expect(forProject(B)).toHaveLength(1);
   });
 });
