@@ -430,7 +430,7 @@ names show. A path that climbs above the folder or leaves it
 by a symlink, a hidden file or one in a hidden folder, a file of any other
 kind, and any file at all for a page that sits in the home directory or
 above it are not served, and a page's scripts can read none of the bytes
-of the files it loads.
+of the images, stylesheets, fonts, audio or video it loads.
 
 What the page names and cannot load is listed under it with the reason,
 named by its path in the page's folder or, anywhere else, by its host
