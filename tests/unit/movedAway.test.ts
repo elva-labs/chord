@@ -59,32 +59,18 @@ describe("a session that went on on another machine", () => {
   });
 
   it("says where and when it went on, and that the composer is off", () => {
-    expect(stripTitle(moved())).toBe(
-      `Continued on Studio MacBook · ${clock(AT)}`,
-    );
-    expect(movedComposer(moved())).toBe(
-      "This session continues on Studio MacBook",
-    );
-    expect(movedComposer(moved({ machine: null }))).toBe(
-      "This session continues on another machine",
-    );
+    expect(stripTitle(moved())).toBe(`Continued on Studio MacBook · ${clock(AT)}`);
+    expect(movedComposer(moved())).toBe("This session continues on Studio MacBook");
+    expect(movedComposer(moved({ machine: null }))).toBe("This session continues on another machine");
   });
 
   it("says on its row how its work here stands", () => {
-    expect(movedNote(moved({ stage: "turn" }))).toBe(
-      "Its turn here is finishing",
+    expect(movedNote(moved({ stage: "turn" }))).toBe("Its turn here is finishing");
+    expect(movedNote(moved({ stage: "keeping" }))).toBe("Keeping its work here");
+    expect(movedNote(moved({ kept: "chord/kept/feat-mac-mini-20261207-1412", laid: true }))).toBe(
+      "Later work kept on a branch",
     );
-    expect(movedNote(moved({ stage: "keeping" }))).toBe(
-      "Keeping its work here",
-    );
-    expect(
-      movedNote(
-        moved({ kept: "chord/kept/feat-mac-mini-20261207-1412", laid: true }),
-      ),
-    ).toBe("Later work kept on a branch");
-    expect(movedNote(moved({ offer: true, kept: "chord/kept/x" }))).toBe(
-      "Newer work to take",
-    );
+    expect(movedNote(moved({ offer: true, kept: "chord/kept/x" }))).toBe("Newer work to take");
     expect(movedNote(moved({ laid: true }))).toBe("Newer work is here");
     expect(movedNote(moved())).toBe("Continued on Studio MacBook");
   });
@@ -100,20 +86,15 @@ describe("a session that went on on another machine", () => {
     ).toBe(
       "Newer work is here. No other session used this checkout. Local work is kept on chord/kept/storage-meter-mac-mini-20261207-1412.",
     );
-    const why =
-      "Another session here used this checkout since, so its files stay as they are.";
+    const why = "Another session here used this checkout since, so its files stay as they are.";
     expect(stripTip(moved({ offer: true, why }))).toBe(why);
-    expect(stripTip(moved())).toBe(
-      "Nothing here was newer than what went there.",
-    );
+    expect(stripTip(moved())).toBe("Nothing here was newer than what went there.");
   });
 });
 
 describe("taking the newer work", () => {
   it("asks the core once and shows its answer at once", async () => {
-    chordAccount.overview.movedAway = [
-      moved({ offer: true, why: "Another session here used it." }),
-    ];
+    chordAccount.overview.movedAway = [moved({ offer: true, why: "Another session here used it." })];
     const one = takeNewerWork("t1");
     const two = takeNewerWork("t1");
     expect(movedAway.taking).toBe("t1");
@@ -130,9 +111,7 @@ describe("taking the newer work", () => {
       throw new Error("This checkout is in the middle of a rebase.");
     };
     await takeNewerWork("t1");
-    expect(movedAway.failed.t1).toBe(
-      "This checkout is in the middle of a rebase.",
-    );
+    expect(movedAway.failed.t1).toBe("This checkout is in the middle of a rebase.");
     expect(movedAwayOf("t1")?.offer).toBe(true);
   });
 });

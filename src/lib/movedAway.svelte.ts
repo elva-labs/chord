@@ -25,11 +25,7 @@ export const movedAway = $state({
 /** The session `token` as gone on on another machine, if it has. */
 export function movedAwayOf(token: string): MovedAway | null {
   if (token === "") return null;
-  return (
-    (chordAccount.overview.movedAway ?? []).find(
-      (one) => one.token === token,
-    ) ?? null
-  );
+  return (chordAccount.overview.movedAway ?? []).find((one) => one.token === token) ?? null;
 }
 
 /** The machine it went on on, by name when the machines were listed. */
@@ -55,14 +51,10 @@ export function stripTitle(one: MovedAway): string {
 /** The strip's info tip: how this checkout stands, and the kept branch. */
 export function stripTip(one: MovedAway): string {
   const parts: string[] = [];
-  if (one.stage === "turn")
-    parts.push("Its turn here finishes first; its result is kept.");
-  else if (one.stage !== "done")
-    parts.push("This checkout's work is being kept.");
-  else if (one.laid)
-    parts.push("Newer work is here. No other session used this checkout.");
-  else if (one.offer)
-    parts.push(one.why ?? "The newer work was not taken by itself.");
+  if (one.stage === "turn") parts.push("Its turn here finishes first; its result is kept.");
+  else if (one.stage !== "done") parts.push("This checkout's work is being kept.");
+  else if (one.laid) parts.push("Newer work is here. No other session used this checkout.");
+  else if (one.offer) parts.push(one.why ?? "The newer work was not taken by itself.");
   else if (one.why !== null) parts.push(one.why);
   else parts.push("Nothing here was newer than what went there.");
   if (one.kept !== null) parts.push(`Local work is kept on ${one.kept}.`);
@@ -84,9 +76,7 @@ export async function takeNewerWork(token: string): Promise<void> {
   try {
     const taken = await core().accountTakeNewerWork(token);
     const list = chordAccount.overview.movedAway ?? [];
-    chordAccount.overview.movedAway = list.map((one) =>
-      one.token === token ? taken : one,
-    );
+    chordAccount.overview.movedAway = list.map((one) => (one.token === token ? taken : one));
   } catch (error) {
     movedAway.failed[token] = String(error).replace(/^Error: /, "");
   } finally {
