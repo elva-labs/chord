@@ -200,45 +200,18 @@ fn main() {
                 chord_core::mcp::prompt_hook(&home);
             }
         }
-        // Run by Antigravity CLI's hooks, whose output it reads: with no
-        // home there is nothing to approve or hold, and saying nothing lets
-        // the call ask and the turn end.
-        Some(chord_core::antigravity_install::START_COMMAND) => {
-            let (Some(home), Some(log)) = (chord_core::api::home_directory(), args.next()) else {
-                std::process::exit(2);
-            };
-            if let Err(error) =
-                chord_core::antigravity_install::start_hook(&home, std::path::Path::new(&log))
-            {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
-        Some(chord_core::antigravity_install::APPROVE_COMMAND) => {
-            if let Some(home) = chord_core::api::home_directory() {
-                chord_core::antigravity_install::approve_hook(&home);
-            }
-        }
-        Some(chord_core::antigravity_install::HOLD_COMMAND) => {
-            if let Some(home) = chord_core::api::home_directory() {
-                chord_core::antigravity_install::hold_hook(&registry, &home);
-            }
-        }
-        Some(chord_core::antigravity_install::STOP_COMMAND) => {
-            let (Some(home), Some(log)) = (chord_core::api::home_directory(), args.next()) else {
-                std::process::exit(2);
-            };
-            if let Err(error) = chord_core::antigravity_install::stop_hook(
-                &registry,
-                &home,
-                std::path::Path::new(&log),
-            ) {
-                eprintln!("{error}");
-                std::process::exit(1);
-            }
-        }
         Some("--version" | "version") => println!("{}", env!("CARGO_PKG_VERSION")),
-        _ => {
+        command => {
+            if let Some(handler) = registry
+                .adapters()
+                .filter_map(|harness| harness.installer())
+                .flat_map(|installer| installer.hook_commands())
+                .find(|handler| Some(handler.name) == command)
+            {
+                let home = chord_core::api::home_directory();
+                let status = (handler.run)(&registry, home.as_deref(), &args.collect::<Vec<_>>());
+                std::process::exit(status);
+            }
             eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
             std::process::exit(2);
         }

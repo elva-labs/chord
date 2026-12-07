@@ -181,7 +181,11 @@ trust its harness was given for a project to the project's worktrees, says
 whether one of its files in the chats folder holds more than Chord wrote
 there, names the files the move from Chord's earlier name edits and how,
 and says which of its hooks' events is a prompt, a stop, a failed turn, a
-permission request or a wait in the session log. The
+permission request or a wait in the session log. It supplies the daemon
+commands its hooks run and the project folders its harness reads
+customizations from, including folders Chord writes nothing in. The daemon
+dispatches those commands through the registered installers, and the chats
+folder checks those folders for files that affect a conversation. The
 [hooks](hooks.md#what-is-installed) say what each of the two writes. A
 harness whose adapter gives no installer, or an id no adapter has, has
 nothing installed for it: its turns in a terminal are not heard to end, a

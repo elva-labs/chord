@@ -55,10 +55,29 @@ pub struct Part {
     pub untrusted: bool,
 }
 
+/// A daemon subcommand supplied by an installer. The handler receives the
+/// captured home and remaining arguments, writes its diagnostics, and returns
+/// the process exit status.
+pub struct HookCommand {
+    pub name: &'static str,
+    pub run: fn(&crate::adapter::Registry, Option<&Path>, &[String]) -> i32,
+}
+
 /// How Chord's hooks and its tool server are installed for a harness, read
 /// back and taken out, and what else Chord does in the harness's own
 /// configuration.
 pub trait Installer: Send + Sync {
+    /// The folders the harness reads project customizations from, including
+    /// ones Chord writes nothing in.
+    fn own_folders(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Daemon subcommands run by the harness's hooks.
+    fn hook_commands(&self) -> &'static [HookCommand] {
+        &[]
+    }
+
     /// The files the hooks write in a folder, as paths inside it. They are
     /// kept out of the repository's diffs, and one the folder's checkout
     /// tracks is neither read nor written.

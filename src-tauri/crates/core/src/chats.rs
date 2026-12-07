@@ -49,7 +49,11 @@ const ABOVE: [&str; 2] = ["CLAUDE.md", "CLAUDE.local.md"];
 /// skills from too, and each folder an installer writes a file in.
 fn read_folders(registry: &crate::adapter::Registry) -> Vec<&'static str> {
     let mut folders = vec![".claude", ".codex"];
-    folders.extend(crate::antigravity_install::PROJECT_DIRS);
+    for folder in installers(registry).flat_map(|installer| installer.own_folders()) {
+        if !folders.contains(folder) {
+            folders.push(folder);
+        }
+    }
     for file in installers(registry).flat_map(|installer| installer.files().iter().copied()) {
         if let Some((folder, _)) = file.split_once('/') {
             if !folders.contains(&folder) {

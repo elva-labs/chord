@@ -56,7 +56,7 @@ use serde_json::{json, Value};
 use super::contract::{CheckedAcp, Log};
 use crate::acp_profiles::ANTIGRAVITY_ACP;
 use crate::adapter::{ROLE_VAR, SESSION_VAR, VIEW_VAR, WAKE_VAR};
-use crate::antigravity::{older_than_oldest, ANTIGRAVITY_OLDEST};
+use crate::antigravity::ANTIGRAVITY_HARNESS;
 use crate::events::testing::Recorder;
 use crate::integrated::{answer, send, start, stop, Choice, Launch, Sessions, INTEGRATED_EVENT};
 use crate::scratch::Scratch;
@@ -457,8 +457,11 @@ fn agy_upgrade_check_session() {
     let captured = captured_version();
     eprintln!("installed agy {version}; the contract tests were captured on {captured}");
     let mut found = vec![];
-    if older_than_oldest(&version) {
-        let (major, minor, patch) = ANTIGRAVITY_OLDEST;
+    if let Some((major, minor, patch)) = ANTIGRAVITY_HARNESS
+        .setup
+        .oldest
+        .filter(|oldest| crate::version::older_than(&version, *oldest))
+    {
         found.push(format!(
             "agy {version} is older than {major}.{minor}.{patch}, which Chord's conversations \
              need, so they will not start."

@@ -397,7 +397,68 @@ pub struct AntigravityInstaller;
 
 pub static ANTIGRAVITY_INSTALLER: AntigravityInstaller = AntigravityInstaller;
 
+/// The daemon commands installed in the hook set, including the first
+/// prompt and stop commands that require the session log's path.
+static HOOK_COMMANDS: [crate::installer::HookCommand; 4] = [
+    crate::installer::HookCommand {
+        name: START_COMMAND,
+        run: |_, home, args| {
+            let (Some(home), Some(log)) = (home, args.first()) else {
+                return 2;
+            };
+            match start_hook(home, Path::new(log)) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        },
+    },
+    crate::installer::HookCommand {
+        name: APPROVE_COMMAND,
+        run: |_, home, _| {
+            if let Some(home) = home {
+                approve_hook(home);
+            }
+            0
+        },
+    },
+    crate::installer::HookCommand {
+        name: HOLD_COMMAND,
+        run: |registry, home, _| {
+            if let Some(home) = home {
+                hold_hook(registry, home);
+            }
+            0
+        },
+    },
+    crate::installer::HookCommand {
+        name: STOP_COMMAND,
+        run: |registry, home, args| {
+            let (Some(home), Some(log)) = (home, args.first()) else {
+                return 2;
+            };
+            match stop_hook(registry, home, Path::new(log)) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            }
+        },
+    },
+];
+
 impl Installer for AntigravityInstaller {
+    fn own_folders(&self) -> &'static [&'static str] {
+        &PROJECT_DIRS
+    }
+
+    fn hook_commands(&self) -> &'static [crate::installer::HookCommand] {
+        &HOOK_COMMANDS
+    }
+
     /// None: nothing is written in a folder.
     fn files(&self) -> &'static [&'static str] {
         &[]

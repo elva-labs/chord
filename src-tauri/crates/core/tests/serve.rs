@@ -369,3 +369,25 @@ while read -r line; do :; done
         assert!(connection.call("ping", Value::Null).is_err());
     }
 }
+
+#[test]
+fn installer_hook_subcommands_are_dispatched_without_usage_output() {
+    let home = Scratch::new("serve-installer-hooks");
+    for (command, expected) in [
+        ("antigravity-start", 2),
+        ("antigravity-stop", 2),
+        ("antigravity-approve", 0),
+        ("antigravity-hold", 0),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_chord-remote"))
+            .arg(command)
+            .env("HOME", &*home)
+            .env_remove("CHORD_SESSION")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{command}");
+        assert!(output.stdout.is_empty(), "{command}");
+        assert!(output.stderr.is_empty(), "{command}");
+    }
+}
