@@ -2177,3 +2177,27 @@ project. Before any undo removes anything, the work is read again,
 ignored files included. When it changed since it was laid, or the saved
 run cannot be proved, nothing is removed and the run offers only Let it
 go, which keeps everything as it is and forgets the run.
+
+### After a session goes on on another machine
+
+When a session of this machine is continued on another, this machine sees
+it at its next sync or on waking, and acts once for that move, even across
+a restart:
+
+- a turn still running here finishes; nothing stops it;
+- when the checkout holds work newer than what the other machine took, or
+  commits it did not get, that work goes to a local branch named
+  `chord/kept/<branch>-<machine>-<time>`. No file changes and no branch
+  moves. The branch is never pushed and Chord never removes it;
+- when no other session here ran in that checkout since, the newer work
+  from the other machine is laid in, so the two machines agree again.
+  When one has, the checkout stays as it is and the session offers Take
+  the newer work, since the files hold that other session's work too.
+
+The session's row stays where it was, its name in the quieter hand and
+the other machine as a dashed tag beside how its work here stands.
+Selected, it does not start: its conversation reads as it was when it
+left, under a strip that says where and when it went on, with the kept
+branch in its tip. The composer is off. Bring it back here opens its card
+to continue it here like any session of another machine; once it has, the
+session takes its old row's place.

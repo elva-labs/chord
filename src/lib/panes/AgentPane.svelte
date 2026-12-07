@@ -67,8 +67,8 @@
   /** Another machine's session picked in the sessions pane, shown in the
       conversation's place until a session or project of this machine is. */
   let away = $derived(openElsewhere());
-  /** The session in front went on on another machine: once no run of it
-      goes on here, it reads as it was and does not start here. */
+  /** The session in front went on on another machine: once a turn of it
+      that ran here is over, it reads as it was and does not start here. */
   let moved = $derived(current === null ? null : movedAwayOf(current.token));
   $effect(() => {
     void sessions.active;
@@ -304,7 +304,7 @@
 
     {#if away !== null}
       <ElsewhereCard session={away.session} project={away.project} />
-    {:else if current !== null && moved !== null && current.status !== "running" && current.status !== "starting"}
+    {:else if current !== null && moved !== null && moved.stage !== "turn"}
       {#key current.key}<MovedAwayView session={current} {moved} />{/key}
     {:else if blocked !== null}
       <div class="overlay" data-testid="agent-status">
