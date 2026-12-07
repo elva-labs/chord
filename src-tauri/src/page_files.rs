@@ -24,8 +24,8 @@
 //! so a file the page names above its folder is asked for under the same
 //! token, and one above the project leaves the token and is never answered.
 //! The drawing keeps the files the user was shown as loadable that the core
-//! said may be loaded anyhow when the user asked, and only those are read so, each checked again by the core
-//! as it is read. The frame a drawing like that is drawn in may run the
+//! said may be loaded anyhow when the user asked, and only those are read
+//! so, each checked again by the core as it is read. The frame a drawing like that is drawn in may run the
 //! script files among them, at their addresses under its token, and no
 //! other.
 //!
