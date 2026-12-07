@@ -7,12 +7,16 @@
    * about it. Continue here runs the steps in place of the buttons, with
    * Cancel while it can still stop; a run that stops says what became of
    * what it did, and one whose home could not be read offers to claim it
-   * again, undo it, or keep it as it is. Going on from its notes starts a
-   * fresh session of the same harness, briefed with them, and asks first
-   * while the session still runs there. The composer under it is off. Its
-   * heading takes the focus as it opens.
+   * again, undo it, or keep it as it is. While it runs, the steps take
+   * the place of the notes, the work and the checks. A warning about the
+   * other machine offers to tell the user when it ends. Going on from its
+   * notes starts a fresh session of the same harness, briefed with them,
+   * and asks first while the session still runs there. The composer under
+   * it is off. Its heading takes the focus as it opens, and the checks are
+   * read again whenever what they are read from changes.
    */
   import { tick, untrack } from "svelte";
+  import { chordAccount } from "$lib/chordAccount.svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import {
@@ -35,6 +39,7 @@
     RUN_STEPS,
     cancelContinuing,
     checkLines,
+    checksReady,
     claimAgain,
     continueHere,
     continuing,
@@ -44,9 +49,13 @@
     stepWords,
     stripOf,
     switchPlace,
+    toggleWatch,
     undoContinuing,
   } from "$lib/continuing.svelte";
+  import { accounts } from "$lib/accounts.svelte";
+  import { installed } from "$lib/harness.svelte";
   import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
+  import { workspace } from "$lib/workspace.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
 
@@ -55,11 +64,25 @@
   let checks = $derived(continuing.checks[session.token] ?? null);
   let checksFailed = $derived(continuing.failedChecks[session.token] ?? null);
   let checked = $derived(checks === null ? [] : checkLines(checks, project, snapshot.length > 0));
-  let strip = $derived(checks === null ? null : stripOf(checks, machineName(session)));
+  let strip = $derived(checks === null ? null : stripOf(checks, machineName(session), workAsOf(session), elsewhere.now));
+  let ready = $derived(checks !== null && checksReady(session.token));
+  let watch = $derived(continuing.watching[session.token] ?? null);
+  /** What a warning on the card offers to tell the user the end of. */
+  let watchable = $derived(
+    strip === null ? null : strip.kind === "running" ? ("stops" as const) : ("arrives" as const),
+  );
+  let coming = $derived({
+    head: session.work?.head ?? null,
+    branch: session.work?.branch ?? null,
+    files: session.work?.changed.count ?? 0,
+  });
   let run = $derived(continuing.runs[session.token] ?? null);
   let running = $derived(run?.phase === "running" ? run : null);
   let unsure = $derived(run?.phase === "unsure" ? run : null);
   let ended = $derived(run?.phase === "ended" ? run : null);
+  // A session the account does not list is on the card only for a run of
+  // continuing it here, and offers no way on of its own.
+  let listed = $derived((chordAccount.overview.elsewhere ?? []).some((one) => one.token === session.token));
   /** Too late to cancel once the home is being written. */
   let pastCancel = $derived(running !== null && running.steps.home.state !== "waiting");
   let cancelButton = $state<HTMLButtonElement>();
@@ -100,9 +123,33 @@
   $effect(() => {
     const now = token;
     void tick().then(() => heading?.focus({ preventScroll: true }));
+    untrack(() => dismissRun(now));
+  });
+
+  // What the checks are read from: the session as the account lists it,
+  // the harnesses and accounts here, and the projects open with their
+  // branches. They are read again as any of it changes, while no run is
+  // under way or waiting.
+  let inputs = $derived(
+    JSON.stringify([
+      token,
+      session.turn,
+      session.turnAt,
+      session.workAt,
+      session.workSince ?? null,
+      session.snapshot?.at ?? null,
+      session.snapshot?.stream ?? null,
+      session.snapshotRemoved ?? false,
+      installed(),
+      Object.keys(accounts.list),
+      workspace.open.map((one) => [one.path, one.branch ?? null]),
+    ]),
+  );
+  $effect(() => {
+    void inputs;
     untrack(() => {
-      dismissRun(now);
-      void readChecks(now);
+      const phase = continuing.runs[token]?.phase;
+      if (phase !== "running" && phase !== "unsure") void readChecks(token);
     });
   });
 
@@ -144,14 +191,16 @@
   <div class="body">
     <div class="resume">
       <div class="kicker" data-testid="elsewhere-kicker">
-        <span>{kicker(session, elsewhere.now)}</span>{#if session.harnessAccount !== null}<span>·</span><span
+        <span>{running !== null ? `Coming from ${machineName(session)}` : kicker(session, elsewhere.now)}</span>{#if session.harnessAccount !== null}<span>·</span><span
             class="tag account"
             data-testid="elsewhere-account">{session.harnessAccount}</span
           >{/if}
       </div>
       <h3 tabindex="-1" bind:this={heading} data-testid="elsewhere-title">{elsewhereName(session)}</h3>
 
-      {#if strip !== null}
+      {#if running !== null || unsure !== null}
+        <!-- The steps, or what waits, take the place of the card's reading. -->
+      {:else if strip !== null}
         <div class="strip warm" data-testid={strip.kind === "running" ? "elsewhere-running-strip" : "elsewhere-newer-strip"}>
           {#if strip.kind === "running"}
             <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
@@ -185,7 +234,7 @@
         </div>
       {/if}
 
-      {#if hasNotes}
+      {#if hasNotes && running === null && unsure === null}
         <div class="lbl">Its notes</div>
         <div class="notebox" data-testid="elsewhere-notes">
           <ul>
@@ -205,7 +254,7 @@
         </div>
       {/if}
 
-      {#if lines.length > 0 || checked.length > 0}
+      {#if (lines.length > 0 || checked.length > 0) && running === null && unsure === null}
         <div class="lbl" data-testid="elsewhere-work-label">
           Its work{#if asOf !== null}, as of {clock(asOf)}{/if}
         </div>
@@ -265,9 +314,9 @@
                 >
               {/if}
               <div class="tx">
-                <b>{shown.title}{#if shown.code !== undefined}<code>{shown.code}</code>{/if}</b><InfoTip
+                <b>{shown.title}{#if shown.code !== undefined}<code>{shown.code}</code>{/if}{shown.after ?? ""}</b><InfoTip
                   text={shown.line.text}
-                  label="About {shown.title}{shown.code ?? ''}"
+                  label="About {shown.title}{shown.code ?? ''}{shown.after ?? ''}"
                   size={13}
                 />
               </div>
@@ -286,7 +335,7 @@
         <div class="steps" role="status" aria-label="Continuing it here" data-testid="continue-steps">
           {#each RUN_STEPS as step (step)}
             {@const now = running.steps[step]}
-            {@const said = stepWords(step, now, session.harness)}
+            {@const said = stepWords(step, now, session.harness, coming)}
             <div class="st" class:wait={now.state === "waiting"} data-testid="continue-step" data-step={step} data-state={now.state}>
               {#if now.state === "done"}
                 <svg class="si ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
@@ -301,7 +350,9 @@
               {:else}
                 <span class="ring" aria-hidden="true"></span>
               {/if}
-              <span class="sx"><b>{said.text}</b></span>
+              <span class="sx"
+                ><b>{said.text}</b>{#if said.tip !== undefined}<InfoTip text={said.tip} label="About {said.text}" size={13} />{/if}</span
+              >
               <span class="v">{said.value}</span>
             </div>
           {/each}
@@ -322,29 +373,38 @@
             <path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" />
           </svg>
           <span>
-            <b>Not known whether its home moved here.</b>
+            <b>{unsure.onlyForget ? "Continuing it here needs a look." : "Not known whether its home moved here."}</b>
             <span class="said" data-testid="continue-unsure-text"
-              >{unsure.whole
-                ? `The account did not answer in time (${unsure.reason.replace(/\.$/, "")}). The work stays in ${unsure.checkout} and the conversation placed until you claim it again or undo it.`
-                : `An undo stopped partway. What is left stays in ${unsure.checkout} until you undo it again or keep it as it is.`}{unsure.kept === null
+              >{unsure.onlyForget
+                ? unsure.reason
+                : unsure.whole
+                  ? `Whether the account took this machine as its home could not be read. The work stays in ${unsure.checkout} and the conversation placed until you claim it again or undo it.`
+                  : `An undo stopped partway. What is left stays in ${unsure.checkout} until you undo it again or keep it as it is.`}{unsure.kept === null
                 ? ""
                 : ` This checkout's own changes are on ${unsure.kept}.`}</span
             >
           </span>
+          {#if !unsure.onlyForget}
+            <InfoTip text={unsure.reason} label="About why it waits" size={13} testid="continue-unsure-why" />
+          {/if}
         </div>
         {#if unsure.left !== null}
           <p class="failed" role="alert" data-testid="continue-unsure-left">{unsure.left}</p>
         {/if}
         <div class="ways">
-          {#if unsure.whole}
+          {#if unsure.onlyForget}
+            <button class="btn pri" onclick={() => void keepAsItIs(session.token)} disabled={unsure.acting !== null} data-testid="continue-keep"
+              >{unsure.acting === "forget" ? "Letting go…" : "Let it go"}</button
+            >
+          {:else if unsure.whole}
             <button class="btn pri" onclick={() => void claim()} disabled={unsure.acting !== null} data-testid="continue-claim"
               >{unsure.acting === "claim" ? "Claiming…" : "Claim it again"}</button
             >
-            <button class="btn" onclick={() => void undoContinuing(session.token, project)} disabled={unsure.acting !== null} data-testid="continue-undo"
+            <button class="btn" onclick={() => void undoContinuing(session.token)} disabled={unsure.acting !== null} data-testid="continue-undo"
               >{unsure.acting === "undo" ? "Undoing…" : "Undo"}</button
             >
           {:else}
-            <button class="btn pri" onclick={() => void undoContinuing(session.token, project)} disabled={unsure.acting !== null} data-testid="continue-undo"
+            <button class="btn pri" onclick={() => void undoContinuing(session.token)} disabled={unsure.acting !== null} data-testid="continue-undo"
               >{unsure.acting === "undo" ? "Undoing…" : "Undo again"}</button
             >
             <button class="btn" onclick={() => void keepAsItIs(session.token)} disabled={unsure.acting !== null} data-testid="continue-keep"
@@ -356,7 +416,7 @@
         {#if ended !== null}
           <p class="outcome" role="status" data-testid="continue-ended"><b>{ended.title}</b> {ended.detail}</p>
         {/if}
-      {#if asking}
+      {#if listed && asking}
           <div class="ask" bind:this={askRow} role="group" aria-label="Start here while it runs there" data-testid="elsewhere-ask">
             <span>{stillRunningWords(session)}</span>
             <button class="btn pri" bind:this={startButton} onclick={() => void goOn()} disabled={going} data-testid="elsewhere-ask-start"
@@ -364,16 +424,29 @@
             >
             <button class="btn" onclick={cancelAsk} data-testid="elsewhere-ask-cancel">Cancel</button>
           </div>
-        {:else}
+        {:else if listed}
           <div class="ways">
             <button
               class="btn pri"
               bind:this={continueButton}
               onclick={() => void goContinue()}
-              disabled={checks === null || !checks.canContinue}
+              disabled={!ready || checks === null || !checks.canContinue}
               aria-describedby={checksFailed !== null ? "continue-off" : undefined}
               data-testid="continue-here">{checks?.warned ? "Continue anyway" : "Continue here"}</button
             >
+            {#if watchable !== null}
+              {@const on = watch?.kind === watchable}
+              <button
+                class="btn"
+                class:on
+                aria-pressed={on}
+                onclick={() => toggleWatch(session, watchable)}
+                data-testid="continue-watch"
+                >{#if on}<svg class="bi" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                    ><path d="m3.5 8.5 3 3 6-7" /></svg
+                  >{/if}{watchable === "stops" ? "Tell me when it stops" : "Tell me when its work arrives"}</button
+              >
+            {/if}
             <button
               class="btn t"
               bind:this={goOnButton}
@@ -651,6 +724,13 @@
   .btn:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  .btn.on {
+    box-shadow: inset 0 0 0 1px var(--accent);
+    color: var(--accent);
+  }
+  .btn .bi {
+    flex: none;
   }
   .btn.t {
     box-shadow: none;

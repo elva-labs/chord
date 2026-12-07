@@ -36,6 +36,23 @@ const fake = {
 vi.mock("$lib/core", async (original) => ({
   ...(await original<typeof import("$lib/core")>()),
   core: () => ({
+    // Continuing another machine's session: nothing waits, nothing is elsewhere.
+    accountContinueChecks: async () => {
+      throw new Error("That session is not on another machine");
+    },
+    accountContinue: async () => ({ outcome: "refused", lines: [] }),
+    accountContinueCancel: async () => {},
+    onAccountContinueProgress: async () => () => {},
+    accountContinueClaim: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueUndo: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueForget: async () => {
+      throw new Error("Nothing waits on that session's home");
+    },
+    accountContinueWaiting: async () => [],
     hookStatus: async () => ({ installed: false, settings: "", events: "" }),
     hookStatusMany: async (projects: string[]) => projects.map(() => ({ installed: false, settings: "", events: "" })),
     accountSignIn: async () => {

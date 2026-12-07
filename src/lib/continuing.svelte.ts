@@ -7,11 +7,21 @@
  * has the one line of what came go ahead of the first message the user
  * sends it.
  *
+ * Each read of the checks is numbered, and only the latest one counts: a
+ * read that comes back after a newer one, or after a run began, is
+ * dropped. Continue waits while a read is under way, and sends where the
+ * shown checks put the work, so what runs is what the card showed.
+ *
  * When the core cannot read whether the account took this machine as the
  * home, the run waits on the user: claim it again, undo it, or, once an
  * undo stopped partway, keep it as it is. The core keeps that run across
- * restarts and its checks carry it, so the card shows it again.
+ * restarts and lists it by itself, so the card shows it again whatever
+ * the account says of the session now, or with no account at all.
+ *
+ * A warning on the card can be followed: the user is told when the turn
+ * there stops, or when the newer work there reaches the account.
  */
+import { untrack } from "svelte";
 import { formatBytes } from "$lib/accountStorage.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { keepLine } from "$lib/continuedLines";
@@ -25,10 +35,13 @@ import {
   type ContinueProgress,
   type ContinueStep,
   type ContinueWaiting,
+  type ContinueWaitingRun,
+  type ElsewhereSession,
 } from "$lib/core";
-import { clock, closeElsewhere } from "$lib/elsewhere.svelte";
+import { agoWords, clock, closeElsewhere, showElsewhere, workAsOf } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
+import { tell } from "$lib/notify.svelte";
 import { create, keepTokenFor, named, type Session } from "$lib/sessions.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
@@ -59,6 +72,14 @@ export type Run =
       undo could not take back. */
   | ({ phase: "unsure"; acting: "claim" | "undo" | "forget" | null; left: string | null } & ContinueWaiting);
 
+/** A warning the user asked to be told the end of: the turn there
+    stopping, or the newer work there reaching the account, which counts
+    once the work in the account is newer than `from`. */
+export interface Watch {
+  kind: "stops" | "arrives";
+  from: number | null;
+}
+
 export const continuing = $state({
   /** The checks last read, by token. */
   checks: {} as Record<string, ContinueChecks>,
@@ -66,9 +87,26 @@ export const continuing = $state({
   failedChecks: {} as Record<string, string>,
   /** Where the user switched the work to go, by token. */
   into: {} as Record<string, ContinueDestination>,
+  /** A read of the checks is under way, by token. */
+  checking: {} as Record<string, boolean>,
   /** Runs under way, ended or waiting, by token. */
   runs: {} as Record<string, Run>,
+  /** The runs that wait on the user, as the core lists them. */
+  waiting: [] as ContinueWaitingRun[],
+  /** The warnings the user asked to be told the end of, by token. */
+  watching: {} as Record<string, Watch>,
 });
+
+/** The number of the latest read of the checks, by token. */
+const reads: Record<string, number> = {};
+
+/** Runs whose request has gone to the core, by token: a cancel before it
+    goes stops the run in the window alone. */
+const invoked = new Set<string>();
+
+/** The number of the latest listing of the waiting runs; an action on one
+    moves it, so a listing read before the action does not count. */
+let listing = 0;
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
@@ -79,23 +117,36 @@ function folders(): string[] {
 }
 
 /** Reads the checks of the session `token` again, with the work going
-    where the user switched it. */
+    where the user switched it. Only the latest read counts. */
 export async function readChecks(token: string): Promise<void> {
+  const read = (reads[token] = (reads[token] ?? 0) + 1);
+  continuing.checking[token] = true;
   try {
     const checks = await core().accountContinueChecks(token, folders(), continuing.into[token] ?? null, null);
+    if (reads[token] !== read) return;
     continuing.checks[token] = checks;
     delete continuing.failedChecks[token];
-    const run = continuing.runs[token];
-    const waiting = checks.unsure ?? null;
-    if (waiting !== null && run?.phase !== "running") {
-      const left = run?.phase === "unsure" ? run.left : null;
-      continuing.runs[token] = { phase: "unsure", acting: null, left, ...waiting };
-    } else if (waiting === null && run?.phase === "unsure" && run.acting === null) {
-      delete continuing.runs[token];
-    }
   } catch (error) {
+    if (reads[token] !== read) return;
     continuing.failedChecks[token] = words(error);
+  } finally {
+    if (reads[token] === read) delete continuing.checking[token];
   }
+}
+
+/** Drops every read of the checks of `token` still under way. */
+function dropReads(token: string) {
+  reads[token] = (reads[token] ?? 0) + 1;
+  delete continuing.checking[token];
+}
+
+/** Whether Continue can go with the checks shown: they are read for where
+    the user put the work, and no read is under way. */
+export function checksReady(token: string): boolean {
+  const checks = continuing.checks[token];
+  if (checks === undefined || continuing.checking[token] === true) return false;
+  const wanted = continuing.into[token];
+  return wanted === undefined || checks.into === wanted;
 }
 
 /** Sends the work of the session `token` to the other place. */
@@ -111,45 +162,67 @@ function fresh(): Record<RunStep, StepNow> {
   ) as Record<RunStep, StepNow>;
 }
 
-/** Continues the session `token` of the project at `project` here. */
+/** Continues the session `token` of the project at `project` here, with
+    the work going where the checks shown put it. */
 export async function continueHere(token: string, project: string, title: string | null): Promise<Session | null> {
   const checks = continuing.checks[token];
-  if (checks === undefined || !checks.canContinue || continuing.runs[token]?.phase === "running") return null;
+  const phase = continuing.runs[token]?.phase;
+  if (checks === undefined || !checks.canContinue || !checksReady(token) || phase === "running" || phase === "unsure")
+    return null;
+  dropReads(token);
   const backOn = workspace.open.find((one) => one.path === project)?.branch ?? null;
   const into = checks.into;
   continuing.runs[token] = { phase: "running", steps: fresh(), cancelling: false };
-  const stop = await core().onAccountContinueProgress((progress) => {
-    const run = continuing.runs[progress.token];
-    if (progress.token !== token || run?.phase !== "running") return;
-    const was = run.steps[progress.step];
-    run.steps[progress.step] = {
-      state: progress.state,
-      count: progress.count ?? was.count,
-      remote: progress.remote ?? was.remote,
-    };
-  });
+  let stop: () => void;
   try {
+    stop = await core().onAccountContinueProgress((progress) => {
+      const run = continuing.runs[progress.token];
+      if (progress.token !== token || run?.phase !== "running") return;
+      const was = run.steps[progress.step];
+      run.steps[progress.step] = {
+        state: progress.state,
+        count: progress.count ?? was.count,
+        remote: progress.remote ?? was.remote,
+      };
+    });
+  } catch (error) {
+    continuing.runs[token] = { phase: "ended", title: "It could not continue here.", detail: words(error) };
+    void readChecks(token);
+    return null;
+  }
+  try {
+    const now = continuing.runs[token];
+    if (now?.phase === "running" && now.cancelling) {
+      continuing.runs[token] = { phase: "ended", title: "Cancelled.", detail: "Nothing was done here." };
+      void readChecks(token);
+      return null;
+    }
+    invoked.add(token);
     const outcome = await core().accountContinue({
       token,
       folders: folders(),
-      into: continuing.into[token] ?? null,
+      into,
       account: null,
+      warned: checks.warned,
     });
     return settle(token, project, title, outcome, { backOn, into });
   } catch (error) {
     continuing.runs[token] = { phase: "ended", title: "It could not continue here.", detail: words(error) };
+    void readChecks(token);
     return null;
   } finally {
+    invoked.delete(token);
     stop();
   }
 }
 
-/** Asks the core to stop the run of `token` before its next step. */
+/** Stops the run of `token`: before its request goes, in the window; after,
+    by asking the core to stop it before its next step. */
 export function cancelContinuing(token: string) {
   const run = continuing.runs[token];
   if (run?.phase !== "running" || run.cancelling) return;
   run.cancelling = true;
-  void core().accountContinueCancel(token);
+  if (invoked.has(token)) void core().accountContinueCancel(token);
 }
 
 /** What became of what a run did, as the card says it. */
@@ -190,7 +263,9 @@ function settle(
     case "refused":
       continuing.runs[token] = {
         phase: "ended",
-        title: "Something changed since the card was read.",
+        title: outcome.lines.every((line) => line.level === "warn")
+          ? "A warning came up since the card was read."
+          : "Something changed since the card was read.",
         detail: outcome.lines.map((line) => line.text).join(" "),
       };
       void readChecks(token);
@@ -215,18 +290,19 @@ function settle(
       };
       void readChecks(token);
       return null;
-    case "unsure":
-      continuing.runs[token] = {
-        phase: "unsure",
-        acting: null,
-        left: null,
-        reason: outcome.reason,
-        checkout: outcome.checkout,
-        kept: outcome.kept,
-        whole: outcome.whole,
-      };
+    case "unsure": {
+      const { outcome: _, ...waiting } = outcome;
+      continuing.runs[token] = { phase: "unsure", acting: null, left: null, ...waiting };
+      void refreshWaiting();
       return null;
+    }
   }
+}
+
+/** Where a waiting run's checkout is back on once undone, as its receipt
+    says. */
+function atOf(run: ContinueWaiting): { backOn: string | null; into: ContinueDestination } {
+  return { backOn: run.backOn, into: run.worktree ? "worktree" : "checkout" };
 }
 
 /** Resumes the conversation placed here in the folder answered, under the
@@ -253,39 +329,47 @@ function resume(project: string, title: string | null, continued: Continued): Se
 /** Claims the home again for the run of `token` that waits. */
 export async function claimAgain(token: string, project: string, title: string | null): Promise<Session | null> {
   const run = continuing.runs[token];
-  if (run?.phase !== "unsure" || run.acting !== null) return null;
+  if (run?.phase !== "unsure" || run.acting !== null || !run.whole) return null;
   run.acting = "claim";
-  const backOn = workspace.open.find((one) => one.path === project)?.branch ?? null;
+  listing += 1;
+  const at = atOf(run);
   try {
     const outcome = await core().accountContinueClaim(token);
-    return settle(token, project, title, outcome, { backOn, into: null });
+    return settle(token, project, title, outcome, at);
   } catch (error) {
     run.acting = null;
-    run.reason = words(error);
+    run.left = words(error);
     return null;
+  } finally {
+    void refreshWaiting();
   }
 }
 
 /** Undoes the run of `token` that waits. When it stops partway, the run
     waits on with what is left. */
-export async function undoContinuing(token: string, project: string): Promise<void> {
+export async function undoContinuing(token: string): Promise<void> {
   const run = continuing.runs[token];
-  if (run?.phase !== "unsure" || run.acting !== null) return;
+  if (run?.phase !== "unsure" || run.acting !== null || run.onlyForget) return;
   run.acting = "undo";
-  const backOn = workspace.open.find((one) => one.path === project)?.branch ?? null;
+  listing += 1;
   try {
-    const left = await core().accountContinueUndo(token);
-    if (left === null) {
-      continuing.runs[token] = { phase: "ended", title: "Undone.", detail: undoneWords(null, { backOn, into: null }) };
+    const undone = await core().accountContinueUndo(token);
+    if (undone.left === null) {
+      continuing.runs[token] = {
+        phase: "ended",
+        title: "Undone.",
+        detail: undoneWords(null, { backOn: undone.backOn, into: undone.worktree ? "worktree" : "checkout" }),
+      };
     } else {
       run.acting = null;
-      run.left = left;
+      run.left = undone.left;
       run.whole = false;
     }
   } catch (error) {
     run.acting = null;
     run.left = words(error);
   }
+  void refreshWaiting();
   void readChecks(token);
 }
 
@@ -295,6 +379,7 @@ export async function keepAsItIs(token: string): Promise<void> {
   const run = continuing.runs[token];
   if (run?.phase !== "unsure" || run.acting !== null) return;
   run.acting = "forget";
+  listing += 1;
   try {
     await core().accountContinueForget(token);
     continuing.runs[token] = {
@@ -306,7 +391,89 @@ export async function keepAsItIs(token: string): Promise<void> {
     run.acting = null;
     run.left = words(error);
   }
+  void refreshWaiting();
   void readChecks(token);
+}
+
+/** Reads the runs that wait on the user from the core, and has each one's
+    card show it waiting. A run being claimed, undone or let go is left to
+    its action, and a listing read before an action began does not count. */
+export async function refreshWaiting(): Promise<void> {
+  const read = ++listing;
+  let list: ContinueWaitingRun[];
+  try {
+    list = await core().accountContinueWaiting();
+  } catch {
+    return;
+  }
+  if (read !== listing) return;
+  const listed = new Set(list.map((one) => one.token));
+  // A run that ended keeps its row until its card lets the ending go, so
+  // what became of it can be read where there is no other row.
+  const ended = continuing.waiting.filter(
+    (one) => !listed.has(one.token) && continuing.runs[one.token]?.phase === "ended",
+  );
+  continuing.waiting = [...list, ...ended];
+  for (const one of list) {
+    const run = continuing.runs[one.token];
+    if (run?.phase === "running" || (run?.phase === "unsure" && run.acting !== null)) continue;
+    const left = run?.phase === "unsure" ? run.left : null;
+    continuing.runs[one.token] = { phase: "unsure", acting: null, left, ...one.waiting };
+  }
+  for (const [token, run] of Object.entries(continuing.runs))
+    if (run.phase === "unsure" && run.acting === null && !listed.has(token)) delete continuing.runs[token];
+}
+
+/** Asks to be told when the warning on the card of `one` ends, or takes
+    the ask back. */
+export function toggleWatch(one: ElsewhereSession, kind: Watch["kind"]) {
+  if (continuing.watching[one.token]?.kind === kind) delete continuing.watching[one.token];
+  else continuing.watching[one.token] = { kind, from: workAsOf(one) };
+}
+
+/** Whether what a watch waits for has come, for the session as the account
+    lists it now, or gone from the list. */
+export function watchEnded(watch: Watch, now: ElsewhereSession | undefined): boolean {
+  if (now === undefined) return true;
+  if (watch.kind === "stops") return now.turn !== "running";
+  const at = workAsOf(now);
+  const newer = at !== null && (watch.from === null || at > watch.from);
+  return newer || ((now.workSince ?? null) === null && now.turn !== "cutOff");
+}
+
+/** What the user is told when a watch ends. */
+export function watchWords(watch: Watch, one: ElsewhereSession): { title: string; body: string } {
+  const machine = one.machine ?? "The other machine";
+  const name = one.title?.trim() || "Untitled session";
+  return watch.kind === "stops"
+    ? { title: name, body: `Its turn on ${machine} stopped. It can be continued here.` }
+    : { title: name, body: `Its newer work from ${machine} reached the account.` };
+}
+
+/** Lists the runs that wait on the user now and whenever the account
+    changes, and tells the user of each watch that ends. Answers the way
+    to stop. */
+export function followContinuing(): () => void {
+  void refreshWaiting();
+  return $effect.root(() => {
+    $effect(() => {
+      void chordAccount.overview;
+      untrack(() => void refreshWaiting());
+    });
+    $effect(() => {
+      const listed = chordAccount.overview.elsewhere ?? [];
+      for (const [token, watch] of Object.entries(continuing.watching)) {
+        const now = listed.find((one) => one.token === token);
+        if (!watchEnded(watch, now)) continue;
+        untrack(() => {
+          delete continuing.watching[token];
+          if (now === undefined) return;
+          const said = watchWords(watch, now);
+          tell(JSON.stringify(["continue-watch", token]), said.title, said.body, () => showElsewhere(token));
+        });
+      }
+    });
+  });
 }
 
 /** Takes the ended run of `token` off the card. */
@@ -353,35 +520,86 @@ export function toldLine(continued: Continued, here: string): string {
   return parts.join(" ");
 }
 
-/** The words of a step as the card shows it, by where it stands. */
-export function stepWords(step: RunStep, now: StepNow, harness: string | null): { text: string; value: string } {
+/** What the card knows of the work coming, for its steps. */
+export interface Coming {
+  /** The commit the branch is at, and the branch. */
+  head: string | null;
+  branch: string | null;
+  /** Files not committed there. */
+  files: number;
+}
+
+/** The words of a step being undone, undone, stopped by a failure or by a
+    cancel. */
+function backWords(step: RunStep, state: StepNow["state"], product: string): string | null {
+  const back: Record<RunStep, [string, string, string, string]> = {
+    conversation: ["Dropping the conversation", "Conversation dropped", "Could not fetch the conversation", "Cancelled before the conversation came"],
+    commits: ["Taking the commits back", "Commits taken back", "Could not take in the commits", "Cancelled before the commits"],
+    files: ["Taking the files back out", "Files taken back out", "Could not place the files", "Cancelled before the files"],
+    placing: [`Taking it out of ${product}`, `Taken out of ${product}`, `Could not place it in ${product}`, `Cancelled before placing it in ${product}`],
+    home: ["Undoing its home", "Its home is as it was", "Could not move its home here", "Cancelled before its home moved"],
+    starting: ["Stopping", "Stopped", `Could not start ${product}`, "Cancelled"],
+  };
+  const [undoing, undone, failed, cancelled] = back[step];
+  switch (state) {
+    case "undoing":
+      return undoing;
+    case "undone":
+      return undone;
+    case "failed":
+      return failed;
+    case "cancelled":
+      return cancelled;
+    default:
+      return null;
+  }
+}
+
+/** The words of a step as the card shows it, by where it stands, with its
+    value and the tip of what it did. */
+export function stepWords(
+  step: RunStep,
+  now: StepNow,
+  harness: string | null,
+  coming: Coming = { head: null, branch: null, files: 0 },
+): { text: string; value: string; tip?: string } {
   const product = harness === null ? "the agent" : harnessName(harness);
   const done = now.state === "done";
+  const back = backWords(step, now.state, product);
+  if (back !== null) return { text: back, value: "" };
   switch (step) {
     case "conversation":
       return {
-        text: done ? "Conversation fetched" : "Fetching the conversation",
+        text: done ? "Conversation ready" : "Fetching the conversation",
         value: done && now.count !== null ? formatBytes(now.count) : "",
+        tip: done ? "Fetched from the account and checked." : undefined,
       };
-    case "commits":
+    case "commits": {
       if (now.state === "fetching") return { text: `Fetching from ${now.remote ?? "the remote"}`, value: "" };
+      const short = coming.head === null ? "" : coming.head.slice(0, 7);
       return {
         text: done
           ? now.count !== null && now.count > 0
             ? `${plural(now.count, "commit", "commits")} ready`
             : "Commits ready"
           : "Taking in the commits",
-        value: "",
+        value: done ? short : "",
+        tip: done && coming.branch !== null ? `On branch ${coming.branch}.` : undefined,
       };
-    case "files":
+    }
+    case "files": {
+      const files = now.count ?? coming.files;
       return {
         text: done
-          ? now.count !== null && now.count > 0
-            ? `${plural(now.count, "file", "files")} placed`
+          ? files > 0
+            ? `${plural(files, "file", "files")} placed`
             : "Files placed"
-          : "Placing the files",
+          : files > 0
+            ? `Placing ${plural(files, "file", "files")}`
+            : "Placing the files",
         value: "",
       };
+    }
     case "placing":
       return { text: done ? `Placed in ${product}` : `Placing it in ${product}`, value: "" };
     case "home":
@@ -397,6 +615,8 @@ export interface CheckShown {
   line: ContinueCheckLine;
   title: string;
   code?: string;
+  /** Words after `code`. */
+  after?: string;
   /** The way out the line offers. */
   action?: "change" | "install" | "account";
 }
@@ -458,7 +678,7 @@ export function checkLines(checks: ContinueChecks, project: string, snapshotSays
         break;
       }
       case "keepsChanges":
-        shown.push({ line, title: "This checkout's own changes go to a branch first" });
+        shown.push({ line, title: "This checkout's own changes go to ", code: line.name, after: " first" });
         break;
       case "checkoutBusy":
         shown.push({ line, title: "This checkout is busy" });
@@ -466,16 +686,42 @@ export function checkLines(checks: ContinueChecks, project: string, snapshotSays
       case "noCommit":
         shown.push({ line, title: "There is no commit to go on from" });
         break;
+      case "recordUnreadable":
+        shown.push({ line, title: "Runs left waiting could not be read" });
+        break;
     }
   }
   return shown;
 }
 
-/** The strip above the buttons for a warning about the other machine. */
-export function stripOf(checks: ContinueChecks, machine: string): { title: string; tip: string; kind: "running" | "newer" } | null {
-  const running = checks.lines.find((line) => line.kind === "runningThere");
-  if (running !== undefined) return { title: "Continue in both places.", tip: running.text, kind: "running" };
-  const newer = checks.lines.find((line) => line.kind === "newerThere") ?? checks.lines.find((line) => line.kind === "cutOff");
-  if (newer !== undefined) return { title: `Newer work is still on ${machine}.`, tip: newer.text, kind: "newer" };
+/** The strip above the buttons for a warning about the other machine,
+    said from the times the checks give: when the turn there started, when
+    the machine went quiet, when files changed there, and when the work in
+    the account is from. Both are said when it runs and has newer work. */
+export function stripOf(
+  checks: ContinueChecks,
+  machine: string,
+  workAt: number | null = null,
+  now = Date.now(),
+): { title: string; tip: string; kind: "running" | "newer" } | null {
+  let running: string | null = null;
+  let newer: string | null = null;
+  for (const line of checks.lines) {
+    if (line.kind === "runningThere") {
+      const started = line.since === null ? `${machine} is in a turn now.` : `${machine} started its turn ${agoWords(line.since, now)}.`;
+      const after = workAt === null ? "from now on" : `after ${clock(workAt)}`;
+      running = `${started} Continuing here runs it in two places: what ${machine} does ${after} stays on ${machine}, kept on a branch of its own.`;
+    } else if (line.kind === "cutOff") {
+      const at = line.at === null ? "during a turn" : `during a turn at ${clock(line.at)}`;
+      const copy = line.workAt === null ? "" : ` The work here is from ${clock(line.workAt)}.`;
+      newer = `${machine} went to sleep or quit ${at}.${copy} What it did after that is still on ${machine}.`;
+    } else if (line.kind === "newerThere" && newer === null) {
+      const copy = line.workAt === null ? "" : ` The work here is from ${clock(line.workAt)}.`;
+      newer = `${machine} changed files at ${clock(line.since)} that have not reached the account.${copy}`;
+    }
+  }
+  if (running !== null)
+    return { title: "Continue in both places.", tip: newer === null ? running : `${running} ${newer}`, kind: "running" };
+  if (newer !== null) return { title: `Newer work is still on ${machine}.`, tip: newer, kind: "newer" };
   return null;
 }

@@ -1089,6 +1089,19 @@ export async function installFakeCore(
       (window as unknown as Record<string, unknown>).__finishDelete = () => finishDelete?.();
       let exportProgress: ((progress: unknown) => void) | null = null;
       let continueProgress: ((progress: unknown) => void) | null = null;
+      // Tokens cancelled before their run was asked for.
+      const continueCancelledAhead = new Set<string>();
+      // The runs that wait on the user, kept in the session's storage so a
+      // reload reads them back as the core reads its state folder.
+      const continueWaiting = (): Array<Record<string, unknown> & { token: string }> => {
+        const kept = sessionStorage.getItem("fake.continueWaiting");
+        if (kept !== null) return JSON.parse(kept);
+        return (window as unknown as { __continueWaiting?: Array<Record<string, unknown> & { token: string }> })
+          .__continueWaiting ?? [];
+      };
+      const setContinueWaiting = (runs: Array<Record<string, unknown> & { token: string }>) => {
+        sessionStorage.setItem("fake.continueWaiting", JSON.stringify(runs));
+      };
       (window as unknown as Record<string, unknown>).__exportProgress = (progress: unknown) =>
         exportProgress?.(progress);
       let finishExport: ((cancelled: boolean) => void) | null = null;
@@ -2960,8 +2973,19 @@ export async function installFakeCore(
           account: string | null,
         ) => {
           accountCalls.push(["continueChecks", token, folders, into, account]);
-          const w = window as unknown as { __continueChecks?: Record<string, unknown> };
-          const checks = w.__continueChecks?.[token];
+          // The checks are `__continueChecks`, or by where the work goes in
+          // `__continueChecksInto` (`auto` for none asked); a test holds a
+          // read in `__continueChecksHold`, by the same key, to answer reads
+          // out of order.
+          const w = window as unknown as {
+            __continueChecks?: Record<string, unknown>;
+            __continueChecksInto?: Record<string, Record<string, unknown>>;
+            __continueChecksHold?: Record<string, Promise<void>>;
+          };
+          const key = into ?? "auto";
+          const hold = w.__continueChecksHold?.[key];
+          if (hold !== undefined) await hold;
+          const checks = w.__continueChecksInto?.[token]?.[key] ?? w.__continueChecks?.[token];
           if (!checks) throw new Error("That session is not on another machine");
           return checks;
         },
@@ -2971,37 +2995,87 @@ export async function installFakeCore(
             __continueOutcome?: Record<string, unknown>;
             __continueProgress?: Array<Record<string, unknown>>;
           };
+          // A cancel that came before the run is honoured at once, as the
+          // app holds it.
+          if (continueCancelledAhead.delete(choice.token))
+            return { outcome: "cancelled", step: "conversation", left: null };
           for (const progress of w.__continueProgress ?? []) continueProgress?.({ token: choice.token, ...progress });
           // A test holds the run here to see it under way, and lets it go.
           const held = (window as unknown as { __continueHold?: Promise<void> }).__continueHold;
           if (held !== undefined) await held;
-          const outcome = w.__continueOutcome?.[choice.token];
+          const outcome = w.__continueOutcome?.[choice.token] as Record<string, unknown> | undefined;
           if (!outcome) throw new Error("That session is not on another machine");
+          if (outcome.outcome === "unsure") {
+            const { outcome: _, ...waiting } = outcome;
+            const run = (w as unknown as { __continueWaitingRun?: Record<string, Record<string, unknown>> })
+              .__continueWaitingRun?.[choice.token];
+            setContinueWaiting([
+              ...continueWaiting().filter((one) => one.token !== choice.token),
+              { project: null, title: null, harness: null, harnessAccount: null, machineId: null, machine: null, ...run, token: choice.token, waiting },
+            ]);
+          }
           return outcome;
         },
         accountContinueCancel: async (token: string) => {
           accountCalls.push(["continueCancel", token]);
+          if (!accountCalls.some((call) => call[0] === "continue" && (call[1] as { token: string }).token === token))
+            continueCancelledAhead.add(token);
         },
         onAccountContinueProgress: async (handler: (progress: unknown) => void) => {
+          // A test holds the listening in `__continueListenHold`, or has it
+          // fail with `__continueListenFails`.
+          const w = window as unknown as { __continueListenHold?: Promise<void>; __continueListenFails?: string };
+          if (w.__continueListenHold !== undefined) await w.__continueListenHold;
+          if (w.__continueListenFails !== undefined) throw new Error(w.__continueListenFails);
           continueProgress = handler;
           return () => {
             if (continueProgress === handler) continueProgress = null;
           };
         },
+        // The runs that wait are kept as the core keeps them, through a
+        // reload of the page: `__continueWaiting` seeds them.
         accountContinueClaim: async (token: string) => {
           accountCalls.push(["continueClaim", token]);
-          const w = window as unknown as { __continueClaim?: Record<string, unknown> };
-          return (
-            w.__continueClaim?.[token] ?? { outcome: "unsure", reason: "offline", checkout: "", kept: null, whole: true }
-          );
+          const w = window as unknown as { __continueClaim?: Record<string, Record<string, unknown>> };
+          const outcome = w.__continueClaim?.[token] ?? {
+            outcome: "unsure",
+            reason: "offline",
+            checkout: "",
+            kept: null,
+            whole: true,
+            onlyForget: false,
+            worktree: false,
+            backOn: null,
+          };
+          if (outcome.outcome !== "unsure") setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
+          return outcome;
         },
         accountContinueUndo: async (token: string) => {
           accountCalls.push(["continueUndo", token]);
-          const w = window as unknown as { __continueUndo?: Record<string, string | null> };
-          return w.__continueUndo?.[token] ?? null;
+          const w = window as unknown as { __continueUndo?: Record<string, Record<string, unknown>> };
+          const was = continueWaiting().find((one) => one.token === token)?.waiting as
+            | { worktree?: boolean; backOn?: string | null }
+            | undefined;
+          const undone = w.__continueUndo?.[token] ?? {
+            left: null,
+            worktree: was?.worktree ?? false,
+            backOn: was?.backOn ?? null,
+          };
+          if (undone.left === null) setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
+          else
+            setContinueWaiting(
+              continueWaiting().map((one) =>
+                one.token === token ? { ...one, waiting: { ...(one.waiting as object), whole: false } } : one,
+              ),
+            );
+          return undone;
         },
         accountContinueForget: async (token: string) => {
           accountCalls.push(["continueForget", token]);
+          setContinueWaiting(continueWaiting().filter((one) => one.token !== token));
+        },
+        accountContinueWaiting: async () => {
+          return continueWaiting();
         },
         accountProjectSync: async (
           identity: { remote: string; subpath?: string | null },

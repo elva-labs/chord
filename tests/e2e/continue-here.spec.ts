@@ -118,7 +118,7 @@ function accountCalls(page: Page): Promise<unknown[][]> {
   return page.evaluate(() => (window as unknown as { __accountCalls: unknown[][] }).__accountCalls);
 }
 
-async function open(page: Page, fake: Fake = {}) {
+async function open(page: Page, fake: Fake = {}, one: Record<string, unknown> = session) {
   await installFakeCore(page, {
     open: [CHORD],
     settings: { integrated: ["claude-code"] },
@@ -138,7 +138,7 @@ async function open(page: Page, fake: Fake = {}) {
       lastSynced: Date.now(),
       machineName: "Studio MacBook",
       projects: [{ id: "p-chord", identity: IDENTITY, name: "chord", sync: true, never: [] }],
-      elsewhere: [session],
+      elsewhere: [one],
     },
   );
   await page.getByTestId("elsewhere-row").first().click();
@@ -146,7 +146,27 @@ async function open(page: Page, fake: Fake = {}) {
 }
 
 test("the checks show as lines, and the switch sends the work to a new worktree", async ({ page }) => {
-  await open(page);
+  await open(page, {
+    __continueChecksInto: {
+      "away-1": {
+        auto: checks(),
+        worktree: checks({
+          into: "worktree",
+          lines: [
+            {
+              kind: "workGoes",
+              into: "worktree",
+              folder: worktree.folder,
+              branch: "storage-meter",
+              reuse: { how: "create" },
+              level: "info",
+              text: "The work goes into a new worktree.",
+            },
+          ],
+        }),
+      },
+    },
+  });
   const card = page.getByTestId("elsewhere-card");
   const line = card.getByTestId("continue-check");
   await expect(line).toHaveCount(1);
@@ -157,6 +177,11 @@ test("the checks show as lines, and the switch sends the work to a new worktree"
 
   await card.getByTestId("continue-check-change").click();
   await expect.poll(() => accountCalls(page)).toContainEqual(["continueChecks", "away-1", [CHORD], "worktree", null]);
+  await expect(line).toContainText("worktree");
+  await card.getByTestId("continue-here").click();
+  await expect
+    .poll(async () => (await accountCalls(page)).find((call) => call[0] === "continue")?.[1])
+    .toMatchObject({ token: "away-1", into: "worktree", warned: false });
 });
 
 test("a warning reads Continue anyway, and a refusal turns the button off with its way out", async ({ page }) => {
@@ -259,6 +284,14 @@ test("continued, the row becomes a session here and the agent is told what came"
   const text = await sent();
   expect(text).toContain("Left out: data/fixtures.bin, 48 MB.");
   expect(text.endsWith("\n\nGo on with the meter.")).toBe(true);
+  const told = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __integrated: { calls: { method: string; text?: string }[] } }).__integrated.calls.filter(
+          (call) => call.method === "send" && (call.text ?? "").includes("this session continued on"),
+        ).length,
+    );
+  expect(await told()).toBe(1);
 
   // The thread shows the message as typed, and the line as a quiet one under it.
   const said = page.locator("[data-testid='user-message']:visible");
@@ -272,7 +305,7 @@ test("continued, the row becomes a session here and the agent is told what came"
 test("unsure, Claim tries again and continues", async ({ page }) => {
   await open(page, {
     __continueOutcome: {
-      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: null, whole: true },
+      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: null, whole: true, onlyForget: false, worktree: false, backOn: "main" },
     },
     __continueClaim: { "away-1": continued },
   });
@@ -288,41 +321,116 @@ test("unsure, Claim tries again and continues", async ({ page }) => {
 test("unsure, an undo that stops partway offers to undo again or keep it as it is", async ({ page }) => {
   await open(page, {
     __continueOutcome: {
-      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: "chord-kept-1", whole: true },
+      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: "chord-kept-1", whole: true, onlyForget: false, worktree: false, backOn: "main" },
     },
-    __continueUndo: { "away-1": "The files could not be put back." },
+    __continueUndo: { "away-1": { left: "The files could not be put back.", worktree: false, backOn: "main" } },
   });
   const card = page.getByTestId("elsewhere-card");
   await card.getByTestId("continue-here").click();
   await expect(card.getByTestId("continue-claim")).toBeVisible();
-  // The core keeps the run, part undone, and its checks say so after.
-  await set(page, {
-    __continueChecks: {
-      "away-1": checks({ unsure: { reason: "offline", checkout: CHORD, kept: "chord-kept-1", whole: false } }),
-    },
-  });
   await card.getByTestId("continue-undo").click();
   await expect(card.getByTestId("continue-unsure-left")).toHaveText("The files could not be put back.");
   await expect(card.getByTestId("continue-claim")).toHaveCount(0);
   await expect(card.getByTestId("continue-keep")).toBeVisible();
 
-  await set(page, { __continueChecks: { "away-1": checks() } });
   await card.getByTestId("continue-keep").click();
   await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "away-1"]);
   await expect(card.getByTestId("continue-ended")).toContainText("Kept as it is.");
   await expect(card.getByTestId("continue-ended")).toContainText("chord-kept-1");
 });
 
-test("a run left unsure before a restart waits on the card", async ({ page }) => {
+test("a run left unsure waits on its row after a restart, with no account", async ({ page }) => {
   await open(page, {
-    __continueChecks: {
-      "away-1": checks({
-        unsure: { reason: "offline", checkout: CHORD, kept: null, whole: true },
-      }),
+    __continueOutcome: {
+      "away-1": { outcome: "unsure", reason: "offline", checkout: CHORD, kept: null, whole: true, onlyForget: false, worktree: false, backOn: "main" },
+    },
+    __continueWaitingRun: {
+      "away-1": { project: CHORD, title: "Storage meter", harness: "claude-code", machineId: "d2", machine: "Mac mini" },
     },
   });
+  await page.getByTestId("elsewhere-card").getByTestId("continue-here").click();
+  await expect(page.getByTestId("continue-unsure")).toBeVisible();
+
+  // The window starts again and the account tells nothing of the session.
+  await page.reload();
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  const row = page.getByTestId("elsewhere-row").filter({ hasText: "Storage meter" });
+  await expect(row).toContainText("Continuing waits on you");
+  await row.click();
   const card = page.getByTestId("elsewhere-card");
   await expect(card.getByTestId("continue-unsure")).toBeVisible();
   await expect(card.getByTestId("continue-claim")).toBeVisible();
   await expect(card.getByTestId("continue-undo")).toBeVisible();
+  await expect(card.getByTestId("continue-here")).toHaveCount(0);
+
+  await card.getByTestId("continue-undo").click();
+  await expect(card.getByTestId("continue-ended")).toContainText("Undone.");
+  await expect(card.getByTestId("continue-ended")).toContainText("main");
+});
+
+test("a run whose record could not be read back offers only to let it go", async ({ page }) => {
+  await open(page, {
+    __continueWaiting: [
+      {
+        token: "away-1",
+        project: CHORD,
+        title: "Storage meter",
+        harness: "claude-code",
+        harnessAccount: null,
+        machineId: "d2",
+        machine: "Mac mini",
+        waiting: { reason: "Its record could not be read.", checkout: CHORD, kept: null, whole: false, onlyForget: true, worktree: false, backOn: null },
+      },
+    ],
+  });
+  const card = page.getByTestId("elsewhere-card");
+  await expect(card.getByTestId("continue-unsure")).toBeVisible();
+  await expect(card.getByTestId("continue-claim")).toHaveCount(0);
+  await expect(card.getByTestId("continue-undo")).toHaveCount(0);
+  await expect(card.getByTestId("continue-keep")).toHaveText("Let it go");
+  await card.getByTestId("continue-keep").click();
+  await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "away-1"]);
+});
+
+test("a cancel before the run went stops it in the window, and nothing runs", async ({ page }) => {
+  await open(page, { __continueOutcome: { "away-1": continued } });
+  await page.evaluate(() => {
+    const w = window as unknown as { __continueListenHold: Promise<void>; __continueListenGo: () => void };
+    w.__continueListenHold = new Promise((go) => (w.__continueListenGo = go));
+  });
+  const card = page.getByTestId("elsewhere-card");
+  await card.getByTestId("continue-here").click();
+  await card.getByTestId("continue-cancel").click();
+  await page.evaluate(() => (window as unknown as { __continueListenGo: () => void }).__continueListenGo());
+  await expect(card.getByTestId("continue-ended")).toContainText("Nothing was done here.");
+  const calls = await accountCalls(page);
+  expect(calls.filter((call) => call[0] === "continue")).toHaveLength(0);
+  await expect(page.locator("[data-testid='session-row']").filter({ hasText: "Storage meter" })).toHaveCount(0);
+});
+
+test("a run whose progress cannot be heard does not start", async ({ page }) => {
+  await open(page, { __continueOutcome: { "away-1": continued }, __continueListenFails: "no events" });
+  const card = page.getByTestId("elsewhere-card");
+  await card.getByTestId("continue-here").click();
+  await expect(card.getByTestId("continue-ended")).toContainText("no events");
+  expect((await accountCalls(page)).filter((call) => call[0] === "continue")).toHaveLength(0);
+});
+
+test("a turn running there offers to tell when it stops", async ({ page }) => {
+  await open(page, {
+    __continueChecks: {
+      "away-1": checks({
+        warned: true,
+        lines: [...checks().lines, { kind: "runningThere", since: now - 60_000, level: "warn", text: "A turn is running there." }],
+      }),
+    },
+  },
+  { ...session, turn: "running", turnAt: now - 60_000 },
+  );
+  const watch = page.getByTestId("elsewhere-card").getByTestId("continue-watch");
+  await expect(watch).toHaveText(/Tell me when it stops/);
+  await watch.click();
+  await expect(watch).toHaveAttribute("aria-pressed", "true");
+  await watch.click();
+  await expect(watch).toHaveAttribute("aria-pressed", "false");
 });

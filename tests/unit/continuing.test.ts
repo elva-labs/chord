@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ContinueChecks, ContinueCheckLine, Continued } from "$lib/core";
-import { checkLines, stepWords, stripOf, toldLine, undoneWords } from "$lib/continuing.svelte";
+import { checkLines, stepWords, stripOf, toldLine, undoneWords, type StepNow } from "$lib/continuing.svelte";
+import { clock } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD, spoken } from "$lib/instructions";
 
@@ -163,16 +164,52 @@ describe("the card's checks", () => {
     expect(shown).toEqual([expect.objectContaining({ title: "This checkout · clean", action: undefined })]);
   });
 
-  it("puts a turn running there in the strip ahead of newer work", () => {
+  it("puts a turn running there in the strip, with the newer work after it", () => {
+    const now = new Date(2026, 11, 7, 14, 35).getTime();
+    const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
     const strip = stripOf(
       checks([
-        { kind: "newerThere", since: 1, workAt: null, level: "warn", text: "Newer." },
-        { kind: "runningThere", since: null, level: "warn", text: "Running." },
+        { kind: "newerThere", since: at(14, 20), workAt: at(14, 12), level: "warn", text: "Newer." },
+        { kind: "runningThere", since: at(14, 31), level: "warn", text: "Running." },
       ]),
       "Mac mini",
+      at(14, 12),
+      now,
     );
-    expect(strip).toEqual({ title: "Continue in both places.", tip: "Running.", kind: "running" });
+    expect(strip?.title).toBe("Continue in both places.");
+    expect(strip?.kind).toBe("running");
+    expect(strip?.tip).toBe(
+      `Mac mini started its turn 4 minutes ago. Continuing here runs it in two places: what Mac mini does after ${clock(at(14, 12))} stays on Mac mini, kept on a branch of its own. Mac mini changed files at ${clock(at(14, 20))} that have not reached the account. The work here is from ${clock(at(14, 12))}.`,
+    );
     expect(stripOf(checks([]), "Mac mini")).toBeNull();
+  });
+
+  it("says a machine cut off mid-turn from the times the checks give", () => {
+    const at = (h: number, m: number) => new Date(2026, 11, 7, h, m).getTime();
+    const strip = stripOf(
+      checks([{ kind: "cutOff", at: at(14, 20), workAt: at(14, 12), level: "warn", text: "Cut off." }]),
+      "Mac mini",
+    );
+    expect(strip).toEqual({
+      title: "Newer work is still on Mac mini.",
+      tip: `Mac mini went to sleep or quit during a turn at ${clock(at(14, 20))}. The work here is from ${clock(at(14, 12))}. What it did after that is still on Mac mini.`,
+      kind: "newer",
+    });
+  });
+
+  it("names the branch this checkout's changes go to on its line", () => {
+    const shown = checkLines(
+      checks([{ kind: "keepsChanges", name: "chord/kept/main-studio-20261207-1412", level: "info", text: "Kept." }]),
+      "/u/sam/chord",
+      false,
+    );
+    expect(shown).toEqual([
+      expect.objectContaining({
+        title: "This checkout's own changes go to ",
+        code: "chord/kept/main-studio-20261207-1412",
+        after: " first",
+      }),
+    ]);
   });
 });
 
@@ -184,6 +221,26 @@ describe("the run's words", () => {
     expect(stepWords("commits", { state: "done", count: 2, remote: null }, "claude").text).toBe("2 commits ready");
     expect(stepWords("starting", { state: "waiting", count: null, remote: null }, "claude").text).toBe(
       `Starting ${harnessName("claude")}`,
+    );
+  });
+
+  it("says a step being undone, undone, failed or cancelled as such", () => {
+    const words = (state: StepNow["state"]) => stepWords("files", { state, count: null, remote: null }, "claude").text;
+    expect(words("undoing")).toBe("Taking the files back out");
+    expect(words("undone")).toBe("Files taken back out");
+    expect(words("failed")).toBe("Could not place the files");
+    expect(words("cancelled")).toBe("Cancelled before the files");
+    expect(stepWords("conversation", { state: "undoing", count: null, remote: null }, "claude").text).not.toMatch(
+      /^Fetching/,
+    );
+  });
+
+  it("shows the commit and the files coming", () => {
+    const coming = { head: "4c1e9a2f0011", branch: "storage-meter", files: 3 };
+    const commits = stepWords("commits", { state: "done", count: 2, remote: null }, "claude", coming);
+    expect(commits).toEqual({ text: "2 commits ready", value: "4c1e9a2", tip: "On branch storage-meter." });
+    expect(stepWords("files", { state: "started", count: null, remote: null }, "claude", coming).text).toBe(
+      "Placing 3 files",
     );
   });
 
