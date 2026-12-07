@@ -492,7 +492,7 @@ pub(crate) fn checked<L: Layout>(receipt: &Receipt) -> Result<Placing, Error> {
     Ok(placing)
 }
 
-fn read_journal<L: Layout>(
+pub(crate) fn read_journal<L: Layout>(
     ctx: &CarryCtx,
     conversation: &Conversation,
 ) -> Result<Option<Placing>, Error> {

@@ -732,6 +732,27 @@ fn a_failed_record_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_placing_undone_on_the_next_try_has_codex_forget_the_thread_it_brought() {
+    // A placing whose session never started is undone by the next one,
+    // which then brings the thread in another rollout.
+    let machine = Machine::new();
+    machine.place(&one(&leaf_text("/Users/a/repo"))).unwrap();
+    let later = format!("{DAY}/{}", name(ID, "12-00-00", None));
+    machine
+        .place(&carried(vec![file(&later, &leaf_text("/Users/a/repo"))]))
+        .unwrap();
+    assert!(!machine.home.join(leaf_path()).exists());
+    assert_eq!(machine.codex.asked(), ["read", "delete", "read"]);
+    assert_eq!(
+        indexed(&machine.home)[0].1,
+        RelativePath::new(&later)
+            .unwrap()
+            .join_under(&machine.home)
+            .to_string_lossy()
+    );
+}
+
+#[test]
 fn a_resumed_thread_is_never_unplaced_or_forgotten() {
     let machine = Machine::new();
     let placed = machine.place(&one(&leaf_text("/Users/a/repo"))).unwrap();

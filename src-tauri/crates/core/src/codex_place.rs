@@ -149,10 +149,18 @@ pub(crate) fn place(
     let (files, leaf, ids) = target_files(carried, from, to)?;
     std::fs::create_dir_all(ctx.account_dir).map_err(|e| Error::io("create Codex's home", e))?;
 
-    // A changed file left by recovery is judged by the comparisons below.
+    // A changed file left by recovery is judged by the comparisons below. A
+    // placing that brought the thread here may have had Codex index it
+    // before it stopped.
+    let interrupted = carry_files::read_journal::<Codex>(ctx, &conversation)?;
     match carry_files::recover::<Codex>(ctx, &conversation) {
         Ok(()) | Err(Error::Conflict(_)) => {}
         Err(e) => return Err(e),
+    }
+    if let Some(placing) = interrupted {
+        if brought(&placing)? {
+            forget_if_gone(ctx, id, register)?;
+        }
     }
     check_here(ctx.account_dir, id, &ids, &files, &leaf)?;
     let incoming = &files
@@ -200,15 +208,20 @@ pub(crate) fn unplace(
     let placing = carry_files::checked::<Codex>(receipt)?;
     carry_files::unplace::<Codex>(ctx, receipt)?;
     let id = handle(&placing.conversation)?;
-    let paths: Vec<_> = placing.files.iter().map(Change::path).collect();
-    let leaf = <Codex as Layout>::primary(&placing.conversation, &paths)?;
-    let brought = placing.files.iter().any(
-        |change| matches!(change, Change::Created { path, .. } if Some(path) == leaf.as_ref()),
-    );
-    if brought && ctx.account_dir.exists() {
+    if brought(&placing)? && ctx.account_dir.exists() {
         forget_if_gone(ctx, id, register)?;
     }
     Ok(())
+}
+
+/// Whether the placing created the thread's newest rollout, so the thread
+/// came here with it.
+fn brought(placing: &carry_files::Placing) -> Result<bool, Error> {
+    let paths: Vec<_> = placing.files.iter().map(Change::path).collect();
+    let leaf = <Codex as Layout>::primary(&placing.conversation, &paths)?;
+    Ok(placing.files.iter().any(
+        |change| matches!(change, Change::Created { path, .. } if Some(path) == leaf.as_ref()),
+    ))
 }
 
 /// Has Codex forget the thread when its index holds it and no rollout of it
