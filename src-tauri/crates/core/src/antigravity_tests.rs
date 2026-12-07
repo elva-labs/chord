@@ -99,8 +99,17 @@ fn run(surface: Surface, dir: &Path) -> (Vec<String>, HashMap<String, String>) {
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
     let args = dir.join("args");
-    let until = Instant::now() + Duration::from_secs(10);
+    // A loaded machine can take many seconds to start a shell in a pty;
+    // a stand-in that ended without writing is told at once.
+    let until = Instant::now() + Duration::from_secs(60);
     while !args.is_file() {
+        if let Ok(Some(status)) = child.try_wait() {
+            assert!(
+                args.is_file(),
+                "the stand-in ended ({status:?}) without writing its arguments"
+            );
+            break;
+        }
         assert!(
             Instant::now() < until,
             "the stand-in never wrote its arguments"

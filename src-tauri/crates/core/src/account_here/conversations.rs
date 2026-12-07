@@ -681,14 +681,15 @@ fn transfer_guarded(
             }
             let count =
                 (p.cursor.length - offset).min((FRAME_BYTES - frame.len() - 8192) as u64) as usize;
-            let header = serde_json::to_vec(&serde_json::json!({"format":1, "path":entry.path,
-                "growth":entry.growth, "offset":offset, "length":count, "size":p.cursor.length}))
-            .map_err(|_| Failure::Read)?;
-            if header.len() > 4096 {
-                return Err(Failure::Read);
-            }
-            frame.extend_from_slice(&(header.len() as u32).to_be_bytes());
-            frame.extend_from_slice(&header);
+            let header = FrameHeader {
+                format: FRAME_FORMAT,
+                path: entry.path.as_str().to_string(),
+                growth: entry.growth,
+                offset,
+                length: count as u64,
+                size: p.cursor.length,
+            };
+            put_header(&mut frame, &header)?;
             let start = frame.len();
             frame.resize(start + count, 0);
             reader.read_exact(&mut frame[start..])?;
@@ -713,9 +714,143 @@ fn transfer_guarded(
     Ok((candidate, Some(lease)))
 }
 
+/// The format of the frames a conversation stream's segments hold.
+const FRAME_FORMAT: u32 = 1;
+
+/// The most bytes a frame's header takes.
+const HEADER_MOST: usize = 4096;
+
+/// What a frame says of the bytes after it: a part of one file, at
+/// `offset`, `length` long, of a file `size` long once whole.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FrameHeader {
+    format: u32,
+    path: String,
+    growth: Growth,
+    offset: u64,
+    length: u64,
+    size: u64,
+}
+
+fn put_header(frame: &mut Vec<u8>, header: &FrameHeader) -> Result<(), Failure> {
+    let bytes = serde_json::to_vec(header).map_err(|_| Failure::Read)?;
+    if bytes.len() > HEADER_MOST {
+        return Err(Failure::Read);
+    }
+    frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&bytes);
+    Ok(())
+}
+
+/// The files a conversation stream holds, from its segments' archives in
+/// order: each file laid together from its parts, every part beginning
+/// where the file so far ends, and every file as long as its last part
+/// says it is once whole.
+pub(super) fn unpack(archives: &[Vec<u8>]) -> Result<Vec<carry::CarriedFile>, String> {
+    let broken = |why: &str| format!("The conversation in the account is not whole: {why}");
+    let mut files: Vec<(carry::RelativePath, Vec<u8>, u64)> = Vec::new();
+    let mut at_path: BTreeMap<String, usize> = BTreeMap::new();
+    for archive in archives {
+        let mut rest = archive.as_slice();
+        while !rest.is_empty() {
+            let (len, after) = rest
+                .split_first_chunk::<4>()
+                .ok_or_else(|| broken("a frame is cut short"))?;
+            let len = u32::from_be_bytes(*len) as usize;
+            if len > HEADER_MOST || after.len() < len {
+                return Err(broken("a frame's header is cut short"));
+            }
+            let header: FrameHeader = serde_json::from_slice(&after[..len])
+                .map_err(|_| broken("a frame's header does not read"))?;
+            if header.format != FRAME_FORMAT {
+                return Err(broken("a frame is of a format this version does not read"));
+            }
+            let after = &after[len..];
+            let length = usize::try_from(header.length)
+                .ok()
+                .filter(|length| *length <= after.len())
+                .ok_or_else(|| broken("a frame's bytes are cut short"))?;
+            let index = match at_path.get(&header.path) {
+                Some(index) => *index,
+                None => {
+                    let path = carry::RelativePath::new(header.path.clone())
+                        .map_err(|_| broken("a file's path is not one it may have"))?;
+                    files.push((path, Vec::new(), 0));
+                    at_path.insert(header.path.clone(), files.len() - 1);
+                    files.len() - 1
+                }
+            };
+            let file = &mut files[index];
+            let end = header.offset.checked_add(header.length);
+            if header.offset != file.1.len() as u64 || end.is_none_or(|end| end > header.size) {
+                return Err(broken("a file's parts do not follow on"));
+            }
+            file.1.extend_from_slice(&after[..length]);
+            file.2 = header.size;
+            rest = &after[length..];
+        }
+    }
+    files
+        .into_iter()
+        .map(|(path, bytes, size)| {
+            if bytes.len() as u64 != size {
+                return Err(broken("a file is missing its end"));
+            }
+            Ok(carry::CarriedFile { path, bytes })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(parts: &[(&str, u64, &[u8], u64)]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        for (path, offset, bytes, size) in parts {
+            let header = FrameHeader {
+                format: FRAME_FORMAT,
+                path: (*path).into(),
+                growth: Growth::Append,
+                offset: *offset,
+                length: bytes.len() as u64,
+                size: *size,
+            };
+            put_header(&mut frame, &header).unwrap();
+            frame.extend_from_slice(bytes);
+        }
+        frame
+    }
+
+    #[test]
+    fn unpacks_a_base_and_its_appends_in_order() {
+        let base = frame(&[("a.jsonl", 0, b"one\n", 4), ("a/sub.jsonl", 0, b"x", 1)]);
+        let append = frame(&[("a.jsonl", 4, b"two\n", 8)]);
+        let files = unpack(&[base, append]).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path.as_str(), "a.jsonl");
+        assert_eq!(files[0].bytes, b"one\ntwo\n");
+        assert_eq!(files[1].bytes, b"x");
+    }
+
+    #[test]
+    fn a_file_split_over_frames_is_laid_together() {
+        let first = frame(&[("a.jsonl", 0, b"abc", 6)]);
+        let second = frame(&[("a.jsonl", 3, b"def", 6)]);
+        let files = unpack(&[first, second]).unwrap();
+        assert_eq!(files[0].bytes, b"abcdef");
+    }
+
+    #[test]
+    fn refuses_parts_that_do_not_follow_on_or_a_missing_end() {
+        assert!(unpack(&[frame(&[("a.jsonl", 2, b"x", 3)])]).is_err());
+        assert!(unpack(&[frame(&[("a.jsonl", 0, b"x", 2)])]).is_err());
+        assert!(unpack(&[frame(&[("../a.jsonl", 0, b"x", 1)])]).is_err());
+        let mut cut = frame(&[("a.jsonl", 0, b"xyz", 3)]);
+        cut.truncate(cut.len() - 1);
+        assert!(unpack(&[cut]).is_err());
+        assert!(unpack(&[vec![0, 0]]).is_err());
+    }
 
     #[test]
     fn jsonl_bound_excludes_partial_lines_and_later_appends() {

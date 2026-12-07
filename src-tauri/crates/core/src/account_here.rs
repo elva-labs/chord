@@ -738,6 +738,9 @@ struct Slot {
     everywhere_here: bool,
     /// A sign-in made to delete the account.
     fresh: Option<leaving::Fresh>,
+    /// Runs whose claim of the home could not be read, by token, with
+    /// what they laid and placed.
+    unsure: HashMap<String, continuing::Unsure>,
 }
 
 impl Slot {
@@ -2017,6 +2020,8 @@ fn read_host_name() -> String {
         .unwrap_or_else(|| "This machine".into())
 }
 
+#[path = "account_here/continuing.rs"]
+mod continuing;
 mod conversations;
 #[path = "account_here/elsewhere.rs"]
 mod elsewhere;
@@ -2030,6 +2035,10 @@ mod setup;
 mod snapshots;
 mod streams;
 
+pub use continuing::{
+    Check, CheckLine, ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, Continued,
+    Level, NotCarried, PlaceView, Step, StepState,
+};
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};
 pub use leaving::{Deleted, Everywhere, FRESH_FOR_MS};

@@ -2846,6 +2846,113 @@ async fn account_elsewhere_briefing(
     blocking(move || core.account()?.elsewhere_briefing(&token)).await
 }
 
+/// The checks of another machine's session `token`, read against the
+/// project `folders` the window has open, with the work going `into` the
+/// place asked for and under the harness `account` named, when given.
+#[tauri::command]
+async fn account_continue_checks(
+    core: State<'_, Arc<Core>>,
+    token: String,
+    folders: Vec<String>,
+    into: Option<chord_core::continue_work::Destination>,
+    account: Option<String>,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        value(
+            core.account()?
+                .continue_checks(&token, &folders, into, account.as_deref())?,
+        )
+    })
+    .await
+}
+
+/// The event continuing tells its progress by.
+const ACCOUNT_CONTINUE_PROGRESS: &str = "account_continue_progress";
+
+/// The cancel of each session being continued here, by its token.
+#[derive(Default)]
+struct Continuing(
+    std::sync::Mutex<std::collections::HashMap<String, chord_core::account_signin::Cancel>>,
+);
+
+/// Continues another machine's session here as `choice` says, telling
+/// each step on `account_continue_progress`. Answers how it ended.
+#[tauri::command]
+async fn account_continue(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    continuing: State<'_, Arc<Continuing>>,
+    choice: chord_core::account_here::ContinueChoice,
+) -> Result<Value, String> {
+    let cancel = chord_core::account_signin::Cancel::new();
+    {
+        let mut held = continuing.0.lock().map_err(|error| error.to_string())?;
+        if held.contains_key(&choice.token) {
+            return Err("that session is being continued".into());
+        }
+        held.insert(choice.token.clone(), cancel.clone());
+    }
+    let continuing = Arc::clone(&continuing);
+    let core = Arc::clone(&core);
+    blocking(move || {
+        let outcome = core.account().and_then(|account| {
+            account.continue_here(
+                &choice,
+                |progress| {
+                    let _ = app.emit(ACCOUNT_CONTINUE_PROGRESS, progress);
+                },
+                &cancel,
+            )
+        });
+        if let Ok(mut held) = continuing.0.lock() {
+            held.remove(&choice.token);
+        }
+        value(outcome?)
+    })
+    .await
+}
+
+/// Cancels continuing the session `token`; it stops before its next step
+/// and undoes what it did, unless its home is already being written.
+#[tauri::command]
+async fn account_continue_cancel(
+    continuing: State<'_, Arc<Continuing>>,
+    token: String,
+) -> Result<(), String> {
+    if let Some(cancel) = continuing
+        .0
+        .lock()
+        .map_err(|error| error.to_string())?
+        .get(&token)
+    {
+        cancel.cancel();
+    }
+    Ok(())
+}
+
+/// Claims the home again for the session `token`, whose claim could not
+/// be read.
+#[tauri::command]
+async fn account_continue_claim(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<chord_core::account_here::ContinueOutcome, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.continue_claim(&token)).await
+}
+
+/// Undoes what continuing the session `token` did, whose claim could not
+/// be read; answers what could not be undone.
+#[tauri::command]
+async fn account_continue_undo(
+    core: State<'_, Arc<Core>>,
+    token: String,
+) -> Result<Option<String>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.account()?.continue_undo(&token)).await
+}
+
 #[tauri::command]
 async fn account_choose(
     core: State<'_, Arc<Core>>,
@@ -3497,6 +3604,7 @@ pub fn run() {
             app.manage(Arc::new(browser_keys::Keys::default()));
             app.manage(Arc::new(leaving::Leaving::default()));
             app.manage(Arc::new(Exporting::default()));
+            app.manage(Arc::new(Continuing::default()));
             menu::install(app)?;
             if let Some(webview_window) = app.get_webview_window("main") {
                 chrome::inset_window_controls(&webview_window.as_ref().window());
@@ -3654,6 +3762,11 @@ pub fn run() {
             account_sessions_here,
             account_sessions_gone,
             account_elsewhere_briefing,
+            account_continue_checks,
+            account_continue,
+            account_continue_cancel,
+            account_continue_claim,
+            account_continue_undo,
             account_choose,
             account_approve,
             account_decline,

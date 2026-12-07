@@ -1,0 +1,194 @@
+//! A session moving to another machine: what it carries for continuing it,
+//! and claiming its home only on the version whose home is the machine it
+//! was continued from.
+
+use serde_json::json;
+
+use super::world::{value_of, Machine, World, T0};
+use crate::account_sync::kinds;
+use crate::account_sync::moving::Claim;
+use crate::account_sync::sessions::SessionHere;
+use crate::carry::{Conversation, Origin, Platform, Version};
+use crate::project::ProjectIdentity;
+
+const TOKEN: &str = "6f1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b";
+
+fn chord() -> ProjectIdentity {
+    ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap()
+}
+
+fn session(project: &str) -> SessionHere {
+    SessionHere {
+        token: TOKEN.into(),
+        project: project.into(),
+        title: Some("Storage meter".into()),
+        harness: "claude".into(),
+        conversation: Some("c0ffee".into()),
+        harness_account: None,
+        started: Some(T0),
+        last_turn: Some(T0 + 10),
+        running: false,
+        work: None,
+    }
+}
+
+/// Machine `a` holds the session; `b` and `c` have read it.
+fn three(world: &World) -> (Machine, Machine, Machine) {
+    let a = world.machine(2).started(T0);
+    let b = world.machine(3).started(T0 + 1);
+    let c = world.machine(4).started(T0 + 2);
+    a.engine
+        .set_project_sync(&chord(), "chord", true, T0 + 50)
+        .unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    a.engine
+        .sessions_here(&[session(&project)], &[], &[], T0 + 100)
+        .unwrap();
+    a.engine.flush(T0 + 5_000, false).unwrap();
+    b.engine.pull(T0 + 6_000).unwrap();
+    c.engine.pull(T0 + 6_000).unwrap();
+    (a, b, c)
+}
+
+#[test]
+fn carrying_reads_the_published_conversation_and_stream() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    assert!(a.engine.carrying(TOKEN).unwrap().is_none());
+    let held = b.engine.carrying(TOKEN).unwrap().unwrap();
+    assert_eq!(held.home, a.engine.this_device().unwrap());
+    assert_eq!(held.harness.as_deref(), Some("claude"));
+    assert!(held.conversation.is_none());
+    assert!(held.stream.is_none());
+
+    let checkpoint = crate::account_sync::conversations::Checkpoint {
+        stream: Some("AAAAAAAAAAAAAAAAAAAAAA".parse().unwrap()),
+        parts: vec![(1, [7; 32])],
+        ..Default::default()
+    };
+    let project = a.engine.project_id(&chord()).unwrap();
+    let origin = Origin {
+        project_root: "/Users/sam/code/chord".into(),
+        folder: "/Users/sam/code/chord".into(),
+        home: "/Users/sam".into(),
+        platform: Platform::Macos,
+    };
+    a.engine
+        .publish_conversation(
+            TOKEN,
+            &project,
+            &checkpoint,
+            &Conversation::new(1, json!({"session": "c0ffee"})),
+            &Version::new("2.1.0"),
+            &origin,
+            T0 + 200,
+        )
+        .unwrap()
+        .unwrap();
+    a.engine.flush(T0 + 10_000, false).unwrap();
+    b.engine.pull(T0 + 11_000).unwrap();
+    let held = b.engine.carrying(TOKEN).unwrap().unwrap();
+    assert_eq!(
+        held.conversation,
+        Some(Conversation::new(1, json!({"session": "c0ffee"})))
+    );
+    assert_eq!(held.version, Some(Version::new("2.1.0")));
+    assert_eq!(held.origin, Some(origin));
+    let stream = held.stream.unwrap();
+    assert_eq!(stream.seq, 1);
+    assert_eq!(stream.head.len(), 64);
+}
+
+#[test]
+fn claiming_makes_this_machine_the_home_and_names_the_move() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    let here = b.engine.this_device().unwrap();
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 20_000).unwrap(),
+        Claim::Claimed
+    );
+    let id = b.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(value_of(&held, "home"), json!(here.to_string()));
+    assert_eq!(value_of(&held, "state")["state"], json!("idle"));
+    assert_eq!(value_of(&held, "state")["device"], json!(here.to_string()));
+    assert_eq!(value_of(&held, "moved")["from"], json!(from.to_string()));
+    assert_eq!(value_of(&held, "title"), json!("Storage meter"));
+    // It no longer reads as another machine's session here, and does on
+    // the machine it left.
+    assert!(b.engine.elsewhere().unwrap().is_empty());
+    assert!(b.engine.carrying(TOKEN).unwrap().is_none());
+    a.engine.pull(T0 + 21_000).unwrap();
+    let there = a.engine.elsewhere().unwrap();
+    assert_eq!(there.len(), 1);
+    assert_eq!(there[0].home, here);
+    // Claiming again is a claim already made.
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 22_000).unwrap(),
+        Claim::Claimed
+    );
+}
+
+#[test]
+fn a_machine_that_claimed_first_wins_over_a_stale_read() {
+    let world = World::new();
+    let (a, b, c) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    assert_eq!(
+        c.engine.claim_home(TOKEN, from, T0 + 20_000).unwrap(),
+        Claim::Claimed
+    );
+    // `b` has not pulled since: its mirror still says `a`.
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 20_500).unwrap(),
+        Claim::Moved(c.engine.this_device().unwrap())
+    );
+    let id = b.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(
+        value_of(&held, "home"),
+        json!(c.engine.this_device().unwrap().to_string())
+    );
+}
+
+#[test]
+fn a_change_meanwhile_on_the_old_home_is_merged_and_the_claim_goes_on() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    let project = a.engine.project_id(&chord()).unwrap();
+    let mut renamed = session(&project);
+    renamed.title = Some("Storage meter, renamed".into());
+    a.engine
+        .sessions_here(&[renamed], &[], &[], T0 + 15_000)
+        .unwrap();
+    a.engine.flush(T0 + 19_000, false).unwrap();
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 20_000).unwrap(),
+        Claim::Claimed
+    );
+    let id = b.engine.ids().unwrap().id(&kinds::SESSION, TOKEN);
+    let held = world.held_named("session", &id).unwrap();
+    assert_eq!(value_of(&held, "title"), json!("Storage meter, renamed"));
+    assert_eq!(
+        value_of(&held, "home"),
+        json!(b.engine.this_device().unwrap().to_string())
+    );
+}
+
+#[test]
+fn a_session_gone_from_the_account_cannot_be_claimed() {
+    let world = World::new();
+    let (a, b, _) = three(&world);
+    let from = a.engine.this_device().unwrap();
+    a.engine
+        .forget_sessions_here(&[TOKEN.to_string()], T0 + 15_000)
+        .unwrap();
+    a.engine.flush(T0 + 19_000, false).unwrap();
+    assert_eq!(
+        b.engine.claim_home(TOKEN, from, T0 + 20_000).unwrap(),
+        Claim::Gone
+    );
+}

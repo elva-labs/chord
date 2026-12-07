@@ -32,6 +32,7 @@ pub mod engine;
 pub mod items;
 pub mod join;
 pub mod kinds;
+pub mod moving;
 pub mod run;
 pub mod sessions;
 pub mod state;

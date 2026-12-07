@@ -506,6 +506,30 @@ pub fn transcript_head(
     hash.finalize().into()
 }
 
+/// The head [`transcript_head`] answers for each leading run of
+/// `segments`: the first answer is over the first segment, the last over
+/// all of them.
+pub fn transcript_heads(
+    session: &Id,
+    segments: impl IntoIterator<Item = (u32, [u8; 32])>,
+) -> Vec<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.update(
+        ByteString::default()
+            .lp(b"chord transcript head v1")
+            .lp(session.as_bytes())
+            .finish(),
+    );
+    segments
+        .into_iter()
+        .map(|(seq, sha256)| {
+            hash.update(seq.to_be_bytes());
+            hash.update(sha256);
+            hash.clone().finalize().into()
+        })
+        .collect()
+}
+
 /// The Padmé length of `len` (Nikitin et al., 2019).
 pub fn padme(len: usize) -> usize {
     if len < 2 {

@@ -1088,6 +1088,7 @@ export async function installFakeCore(
       let finishDelete: ((cancelled?: boolean) => void) | null = null;
       (window as unknown as Record<string, unknown>).__finishDelete = () => finishDelete?.();
       let exportProgress: ((progress: unknown) => void) | null = null;
+      let continueProgress: ((progress: unknown) => void) | null = null;
       (window as unknown as Record<string, unknown>).__exportProgress = (progress: unknown) =>
         exportProgress?.(progress);
       let finishExport: ((cancelled: boolean) => void) | null = null;
@@ -2949,6 +2950,46 @@ export async function installFakeCore(
           const fail = w.__elsewhereBriefingFails;
           if (fail !== undefined && fail !== null) throw new Error(fail);
           return w.__elsewhereBriefing ?? `Going on from ${token}.`;
+        },
+        accountContinueChecks: async (
+          token: string,
+          folders: string[],
+          into: string | null,
+          account: string | null,
+        ) => {
+          accountCalls.push(["continueChecks", token, folders, into, account]);
+          const w = window as unknown as { __continueChecks?: Record<string, unknown> };
+          const checks = w.__continueChecks?.[token];
+          if (!checks) throw new Error("That session is not on another machine");
+          return checks;
+        },
+        accountContinue: async (choice: { token: string }) => {
+          accountCalls.push(["continue", choice]);
+          const w = window as unknown as {
+            __continueOutcome?: Record<string, unknown>;
+            __continueProgress?: Array<Record<string, unknown>>;
+          };
+          for (const progress of w.__continueProgress ?? []) continueProgress?.({ token: choice.token, ...progress });
+          const outcome = w.__continueOutcome?.[choice.token];
+          if (!outcome) throw new Error("That session is not on another machine");
+          return outcome;
+        },
+        accountContinueCancel: async (token: string) => {
+          accountCalls.push(["continueCancel", token]);
+        },
+        onAccountContinueProgress: async (handler: (progress: unknown) => void) => {
+          continueProgress = handler;
+          return () => {
+            if (continueProgress === handler) continueProgress = null;
+          };
+        },
+        accountContinueClaim: async (token: string) => {
+          accountCalls.push(["continueClaim", token]);
+          return { outcome: "unsure", reason: "offline", checkout: "", kept: null };
+        },
+        accountContinueUndo: async (token: string) => {
+          accountCalls.push(["continueUndo", token]);
+          return null;
         },
         accountProjectSync: async (
           identity: { remote: string; subpath?: string | null },

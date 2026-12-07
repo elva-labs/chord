@@ -1,0 +1,1183 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::*;
+use crate::account_api::fake::machine::{id, tokens};
+use crate::account_api::fake::server::Server;
+use crate::account_api::fake::{api_as, Fake, BASE};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::key::AccountKey;
+use crate::account_crypto::keyring::{self, EpochKeys};
+use crate::account_crypto::rotation::ChainEnd;
+use crate::account_crypto::wire::AccountKeys;
+use crate::account_here::snapshots::{run_one_job, JobDone, SnapJob};
+use crate::account_here::AccountHere;
+use crate::account_store::keychain::MemoryKeychain;
+use crate::account_store::AccountStore;
+use crate::account_sync::conversations::Checkpoint;
+use crate::account_sync::sessions::{SessionHere, WorkHere};
+use crate::account_sync::Time;
+use crate::adapter::{Description, Harness, LaunchCtx, Surface};
+use crate::carry::{
+    Carry, Content, Conversation, Entry, Error as CarryError, Growth, Receipt, RelativePath,
+    TakenOut, Version,
+};
+use crate::events::testing::Recorder;
+use crate::project::ProjectIdentity;
+use crate::scratch::Scratch;
+use crate::settings;
+use crate::work_snapshot::SnapshotLimits;
+
+const T0: u64 = 1_764_316_800_000;
+const TOKEN: &str = "6f1c2a9e-1b7d-4f0e-9a51-0c3d2e4f5a6b";
+const HARNESS: &str = "test-carrier";
+const URL: &str = "https://github.com/elva-labs/chord.git";
+
+struct Clock(AtomicU64);
+
+impl Time for Clock {
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+fn until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..4_000 {
+        if holds() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("never {what}");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = crate::git::command(dir)
+        .args(args)
+        .output()
+        .expect("git installed");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A harness that places a carried conversation's files into a folder of
+/// its own, never a harness folder of the machine running the tests.
+struct Carrier {
+    description: Description,
+    placed: PathBuf,
+    fail: AtomicBool,
+    fail_unplace: AtomicBool,
+    unplaced: AtomicU64,
+    target: Mutex<Option<Target>>,
+}
+
+impl Harness for Carrier {
+    fn describe(&self) -> &Description {
+        &self.description
+    }
+    fn detect(&self, _: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
+        None
+    }
+    fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+        Err("no process".into())
+    }
+    fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
+        self.launch(ctx, id)
+    }
+    fn carry(&self) -> Option<&dyn Carry> {
+        Some(self)
+    }
+}
+
+impl Carry for Carrier {
+    fn conversation(&self, _: &CarryCtx, id: &str, _: &Path) -> Result<Conversation, CarryError> {
+        Ok(Conversation::new(1, json!({ "id": id })))
+    }
+    fn version(&self, _: &CarryCtx) -> Result<Version, CarryError> {
+        Ok(Version::new("1.0.0"))
+    }
+    fn can_place(&self, _: &Version, _: &Version) -> CanPlace {
+        CanPlace::Yes
+    }
+    fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
+        Err(CarryError::NotFound("nothing here".into()))
+    }
+    fn place(
+        &self,
+        _: &CarryCtx,
+        carried: &Carried,
+        _: &Origin,
+        to: &Target,
+        _: &mut dyn FnMut(&Receipt) -> Result<(), CarryError>,
+    ) -> Result<Placed, CarryError> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(CarryError::Failed("no room".into()));
+        }
+        fs::create_dir_all(&self.placed).unwrap();
+        for file in &carried.files {
+            fs::write(file.path.join_under(&self.placed), &file.bytes).unwrap();
+        }
+        *self.target.lock().unwrap() = Some(to.clone());
+        Ok(Placed {
+            conversation: carried.conversation.clone(),
+            session: "resumed".into(),
+            receipt: Receipt::new(1, json!({})),
+        })
+    }
+    fn unplace(&self, _: &CarryCtx, _: &Receipt) -> Result<(), CarryError> {
+        if self.fail_unplace.load(Ordering::SeqCst) {
+            return Err(CarryError::Failed("busy".into()));
+        }
+        self.unplaced.fetch_add(1, Ordering::SeqCst);
+        let _ = fs::remove_dir_all(&self.placed);
+        Ok(())
+    }
+}
+
+/// Machine `a` (device 3) ran the session in its checkout, on a branch
+/// with a commit not pushed and a file not committed; this machine,
+/// device 2, has the project open on `main`.
+struct Two {
+    server: Server,
+    fake: Arc<Fake>,
+    key: [u8; 16],
+    keys: EpochKeys,
+    here: AccountHere,
+    carrier: Arc<Carrier>,
+    a: Engine,
+    a_repo: PathBuf,
+    repo: PathBuf,
+    remote: PathBuf,
+    project: String,
+    // Last, so that the folders go once nothing writes to them.
+    _home: HomeAfter,
+    _a_home: Scratch,
+}
+
+/// The home of `here`, removed only once every thread of its account has
+/// let go of it: the watcher may be in the middle of a pass when `here`
+/// is dropped.
+struct HomeAfter {
+    inner: std::sync::Weak<super::super::Inner>,
+    _home: Scratch,
+}
+
+impl Drop for HomeAfter {
+    fn drop(&mut self) {
+        for _ in 0..1_000 {
+            if self.inner.upgrade().is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Two {
+    fn drop(&mut self) {
+        // The runner writes to the home on a thread of its own; it is
+        // stopped before the home is removed.
+        let runner = self.here.inner().slot().runner.take();
+        if let Some(runner) = runner {
+            let _ = super::super::stop_apart(runner).join();
+        }
+    }
+}
+
+fn store_for(home: &Path, key: &[u8; 16], keys: &EpochKeys, device: u8) -> AccountStore {
+    let store = AccountStore::new(MemoryKeychain::default(), home);
+    store.enter(&id(1)).unwrap();
+    let mut bytes = *key;
+    let key = AccountKey::from_bytes(&mut bytes);
+    let aspk = key.derive(&id(1)).aspk();
+    let keys = keys.clone();
+    store
+        .update(&id(1), |record| {
+            record.set_key(key);
+            record.set_chain(ChainEnd { epoch: 1, aspk }, keys)?;
+            record.set_device(id(device), DeviceKeys::generate());
+            record.set_tokens(tokens(device));
+            Ok(())
+        })
+        .unwrap();
+    store
+}
+
+fn identity() -> ProjectIdentity {
+    ProjectIdentity::new("github.com/elva-labs/chord", None).unwrap()
+}
+
+impl Two {
+    fn new(name: &str) -> Self {
+        let home = Scratch::new(&format!("continue-{name}"));
+        let a_home = Scratch::new(&format!("continue-{name}-there"));
+        let key = *AccountKey::generate().as_bytes();
+        let keys = EpochKeys::first();
+        let fake = Arc::new(Fake::default());
+        let server = Server::default();
+        server.serve(&fake);
+        server.state().now = T0 / 1000;
+        {
+            let mut bytes = key;
+            let secrets = AccountKey::from_bytes(&mut bytes).derive(&id(1));
+            server.state().keys = Some(AccountKeys {
+                aspk: secrets.aspk(),
+                keyring: keyring::seal(&secrets.kek, &id(1), &keys),
+                rotations: Vec::new(),
+            });
+        }
+
+        let carrier = Arc::new(Carrier {
+            description: {
+                let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
+                description.id = HARNESS.into();
+                description
+            },
+            placed: home.join("placed"),
+            fail: AtomicBool::new(false),
+            fail_unplace: AtomicBool::new(false),
+            unplaced: AtomicU64::new(0),
+            target: Mutex::new(None),
+        });
+        let mut registry = crate::adapter::Registry::default();
+        registry.register(carrier.clone()).unwrap();
+        let sink = Arc::new(Recorder::default());
+        let settings = Arc::new(settings::Store::with_registry(
+            &home,
+            sink.clone(),
+            registry,
+        ));
+        let clock = Arc::new(Clock(AtomicU64::new(T0)));
+        let here = AccountHere::with_time(&home, settings, None, sink, clock);
+        here.connect(store_for(&home, &key, &keys, 2), fake.clone(), BASE)
+            .unwrap();
+        here.launch();
+        until("sync running", || {
+            matches!(here.overview().sync, crate::account_here::SyncView::Running)
+        });
+
+        let a_settings = Arc::new(settings::Store::new(&a_home, Arc::new(Recorder::default())));
+        let a = Engine::new(
+            &a_home,
+            id(1),
+            store_for(&a_home, &key, &keys, 3),
+            Arc::new(api_as(&fake, 3)),
+            a_settings,
+        );
+        a.start(T0 + 1).unwrap();
+        a.set_project_sync(&identity(), "chord", true, T0 + 2)
+            .unwrap();
+        let project = a.project_id(&identity()).unwrap();
+
+        let remote = home.join("remote.git");
+        fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "--bare", "-q", "-b", "main"]);
+        let seed = home.join("seed");
+        fs::create_dir_all(seed.join("src")).unwrap();
+        git(&seed, &["init", "-q", "-b", "main"]);
+        fs::write(seed.join("README.md"), "hello\n").unwrap();
+        fs::write(seed.join("src/lib.rs"), "pub fn one() {}\n").unwrap();
+        git(&seed, &["add", "-A"]);
+        git(
+            &seed,
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "init",
+            ],
+        );
+        git(&seed, &["push", "-q", &remote.to_string_lossy(), "main"]);
+
+        let clone = |at: &Path| {
+            git(
+                at.parent().unwrap(),
+                &[
+                    "clone",
+                    "-q",
+                    &remote.to_string_lossy(),
+                    &at.to_string_lossy(),
+                ],
+            );
+            git(at, &["config", "user.email", "t@example.com"]);
+            git(at, &["config", "user.name", "T"]);
+        };
+        let a_repo = a_home.join("chord");
+        clone(&a_repo);
+        git(&a_repo, &["checkout", "-qb", "feature"]);
+        fs::write(a_repo.join("src/feature.rs"), "pub fn two() {}\n").unwrap();
+        git(&a_repo, &["add", "-A"]);
+        git(&a_repo, &["commit", "-qm", "feature"]);
+        fs::write(a_repo.join("notes.txt"), "not committed\n").unwrap();
+        git(&a_repo, &["remote", "set-url", "origin", URL]);
+
+        let repo = home.join("chord");
+        clone(&repo);
+        git(&repo, &["remote", "set-url", "origin", URL]);
+
+        Two {
+            _home: HomeAfter {
+                inner: Arc::downgrade(here.inner()),
+                _home: home,
+            },
+            _a_home: a_home,
+            server,
+            fake,
+            key,
+            keys,
+            here,
+            carrier,
+            a,
+            a_repo,
+            repo,
+            remote,
+            project,
+        }
+    }
+
+    fn engine(&self) -> Arc<Engine> {
+        self.here.inner().slot().engine.clone().unwrap()
+    }
+
+    /// Machine `a` publishes the session, its conversation and, when
+    /// `snapshot`, its work; this machine reads them.
+    fn publish(&self, snapshot: bool) {
+        let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
+        let work_id = self.a.work_id(&a_repo.to_string_lossy()).unwrap();
+        let state = crate::work_state::read(&a_repo).unwrap();
+        self.a
+            .sessions_here(
+                &[SessionHere {
+                    token: TOKEN.into(),
+                    project: self.project.clone(),
+                    title: Some("Storage meter".into()),
+                    harness: HARNESS.into(),
+                    conversation: Some("c0ffee".into()),
+                    harness_account: None,
+                    started: Some(T0),
+                    last_turn: Some(T0 + 10),
+                    running: false,
+                    work: Some(work_id.clone()),
+                }],
+                &[],
+                &[WorkHere {
+                    id: work_id.clone(),
+                    project: self.project.clone(),
+                    worktree: None,
+                    state,
+                }],
+                T0 + 100,
+            )
+            .unwrap();
+
+        let files = self._a_home.join("conversation");
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
+        let taken = TakenOut {
+            root: files,
+            entries: vec![Entry {
+                path: RelativePath::new("session.jsonl").unwrap(),
+                growth: Growth::Append,
+                content: Content::File,
+            }],
+        };
+        let (checkpoint, lease) = super::super::conversations::transfer(
+            &self.a,
+            TOKEN,
+            &self.project,
+            "source",
+            &taken,
+            &mut Checkpoint::default(),
+        )
+        .unwrap();
+        let mut checkpoint = checkpoint;
+        checkpoint.interrupted = false;
+        self.a
+            .publish_conversation(
+                TOKEN,
+                &self.project,
+                &checkpoint,
+                &Conversation::new(1, json!({ "id": "c0ffee" })),
+                &Version::new("1.0.0"),
+                &Origin {
+                    project_root: a_repo.to_string_lossy().to_string(),
+                    folder: a_repo.join("src").to_string_lossy().to_string(),
+                    home: self._a_home.to_string_lossy().to_string(),
+                    platform: Platform::current(),
+                },
+                T0 + 200,
+            )
+            .unwrap();
+        // The lease ends with the publishing, as the worker's does: the
+        // snapshot's stream may fall on the same lock stripe.
+        drop(lease);
+
+        if snapshot {
+            let job = SnapJob {
+                checkout: a_repo.clone(),
+                project_id: self.project.clone(),
+                work_id,
+                worktree: None,
+                last_key: None,
+                stream: None,
+            };
+            assert!(matches!(
+                run_one_job(&self.a, &job, SnapshotLimits::default(), T0 + 300),
+                JobDone::Uploaded { .. }
+            ));
+        }
+        self.a.flush(T0 + 5_000, true).unwrap();
+        self.engine().pull(T0 + 6_000).unwrap();
+        until("the session read here", || {
+            self.here
+                .inner()
+                .elsewhere()
+                .iter()
+                .any(|one| one.token == TOKEN)
+        });
+    }
+
+    fn folders(&self) -> Vec<String> {
+        vec![self.repo.to_string_lossy().to_string()]
+    }
+
+    fn choice(&self) -> ContinueChoice {
+        ContinueChoice {
+            token: TOKEN.into(),
+            folders: self.folders(),
+            into: None,
+            account: None,
+        }
+    }
+
+    fn checks(&self, into: Option<Destination>) -> ContinueChecks {
+        self.here
+            .continue_checks(TOKEN, &self.folders(), into, None)
+            .unwrap()
+    }
+
+    /// Continues, answering the outcome and every step told.
+    fn go(&self, cancel_after: Option<Step>) -> (ContinueOutcome, Vec<(Step, StepState)>) {
+        let told = Mutex::new(Vec::new());
+        let cancel = Cancel::new();
+        let outcome = self
+            .here
+            .continue_here(
+                &self.choice(),
+                |progress| {
+                    assert_eq!(progress.token, TOKEN);
+                    if Some(progress.step) == cancel_after && progress.state == StepState::Done {
+                        cancel.cancel();
+                    }
+                    told.lock().unwrap().push((progress.step, progress.state));
+                },
+                &cancel,
+            )
+            .unwrap();
+        (outcome, told.into_inner().unwrap())
+    }
+
+    /// The home the account's record names, as `a` reads it.
+    fn home_there(&self) -> Option<Id> {
+        self.a.pull(T0 + 50_000).unwrap();
+        self.engine().pull(T0 + 50_000).unwrap();
+        self.engine().carrying(TOKEN).unwrap().map(|held| held.home)
+    }
+}
+
+fn kinds(checks: &ContinueChecks) -> Vec<(&'static str, Level)> {
+    checks
+        .lines
+        .iter()
+        .map(|line| {
+            let kind = match line.check {
+                Check::RunningThere { .. } => "running",
+                Check::CutOff { .. } => "cut-off",
+                Check::NewerThere { .. } => "newer",
+                Check::NoProject => "no-project",
+                Check::NoHarness { .. } => "no-harness",
+                Check::CannotCarry { .. } => "cannot-carry",
+                Check::NoAccount { .. } => "no-account",
+                Check::NoConversation => "no-conversation",
+                Check::Version { .. } => "version",
+                Check::AcrossSystems { .. } => "across",
+                Check::WorkGoes { .. } => "work-goes",
+                Check::KeepsChanges => "keeps-changes",
+                Check::CheckoutBusy => "busy",
+                Check::LeftOut { .. } => "left-out",
+                Check::WorkNotCarried { .. } => "not-carried",
+                Check::NoCommit => "no-commit",
+            };
+            (kind, line.level)
+        })
+        .collect()
+}
+
+#[test]
+fn a_clean_idle_checkout_takes_the_work_and_nothing_refuses() {
+    let two = Two::new("checks-clean");
+    two.publish(true);
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert!(!checks.warned);
+    assert_eq!(checks.into, Some(Destination::Checkout));
+    assert_eq!(checks.harness.as_deref(), Some(HARNESS));
+    assert_eq!(kinds(&checks), vec![("work-goes", Level::Info)]);
+    assert_eq!(checks.places.len(), 2);
+    let worktree = checks
+        .places
+        .iter()
+        .find(|place| place.into == Destination::Worktree)
+        .unwrap();
+    assert_eq!(worktree.branch.as_deref(), Some("feature"));
+}
+
+#[test]
+fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree() {
+    let two = Two::new("checks-refuse");
+    two.publish(true);
+    let none = two.here.continue_checks(TOKEN, &[], None, None).unwrap();
+    assert!(!none.can_continue);
+    assert!(kinds(&none).contains(&("no-project", Level::Refuse)));
+
+    fs::write(two.repo.join("README.md"), "changed here\n").unwrap();
+    let changed = two.checks(None);
+    assert!(changed.can_continue);
+    assert_eq!(changed.into, Some(Destination::Worktree));
+    let asked = two.checks(Some(Destination::Checkout));
+    assert_eq!(asked.into, Some(Destination::Checkout));
+    assert!(kinds(&asked).contains(&("keeps-changes", Level::Info)));
+    let keeps = asked
+        .lines
+        .iter()
+        .find(|l| l.check == Check::KeepsChanges)
+        .unwrap();
+    assert!(keeps.text.contains("chord/kept/main-"), "{}", keeps.text);
+    assert!(
+        keeps.text.contains("untracked files included"),
+        "{}",
+        keeps.text
+    );
+
+    let unknown = two
+        .here
+        .continue_checks(TOKEN, &two.folders(), None, Some("nobody"))
+        .unwrap();
+    assert!(kinds(&unknown).contains(&("no-account", Level::Refuse)));
+}
+
+#[test]
+fn a_checkout_in_the_middle_of_a_rebase_sends_the_work_to_a_worktree() {
+    let two = Two::new("checks-rebase");
+    two.publish(true);
+    let rebasing = two.repo.join(".git/rebase-merge");
+    fs::create_dir_all(&rebasing).unwrap();
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert_eq!(checks.into, Some(Destination::Worktree));
+    let checkout = checks
+        .places
+        .iter()
+        .find(|place| place.into == Destination::Checkout)
+        .unwrap();
+    assert!(checkout.busy);
+    let asked = two.checks(Some(Destination::Checkout));
+    assert!(!asked.can_continue);
+    assert!(kinds(&asked).contains(&("busy", Level::Refuse)));
+    fs::remove_dir(&rebasing).unwrap();
+}
+
+#[test]
+fn a_session_with_no_conversation_in_the_account_cannot_continue() {
+    let two = Two::new("checks-no-conversation");
+    let a_repo = dunce::canonicalize(&two.a_repo).unwrap();
+    two.a
+        .sessions_here(
+            &[SessionHere {
+                token: TOKEN.into(),
+                project: two.project.clone(),
+                title: None,
+                harness: HARNESS.into(),
+                conversation: None,
+                harness_account: None,
+                started: Some(T0),
+                last_turn: Some(T0),
+                running: false,
+                work: Some(two.a.work_id(&a_repo.to_string_lossy()).unwrap()),
+            }],
+            &[],
+            &[],
+            T0 + 100,
+        )
+        .unwrap();
+    two.a.flush(T0 + 5_000, true).unwrap();
+    two.engine().pull(T0 + 6_000).unwrap();
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    assert!(kinds(&checks).contains(&("no-conversation", Level::Refuse)));
+    let (outcome, told) = two.go(None);
+    assert!(matches!(outcome, ContinueOutcome::Refused { .. }));
+    assert!(told.is_empty());
+}
+
+#[test]
+fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
+    let two = Two::new("continue");
+    two.publish(true);
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    let steps = [
+        Step::Conversation,
+        Step::Commits,
+        Step::Files,
+        Step::Placing,
+        Step::Home,
+    ];
+    let expected: Vec<(Step, StepState)> = steps
+        .iter()
+        .flat_map(|step| [(*step, StepState::Started), (*step, StepState::Done)])
+        .collect();
+    assert_eq!(told, expected);
+
+    // The work: its branch checked out with the commit and the file.
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+    assert_eq!(
+        fs::read_to_string(two.repo.join("src/feature.rs")).unwrap(),
+        "pub fn two() {}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(two.repo.join("notes.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert!(!continued.worktree);
+    assert_eq!(continued.branch.as_deref(), Some("feature"));
+    assert_eq!(continued.unpushed, 1);
+    assert_eq!(continued.work_not_carried, None);
+
+    // The conversation: placed with its files, in the folder it ran in.
+    assert_eq!(
+        fs::read(two.carrier.placed.join("session.jsonl")).unwrap(),
+        b"{\"turn\":1}\n{\"turn\":2}\n"
+    );
+    let target = two.carrier.target.lock().unwrap().clone().unwrap();
+    let repo = dunce::canonicalize(&two.repo).unwrap();
+    assert_eq!(target.project_root, repo);
+    assert_eq!(target.folder, repo.join("src"));
+    assert_eq!(continued.placed.session, "resumed");
+    assert_eq!(continued.harness, HARNESS);
+
+    // The home: this machine's, and the session is no longer elsewhere.
+    assert_eq!(two.home_there(), None);
+    assert!(two.a.carrying(TOKEN).unwrap().is_some());
+
+    // Nothing is kept to undo it by.
+    assert!(two.here.inner().slot().unsure.is_empty());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+}
+
+impl Two {
+    /// Continues with every answer of the account lost from the claim on.
+    fn go_with_the_claim_lost(&self) -> ContinueOutcome {
+        let server = self.server.clone();
+        self.here
+            .continue_here(
+                &self.choice(),
+                move |progress| {
+                    if progress.step == Step::Placing && progress.state == StepState::Done {
+                        server.state().offline = true;
+                    }
+                },
+                &Cancel::new(),
+            )
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_claim_whose_outcome_cannot_be_read_keeps_the_work_until_claimed_again() {
+    let two = Two::new("continue-unsure");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    let ContinueOutcome::Unsure { checkout, kept, .. } = outcome else {
+        panic!("not unsure: {outcome:?}");
+    };
+    assert_eq!(
+        dunce::canonicalize(&checkout).unwrap(),
+        dunce::canonicalize(&two.repo).unwrap()
+    );
+    assert_eq!(kept, None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+
+    // Still unreadable: it stays unsure, and kept.
+    let again = two.here.continue_claim(TOKEN).unwrap();
+    assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
+
+    // Continuing again lays and places nothing over it, even with the
+    // account reachable and the session still elsewhere.
+    two.server.state().offline = false;
+    let head = git(&two.repo, &["rev-parse", "HEAD"]);
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), head);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert_eq!(two.here.inner().slot().unsure.len(), 1);
+    two.server.state().offline = true;
+    let again = two.here.continue_claim(TOKEN).unwrap();
+    assert!(matches!(again, ContinueOutcome::Unsure { .. }), "{again:?}");
+
+    two.server.state().offline = false;
+    let claimed = two.here.continue_claim(TOKEN).unwrap();
+    let ContinueOutcome::Continued(continued) = claimed else {
+        panic!("not continued: {claimed:?}");
+    };
+    assert_eq!(continued.branch.as_deref(), Some("feature"));
+    assert_eq!(two.home_there(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+    assert!(two.here.continue_claim(TOKEN).is_err());
+}
+
+#[test]
+fn a_claim_whose_outcome_cannot_be_read_is_undone_on_the_users_word() {
+    let two = Two::new("continue-unsure-undo");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+}
+
+#[test]
+fn an_undo_that_stops_keeps_the_run_waiting_until_undo_finishes() {
+    let two = Two::new("continue-unsure-undo-stops");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    let laid = std::fs::read(two.repo.join("src/feature.rs")).unwrap();
+    std::fs::write(two.repo.join("src/feature.rs"), "edited since\n").unwrap();
+
+    let left = two.here.continue_undo(TOKEN).unwrap().expect("undo stops");
+    assert!(left.contains("left laid"), "{left}");
+    assert!(left.contains("was on the branch main"), "{left}");
+    assert!(left.contains("tried again"), "{left}");
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+
+    // The run still waits: continuing again is refused, and so is
+    // claiming a home whose conversation is already out.
+    let head = git(&two.repo, &["rev-parse", "HEAD"]);
+    let (second, told) = two.go(None);
+    let ContinueOutcome::Unsure { reason, .. } = second else {
+        panic!("not refused: {second:?}");
+    };
+    assert!(reason.contains("undo it again"), "{reason}");
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(git(&two.repo, &["rev-parse", "HEAD"]), head);
+    assert!(two.here.continue_claim(TOKEN).is_err());
+    assert_eq!(two.here.inner().slot().unsure.len(), 1);
+
+    // With the file put back, undo finishes without unplacing twice.
+    std::fs::write(two.repo.join("src/feature.rs"), laid).unwrap();
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    assert!(two.here.inner().slot().unsure.is_empty());
+}
+
+#[test]
+fn an_unplace_that_fails_keeps_the_run_waiting_with_only_the_conversation() {
+    let two = Two::new("continue-unsure-unplace-fails");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    two.carrier.fail_unplace.store(true, Ordering::SeqCst);
+    let left = two.here.continue_undo(TOKEN).unwrap().expect("undo stops");
+    assert!(left.contains("the conversation"), "{left}");
+    assert!(left.contains("tried again"), "{left}");
+    // The work is back; only the conversation waits.
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("src/feature.rs").exists());
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert!(two.here.continue_claim(TOKEN).is_err());
+
+    two.carrier.fail_unplace.store(false, Ordering::SeqCst);
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert!(two.here.inner().slot().unsure.is_empty());
+}
+
+#[test]
+fn a_run_being_claimed_or_undone_refuses_another_claim_undo_or_continue() {
+    let two = Two::new("continue-unsure-busy");
+    two.publish(true);
+    let outcome = two.go_with_the_claim_lost();
+    assert!(
+        matches!(outcome, ContinueOutcome::Unsure { .. }),
+        "{outcome:?}"
+    );
+    two.server.state().offline = false;
+    let held = two.here.inner().take_unsure(TOKEN).unwrap();
+    assert!(two.here.continue_claim(TOKEN).is_err());
+    assert!(two.here.continue_undo(TOKEN).is_err());
+    let (second, told) = two.go(None);
+    assert!(
+        matches!(second, ContinueOutcome::Unsure { .. }),
+        "{second:?}"
+    );
+    assert!(told.is_empty(), "{told:?}");
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 0);
+
+    two.here.inner().settle_unsure(TOKEN, Some(held));
+    assert_eq!(two.here.continue_undo(TOKEN).unwrap(), None);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn a_placing_that_fails_takes_the_work_back_out_and_leaves_the_home() {
+    let two = Two::new("continue-fails");
+    two.publish(true);
+    two.carrier.fail.store(true, Ordering::SeqCst);
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Failed { step, reason, left } = outcome else {
+        panic!("not failed: {outcome:?}");
+    };
+    assert_eq!(step, Step::Placing);
+    assert!(reason.contains("no room"), "{reason}");
+    assert_eq!(left, None);
+    assert_eq!(
+        &told[told.len() - 3..],
+        &[
+            (Step::Placing, StepState::Failed),
+            (Step::Placing, StepState::Undoing),
+            (Step::Placing, StepState::Undone),
+        ]
+    );
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("notes.txt").exists());
+    assert!(!two.repo.join("src/feature.rs").exists());
+    assert_eq!(two.home_there(), Some(id(3)));
+}
+
+#[test]
+fn cancelling_between_steps_undoes_what_was_done() {
+    let two = Two::new("continue-cancel");
+    two.publish(true);
+    let (outcome, _) = two.go(Some(Step::Placing));
+    let ContinueOutcome::Cancelled { step, left } = outcome else {
+        panic!("not cancelled: {outcome:?}");
+    };
+    assert_eq!(step, Step::Home);
+    assert_eq!(left, None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert_eq!(two.home_there(), Some(id(3)));
+}
+
+#[test]
+fn a_session_another_machine_claimed_first_is_undone_and_names_that_machine() {
+    let two = Two::new("continue-moved");
+    two.publish(true);
+    let c_home = Scratch::new("continue-moved-third");
+    let c = Engine::new(
+        &c_home,
+        id(1),
+        store_for(&c_home, &two.key, &two.keys, 4),
+        Arc::new(api_as(&two.fake, 4)),
+        Arc::new(settings::Store::new(&c_home, Arc::new(Recorder::default()))),
+    );
+    c.start(T0 + 3).unwrap();
+    c.pull(T0 + 7_000).unwrap();
+    assert_eq!(
+        c.claim_home(TOKEN, id(3), T0 + 7_000).unwrap(),
+        crate::account_sync::moving::Claim::Claimed
+    );
+    let (outcome, _) = two.go(None);
+    let ContinueOutcome::Moved {
+        machine_id, left, ..
+    } = outcome
+    else {
+        panic!("not moved: {outcome:?}");
+    };
+    assert_eq!(machine_id, id(4).to_string());
+    assert_eq!(left, None);
+    assert_eq!(two.carrier.unplaced.load(Ordering::SeqCst), 1);
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn work_not_in_the_account_goes_on_from_the_branch_the_remote_has() {
+    let two = Two::new("continue-from-remote");
+    git(
+        &two.a_repo,
+        &["push", "-q", &two.remote.to_string_lossy(), "feature"],
+    );
+    two.publish(false);
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert!(kinds(&checks).contains(&("not-carried", Level::Warn)));
+    // The remote this checkout pushes to is the folder the branch is in.
+    git(
+        &two.repo,
+        &["remote", "add", "pushed", &two.remote.to_string_lossy()],
+    );
+    git(&two.repo, &["config", "remote.pushDefault", "pushed"]);
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    assert!(told.contains(&(Step::Commits, StepState::Fetching)));
+    assert_eq!(continued.work_not_carried, Some(NotCarried::None));
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
+    assert!(two.repo.join("src/feature.rs").exists());
+    assert!(!two.repo.join("notes.txt").exists());
+}
+
+#[test]
+fn a_stream_is_fetched_over_the_head_its_record_published_and_no_other() {
+    let two = Two::new("fetch-stream");
+    two.publish(false);
+    let engine = two.engine();
+    let stream = engine.carrying(TOKEN).unwrap().unwrap().stream.unwrap();
+    let keys = engine.epoch_keys().unwrap();
+    let account = engine.account_id();
+    let fetch = |head: &str, stop: &dyn Fn() -> bool| {
+        fetch_stream(
+            engine.api(),
+            &keys,
+            &account,
+            &stream.id,
+            head,
+            u64::MAX,
+            stop,
+        )
+    };
+    let archives = fetch(&stream.head, &|| false).unwrap();
+    let opened: u64 = archives.iter().map(|a| a.len() as u64).sum();
+    assert!(matches!(
+        fetch_stream(
+            engine.api(),
+            &keys,
+            &account,
+            &stream.id,
+            &stream.head,
+            opened - 1,
+            &|| false
+        ),
+        Err(FetchError::Broken("too large"))
+    ));
+    fetch_stream(
+        engine.api(),
+        &keys,
+        &account,
+        &stream.id,
+        &stream.head,
+        opened,
+        &|| false,
+    )
+    .unwrap();
+    let files = unpack(&archives).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].bytes, b"{\"turn\":1}\n{\"turn\":2}\n");
+
+    assert!(matches!(
+        fetch(&"0".repeat(64), &|| false),
+        Err(FetchError::Stale)
+    ));
+    assert!(matches!(
+        fetch(&stream.head, &|| true),
+        Err(FetchError::Cancelled)
+    ));
+    two.server
+        .state()
+        .transcripts
+        .get_mut(&stream.id)
+        .unwrap()
+        .removed_at = Some(1);
+    assert!(matches!(
+        fetch(&stream.head, &|| false),
+        Err(FetchError::Gone)
+    ));
+}
+
+#[test]
+fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
+    let here = Scratch::new("continue-folder-here");
+    fs::create_dir_all(here.join("app/src")).unwrap();
+    let origin = |root: &str, folder: &str, platform| Origin {
+        project_root: root.into(),
+        folder: folder.into(),
+        home: "/home/sam".into(),
+        platform,
+    };
+    let clean = |path: PathBuf| dunce::canonicalize(path).unwrap();
+    let (project, folder) = folder_here(
+        &origin("/u/sam/chord", "/u/sam/chord/app/src", Platform::Linux),
+        None,
+        &here,
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.to_path_buf()));
+    assert_eq!(folder, clean(here.join("app/src")));
+
+    let (_, folder) = folder_here(
+        &origin(
+            r"C:\Users\Sam\chord",
+            r"c:\users\sam\CHORD\app",
+            Platform::Windows,
+        ),
+        None,
+        &here,
+        &here,
+        &here,
+    );
+    assert_eq!(folder, clean(here.join("app")));
+
+    // A folder outside the checkout, or one missing here, is the project.
+    // So is one whose parts are not plain names here.
+    for there in [
+        "/u/sam/other",
+        "/u/sam/chord/gone",
+        "/u/sam/chord/../other",
+        r"/u/sam/chord/..\..\other",
+        "/u/sam/chord/C:",
+    ] {
+        let (_, folder) = folder_here(
+            &origin("/u/sam/chord", there, Platform::Linux),
+            None,
+            &here,
+            &here,
+            &here,
+        );
+        assert_eq!(folder, clean(here.to_path_buf()), "{there}");
+    }
+
+    // A project in a folder of its repository: the checkout there is its
+    // root, found by taking the project's place in it off.
+    let (project, folder) = folder_here(
+        &origin("/u/sam/mono/app", "/u/sam/mono/app/src", Platform::Linux),
+        None,
+        &here.join("app"),
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.join("app")));
+    assert_eq!(folder, clean(here.join("app/src")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_out_of_the_checkout_is_the_project() {
+    let here = Scratch::new("continue-folder-link");
+    let elsewhere = Scratch::new("continue-folder-elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, here.join("sub")).unwrap();
+    let origin = |root: &str, folder: &str| Origin {
+        project_root: root.into(),
+        folder: folder.into(),
+        home: "/home/sam".into(),
+        platform: Platform::Linux,
+    };
+    let clean = |path: PathBuf| dunce::canonicalize(path).unwrap();
+    let (project, folder) = folder_here(
+        &origin("/u/sam/chord", "/u/sam/chord/sub"),
+        None,
+        &here,
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.to_path_buf()));
+    assert_eq!(folder, clean(here.to_path_buf()));
+
+    // The project's own folder in the repository is checked the same way.
+    let (project, folder) = folder_here(
+        &origin("/u/sam/chord/sub", "/u/sam/chord/sub"),
+        None,
+        &here.join("sub"),
+        &here,
+        &here,
+    );
+    assert_eq!(project, clean(here.to_path_buf()));
+    assert_eq!(folder, clean(here.to_path_buf()));
+}
+
+#[test]
+fn checks_and_outcomes_reach_the_window_in_its_own_names() {
+    let line = super::line(
+        Check::CutOff {
+            at: Some(1),
+            work_at: Some(2),
+        },
+        Level::Warn,
+        "went quiet",
+    );
+    assert_eq!(
+        serde_json::to_value(&line).unwrap(),
+        json!({ "kind": "cutOff", "at": 1, "workAt": 2, "level": "warn", "text": "went quiet" })
+    );
+    let moved = ContinueOutcome::Moved {
+        machine_id: "m".into(),
+        machine: None,
+        left: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&moved).unwrap(),
+        json!({ "outcome": "moved", "machineId": "m", "machine": null, "left": null })
+    );
+    let unsure = ContinueOutcome::Unsure {
+        reason: "offline".into(),
+        checkout: "/c".into(),
+        kept: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&unsure).unwrap(),
+        json!({ "outcome": "unsure", "reason": "offline", "checkout": "/c", "kept": null })
+    );
+    let choice: ContinueChoice = serde_json::from_value(
+        json!({ "token": TOKEN, "folders": [], "into": "worktree", "account": null }),
+    )
+    .unwrap();
+    assert_eq!(choice.into, Some(Destination::Worktree));
+}
