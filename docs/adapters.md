@@ -22,8 +22,8 @@ the names they go by. A description also gives the words the window uses
 of a harness's profiles, what one is called and the file it is kept in,
 and says whether the start tool's `agent` argument takes the harness's id
 for the harness, as that argument did before `harness` existed. The window
-asks the core for them before it draws anything. The app and a remote machine's core run the same version, so the
-list is that machine's too.
+asks the core for them before it draws anything. The app and a remote
+machine's core run the same version, so the list is that machine's too.
 
 A description also lists the harness's permission modes, in the order its
 menus offer them. Each has its id, its name, a line on what it allows where

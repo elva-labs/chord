@@ -57,6 +57,9 @@ export interface Agent {
   path?: string;
 }
 
+/** An installed agent, which always has the harness it is installed for. */
+export type Installed = Agent & { harness: HarnessId };
+
 function presetModel(tier: number): AgentModel {
   const { agent, model } = modelAtTier(tier);
   return { harness: agent, model };
@@ -193,7 +196,7 @@ function fromOwn(agent: OwnAgent, kind: "shipped" | "own"): Agent {
   };
 }
 
-function fromInstalled(agent: InstalledAgent): Agent {
+function fromInstalled(agent: InstalledAgent): Installed {
   return {
     key: `${agent.source}:${agent.name}`,
     kind: "installed",
@@ -226,7 +229,7 @@ export function ownAgents(): Agent[] {
 
 /** The agents installed for a project's harnesses, as listed; none before
     they are read. */
-export function installedAgents(project: string | null): Agent[] {
+export function installedAgents(project: string | null): Installed[] {
   if (project === null) return [];
   return (agents.installed[project] ?? []).map(fromInstalled);
 }

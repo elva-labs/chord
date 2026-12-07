@@ -32,6 +32,7 @@
   import { STARTERS } from "$lib/teamStarters";
   import {
     type Agent,
+    type Installed,
     agentByKey,
     agentEfforts,
     agentFacts,
@@ -75,15 +76,15 @@
 
   /** What a place installed agents are read from is called: the project's
       own, or the harness that keeps them. */
-  function sourceLabel(agent: Agent): string {
-    return agent.source === "project" ? "From this project" : `From ${harnessLabel(agent.harness ?? "")}`;
+  function sourceLabel(agent: Installed): string {
+    return agent.source === "project" ? "From this project" : `From ${harnessLabel(agent.harness)}`;
   }
 
   const listed = $derived([...shippedAgents(), ...ownAgents()]);
   /** The installed agents by the place they are read from, in the order
       the core lists them, which is harness by harness. */
   const groups = $derived.by(() => {
-    const places = new Map<string, { source: string; label: string; agents: Agent[] }>();
+    const places = new Map<string, { source: string; label: string; agents: Installed[] }>();
     for (const agent of installedAgents(project)) {
       const source = agent.source ?? "";
       const place = places.get(source) ?? { source, label: sourceLabel(agent), agents: [] };
