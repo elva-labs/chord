@@ -1162,7 +1162,7 @@ const OWN_STEPS: &str = "Do the small steps that change no file yourself, withou
 const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is whole, not after each batch of fixes or each rebase: hand out all of a verdict's findings at once and ask for one look when all are in. A change after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; then ask again. Ask again for a change in behaviour, for anything touching a risk the reviewer flagged, and whenever unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
 
 /// How a lead records that it handed the work over.
-const HAND_OVER: &str = "When you report the work done, call hand_over.";
+const HAND_OVER: &str = "When you report the work done, call hand_over, not to ask a question.";
 
 /// What the lead of a team's run is told when it starts: which team it
 /// leads, who builds and who plans, what it does itself, its members and
@@ -1230,7 +1230,7 @@ pub fn lead_instructions_for(
         if has_change_gates {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there. When every gate stands approved, or waits for the user, report to the user. {HAND_OVER}"));
+        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there; then report to the user. When every gate stands approved, report the work done and call hand_over, not to ask a question."));
     }
     let numbered: Vec<String> = lines
         .iter()

@@ -1455,11 +1455,8 @@ fn call(
             None => match start_outside_run(registry, home, session, name, &arguments)? {
                 Some(outside) => Err(outside),
                 None => {
-                    let sent = conduct_call(home, cwd, session, name, &arguments, waits, cancelled);
-                    if name == "send" && sent.is_ok() {
-                        took_back_on_send(home, session, &arguments);
-                    }
-                    sent
+                    took_back_on_work(registry, home, session, name, &arguments);
+                    conduct_call(home, cwd, session, name, &arguments, waits, cancelled)
                 }
             },
         },
@@ -2444,7 +2441,7 @@ pub fn keep_tool() -> Value {
 pub fn hand_over_tool() -> Value {
     json!({
         "name": "hand_over",
-        "description": format!("Records that you hand the work of the team's run you lead over to the user, with one line of what you hand over, such as the pull request opened. Call it as you report the work done, not when you stop to ask. The window then shows the run as handed over, with your line, while the plan and the change stay as they are and no gate is open; a new plan, a change, or a session started or sent work that changes files takes it back. Refused while a gate holds the hand-over. The line is at most {} characters.", crate::run::HAND_OVER_MOST),
+        "description": format!("Records that you hand the work of the team's run you lead over to the user, with one line of what you hand over, such as the pull request opened. Call it as you report the work done, not when you stop to ask. The window then shows the run as handed over, with your line, while the plan and the change stay as they are and no gate is open; a new plan, a change, or a session started or sent work that changes files takes it back. Refused while a gate holds the hand-over; a gate that waits for the user holds it. The line is at most {} characters.", crate::run::HAND_OVER_MOST),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2611,15 +2608,37 @@ fn strings_of(arguments: &Value, key: &str) -> Result<Option<Vec<String>>, Strin
     }
 }
 
-/// Takes back the hand-over of the caller's run once it sent more work to
-/// a member that changes files, and tells the window. A store that cannot
-/// be read leaves it as it is.
-fn took_back_on_send(home: &Path, session: Option<&str>, arguments: &Value) {
-    let (Some(caller), Some(to)) = (session, arguments.get("session").and_then(Value::as_str))
-    else {
+/// Takes back the hand-over of the caller's run as it sends more work to
+/// a member that changes files, starts one again, or starts a new session
+/// of an agent that changes files, and tells the window. A store that
+/// cannot be read leaves it as it is.
+fn took_back_on_work(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    session: Option<&str>,
+    name: &str,
+    arguments: &Value,
+) {
+    let Some(caller) = session else {
         return;
     };
-    if crate::run::sent_work(home, caller, to) == Ok(true) {
+    let took = match (name, arguments.get("session").and_then(Value::as_str)) {
+        (_, Some(to)) => crate::run::sent_work(home, caller, to),
+        ("start", None) => {
+            let agent = arguments.get("agent").and_then(Value::as_str);
+            let reads_only = agent.is_some_and(|agent| {
+                own_agents(registry, home)
+                    .is_ok_and(|own| crate::agents::reads_only(&own, agent) == Some(true))
+            });
+            if reads_only {
+                Ok(false)
+            } else {
+                crate::run::started_work(home, caller)
+            }
+        }
+        _ => Ok(false),
+    };
+    if took == Ok(true) {
         run_changed(home, caller);
     }
 }
@@ -2973,6 +2992,10 @@ fn since_approved(
 /// the paths it names.
 fn run_text(state: &crate::run::State) -> String {
     let mut text = gates_text(state);
+    text.push_str(&match &state.handed_over {
+        Some(handed) => format!("\n\nThe run stands handed over: {}", handed.line),
+        None => "\n\nThe run is not handed over.".into(),
+    });
     if let Some(plan) = &state.plan {
         text.push_str(&format!(
             "\n\nThe plan, version {}:\n\n{}",
@@ -5634,6 +5657,11 @@ mod tests {
             state.handed_over.map(|h| h.line).as_deref(),
             Some("PR #3 opened")
         );
+        let gates = called(&home, "lead", "gates", json!({}));
+        assert!(
+            text_of(&gates).contains("The run stands handed over: PR #3 opened"),
+            "{gates}"
+        );
 
         let log = std::fs::read_to_string(show::requests_path(&home)).unwrap();
         let told = log
@@ -5642,6 +5670,39 @@ mod tests {
             .filter(|request| matches!(request, Request::Run(_)))
             .count();
         assert_eq!(told, 1, "only the recorded hand-over told the window");
+
+        // A start or a send of a session that only reads leaves it; one of
+        // an agent or a member that changes files takes it back.
+        let registry = crate::adapter::test_registry();
+        let handed = || {
+            crate::run::state(&home, "lead")
+                .unwrap()
+                .unwrap()
+                .handed_over
+                .is_some()
+        };
+        let start = |arguments: Value| {
+            took_back_on_work(registry, &home, Some("lead"), "start", &arguments)
+        };
+        start(json!({ "agent": "Security reviewer" }));
+        start(json!({ "session": "sec-12345678" }));
+        took_back_on_work(
+            registry,
+            &home,
+            Some("lead"),
+            "send",
+            &json!({ "session": "sec-12345678" }),
+        );
+        assert!(handed(), "a reader started or sent work leaves it");
+        start(json!({ "agent": "Developer" }));
+        assert!(!handed(), "a new builder takes it back");
+        let log = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+        let told = log
+            .lines()
+            .filter_map(show::classify)
+            .filter(|request| matches!(request, Request::Run(_)))
+            .count();
+        assert_eq!(told, 2, "taking it back told the window");
     }
 
     #[test]

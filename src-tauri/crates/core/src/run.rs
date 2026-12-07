@@ -83,9 +83,10 @@
 //! waiver does, and stands while those are what the run has: a new plan,
 //! a change to the work, a place it did not record and a gate that opens
 //! again each leave the run not handed over. Starting a member that
-//! changes files, or the lead sending one more work, takes it back. A
-//! hand-over is a table of its own, so a build that knows nothing of it
-//! reads the run as not handed over.
+//! changes files, and sending more work to one, takes it back; the
+//! window recording a member again with a new session leaves it. An
+//! ended run started again keeps it. A hand-over is a table of its own,
+//! so a build that knows nothing of it reads the run as not handed over.
 //!
 //! The record is kept in a small database in the core's home, written by
 //! the tool server and read by the window and the harnesses' holds.
@@ -1225,8 +1226,7 @@ impl Runs {
     }
 
     /// Takes back the end of a lead's run, with the waivers the user gave
-    /// it before it ended and the lead's hand-over, so it holds again from
-    /// now on. Nothing for a run that has not ended. True when it had
+    /// it before it ended, so it holds again from now on. Nothing for a run that has not ended. True when it had
     /// ended.
     fn reopen(&self, lead: &str) -> Result<bool, String> {
         let ended = self
@@ -1235,7 +1235,7 @@ impl Runs {
             .map_err(failed)?
             > 0;
         if ended {
-            for table in ["waivers", "waived", "handed_over"] {
+            for table in ["waivers", "waived"] {
                 self.conn
                     .execute(
                         &format!("DELETE FROM {table} WHERE lead = ?1"),
@@ -1852,9 +1852,6 @@ impl Runs {
         let member = runs
             .member(token)?
             .ok_or_else(|| "The member could not be recorded.".to_string())?;
-        if !member.reads_only {
-            runs.take_back(lead)?;
-        }
         Ok(Some(member))
     }
 }
@@ -2496,38 +2493,37 @@ pub fn hand_over(
                 .into(),
         );
     }
-    let now_state = state(home, lead)?.ok_or(ONLY_THE_LEAD)?;
-    if let Some(held) = now_state.handing_over_held() {
-        return Err(format!(
-            "{held} The gates tool says what each gate waits on; record the hand-over once every gate passes."
-        ));
-    }
-    let mut covers = vec![Covered {
-        folder: None,
-        on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
-        base: None,
-    }];
-    for place in now_state.judged() {
-        let change = place.change.clone().map_err(|_| {
-            format!(
-                "The change in {} cannot be read, so the hand-over is not recorded. Record it again once the change there can be read.",
-                place.folder.display()
-            )
-        })?;
-        covers.push(Covered {
-            folder: Some(place.folder.clone()),
-            on: Some(change),
-            base: place.base.clone(),
-        });
-    }
-    let handed = HandOver {
-        line,
-        at: now(),
-        covers,
-    };
     let runs = Runs::existing(home)?.ok_or(ONLY_THE_LEAD)?;
     runs.at_once(|runs| {
-        let run = runs.run(lead)?.ok_or(ONLY_THE_LEAD)?;
+        let now_state = state_in(runs, lead)?.ok_or(ONLY_THE_LEAD)?;
+        if let Some(held) = now_state.handing_over_held() {
+            return Err(format!(
+                "{held} The gates tool says what each gate waits on; record the hand-over once every gate passes."
+            ));
+        }
+        let mut covers = vec![Covered {
+            folder: None,
+            on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
+            base: None,
+        }];
+        for place in now_state.judged() {
+            let change = place.change.clone().map_err(|_| {
+                format!(
+                    "The change in {} cannot be read, so the hand-over is not recorded. Record it again once the change there can be read.",
+                    place.folder.display()
+                )
+            })?;
+            covers.push(Covered {
+                folder: Some(place.folder.clone()),
+                on: Some(change),
+                base: place.base.clone(),
+            });
+        }
+        let handed = HandOver {
+            line,
+            at: now(),
+            covers,
+        };
         let covers = serde_json::to_string(&handed.covers).map_err(|e| e.to_string())?;
         runs.conn
             .execute(
@@ -2535,7 +2531,7 @@ pub fn hand_over(
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (lead) DO UPDATE SET line = excluded.line,
                      covers = excluded.covers, run_at = excluded.run_at, at = excluded.at",
-                params![lead, handed.line, covers, run.at, handed.at],
+                params![lead, handed.line, covers, now_state.run.at, handed.at],
             )
             .map_err(failed)?;
         Ok(handed)
@@ -2543,8 +2539,8 @@ pub fn hand_over(
 }
 
 /// Takes back the hand-over of the run `caller` is in when it sends more
-/// work to the member `session` names and that member changes files.
-/// True when a hand-over was taken back.
+/// work to the member `session` names, or starts it again, and that
+/// member changes files. True when a hand-over was taken back.
 pub fn sent_work(home: &Path, caller: &str, session: &str) -> Result<bool, String> {
     let Some(member) = member_by_session(home, caller, session)? else {
         return Ok(false);
@@ -2556,6 +2552,19 @@ pub fn sent_work(home: &Path, caller: &str, session: &str) -> Result<bool, Strin
         return Ok(false);
     };
     runs.at_once(|runs| runs.take_back(&member.lead))
+}
+
+/// Takes back the hand-over of the run `caller` is in when it starts a
+/// new session of an agent that changes files. True when a hand-over was
+/// taken back.
+pub fn started_work(home: &Path, caller: &str) -> Result<bool, String> {
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(false);
+    };
+    let Some(lead) = runs.lead_of(caller)? else {
+        return Ok(false);
+    };
+    runs.at_once(|runs| runs.take_back(&lead))
 }
 
 /// What a gate that waits for the user did, on the plan or the change, or
@@ -2653,9 +2662,14 @@ impl From<State> for View {
 
 /// The run of a lead as it stands now, or none where it has none.
 pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
-    let Some(runs) = Runs::existing(home)? else {
-        return Ok(None);
-    };
+    match Runs::existing(home)? {
+        Some(runs) => state_in(&runs, lead),
+        None => Ok(None),
+    }
+}
+
+/// [`state`] read through `runs`, within a write the caller may hold.
+fn state_in(runs: &Runs, lead: &str) -> Result<Option<State>, String> {
     let Some(run) = runs.run(lead)? else {
         return Ok(None);
     };

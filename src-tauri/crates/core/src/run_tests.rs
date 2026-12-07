@@ -4510,9 +4510,50 @@ fn a_new_plan_or_a_member_that_changes_files_takes_the_hand_over_back() {
     );
     assert!(!handed(home2));
     test_hand_over(home2, "lead", "Handed.").unwrap();
+    // The window records a member again on every start of its row, with
+    // the session it goes on as; that sends it no work.
+    join(
+        home2,
+        "lead",
+        "dev",
+        &builds,
+        &dir2,
+        Some("dev-session-0002"),
+        false,
+        "build",
+    )
+    .unwrap();
+    assert!(handed(home2), "a member recorded again keeps it");
     join(home2, "lead", "dev2", &builds, &dir2, None, false, "build").unwrap();
-    assert!(!handed(home2), "a new builder takes it back");
+    assert!(handed(home2), "recording a member is no work sent");
+    assert!(
+        started_work(home2, "lead").unwrap(),
+        "a new builder takes it back"
+    );
+    assert!(!handed(home2));
+    assert!(!started_work(home2, "stranger").unwrap());
     drop(dir);
+}
+
+#[test]
+fn an_ended_run_started_again_keeps_its_hand_over() {
+    let (home, dir) = started("hand-over-reopen", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let home = home.path();
+    write(&dir, "src/main.rs", "fn main() { println!(); }\n");
+    given(home, "rev", When::Change, true, "", None).unwrap();
+    test_hand_over(home, "lead", "PR #1 opened").unwrap();
+    assert!(end(home, "lead").unwrap());
+    assert_eq!(rejoin(home, "lead").unwrap(), Rejoined::Reopened);
+    assert_eq!(
+        state(home, "lead")
+            .unwrap()
+            .unwrap()
+            .handed_over
+            .map(|handed| handed.line)
+            .as_deref(),
+        Some("PR #1 opened"),
+        "the work is what it handed over"
+    );
 }
 
 #[test]
