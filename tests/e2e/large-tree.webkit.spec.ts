@@ -9,8 +9,9 @@ import { installFakeCore } from "./fake";
  * for seconds on any layout. What the walks number is counted here, with
  * the name field open among the rows and without it. Every frame of an
  * animation in a row lays the whole column out again, so folding a folder
- * is timed as well, with short names and with names too long for their row,
- * which are cut to fit after every fold.
+ * is timed as well, against laying the same rows out again, with short
+ * names and with names too long for their row, which are cut to fit after
+ * every fold.
  */
 
 const TREE = "[data-testid='file-tree']";
@@ -66,13 +67,16 @@ async function open(page: Page, tree = FILES) {
     .toBeGreaterThan(tree.length);
 }
 
-/** Six folds of src/area0: the middle of their times, each from the click
-    to the second frame after it, and the most text measured on the canvas
-    and boxes read from the page in any one of them, by which the names are
-    cut again after each. */
-async function fold(
-  page: Page,
-): Promise<{ time: number; measured: number; read: number }> {
+type Took = { time: number; measured: number; read: number };
+
+/** Six of `act`: the middle of their times, each from the act to the
+    second frame after it, and the most text measured on the canvas and
+    boxes read from the page in any one of them, by which the names are cut
+    again after each. A fold clicks src/area0. A relayout lays every row out
+    again by giving each a pixel more or less above it, with nothing folded
+    and no chevron turned: what the same column costs on the same machine,
+    against which a fold is judged. */
+async function six(page: Page, act: "fold" | "relayout"): Promise<Took> {
   // The names are cut once the first frame has laid the tree out.
   await page.evaluate(
     () =>
@@ -80,47 +84,66 @@ async function fold(
         requestAnimationFrame(() => requestAnimationFrame(done)),
       ),
   );
-  const folds: { time: number; measured: number; read: number }[] = [];
+  const all: Took[] = [];
   for (let at = 0; at < 6; at++) {
-    folds.push(
+    all.push(
       await page.evaluate(
-        () =>
-          new Promise<{ time: number; measured: number; read: number }>(
-            (done) => {
-              const counts = { measured: 0, read: 0 };
-              const measureText =
-                CanvasRenderingContext2D.prototype.measureText;
-              const boxOf = Element.prototype.getBoundingClientRect;
-              CanvasRenderingContext2D.prototype.measureText = function (text) {
-                counts.measured++;
-                return measureText.call(this, text);
-              };
-              Element.prototype.getBoundingClientRect = function () {
-                counts.read++;
-                return boxOf.call(this);
-              };
-              const start = performance.now();
+        (act) =>
+          new Promise<Took>((done) => {
+            const counts = { measured: 0, read: 0 };
+            const measureText = CanvasRenderingContext2D.prototype.measureText;
+            const boxOf = Element.prototype.getBoundingClientRect;
+            CanvasRenderingContext2D.prototype.measureText = function (text) {
+              counts.measured++;
+              return measureText.call(this, text);
+            };
+            Element.prototype.getBoundingClientRect = function () {
+              counts.read++;
+              return boxOf.call(this);
+            };
+            const start = performance.now();
+            if (act === "fold")
               document.getElementById("tree-src/area0")!.click();
-              requestAnimationFrame(() =>
-                requestAnimationFrame(() => {
-                  const time = performance.now() - start;
-                  CanvasRenderingContext2D.prototype.measureText = measureText;
-                  Element.prototype.getBoundingClientRect = boxOf;
-                  done({ time, ...counts });
-                }),
-              );
-            },
-          ),
+            else {
+              let nudge = document.getElementById("relayout");
+              if (nudge) nudge.remove();
+              else {
+                nudge = document.createElement("style");
+                nudge.id = "relayout";
+                nudge.textContent =
+                  "[data-testid='file-tree'] [role='treeitem'] { margin-top: 1px }";
+                document.head.append(nudge);
+              }
+            }
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                const time = performance.now() - start;
+                CanvasRenderingContext2D.prototype.measureText = measureText;
+                Element.prototype.getBoundingClientRect = boxOf;
+                done({ time, ...counts });
+              }),
+            );
+          }),
+        act,
       ),
     );
     await page.waitForTimeout(100);
   }
-  const times = folds.map((one) => one.time).sort((a, b) => a - b);
+  const times = all.map((one) => one.time).sort((a, b) => a - b);
   return {
     time: times[3],
-    measured: Math.max(...folds.map((one) => one.measured)),
-    read: Math.max(...folds.map((one) => one.read)),
+    measured: Math.max(...all.map((one) => one.measured)),
+    read: Math.max(...all.map((one) => one.read)),
   };
+}
+
+/** The most a fold may take against a relayout of the same tree, which
+    scales with the machine as the fold does. In WebKit a fold takes under
+    half a relayout, and a chevron turning over several frames puts it at
+    one to two; in Chromium a fold takes about twice one either way, so the
+    bound there only catches a fold grown several times slower. */
+function slowest(browser: string): number {
+  return browser === "webkit" ? 0.8 : 4;
 }
 
 test("walks the rows of a large tree once", async ({ page }) => {
@@ -183,7 +206,9 @@ test("walks them at most three times with the name field among them, which stays
   expect(await walks(page)).toBe(1);
 });
 
-test("folds a folder in a large tree within a few frames", async ({ page }) => {
+test("folds a folder in a large tree within a few frames", async ({
+  page,
+}, testInfo) => {
   await open(page);
   // A chevron that turns over several frames lays the column out on each.
   const turn = await page
@@ -194,16 +219,18 @@ test("folds a folder in a large tree within a few frames", async ({ page }) => {
     true,
   );
 
-  // Under 100 ms on a desktop, and several times that with the chevron
-  // turning. No name is too long for its row, so none is measured again.
-  const folded = await fold(page);
+  // No name is too long for its row, so none is measured again.
+  const folded = await six(page, "fold");
   expect(folded.measured).toBe(0);
-  expect(folded.time).toBeLessThan(200);
+  expect(folded.read).toBeLessThanOrEqual(2);
+  expect(folded.time / (await six(page, "relayout")).time).toBeLessThan(
+    slowest(testInfo.project.name),
+  );
 });
 
 test("folds a folder within a few frames when nearly every name is cut", async ({
   page,
-}) => {
+}, testInfo) => {
   const tree = files(15, "-cross-account-readonly-role-with-a-long-tail-x");
   await open(page, tree);
   await expect(page.locator(`${TREE} [aria-label]`).first()).toBeAttached();
@@ -211,10 +238,11 @@ test("folds a folder within a few frames when nearly every name is cut", async (
   // A fold keeps the cut of every row whose name and room are unchanged,
   // which after the first cut is all of them: nothing is measured and only
   // the first row's boxes are read, where cutting every name afresh makes
-  // thousands of each. The time is loose, as the tree has half as many
-  // rows again as the short one.
-  const folded = await fold(page);
+  // thousands of each.
+  const folded = await six(page, "fold");
   expect(folded.measured).toBe(0);
   expect(folded.read).toBeLessThanOrEqual(2);
-  expect(folded.time).toBeLessThan(400);
+  expect(folded.time / (await six(page, "relayout")).time).toBeLessThan(
+    slowest(testInfo.project.name),
+  );
 });
