@@ -729,13 +729,6 @@ pub(crate) fn rewrite_lines(
     output
 }
 
-/// Where the scanner is inside a JSON line: an object and the key it is at,
-/// or an array and the index it is at.
-enum Frame {
-    Object { key: Option<String>, at_key: bool },
-    Array(usize),
-}
-
 /// Copies one parsed JSON line, replacing the eligible string values that
 /// the map rewrites.
 fn rewrite_line(
@@ -745,63 +738,98 @@ fn rewrite_line(
     eligible: &dyn Fn(&Value, &[Step]) -> bool,
     output: &mut Vec<u8>,
 ) {
-    let steps = |stack: &[Frame]| -> Option<Vec<Step>> {
-        stack
-            .iter()
-            .map(|frame| match frame {
-                Frame::Object { key: Some(key), .. } => Some(Step::Key(key.clone())),
-                Frame::Object { key: None, .. } => None,
-                Frame::Array(index) => Some(Step::Index(*index)),
-            })
-            .collect()
-    };
+    edit_line(
+        line,
+        &mut |steps, token| {
+            if !token.starts_with('"') || !eligible(value, steps) {
+                return None;
+            }
+            let text = serde_json::from_str::<String>(token).ok()?;
+            let rewritten = map.rewrite_path(&text)?;
+            Some(serde_json::to_vec(&rewritten).expect("a string always serialises"))
+        },
+        output,
+    );
+}
+
+/// Answers a value, given the steps to it and its JSON text, with the bytes
+/// that replace it, or None to keep it.
+type Edit<'a> = dyn FnMut(&[Step], &str) -> Option<Vec<u8>> + 'a;
+
+/// Copies one JSON line, offering `edit` each string and number value with
+/// the steps from the line's root to it; a value `edit` answers with bytes
+/// is replaced by them. A key that is not valid text is matched by no step.
+fn edit_line(line: &str, edit: &mut Edit<'_>, output: &mut Vec<u8>) {
     let bytes = line.as_bytes();
-    let mut stack: Vec<Frame> = Vec::new();
+    // The steps to where the scanner is, and for each whether a key comes
+    // next.
+    let mut steps: Vec<Step> = Vec::new();
+    let mut at_key: Vec<bool> = Vec::new();
     let mut copied = 0;
     let mut at = 0;
     while at < bytes.len() {
-        match bytes[at] {
-            b'{' => stack.push(Frame::Object {
-                key: None,
-                at_key: true,
-            }),
-            b'[' => stack.push(Frame::Array(0)),
-            b'}' | b']' => {
-                stack.pop();
+        let start = at;
+        let end = match bytes[at] {
+            b'{' => {
+                steps.push(Step::Key(String::new()));
+                at_key.push(true);
+                None
             }
-            b',' => match stack.last_mut() {
-                Some(Frame::Array(index)) => *index += 1,
-                Some(Frame::Object { at_key, .. }) => *at_key = true,
-                None => {}
-            },
-            b':' => {
-                if let Some(Frame::Object { at_key, .. }) = stack.last_mut() {
-                    *at_key = false;
+            b'[' => {
+                steps.push(Step::Index(0));
+                at_key.push(false);
+                None
+            }
+            b'}' | b']' => {
+                steps.pop();
+                at_key.pop();
+                None
+            }
+            b',' => {
+                match steps.last_mut() {
+                    Some(Step::Index(index)) => *index += 1,
+                    Some(Step::Key(_)) => *at_key.last_mut().expect("kept with steps") = true,
+                    None => {}
                 }
+                None
+            }
+            b':' => {
+                if let Some(key) = at_key.last_mut() {
+                    *key = false;
+                }
+                None
             }
             b'"' => {
-                let start = at;
                 at += 1;
                 while at < bytes.len() && bytes[at] != b'"' {
                     at += if bytes[at] == b'\\' { 2 } else { 1 };
                 }
-                let end = (at + 1).min(bytes.len());
-                let text = line
-                    .get(start..end)
-                    .and_then(|token| serde_json::from_str::<String>(token).ok());
-                if let Some(Frame::Object { key, at_key: true }) = stack.last_mut() {
-                    *key = text;
-                } else if let Some(rewritten) = text
-                    .filter(|_| steps(&stack).is_some_and(|steps| eligible(value, &steps)))
-                    .and_then(|text| map.rewrite_path(&text))
-                {
-                    output.extend_from_slice(&bytes[copied..start]);
-                    serde_json::to_writer(&mut *output, &rewritten)
-                        .expect("a string always serialises");
-                    copied = end;
-                }
+                Some((at + 1).min(bytes.len()))
             }
-            _ => {}
+            b'-' | b'0'..=b'9' => {
+                while at + 1 < bytes.len()
+                    && matches!(
+                        bytes[at + 1],
+                        b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
+                    )
+                {
+                    at += 1;
+                }
+                Some(at + 1)
+            }
+            _ => None,
+        };
+        if let Some(end) = end {
+            let token = line.get(start..end).unwrap_or_default();
+            if at_key.last() == Some(&true) {
+                if let Some(Step::Key(key)) = steps.last_mut() {
+                    *key = serde_json::from_str::<String>(token).unwrap_or_default();
+                }
+            } else if let Some(replacement) = edit(&steps, token) {
+                output.extend_from_slice(&bytes[copied..start]);
+                output.extend_from_slice(&replacement);
+                copied = end;
+            }
         }
         at += 1;
     }

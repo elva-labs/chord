@@ -279,10 +279,7 @@ fn rewrite(bytes: &[u8], map: &PathMap) -> Vec<u8> {
             message.is("message")
                 && content.is("content")
                 && input.is("input")
-                && value
-                    .pointer(&format!("/message/content/{index}/type"))
-                    .and_then(|v| v.as_str())
-                    == Some("tool_use")
+                && value["message"]["content"][*index]["type"] == "tool_use"
         }
         _ => false,
     })
