@@ -72,7 +72,8 @@ pub(super) struct Move {
     to: String,
     at: u64,
     stage: Stage,
-    /// The branch this checkout's work was kept on.
+    /// The branch this checkout's work was kept on, or the two when its
+    /// commits were kept apart and laying kept a file changed after.
     #[serde(default)]
     kept: Option<String>,
     /// The newer work was laid into this checkout.
@@ -244,7 +245,7 @@ impl Inner {
             return;
         };
         let home = engine.homed_here().unwrap_or_default();
-        let (todo, rows) = {
+        let (todo, rows, stopped) = {
             let mut slot = self.moves();
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
@@ -257,6 +258,7 @@ impl Inner {
                     || (!home.contains(token) && rows.iter().any(|row| &row.token == token))
             });
             let mut todo = Vec::new();
+            let mut stopped = Vec::new();
             for one in &away {
                 let Some(row) = rows.iter().find(|row| row.token == one.token) else {
                     continue;
@@ -272,10 +274,20 @@ impl Inner {
                         let mut entry = held.expect("held");
                         entry.stage = Stage::Done;
                         entry.offer = true;
-                        entry.why = Some(
-                            "Chord stopped while it laid the newer work in. This checkout's own work is kept."
-                                .into(),
-                        );
+                        // Laying keeps the checkout's work under the index
+                        // lock and saves the branch's name only after it:
+                        // a stop in between leaves the branch to be found.
+                        entry.why = Some(if entry.kept.is_some() {
+                            STOPPED_KEPT.into()
+                        } else {
+                            STOPPED_UNKEPT.into()
+                        });
+                        stopped.push((
+                            one.token.clone(),
+                            checkout_of(row),
+                            one.project.clone(),
+                            entry.seen.unwrap_or(entry.at),
+                        ));
                         entries.insert(one.token.clone(), entry);
                         continue;
                     }
@@ -296,8 +308,30 @@ impl Inner {
             if !todo.is_empty() {
                 slot.moves.working = true;
             }
-            (todo, rows)
+            (todo, rows, stopped)
         };
+        if !stopped.is_empty() {
+            let here = self.machine_name();
+            for (token, checkout, project, since) in stopped {
+                let Some(name) = kept_since(&checkout, &here, since) else {
+                    continue;
+                };
+                let Some(mut entry) = self.moves().moves.entries.get(&token).cloned() else {
+                    continue;
+                };
+                if entry
+                    .kept
+                    .as_deref()
+                    .is_some_and(|kept| kept.contains(&name))
+                {
+                    continue;
+                }
+                entry.kept = Some(also_kept(entry.kept.as_deref(), &name));
+                entry.why = Some(STOPPED_KEPT.into());
+                self.save_move(&token, entry);
+                self.record_kept(&engine, &checkout, &project, &name);
+            }
+        }
         if todo.is_empty() {
             return;
         }
@@ -359,7 +393,8 @@ impl Inner {
         let lays = to_lay.is_some() && !others && one.ours;
         // Kept apart from laying only where laying keeps nothing of it: it
         // is not laid, or it is commits alone, which laying leaves on their
-        // branch. A file changed after this is kept again by the lay.
+        // branch. A file changed after this is kept again by the lay, and
+        // both branches are named.
         let commits_alone = lays && !continue_work::has_changes(&checkout).unwrap_or(true);
         if newer && (!lays || commits_alone) && entry.kept.is_none() {
             self.keep_apart(engine, &checkout, one, &mut entry, &kept_name);
@@ -388,7 +423,7 @@ impl Inner {
                 match self.lay_newer(engine, &checkout, one, source, &kept_name, newer) {
                     Ok(kept) => {
                         if let Some(name) = kept {
-                            entry.kept = Some(name.clone());
+                            entry.kept = Some(also_kept(entry.kept.as_deref(), &name));
                             self.save_move(&one.token, entry.clone());
                             self.record_kept(engine, &checkout, &one.project, &name);
                         }
@@ -666,6 +701,48 @@ fn checkout_of(row: &SessionRow) -> PathBuf {
     let dir = PathBuf::from(row.cwd.as_deref().unwrap_or(&row.project));
     let checkout = crate::git::workdir(&dir).unwrap_or(dir);
     dunce::canonicalize(&checkout).unwrap_or(checkout)
+}
+
+/// Why taking the newer work is offered after Chord stopped while it laid
+/// it in, with a branch keeping this checkout's work and with none.
+const STOPPED_KEPT: &str =
+    "Chord stopped while it laid the newer work in. This checkout's own work is kept.";
+const STOPPED_UNKEPT: &str =
+    "Chord stopped while it laid the newer work in. No branch keeps this checkout's work.";
+
+/// The branches kept, `name` after any kept before it.
+fn also_kept(before: Option<&str>, name: &str) -> String {
+    match before {
+        Some(before) if before != name => format!("{before} and {name}"),
+        _ => name.to_string(),
+    }
+}
+
+/// The newest branch this machine made keeping the work of the checkout at
+/// `dir` at `since` or later, by the time in its name.
+fn kept_since(dir: &Path, machine: &str, since: u64) -> Option<String> {
+    let prefix = continue_work::kept_prefix(Some(""), machine);
+    let mark = prefix.strip_prefix("chord/kept/").unwrap_or(&prefix);
+    let from = continue_work::kept_name(Some(""), machine, since);
+    let from = from.strip_prefix(&prefix)?;
+    let out = crate::git::command(dir)
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/chord/kept/",
+        ])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|name| {
+            let at = name.rfind(mark)? + mark.len();
+            let stamp = name.get(at..at + from.len())?;
+            (stamp >= from).then(|| (stamp.to_string(), name.to_string()))
+        })
+        .max()
+        .map(|(_, name)| name)
 }
 
 /// The branch the checkout at `dir` is on.

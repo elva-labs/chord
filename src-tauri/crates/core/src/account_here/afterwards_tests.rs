@@ -501,6 +501,13 @@ fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
         .collect();
     assert_eq!(holding.len(), 1, "branches: {branches}");
     assert!(moved.kept_in_record().contains(&holding[0].to_string()));
+    // The tip names the branch keeping the commits and the one keeping
+    // the file.
+    let kept = view.kept.clone().expect("kept");
+    assert_eq!(branches.lines().count(), 2, "branches: {branches}");
+    for name in branches.lines() {
+        assert!(kept.split(" and ").any(|one| one == name), "{kept}");
+    }
     assert!(!moved.repo.join("saved.txt").exists());
 }
 
@@ -818,7 +825,43 @@ fn a_move_is_acted_on_once_and_a_restart_mid_laying_offers_taking() {
         fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
         "after it was done\n"
     );
-    assert!(moved.view().unwrap().why.unwrap().contains("Chord stopped"));
+    let view = moved.view().unwrap();
+    assert_eq!(view.kept, None);
+    assert!(
+        view.why.unwrap().contains("No branch keeps"),
+        "{:?}",
+        moved.view()
+    );
+}
+
+#[test]
+fn a_restart_mid_laying_finds_the_branch_laying_kept() {
+    let moved = Moved::new("restart-laying-kept");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.see();
+    assert_eq!(moved.done().kept, None);
+
+    // Laying kept the checkout's work under the lock, and Chord stopped
+    // before the branch's name was saved.
+    let inner = moved.here.inner();
+    let name =
+        crate::continue_work::kept_name(Some("main"), &inner.machine_name(), inner.time.now());
+    git(&moved.repo, &["branch", &name]);
+    let path = inner.moved_path();
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"done\"", "\"laying\"");
+    fs::write(&path, text).unwrap();
+    inner.slot().moves.read = false;
+    until("the kept branch found", || {
+        moved.tick();
+        moved.view().is_some_and(|view| view.kept.is_some())
+    });
+    let view = moved.view().unwrap();
+    assert_eq!(view.kept.as_deref(), Some(name.as_str()));
+    assert!(view.offer && view.stage == Stage::Done, "{view:?}");
+    assert!(view.why.unwrap().contains("own work is kept"));
 }
 
 #[test]
