@@ -739,10 +739,8 @@ struct Slot {
     /// A sign-in made to delete the account.
     fresh: Option<leaving::Fresh>,
     /// Runs whose claim of the home could not be read, by token, with
-    /// what they laid and placed.
-    unsure: HashMap<String, continuing::Unsure>,
-    /// `unsure` was read from the state folder.
-    unsure_read: bool,
+    /// what they laid and placed, as the state folder holds them.
+    waits: continuing::Waits,
 }
 
 impl Slot {
@@ -1450,11 +1448,15 @@ impl Inner {
                 let watching = slot.watching;
                 let emitted = slot.emitted.take();
                 let generation = slot.generation + 1;
+                // Runs left waiting are this machine's, not the account's:
+                // what they laid stays laid through a sign-out.
+                let waits = std::mem::take(&mut slot.waits);
                 *slot = Slot {
                     loaded: true,
                     generation,
                     watching,
                     emitted,
+                    waits,
                     ..Slot::default()
                 };
                 Ok(SignOut::SignedOut {
@@ -2039,7 +2041,7 @@ mod streams;
 
 pub use continuing::{
     Check, CheckLine, ContinueChecks, ContinueChoice, ContinueOutcome, ContinueProgress, Continued,
-    Level, NotCarried, PlaceView, Step, StepState,
+    Level, NotCarried, PlaceView, Step, StepState, Undone, Waiting, WaitingRun,
 };
 pub use elsewhere::{ElsewhereView, SessionRow, TurnThere};
 pub use export::{ExportProgress, ExportStage, Exported};

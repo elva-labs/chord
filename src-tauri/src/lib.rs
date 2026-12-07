@@ -2925,12 +2925,12 @@ async fn account_continue_claim(
 }
 
 /// Undoes what continuing the session `token` did, whose claim could not
-/// be read; answers what could not be undone.
+/// be read; answers what could not be undone and where the checkout is.
 #[tauri::command]
 async fn account_continue_undo(
     core: State<'_, Arc<Core>>,
     token: String,
-) -> Result<Option<String>, String> {
+) -> Result<chord_core::account_here::Undone, String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.continue_undo(&token)).await
 }
@@ -2941,6 +2941,15 @@ async fn account_continue_undo(
 async fn account_continue_forget(core: State<'_, Arc<Core>>, token: String) -> Result<(), String> {
     let core = Arc::clone(&core);
     blocking(move || core.account()?.continue_forget(&token)).await
+}
+
+/// Every run of continuing that waits on the user.
+#[tauri::command]
+async fn account_continue_waiting(
+    core: State<'_, Arc<Core>>,
+) -> Result<Vec<chord_core::account_here::WaitingRun>, String> {
+    let core = Arc::clone(&core);
+    blocking(move || Ok(core.account()?.continue_waiting())).await
 }
 
 #[tauri::command]
@@ -3757,6 +3766,7 @@ pub fn run() {
             account_continue_claim,
             account_continue_undo,
             account_continue_forget,
+            account_continue_waiting,
             account_choose,
             account_approve,
             account_decline,
