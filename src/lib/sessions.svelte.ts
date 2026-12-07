@@ -1255,6 +1255,15 @@ function tokenFor(resumedFrom: string | null, project: string): string {
   return token;
 }
 
+/** Keeps `token` for the conversation `id`, so that a resume of it runs
+    under that token: a session continued here from another machine stays
+    the same session to the account. */
+export function keepTokenFor(id: string, token: string, project: string) {
+  sessions.tokens[id] = { token, project };
+  saveTokens();
+  persistSessionStoreChange(project, { op: "setToken", id, token, project });
+}
+
 /** The token kept for a session's id, when one is: never the id. */
 function keptToken(id: string): string | null {
   const kept = sessions.tokens[id]?.token;

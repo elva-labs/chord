@@ -1672,6 +1672,21 @@ export function userWriting(key: string): boolean {
   return link.draft.trim() !== "" || link.images.length > 0 || userWaiting(key);
 }
 
+/** The line each session continued from another machine goes ahead of
+    the first message the user sends it with, by row key, until it went. */
+const continuedLines = new Map<string, string>();
+
+/** Has the line `line` go ahead of the next message the user sends the
+    session `key` that is not a command. */
+export function tellAhead(key: string, line: string) {
+  continuedLines.set(key, line);
+}
+
+/** The line waiting to go ahead of the user's next message to `key`. */
+export function toldAhead(key: string): string | null {
+  return continuedLines.get(key) ?? null;
+}
+
 /** Sends the workbench's own message to an idle session, which the thread
     shows as the workbench's. `lost` runs when it never reaches the agent.
     Null when there is no agent to send it to. */
@@ -1765,7 +1780,11 @@ export function send(
     carried.length === 0
       ? null
       : unansweredNote(carried.map((said) => ({ text: said.text, images: said.images.length })));
-  const text = [briefing, unanswered, agent, told, note?.text ?? null, words]
+  // A session continued from another machine is told so, once, ahead of
+  // the first message the user sends it.
+  const continued = from === null && !command ? (continuedLines.get(key) ?? null) : null;
+  if (continued !== null) continuedLines.delete(key);
+  const text = [continued, briefing, unanswered, agent, told, note?.text ?? null, words]
     .filter((part) => part !== null)
     .join("\n\n");
   const sent = [...carried.flatMap((said) => said.images), ...images];

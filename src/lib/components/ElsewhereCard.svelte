@@ -2,13 +2,17 @@
   /**
    * A session of another of the user's machines, in the conversation's
    * place: where it is and how its turn stands there, its notes and open
-   * items as they reached the account, and how its work stands there. It
-   * is read only here; going on from its notes starts a fresh session of
-   * the same harness, briefed with them, and asks first while the session
-   * still runs there. With no notes that way is off and says why. The
-   * composer under it is off. Its heading takes the focus as it opens.
+   * items as they reached the account, how its work stands there, and the
+   * checks on continuing it here, each a line with what continuing does
+   * about it. Continue here runs the steps in place of the buttons, with
+   * Cancel while it can still stop; a run that stops says what became of
+   * what it did, and one whose home could not be read offers to claim it
+   * again, undo it, or keep it as it is. Going on from its notes starts a
+   * fresh session of the same harness, briefed with them, and asks first
+   * while the session still runs there. The composer under it is off. Its
+   * heading takes the focus as it opens.
    */
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import InfoTip from "$lib/components/InfoTip.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import {
@@ -27,13 +31,39 @@
     workLines,
   } from "$lib/elsewhere.svelte";
   import { focusPane } from "$lib/layout.svelte";
+  import {
+    RUN_STEPS,
+    cancelContinuing,
+    checkLines,
+    claimAgain,
+    continueHere,
+    continuing,
+    dismissRun,
+    keepAsItIs,
+    readChecks,
+    stepWords,
+    stripOf,
+    switchPlace,
+    undoContinuing,
+  } from "$lib/continuing.svelte";
+  import { openAgentAccounts, openSetup } from "$lib/settings.svelte";
 
   let { session, project }: { session: ElsewhereSession; project: string } = $props();
 
-  let lines = $derived([
-    ...(session.work === null ? [] : workLines(session.work)),
-    ...snapshotLines(session),
-  ]);
+  let snapshot = $derived(snapshotLines(session));
+  let lines = $derived([...(session.work === null ? [] : workLines(session.work)), ...snapshot]);
+  let checks = $derived(continuing.checks[session.token] ?? null);
+  let checksFailed = $derived(continuing.failedChecks[session.token] ?? null);
+  let checked = $derived(checks === null ? [] : checkLines(checks, project, snapshot.length > 0));
+  let strip = $derived(checks === null ? null : stripOf(checks, machineName(session)));
+  let run = $derived(continuing.runs[session.token] ?? null);
+  let running = $derived(run?.phase === "running" ? run : null);
+  let unsure = $derived(run?.phase === "unsure" ? run : null);
+  let ended = $derived(run?.phase === "ended" ? run : null);
+  /** Too late to cancel once the home is being written. */
+  let pastCancel = $derived(running !== null && running.steps.home.state !== "waiting");
+  let cancelButton = $state<HTMLButtonElement>();
+  let continueButton = $state<HTMLButtonElement>();
   let asOf = $derived(workAsOf(session));
   let hasNewerWork = $derived((session.workSince ?? null) !== null);
   let notes = $derived(session.notes);
@@ -68,9 +98,32 @@
   // the focus where it is.
   let token = $derived(session.token);
   $effect(() => {
-    void token;
+    const now = token;
     void tick().then(() => heading?.focus({ preventScroll: true }));
+    untrack(() => {
+      dismissRun(now);
+      void readChecks(now);
+    });
   });
+
+  async function goContinue() {
+    const title = session.title === null ? null : elsewhereName(session);
+    const started = continueHere(session.token, project, title);
+    void tick().then(() => cancelButton?.focus());
+    if ((await started) !== null) focusPane("agent");
+    else void tick().then(() => continueButton?.focus());
+  }
+
+  async function claim() {
+    const title = session.title === null ? null : elsewhereName(session);
+    if ((await claimAgain(session.token, project, title)) !== null) focusPane("agent");
+  }
+
+  function wayOut(action: "change" | "install" | "account") {
+    if (action === "change") switchPlace(session.token);
+    else if (action === "install") openSetup();
+    else openAgentAccounts();
+  }
 
   function askOrGoOn() {
     if (session.turn === "running") {
@@ -98,7 +151,24 @@
       </div>
       <h3 tabindex="-1" bind:this={heading} data-testid="elsewhere-title">{elsewhereName(session)}</h3>
 
-      {#if hasNewerWork}
+      {#if strip !== null}
+        <div class="strip warm" data-testid={strip.kind === "running" ? "elsewhere-running-strip" : "elsewhere-newer-strip"}>
+          {#if strip.kind === "running"}
+            <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.2" />
+              <path d="M8 4.6V8l2.2 1.4" stroke-linecap="round" />
+            </svg>
+          {:else}
+            <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2" />
+            <path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" />
+          </svg>
+          {/if}
+          <span>
+            <b>{strip.title}</b><InfoTip text={strip.tip} label="About {strip.title}" size={13} testid="elsewhere-strip-info" />
+          </span>
+        </div>
+      {:else if hasNewerWork}
         <div class="strip warm" data-testid="elsewhere-newer-strip">
           <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <circle cx="8" cy="8" r="6.2" />
@@ -135,7 +205,7 @@
         </div>
       {/if}
 
-      {#if lines.length > 0}
+      {#if lines.length > 0 || checked.length > 0}
         <div class="lbl" data-testid="elsewhere-work-label">
           Its work{#if asOf !== null}, as of {clock(asOf)}{/if}
         </div>
@@ -179,31 +249,147 @@
               {/if}
             </div>
           {/each}
+          {#each checked as shown, at (at)}
+            <div class="ck" data-testid="continue-check" data-kind={shown.line.kind} data-level={shown.line.level}>
+              {#if shown.line.level === "info"}
+                <svg class="ic ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                  ><path d="m3.5 8.5 3 3 6-7" /></svg
+                >
+              {:else if shown.line.level === "warn"}
+                <svg class="ic warn" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"
+                  ><circle cx="8" cy="8" r="6.2" /><path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" /></svg
+                >
+              {:else}
+                <svg class="ic bad" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"
+                  ><circle cx="8" cy="8" r="6.2" /><path d="m5.6 5.6 4.8 4.8M10.4 5.6l-4.8 4.8" /></svg
+                >
+              {/if}
+              <div class="tx">
+                <b>{shown.title}{#if shown.code !== undefined}<code>{shown.code}</code>{/if}</b><InfoTip
+                  text={shown.line.text}
+                  label="About {shown.title}{shown.code ?? ''}"
+                  size={13}
+                />
+              </div>
+              {#if shown.action !== undefined && running === null && unsure === null}
+                {@const action = shown.action}
+                <button class="act" onclick={() => wayOut(action)} data-testid="continue-check-{action}"
+                  >{action === "change" ? "Change" : action === "install" ? "Install" : "Add the account"}</button
+                >
+              {/if}
+            </div>
+          {/each}
         </div>
       {/if}
 
-      {#if asking}
-        <div class="ask" bind:this={askRow} role="group" aria-label="Start here while it runs there" data-testid="elsewhere-ask">
-          <span>{stillRunningWords(session)}</span>
-          <button class="btn pri" bind:this={startButton} onclick={() => void goOn()} disabled={going} data-testid="elsewhere-ask-start"
-            >Start</button
-          >
-          <button class="btn" onclick={cancelAsk} data-testid="elsewhere-ask-cancel">Cancel</button>
+      {#if running !== null}
+        <div class="steps" role="status" aria-label="Continuing it here" data-testid="continue-steps">
+          {#each RUN_STEPS as step (step)}
+            {@const now = running.steps[step]}
+            {@const said = stepWords(step, now, session.harness)}
+            <div class="st" class:wait={now.state === "waiting"} data-testid="continue-step" data-step={step} data-state={now.state}>
+              {#if now.state === "done"}
+                <svg class="si ok" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                  ><path d="m3.5 8.5 3 3 6-7" /></svg
+                >
+              {:else if now.state === "started" || now.state === "fetching" || now.state === "undoing"}
+                <span class="spin" aria-hidden="true"></span>
+              {:else if now.state === "failed"}
+                <svg class="si bad" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"
+                  ><circle cx="8" cy="8" r="6.2" /><path d="m5.6 5.6 4.8 4.8M10.4 5.6l-4.8 4.8" /></svg
+                >
+              {:else}
+                <span class="ring" aria-hidden="true"></span>
+              {/if}
+              <span class="sx"><b>{said.text}</b></span>
+              <span class="v">{said.value}</span>
+            </div>
+          {/each}
         </div>
-      {:else}
         <div class="ways">
           <button
-            class="btn pri"
-            bind:this={goOnButton}
-            onclick={askOrGoOn}
-            disabled={going || off !== null}
-            aria-describedby={off !== null ? "elsewhere-go-on-off" : undefined}
-            data-testid="elsewhere-go-on">Go on from its notes</button
+            class="btn t"
+            bind:this={cancelButton}
+            onclick={() => cancelContinuing(session.token)}
+            disabled={running.cancelling || pastCancel}
+            data-testid="continue-cancel">{running.cancelling ? "Cancelling…" : "Cancel"}</button
           >
-          {#if off !== null}
-            <span class="why" id="elsewhere-go-on-off" data-testid="elsewhere-go-on-off">{off}</span>
+        </div>
+      {:else if unsure !== null}
+        <div class="strip warm" role="alert" data-testid="continue-unsure">
+          <svg class="strip-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2" />
+            <path d="M8 4.8v3.6M8 11v.01" stroke-linecap="round" />
+          </svg>
+          <span>
+            <b>Not known whether its home moved here.</b>
+            <span class="said" data-testid="continue-unsure-text"
+              >{unsure.whole
+                ? `The account did not answer in time (${unsure.reason.replace(/\.$/, "")}). The work stays in ${unsure.checkout} and the conversation placed until you claim it again or undo it.`
+                : `An undo stopped partway. What is left stays in ${unsure.checkout} until you undo it again or keep it as it is.`}{unsure.kept === null
+                ? ""
+                : ` This checkout's own changes are on ${unsure.kept}.`}</span
+            >
+          </span>
+        </div>
+        {#if unsure.left !== null}
+          <p class="failed" role="alert" data-testid="continue-unsure-left">{unsure.left}</p>
+        {/if}
+        <div class="ways">
+          {#if unsure.whole}
+            <button class="btn pri" onclick={() => void claim()} disabled={unsure.acting !== null} data-testid="continue-claim"
+              >{unsure.acting === "claim" ? "Claiming…" : "Claim it again"}</button
+            >
+            <button class="btn" onclick={() => void undoContinuing(session.token, project)} disabled={unsure.acting !== null} data-testid="continue-undo"
+              >{unsure.acting === "undo" ? "Undoing…" : "Undo"}</button
+            >
+          {:else}
+            <button class="btn pri" onclick={() => void undoContinuing(session.token, project)} disabled={unsure.acting !== null} data-testid="continue-undo"
+              >{unsure.acting === "undo" ? "Undoing…" : "Undo again"}</button
+            >
+            <button class="btn" onclick={() => void keepAsItIs(session.token)} disabled={unsure.acting !== null} data-testid="continue-keep"
+              >Keep it as it is</button
+            >
           {/if}
         </div>
+      {:else}
+        {#if ended !== null}
+          <p class="outcome" role="status" data-testid="continue-ended"><b>{ended.title}</b> {ended.detail}</p>
+        {/if}
+      {#if asking}
+          <div class="ask" bind:this={askRow} role="group" aria-label="Start here while it runs there" data-testid="elsewhere-ask">
+            <span>{stillRunningWords(session)}</span>
+            <button class="btn pri" bind:this={startButton} onclick={() => void goOn()} disabled={going} data-testid="elsewhere-ask-start"
+              >Start</button
+            >
+            <button class="btn" onclick={cancelAsk} data-testid="elsewhere-ask-cancel">Cancel</button>
+          </div>
+        {:else}
+          <div class="ways">
+            <button
+              class="btn pri"
+              bind:this={continueButton}
+              onclick={() => void goContinue()}
+              disabled={checks === null || !checks.canContinue}
+              aria-describedby={checksFailed !== null ? "continue-off" : undefined}
+              data-testid="continue-here">{checks?.warned ? "Continue anyway" : "Continue here"}</button
+            >
+            <button
+              class="btn t"
+              bind:this={goOnButton}
+              onclick={askOrGoOn}
+              disabled={going || off !== null}
+              aria-describedby={off !== null ? "elsewhere-go-on-off" : undefined}
+              data-testid="elsewhere-go-on">Go on from its notes</button
+            >
+            {#if off !== null}
+              <span class="why" id="elsewhere-go-on-off" data-testid="elsewhere-go-on-off">{off}</span>
+            {/if}
+          </div>
+          {#if checksFailed !== null}
+            <p class="why" id="continue-off" data-testid="continue-off">It cannot continue here: {checksFailed}</p>
+          {/if}
+        {/if}
       {/if}
       {#if failed !== null}
         <p class="failed" role="alert" data-testid="elsewhere-failed">{failed}</p>
@@ -465,6 +651,117 @@
   .btn:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  .btn.t {
+    box-shadow: none;
+    background: none;
+    color: var(--ink-2);
+  }
+  .btn.t:hover:not(:disabled) {
+    color: var(--ink);
+  }
+  .btn.t:disabled {
+    color: var(--ink-3);
+  }
+  .ck .ic.bad {
+    color: var(--del);
+  }
+  button.act {
+    border: 0;
+    padding: 0;
+    background: none;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button.act:hover {
+    text-decoration: underline;
+  }
+  button.act:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .steps {
+    margin: 0 0 14px;
+    border-radius: var(--card-radius, 10px);
+    box-shadow: inset 0 0 0 1px var(--rule);
+  }
+  .st {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 14px;
+    font-size: 12.5px;
+  }
+  .st + .st {
+    border-top: 1px solid var(--rule);
+  }
+  .st b {
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .st.wait b {
+    font-weight: 400;
+    color: var(--ink-3);
+  }
+  .st .sx {
+    flex: 1;
+    min-width: 0;
+  }
+  .st .v {
+    flex: none;
+    font: 11.5px var(--mono);
+    color: var(--ink-3);
+  }
+  .si {
+    flex: none;
+  }
+  .si.ok {
+    color: var(--add);
+  }
+  .si.bad {
+    color: var(--del);
+  }
+  .spin,
+  .ring {
+    flex: none;
+    width: 11px;
+    height: 11px;
+    margin: 1px;
+    border-radius: 50%;
+    box-sizing: border-box;
+  }
+  .ring {
+    border: 1.5px solid var(--rule-strong);
+  }
+  .spin {
+    border: 1.5px solid var(--rule-strong);
+    border-top-color: var(--accent);
+    animation: turn 0.9s linear infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation: none;
+      border-color: var(--accent);
+    }
+  }
+  @keyframes turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .strip .said {
+    display: block;
+    margin-top: 2px;
+  }
+  .outcome {
+    margin: 0 0 12px 2px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+  }
+  .outcome b {
+    font-weight: 600;
+    color: var(--ink);
   }
   .failed {
     margin: 10px 2px 0;

@@ -68,14 +68,18 @@ export function showsElsewhere(path: string): boolean {
   return isProjectSynced(overview, projectOf(path)?.identity);
 }
 
-/** The other machines' sessions of the project at `path`, newest first. */
+/** The other machines' sessions of the project at `path`, newest first,
+    but for those this window holds. */
 export function elsewhereFor(path: string): ElsewhereSession[] {
   if (!showsElsewhere(path)) return [];
   const identity = projectOf(path)?.identity;
   const overview = chordAccount.overview;
   const record = overview.projects.find((project) => sameProjectIdentity(project.identity, identity));
   if (record === undefined) return [];
-  return (overview.elsewhere ?? []).filter((one) => one.project === record.id);
+  // A session continued here is this machine's from then on, though the
+  // overview may list it a while longer.
+  const here = new Set(sessions.all.map((session) => session.token));
+  return (overview.elsewhere ?? []).filter((one) => one.project === record.id && !here.has(one.token));
 }
 
 /** The session on screen from another machine, with the project it is

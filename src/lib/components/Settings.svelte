@@ -199,7 +199,15 @@
   });
   let tab = $state<Tab>(
     landing(
-      settings.setup ? "setup" : settings.chordAccount ? "chordAccount" : settings.newAgent ? "agents" : remembered,
+      settings.setup
+        ? "setup"
+        : settings.chordAccount
+          ? "chordAccount"
+          : settings.accounts
+            ? "accounts"
+            : settings.newAgent
+              ? "agents"
+              : remembered,
     ),
   );
 
@@ -274,6 +282,13 @@
   /** The changes answered while the settings were open leave the list
       as they close. */
   onMount(() => forgetAnswered);
+
+  /** Opened on the Agent accounts tab, from a card that needs one. */
+  onMount(() => {
+    if (!settings.accounts) return;
+    settings.accounts = false;
+    remembered = "accounts";
+  });
 
   /** Opened on the Chord account tab, from the status bar's mark. */
   onMount(() => {

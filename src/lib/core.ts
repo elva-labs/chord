@@ -2630,6 +2630,20 @@ export interface ContinueChecks {
   canContinue: boolean;
   /** A warning stands. */
   warned: boolean;
+  /** A run of continuing it here waits on the user: whether the account
+      took this machine as its home could not be read. */
+  unsure?: ContinueWaiting | null;
+}
+
+/** A run of continuing that waits on the user. */
+export interface ContinueWaiting {
+  reason: string;
+  /** The checkout the work is laid in. */
+  checkout: string;
+  /** The branch this checkout's own changes were kept on. */
+  kept: string | null;
+  /** Nothing of it is undone yet, so it can still be claimed. */
+  whole: boolean;
 }
 
 /** What the window chose on the card. */
@@ -2702,7 +2716,7 @@ export type ContinueOutcome =
   /** Whether the account took this machine as the home could not be read:
       the work stays laid in `checkout` and the conversation placed, until
       `accountContinueClaim` or `accountContinueUndo`. */
-  | { outcome: "unsure"; reason: string; checkout: string; kept: string | null };
+  | ({ outcome: "unsure" } & ContinueWaiting);
 
 /** One session this window holds, as the core is told of it so it can
     write the sessions of projects that sync to the account. */
@@ -3660,6 +3674,9 @@ export interface Core {
   /** Undoes what continuing the session `token` did, whose claim could not
       be read; answers what could not be undone. */
   accountContinueUndo(token: string): Promise<string | null>;
+  /** Lets go of the run of the session `token` whose claim could not be
+      read, keeping the conversation and the work as they are. */
+  accountContinueForget(token: string): Promise<void>;
   /** Answers the joining choice: `side` for the single records, and what
       to keep of each clash, both kept for one left out. */
   accountChoose(side: "account" | "thisMachine", kept: AccountKept[]): Promise<AccountOverview>;
@@ -4356,6 +4373,7 @@ const tauriCore: Core = {
   },
   accountContinueClaim: (token) => invoke<ContinueOutcome>("account_continue_claim", { token }),
   accountContinueUndo: (token) => invoke<string | null>("account_continue_undo", { token }),
+  accountContinueForget: (token) => invoke<void>("account_continue_forget", { token }),
   accountProjectSync: (identity, name, on) =>
     invoke<AccountOverview>("account_project_sync", { identity, name, on }),
   accountProjectNever: (identity, never) =>
@@ -4948,6 +4966,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async accountContinueUndo() {
+    throw new Error("no core");
+  },
+  async accountContinueForget() {
     throw new Error("no core");
   },
   async accountProjectSync() {

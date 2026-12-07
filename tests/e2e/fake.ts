@@ -2972,6 +2972,9 @@ export async function installFakeCore(
             __continueProgress?: Array<Record<string, unknown>>;
           };
           for (const progress of w.__continueProgress ?? []) continueProgress?.({ token: choice.token, ...progress });
+          // A test holds the run here to see it under way, and lets it go.
+          const held = (window as unknown as { __continueHold?: Promise<void> }).__continueHold;
+          if (held !== undefined) await held;
           const outcome = w.__continueOutcome?.[choice.token];
           if (!outcome) throw new Error("That session is not on another machine");
           return outcome;
@@ -2987,11 +2990,18 @@ export async function installFakeCore(
         },
         accountContinueClaim: async (token: string) => {
           accountCalls.push(["continueClaim", token]);
-          return { outcome: "unsure", reason: "offline", checkout: "", kept: null };
+          const w = window as unknown as { __continueClaim?: Record<string, unknown> };
+          return (
+            w.__continueClaim?.[token] ?? { outcome: "unsure", reason: "offline", checkout: "", kept: null, whole: true }
+          );
         },
         accountContinueUndo: async (token: string) => {
           accountCalls.push(["continueUndo", token]);
-          return null;
+          const w = window as unknown as { __continueUndo?: Record<string, string | null> };
+          return w.__continueUndo?.[token] ?? null;
+        },
+        accountContinueForget: async (token: string) => {
+          accountCalls.push(["continueForget", token]);
         },
         accountProjectSync: async (
           identity: { remote: string; subpath?: string | null },
