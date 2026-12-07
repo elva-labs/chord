@@ -3333,6 +3333,43 @@ fn a_held_lead_is_told_to_keep_only_where_keeps_pass_every_folder_the_gate_holds
 }
 
 #[test]
+fn a_held_lead_is_not_told_to_keep_where_another_folder_was_kept_once() {
+    const KEEP: &str = " keep an approval that is out of date where";
+    let told = |home: &Path| test_stop_held(home, "lead").unwrap();
+    let (home, dir) = started("stop-keep-spent", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    write(&tree_dir, "src/main.rs", "fn main() { work() }\n");
+    given_in(home.path(), Some(&dir)).unwrap();
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { work2() }\n");
+    test_kept_in(home.path(), &tree_dir, "A rename.").unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { work3() }\n");
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    let gate = change_gate(home.path());
+    assert!(gate
+        .folders
+        .iter()
+        .all(|place| place.standing == Standing::OutOfDate));
+    let spent = told(home.path());
+    assert!(
+        !spent.contains(KEEP),
+        "the worktree's approval was kept once already: {spent}"
+    );
+}
+
+#[test]
 fn a_kept_approval_holds_uncommitted_work_from_going_out_as_an_approval_does() {
     let (home, dir) = started("keep-sent", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { run() }\n");

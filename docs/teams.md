@@ -589,8 +589,9 @@ holds every such command.
 The lead's stop is held in Chord: when it would end its turn while a gate it
 can move holds the hand-over, it is sent back once, told which gate holds
 and to ask for the verdicts the `gates` tool names or to stop and ask the
-user. Where a gate on the change that holds is out of date on an approval
-not kept before, it is also told it may keep that approval. On Claude Code
+user. Where a gate on the change that holds is out of date in every folder it
+holds in, each on an approval not kept before and not waiting for the
+user, it is also told it may keep those approvals. On Claude Code
 the conversation shows a notice that Chord sent the lead back to work,
 naming the gate that holds. Stopping again ends the turn. It is not sent
 back when every open gate waits for the user, or when the run cannot be

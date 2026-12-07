@@ -825,12 +825,14 @@ impl State {
     }
 
     /// Whether the lead's keeps could pass a gate that holds: one on the
-    /// change whose every open folder is out of date, does not wait for the
-    /// user there, and is on an approval not kept once already.
+    /// change open in at least one folder, whose every open folder is out
+    /// of date, does not wait for the user there, and is on an approval not
+    /// kept once already.
     fn keepable(&self) -> bool {
         self.gates.iter().any(|gate| {
             gate.gate.when == When::Change
                 && gate.standing.open()
+                && gate.folders.iter().any(|place| place.standing.open())
                 && gate
                     .folders
                     .iter()
