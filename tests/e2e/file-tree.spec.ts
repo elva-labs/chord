@@ -67,6 +67,21 @@ test("cuts a name again as the tree narrows", async ({ page }) => {
   expect(await shown.textContent()).toMatch(/….*\.tf$/);
 });
 
+test("cuts a name again as the interface font changes", async ({ page }) => {
+  await open(page, "modern");
+  const name = rowOf(page, `github-roles/${LONG_NAME}`).locator(".name");
+  const fits = () => name.evaluate((el) => el.scrollWidth <= el.clientWidth);
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-appearance").click();
+  for (const sans of ["inter", "plex", "system", "inter"]) {
+    await page.getByTestId(`sans-${sans}`).click();
+    if (sans === "system") await expect(page.locator("html")).not.toHaveAttribute("data-sans");
+    else await expect(page.locator("html")).toHaveAttribute("data-sans", sans);
+    await expect.poll(fits).toBe(true);
+    await expect(name).toHaveText(/….*\.tf$/);
+  }
+});
+
 test("lines the status letters up in one column at the end, tinted by kind", async ({ page }) => {
   await open(page, "modern");
   const letters = page.locator(`${TREE} [role='treeitem'] [data-testid='tree-letter']`);

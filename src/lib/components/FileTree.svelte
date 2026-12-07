@@ -3,6 +3,7 @@
   import { files, isOpen, toggleDir, visible } from "$lib/files.svelte";
   import { layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { theme } from "$lib/theme.svelte";
+  import { userStyles } from "$lib/userStyles.svelte";
   import { cutMiddle, kindOf } from "$lib/treeRow";
   import Icon from "./conversation/Icon.svelte";
   import { onMount, untrack } from "svelte";
@@ -347,9 +348,16 @@
     frame = requestAnimationFrame(recut);
   }
 
+  /** A font has arrived: what was measured before it may have been
+      measured in another. */
+  function fontsArrived() {
+    measuredFont = "";
+    recutLater();
+  }
+
   // Names are cut again as the rows change, once they are drawn, and when
-  // the look, the tree's width or a font that has arrived changes what
-  // fits.
+  // the look, the interface font, the user's stylesheet, the tree's width
+  // or a font that has arrived changes what fits.
   $effect(() => {
     rows;
     field?.rename;
@@ -358,6 +366,9 @@
 
   $effect(() => {
     theme.look;
+    theme.sans;
+    userStyles.on;
+    userStyles.css;
     untrack(recutLater);
   });
 
@@ -369,11 +380,11 @@
       recutLater();
     });
     resized.observe(root);
-    document.fonts?.addEventListener("loadingdone", recutLater);
+    document.fonts?.addEventListener("loadingdone", fontsArrived);
     return () => {
       cancelAnimationFrame(frame);
       resized.disconnect();
-      document.fonts?.removeEventListener("loadingdone", recutLater);
+      document.fonts?.removeEventListener("loadingdone", fontsArrived);
     };
   });
 
