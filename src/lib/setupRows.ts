@@ -14,7 +14,7 @@
  * user go on.
  */
 import type { Setup, SetupCheck } from "$lib/core";
-import { HARNESSES, harnessLabel } from "$lib/harness.svelte";
+import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
 
 export type Icon = "ok" | "need" | "none" | "busy";
 
@@ -94,15 +94,17 @@ export function row(check: SetupCheck, setup: Setup): SetupRow {
   }
   const status = check.version === null ? "Found" : null;
   if (check.signedIn === false) {
+    const signIn = harnessDescriptor(check.id)?.signIn;
+    const hint = signIn?.setupHint ?? "Run it once in a terminal and sign in.";
     return {
       ...base,
       icon: "need",
       status,
       extra: { text: "Not signed in", tone: "warn" },
-      command: check.binary,
+      command: signIn?.setupCommand ?? check.binary,
       say: check.olderThan
-        ? `Run it once in a terminal and sign in. Chord's conversations also need ${check.olderThan} or newer, so update ${base.name}.`
-        : "Run it once in a terminal and sign in.",
+        ? `${hint} Chord's conversations also need ${check.olderThan} or newer, so update ${base.name}.`
+        : hint,
       open: true,
     };
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Setup, SetupCheck } from "$lib/core";
 import { describeHarnesses, forgetHarnesses } from "$lib/harness.svelte";
-import { agentFound, blocked, groups, needsALook, readyWords, unsure } from "$lib/setupRows";
+import { agentFound, blocked, groups, needsALook, readyWords, row, unsure } from "$lib/setupRows";
 import { fakeIntegrated } from "../fakeIntegrated";
 import { madeUp } from "../madeUpHarness";
 
@@ -150,4 +150,27 @@ describe("setup rows", () => {
     );
     expect(needsALook(old).map((row) => row.id)).toEqual(["claude-code", "codex"]);
   });
+});
+
+it("takes the setup sign-in command and words from the description", () => {
+  const harness = madeUp("contract-setup-words");
+  harness.signIn.setupCommand = "custom-cli setup";
+  harness.signIn.setupHint = "Run the account setup.";
+  describeHarnesses([harness]);
+  const check: SetupCheck = {
+    id: harness.id,
+    name: harness.product,
+    binary: harness.binary,
+    agent: true,
+    path: "/bin/custom-cli",
+    version: "1.0.0",
+    signedIn: false,
+    olderThan: null,
+    install: { command: null, link: "https://example.test" },
+  };
+  const setup: Setup = { checks: [check], fromLoginShell: true };
+  expect(row(check, setup)).toMatchObject({ command: "custom-cli setup", say: "Run the account setup." });
+  expect(row({ ...check, olderThan: "2.0.0" }, setup).say).toBe(
+    `Run the account setup. Chord's conversations also need 2.0.0 or newer, so update ${harness.product}.`,
+  );
 });

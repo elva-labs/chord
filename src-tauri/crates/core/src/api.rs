@@ -6393,9 +6393,15 @@ mod tests {
         binary: Cow::Borrowed("fixed"),
         dir_var: Cow::Borrowed("FIXED_HOME"),
         default_dir: Cow::Borrowed(".fixed"),
-        sign_in: Cow::Borrowed("fixed"),
-        login: Cow::Borrowed(&[]),
-        login_status: Cow::Borrowed(&[]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("fixed"),
+            ..crate::adapter::SignIn::GENERIC
+        },
         modes: Cow::Borrowed(&[]),
         caps: adapter::Caps {
             resumable: true,

@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::adapter::{prepare_process, process, Description, CODEX_HARNESS};
+use crate::adapter::{prepare_process, process, Description};
 use crate::env::find_on_path;
 
 /// How long the user has to finish signing in in the browser.
@@ -118,7 +118,7 @@ impl SignIns {
         env: &HashMap<String, String>,
     ) -> Result<Outcome, String> {
         let product = harness.product.as_ref();
-        if harness.login.is_empty() {
+        if harness.sign_in.browser.is_empty() {
             return Err(format!("{product} has no sign-in command"));
         }
         let name = harness.binary.as_ref();
@@ -252,10 +252,10 @@ impl Run {
     }
 }
 
-/// Which sign-in a request is for: the harness and account, or Codex
-/// alone, whose sign-in listens on one fixed port.
+/// Which sign-in a request is for: the harness and account, or the harness
+/// alone when its sign-ins must run one at a time.
 fn slot(harness: &Description, dir: &Path) -> String {
-    if harness.id == CODEX_HARNESS.id {
+    if harness.sign_in.one_at_a_time {
         return harness.id.to_string();
     }
     format!("{}\n{}", harness.id, dir.display())
@@ -272,7 +272,7 @@ fn sign_in(
 ) -> Result<Outcome, String> {
     let cancelled = &run.cancelled;
     let name = harness.binary.as_ref();
-    let mut command = command(harness, binary, dir, home, env, &harness.login);
+    let mut command = command(harness, binary, dir, home, env, &harness.sign_in.browser);
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command
         .spawn()
@@ -325,7 +325,7 @@ fn signed_in(
     home: &Path,
     env: &HashMap<String, String>,
 ) -> bool {
-    let mut command = command(harness, binary, dir, home, env, &harness.login_status);
+    let mut command = command(harness, binary, dir, home, env, &harness.sign_in.status);
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let Ok(mut child) = command.spawn() else {
         return false;
@@ -479,22 +479,37 @@ mod tests {
         binary: Cow::Borrowed("fake-cli"),
         dir_var: Cow::Borrowed("FAKE_CONFIG_DIR"),
         default_dir: Cow::Borrowed(".fake"),
-        sign_in: Cow::Borrowed("fake-cli auth login"),
-        login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
-        login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("fake-cli auth login"),
+            browser: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+            status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+            ..crate::adapter::SignIn::GENERIC
+        },
         caps: crate::adapter::Caps::NONE,
         modes: Cow::Borrowed(&[]),
     };
 
     /// The same, with no sign-in command.
     const NO_LOGIN: Description = Description {
-        login: Cow::Borrowed(&[]),
+        sign_in: crate::adapter::SignIn {
+            browser: Cow::Borrowed(&[]),
+            ..FAKE.sign_in
+        },
         ..FAKE
     };
 
-    /// The same, under Codex's id, whose sign-ins run one at a time.
+    /// A harness whose sign-ins run one at a time across accounts.
     const ONE_AT_A_TIME: Description = Description {
-        id: Cow::Borrowed("codex"),
+        id: Cow::Borrowed("one-at-a-time"),
+        sign_in: crate::adapter::SignIn {
+            one_at_a_time: true,
+            ..FAKE.sign_in
+        },
         ..FAKE
     };
 
@@ -733,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn accounts_sign_in_side_by_side_but_codex_signs_in_one_at_a_time() {
+    fn accounts_sign_in_side_by_side_unless_the_description_limits_them() {
         let (bin, env) = fake("sign-in-apart", WAITS_FOR_GO);
         let home = Scratch::new("sign-in-apart-home");
         let (work, own) = (home.join(".work"), home.join(".own"));
@@ -812,18 +827,29 @@ mod tests {
 
     #[test]
     fn the_harnesses_sign_in_with_their_own_commands() {
-        use crate::adapter::CLAUDE_CODE_HARNESS;
+        use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
         use crate::antigravity::ANTIGRAVITY_HARNESS;
-        assert_eq!(CLAUDE_CODE_HARNESS.login.as_ref(), ["auth", "login"]);
         assert_eq!(
-            CLAUDE_CODE_HARNESS.login_status.as_ref(),
+            CLAUDE_CODE_HARNESS.sign_in.browser.as_ref(),
+            ["auth", "login"]
+        );
+        assert_eq!(
+            CLAUDE_CODE_HARNESS.sign_in.status.as_ref(),
             ["auth", "status"]
         );
-        assert_eq!(CLAUDE_CODE_HARNESS.sign_in, "claude auth login");
-        assert_eq!(CODEX_HARNESS.login.as_ref(), ["login"]);
-        assert_eq!(CODEX_HARNESS.login_status.as_ref(), ["login", "status"]);
+        assert_eq!(CLAUDE_CODE_HARNESS.sign_in.terminal, "claude auth login");
+        assert_eq!(
+            crate::adapter::Registry::default()
+                .harnesses()
+                .iter()
+                .map(|description| description.sign_in.one_at_a_time)
+                .collect::<Vec<_>>(),
+            [false, true, false],
+        );
+        assert_eq!(CODEX_HARNESS.sign_in.browser.as_ref(), ["login"]);
+        assert_eq!(CODEX_HARNESS.sign_in.status.as_ref(), ["login", "status"]);
         assert!(
-            ANTIGRAVITY_HARNESS.login.is_empty(),
+            ANTIGRAVITY_HARNESS.sign_in.browser.is_empty(),
             "agy signs in only from its own prompt"
         );
     }
@@ -858,9 +884,17 @@ mod windows_tests {
         binary: Cow::Borrowed("fake-cli"),
         dir_var: Cow::Borrowed("FAKE_CONFIG_DIR"),
         default_dir: Cow::Borrowed(".fake"),
-        sign_in: Cow::Borrowed("fake-cli auth login"),
-        login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
-        login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("fake-cli auth login"),
+            browser: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+            status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+            ..crate::adapter::SignIn::GENERIC
+        },
         caps: crate::adapter::Caps::NONE,
         modes: Cow::Borrowed(&[]),
     };

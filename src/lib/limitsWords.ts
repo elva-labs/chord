@@ -7,7 +7,7 @@ import { clock, resetWhen } from "$lib/limits.svelte";
  * stand: why there are no figures or why the newer read failed, what Chord
  * does next, and whether a read by hand is offered.
  *
- * The core tells a failure as a kind; the words are the window's. Each is
+ * The core tells a failure as a kind and describes its sign-in words. Each is
  * said quietly: the bar shows a mark or a clock, and the reason is in its
  * hover and the popover.
  */
@@ -22,6 +22,11 @@ export interface Names {
 /** A harness's names, as the core describes it. */
 export function namesOf(agent: HarnessId): Names {
   return { product: harnessLabel(agent), binary: harnessDescriptor(agent)?.binary ?? agent };
+}
+
+/** Substitute the displayed names in a sign-in word template. */
+function signInWords(template: string, names: Names): string {
+  return template.replace(/\{(product|binary)\}/g, (_, key: keyof Names) => names[key]);
 }
 
 /** What the bar and the popover say of an account's reads. */
@@ -48,11 +53,7 @@ export function failureWords(agent: HarnessId, names: Names, failure: LimitsFail
   const { product, binary } = names;
   switch (failure.kind) {
     case "signedOut":
-      if (agent === "claude-code")
-        return `Not signed in to ${product} on this account. Sign in with /login in a session of it.`;
-      if (agent === "codex") return `This account is not signed in to ${product}. Run ${binary} login in a terminal and sign in.`;
-      if (agent === "antigravity") return `${product} is not signed in. Run ${binary} in a terminal to sign in.`;
-      return `${product} is not signed in on this account.`;
+      return signInWords(harnessDescriptor(agent)?.signIn.hint ?? "{product} is not signed in on this account.", names);
     case "noPlan":
       return noPlanWords(names, agent);
     case "noFolder":
@@ -100,15 +101,17 @@ export function failureShort(names: Names, failure: LimitsFailure): string {
 /** What an account with no plan limits says: not a failure, but a login
     with none to show, which may be one with no login at all. */
 export function noPlanWords(names: Names, agent?: HarnessId): string {
-  if ((agent as string) === "antigravity")
-    return `This account has no plan limits to show. A login with an API key or a cloud provider has none. Run ${names.binary} in a terminal to sign in.`;
-  return `This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has ${names.product} with no login; sign in with /login to see a plan's.`;
+  return signInWords(
+    (agent === undefined ? undefined : harnessDescriptor(agent)?.signIn.noPlan) ??
+      "This account has no plan limits to show. A login with an API key or a cloud provider has none.",
+    names,
+  );
 }
 
 /** Why a read waits on a turn where none has failed: none has been made
     in this run. */
 export function waitWords(agent: HarnessId): string {
-  const page = agent === "antigravity" ? "a Google sign-in page" : "a sign-in page";
+  const page = harnessDescriptor(agent)?.signIn.page ?? "a sign-in page";
   return `Not read yet. Chord reads it once a session of this account finishes a turn, since reading it without a sign-in opens ${page}.`;
 }
 

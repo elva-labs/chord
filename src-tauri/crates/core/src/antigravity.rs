@@ -297,9 +297,26 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     binary: Cow::Borrowed("agy"),
     dir_var: Cow::Borrowed(""),
     default_dir: Cow::Borrowed(ANTIGRAVITY_DIR),
-    sign_in: Cow::Borrowed("agy"),
-    login: Cow::Borrowed(&[]),
-    login_status: Cow::Borrowed(&[]),
+    setup: crate::adapter::Setup {
+        command: if cfg!(target_os = "macos") {
+            Some(Cow::Borrowed("brew install --cask antigravity-cli"))
+        } else {
+            None
+        },
+        link: Cow::Borrowed("https://antigravity.google/docs/install?tab=cli"),
+        oldest: Some(ANTIGRAVITY_OLDEST),
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("agy"),
+        browser: Cow::Borrowed(&[]),
+        status: Cow::Borrowed(&[]),
+        one_at_a_time: false,
+        hint: Cow::Borrowed("{product} is not signed in. Run {binary} in a terminal to sign in."),
+        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none. Run {binary} in a terminal to sign in."),
+        page: Cow::Borrowed("a Google sign-in page"),
+        setup_command: Cow::Borrowed("agy"),
+        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+    },
     caps: Caps {
         mints_own_id: true,
         resumable: true,
@@ -545,6 +562,10 @@ impl Antigravity {
 }
 
 impl Harness for Antigravity {
+    fn signed_in(&self, ctx: &crate::adapter::AccountCtx<'_>) -> Option<bool> {
+        antigravity_signed_in(ctx.home, ctx.vars, ctx.keychain)
+    }
+
     fn describe(&self) -> &Description {
         &ANTIGRAVITY_HARNESS
     }
@@ -688,6 +709,54 @@ fn first_prompt(instructions: Option<&str>, prompt: Option<&str>) -> Option<Stri
         (Some(told), None) => Some(told.to_string()),
         (None, prompt) => prompt.map(str::to_string),
     }
+}
+
+/// The keychain service Antigravity CLI keeps its Google login under, one
+/// login the Antigravity app and IDE share.
+pub(crate) const ANTIGRAVITY_KEYCHAIN: &str = "gemini";
+
+/// The variable that signs Antigravity CLI in with the machine's Google
+/// Cloud credentials, when set to `true`.
+pub(crate) const ANTIGRAVITY_ADC_VAR: &str = "AGY_ADC_AUTH";
+
+/// The variable holding a Gemini API key, which signs Antigravity CLI in
+/// only where its settings name the Gemini API as the model provider.
+pub(crate) const ANTIGRAVITY_KEY_VAR: &str = "GEMINI_API_KEY";
+
+/// Antigravity CLI's own settings, under its folder.
+pub(crate) const ANTIGRAVITY_SETTINGS: &str = "antigravity-cli/settings.json";
+
+/// Whether Antigravity CLI has credentials: the machine's Google Cloud
+/// credentials turned on, a Gemini API key where its settings name the
+/// Gemini API as `modelProvider`, or on macOS the item its Google login
+/// keeps in the keychain. Elsewhere the login is not looked for, so with
+/// neither variable it cannot be told and is None.
+fn antigravity_signed_in(
+    home: &Path,
+    vars: &HashMap<String, String>,
+    keychain: &(dyn Fn(&str) -> bool + Sync),
+) -> Option<bool> {
+    if vars
+        .get(ANTIGRAVITY_ADC_VAR)
+        .is_some_and(|value| value == "true")
+    {
+        return Some(true);
+    }
+    let keyed = vars
+        .get(ANTIGRAVITY_KEY_VAR)
+        .is_some_and(|key| !key.trim().is_empty());
+    if keyed {
+        let settings = crate::account::harness_dir(&ANTIGRAVITY_HARNESS, home, None, vars)
+            .join(ANTIGRAVITY_SETTINGS);
+        let provider_is_gemini = std::fs::read_to_string(settings)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|settings| settings["modelProvider"] == "gemini");
+        if provider_is_gemini {
+            return Some(true);
+        }
+    }
+    cfg!(target_os = "macos").then(|| keychain(ANTIGRAVITY_KEYCHAIN))
 }
 
 #[cfg(test)]

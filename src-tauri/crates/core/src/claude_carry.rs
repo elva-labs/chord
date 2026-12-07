@@ -365,13 +365,15 @@ mod review_tests {
         let vars = HashMap::from([("PATH".into(), root.to_string_lossy().to_string())]);
         let missing = root.join("missing");
         assert_eq!(
-            ClaudeCode
-                .version(&CarryCtx {
+            Carry::version(
+                &ClaudeCode,
+                &CarryCtx {
                     account_dir: &missing,
                     state_dir: &crate::scratch::Scratch::new("carry-state"),
                     vars: &vars
-                })
-                .unwrap(),
+                }
+            )
+            .unwrap(),
             Version::new("2.1.0")
         );
         assert!(!missing.exists());

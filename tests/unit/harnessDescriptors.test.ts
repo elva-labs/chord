@@ -32,9 +32,8 @@ const gemini = {
   binary: "gemini",
   dirVar: "GEMINI_CLI_HOME",
   defaultDir: ".gemini",
-  signIn: "gemini",
-  login: [],
-  loginStatus: [],
+  setup: { command: null, link: "https://example.test/install", oldest: null },
+  signIn: { ...madeUp("gemini").signIn },
   caps: { ...NO_CAPS, resumable: true, acp: true },
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),

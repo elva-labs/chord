@@ -81,9 +81,9 @@ export function harnessProfile(id: HarnessId): HarnessProfile {
   return {
     product: harness?.product ?? id,
     name: harness?.name ?? id,
-    signIn: harness?.signIn ?? id,
+    signIn: harness?.signIn.terminal ?? id,
     configVar: harness?.dirVar ?? "",
-    login: (harness?.login ?? []).length > 0,
+    login: (harness?.signIn.browser ?? []).length > 0,
   };
 }
 

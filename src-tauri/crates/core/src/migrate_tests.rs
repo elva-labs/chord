@@ -405,9 +405,15 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
     binary: Cow::Borrowed("moved"),
     dir_var: Cow::Borrowed("MOVED_HOME"),
     default_dir: Cow::Borrowed(".moved"),
-    sign_in: Cow::Borrowed("moved"),
-    login: Cow::Borrowed(&[]),
-    login_status: Cow::Borrowed(&[]),
+    setup: crate::adapter::Setup {
+        command: None,
+        link: Cow::Borrowed("https://example.test/install"),
+        oldest: None,
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("moved"),
+        ..crate::adapter::SignIn::GENERIC
+    },
     modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,
@@ -559,9 +565,15 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
     binary: Cow::Borrowed("twin"),
     dir_var: Cow::Borrowed("TWIN_HOME"),
     default_dir: Cow::Borrowed(".twin"),
-    sign_in: Cow::Borrowed("twin"),
-    login: Cow::Borrowed(&[]),
-    login_status: Cow::Borrowed(&[]),
+    setup: crate::adapter::Setup {
+        command: None,
+        link: Cow::Borrowed("https://example.test/install"),
+        oldest: None,
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("twin"),
+        ..crate::adapter::SignIn::GENERIC
+    },
     modes: Cow::Borrowed(&[]),
     caps: crate::adapter::Caps {
         resumable: false,

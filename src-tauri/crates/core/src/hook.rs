@@ -5340,9 +5340,15 @@ mod tests {
         binary: Cow::Borrowed("staged"),
         dir_var: Cow::Borrowed("STAGED_HOME"),
         default_dir: Cow::Borrowed(".staged"),
-        sign_in: Cow::Borrowed("staged"),
-        login: Cow::Borrowed(&[]),
-        login_status: Cow::Borrowed(&[]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("staged"),
+            ..crate::adapter::SignIn::GENERIC
+        },
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
@@ -5528,9 +5534,15 @@ mod tests {
         binary: Cow::Borrowed("bare"),
         dir_var: Cow::Borrowed("BARE_HOME"),
         default_dir: Cow::Borrowed(".bare"),
-        sign_in: Cow::Borrowed("bare"),
-        login: Cow::Borrowed(&[]),
-        login_status: Cow::Borrowed(&[]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("bare"),
+            ..crate::adapter::SignIn::GENERIC
+        },
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,
@@ -5573,9 +5585,15 @@ mod tests {
         binary: Cow::Borrowed("short"),
         dir_var: Cow::Borrowed("SHORT_HOME"),
         default_dir: Cow::Borrowed(".short"),
-        sign_in: Cow::Borrowed("short"),
-        login: Cow::Borrowed(&[]),
-        login_status: Cow::Borrowed(&[]),
+        setup: crate::adapter::Setup {
+            command: None,
+            link: Cow::Borrowed("https://example.test/install"),
+            oldest: None,
+        },
+        sign_in: crate::adapter::SignIn {
+            terminal: Cow::Borrowed("short"),
+            ..crate::adapter::SignIn::GENERIC
+        },
         modes: Cow::Borrowed(&[]),
         caps: crate::adapter::Caps {
             resumable: false,

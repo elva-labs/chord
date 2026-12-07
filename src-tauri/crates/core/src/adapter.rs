@@ -217,21 +217,92 @@ pub struct Description {
     /// Its configuration directory when that variable is not set, under the
     /// home.
     pub default_dir: Cow<'static, str>,
-    /// The command that signs in to it in a terminal.
-    pub sign_in: Cow<'static, str>,
-    /// The arguments to its binary that sign an account in with no
-    /// terminal, through the browser. Empty for a harness that signs in
-    /// only from its own prompt.
-    pub login: Cow<'static, [Cow<'static, str>]>,
-    /// The arguments to its binary that end with success when the account
-    /// is signed in, and fail when it is not.
-    pub login_status: Cow<'static, [Cow<'static, str>]>,
+    /// Installation guidance and the minimum version for conversations.
+    pub setup: Setup,
+    /// Sign-in commands, restrictions and words shown by the window.
+    pub sign_in: SignIn,
     pub caps: Caps,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
 
+/// How a harness is installed and the oldest version its conversations need.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    /// The install command for this platform, or None where the window
+    /// offers only the guide.
+    pub command: Option<Cow<'static, str>>,
+    /// The installation guide, offered with or without a command.
+    pub link: Cow<'static, str>,
+    /// The oldest version Chord's conversations need, or None where setup
+    /// imposes no minimum version.
+    pub oldest: Option<(u64, u64, u64)>,
+}
+
+/// The harness's sign-in commands, restrictions and words. Word templates
+/// substitute `{product}` and `{binary}` with the names being shown.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    /// The command a user runs in a terminal.
+    pub terminal: Cow<'static, str>,
+    /// Arguments that sign in through the browser with no terminal. Empty
+    /// where signing in needs the harness's own prompt.
+    pub browser: Cow<'static, [Cow<'static, str>]>,
+    /// Arguments that succeed when signed in and fail otherwise.
+    pub status: Cow<'static, [Cow<'static, str>]>,
+    /// Sign-ins for different accounts cannot overlap.
+    pub one_at_a_time: bool,
+    /// What a failed usage read says about signing in.
+    pub hint: Cow<'static, str>,
+    /// Why an account has no plan limits to show.
+    pub no_plan: Cow<'static, str>,
+    /// The page a usage read without a sign-in may open.
+    pub page: Cow<'static, str>,
+    /// The command setup offers for a found, signed-out harness.
+    /// Empty to use the binary when the registry builds the description.
+    pub setup_command: Cow<'static, str>,
+    /// The instruction setup shows above that command.
+    pub setup_hint: Cow<'static, str>,
+}
+
+impl SignIn {
+    /// Generic commands and words for a harness that supplies only what differs.
+    /// The registry fills an empty setup command from the described binary.
+    pub const GENERIC: Self = Self {
+        terminal: Cow::Borrowed(""),
+        browser: Cow::Borrowed(&[]),
+        status: Cow::Borrowed(&[]),
+        one_at_a_time: false,
+        hint: Cow::Borrowed("{product} is not signed in on this account."),
+        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none."),
+        page: Cow::Borrowed("a sign-in page"),
+        setup_command: Cow::Borrowed(""),
+        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+    };
+}
+
+/// The account and environment whose locally held credentials are checked.
+/// The keychain callback checks presence only, never reads a secret.
+pub struct AccountCtx<'a> {
+    /// The home under which the harness keeps its own account.
+    pub home: &'a Path,
+    /// The login shell's captured environment, including directory overrides.
+    pub vars: &'a HashMap<String, String>,
+    /// Whether a keychain service holds credentials, without reading them.
+    pub keychain: &'a (dyn Fn(&str) -> bool + Sync),
+}
+
 impl Description {
+    /// Fills omitted sign-in data from this description's binary.
+    pub fn with_sign_in_defaults(mut self) -> Self {
+        if self.sign_in.setup_command.is_empty() {
+            self.sign_in.setup_command = self.binary.clone();
+        }
+        self
+    }
+
     /// Whether an account can name a directory of its own for it: whether a
     /// variable moves its directory.
     pub fn takes_account_dir(&self) -> bool {
@@ -671,6 +742,21 @@ pub trait Harness: Send + Sync {
     /// Where the agent's binary lives, looked up on the captured environment's
     /// PATH rather than on this process's own.
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf>;
+
+    /// The version reported by the binary, with the setup check's deadline.
+    fn version(
+        &self,
+        binary: &Path,
+        home: &Path,
+        vars: &HashMap<String, String>,
+    ) -> Option<String> {
+        crate::setup::version_of(binary, home, vars)
+    }
+
+    /// Whether local credentials are present, or unknown where not inspectable.
+    fn signed_in(&self, _ctx: &AccountCtx<'_>) -> Option<bool> {
+        None
+    }
 
     /// Starts a fresh conversation under an id the workbench chose. Owning the
     /// id from the start is what lets the pane tell a running session's
@@ -1452,9 +1538,26 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     binary: Cow::Borrowed("claude"),
     dir_var: Cow::Borrowed(CLAUDE_CONFIG_VAR),
     default_dir: Cow::Borrowed(".claude"),
-    sign_in: Cow::Borrowed("claude auth login"),
-    login: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
-    login_status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+    setup: crate::adapter::Setup {
+        command: Some(Cow::Borrowed(if cfg!(windows) {
+            "irm https://claude.ai/install.ps1 | iex"
+        } else {
+            "curl -fsSL https://claude.ai/install.sh | bash"
+        })),
+        link: Cow::Borrowed("https://code.claude.com/docs/en/setup"),
+        oldest: None,
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("claude auth login"),
+        browser: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("login")]),
+        status: Cow::Borrowed(&[Cow::Borrowed("auth"), Cow::Borrowed("status")]),
+        one_at_a_time: false,
+        hint: Cow::Borrowed("Not signed in to {product} on this account. Sign in with /login in a session of it."),
+        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's."),
+        page: Cow::Borrowed("a sign-in page"),
+        setup_command: Cow::Borrowed("claude"),
+        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+    },
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1542,6 +1645,10 @@ pub(crate) fn name_session(command: &mut CommandBuilder, ctx: &LaunchCtx) {
 impl Harness for ClaudeCode {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
+    }
+
+    fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
+        Some(claude_signed_in(ctx.home, ctx.vars, ctx.keychain))
     }
 
     fn describe(&self) -> &Description {
@@ -1706,9 +1813,22 @@ pub const CODEX_HARNESS: Description = Description {
     binary: Cow::Borrowed("codex"),
     dir_var: Cow::Borrowed(CODEX_HOME_VAR),
     default_dir: Cow::Borrowed(".codex"),
-    sign_in: Cow::Borrowed("codex login"),
-    login: Cow::Borrowed(&[Cow::Borrowed("login")]),
-    login_status: Cow::Borrowed(&[Cow::Borrowed("login"), Cow::Borrowed("status")]),
+    setup: crate::adapter::Setup {
+        command: Some(Cow::Borrowed("npm install -g @openai/codex")),
+        link: Cow::Borrowed("https://developers.openai.com/codex/cli"),
+        oldest: None,
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("codex login"),
+        browser: Cow::Borrowed(&[Cow::Borrowed("login")]),
+        status: Cow::Borrowed(&[Cow::Borrowed("login"), Cow::Borrowed("status")]),
+        one_at_a_time: true,
+        hint: Cow::Borrowed("This account is not signed in to {product}. Run {binary} login in a terminal and sign in."),
+        no_plan: Cow::Borrowed("This account has no plan limits to show. A login with an API key or a cloud provider has none, nor has {product} with no login; sign in with /login to see a plan's."),
+        page: Cow::Borrowed("a sign-in page"),
+        setup_command: Cow::Borrowed("codex"),
+        setup_hint: Cow::Borrowed("Run it once in a terminal and sign in."),
+    },
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1808,6 +1928,10 @@ impl Codex {
 }
 
 impl Harness for Codex {
+    fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
+        codex_signed_in(ctx.home, ctx.vars)
+    }
+
     fn describe(&self) -> &Description {
         &CODEX_HARNESS
     }
@@ -1900,9 +2024,15 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     binary: Cow::Borrowed("gemini"),
     dir_var: Cow::Borrowed("GEMINI_CLI_HOME"),
     default_dir: Cow::Borrowed(".gemini"),
-    sign_in: Cow::Borrowed("gemini"),
-    login: Cow::Borrowed(&[]),
-    login_status: Cow::Borrowed(&[]),
+    setup: crate::adapter::Setup {
+        command: None,
+        link: Cow::Borrowed("https://example.test/install"),
+        oldest: None,
+    },
+    sign_in: crate::adapter::SignIn {
+        terminal: Cow::Borrowed("gemini"),
+        ..crate::adapter::SignIn::GENERIC
+    },
     caps: Caps {
         resumable: true,
         acp: true,
@@ -1976,7 +2106,7 @@ impl Registry {
     /// offered. What the window learns them from.
     pub fn harnesses(&self) -> Vec<Description> {
         self.adapters()
-            .map(|adapter| adapter.describe().clone())
+            .map(|adapter| adapter.describe().clone().with_sign_in_defaults())
             .collect()
     }
 
@@ -1985,7 +2115,7 @@ impl Registry {
     /// settings, as its harness describes it.
     pub fn harnesses_at(&self, home: Option<&Path>) -> Vec<Description> {
         self.adapters()
-            .map(|harness| harness.describe_at(home))
+            .map(|harness| harness.describe_at(home).with_sign_in_defaults())
             .collect()
     }
 
@@ -2051,6 +2181,79 @@ pub(crate) fn test_registry() -> &'static Registry {
     &REGISTRY
 }
 
+/// The variables that sign Claude Code in without a sign-in of its own: an
+/// API key, a token, or a cloud provider's credentials.
+const CLAUDE_SIGNED_IN_VARS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+];
+
+/// Whether Claude Code has credentials: a variable that signs it in, the
+/// credentials file in its directory, the account its state file records,
+/// or the item it keeps in the system's keychain.
+fn claude_signed_in(
+    home: &Path,
+    vars: &HashMap<String, String>,
+    keychain: &(dyn Fn(&str) -> bool + Sync),
+) -> bool {
+    if CLAUDE_SIGNED_IN_VARS.iter().any(|name| {
+        vars.get(*name)
+            .is_some_and(|value| !value.trim().is_empty())
+    }) {
+        return true;
+    }
+    if crate::account::harness_dir(&CLAUDE_CODE_HARNESS, home, None, vars)
+        .join(".credentials.json")
+        .is_file()
+    {
+        return true;
+    }
+    records_account(&crate::account::claude_json(home, None, vars)) || keychain(CLAUDE_KEYCHAIN)
+}
+
+/// Whether Claude Code's state file records an account. The file is read as
+/// it is parsed and the account is passed over, never held.
+fn records_account(path: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct State {
+        #[serde(rename = "oauthAccount")]
+        oauth_account: Option<serde::de::IgnoredAny>,
+    }
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|file| serde_json::from_reader::<_, State>(std::io::BufReader::new(file)).ok())
+        .is_some_and(|state| state.oauth_account.is_some())
+}
+
+/// The keychain service Claude Code keeps its credentials under.
+pub(crate) const CLAUDE_KEYCHAIN: &str = "Claude Code-credentials";
+
+/// Whether Codex has credentials: the file its sign-in writes. Codex can be
+/// set to keep them in the system's keyring instead, which is not looked
+/// into, so with any store but the file it cannot be told and is None.
+fn codex_signed_in(home: &Path, vars: &HashMap<String, String>) -> Option<bool> {
+    let codex_home = crate::account::harness_dir(&CODEX_HARNESS, home, None, vars);
+    if codex_home.join("auth.json").is_file() {
+        return Some(true);
+    }
+    let store = std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|config| {
+            config
+                .get("cli_auth_credentials_store")
+                .and_then(|item| item.as_str())
+                .map(str::to_string)
+        });
+    match store.as_deref() {
+        None | Some("file") => Some(false),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2095,6 +2298,11 @@ mod tests {
         let owned = |product: &str| {
             let mut description = CODEX_HARNESS.clone();
             description.id = Cow::Owned(String::from("owned"));
+            description.binary = Cow::Owned(String::from("owned-cli"));
+            description.sign_in = SignIn {
+                terminal: "owned-cli login".into(),
+                ..SignIn::GENERIC
+            };
             description.product = Cow::Owned(product.to_string());
             description.modes = Cow::Owned(description.modes.to_vec());
             description.modes.to_mut()[0].label = Cow::Owned(String::from("Owned mode"));
@@ -2111,6 +2319,14 @@ mod tests {
             .register(std::sync::Arc::new(owned("Duplicate")))
             .unwrap_err();
         assert!(error.contains("owned"), "{error}");
+        for descriptions in [registry.harnesses(), registry.harnesses_at(None)] {
+            let description = descriptions
+                .iter()
+                .find(|description| description.id == "owned")
+                .unwrap();
+            assert_eq!(description.sign_in.setup_command, "owned-cli");
+            assert_eq!(description.sign_in.hint, SignIn::GENERIC.hint);
+        }
         let harness = registry.adapter_for("owned").unwrap();
         assert_eq!(harness.describe().product, "Owned CLI");
         assert_eq!(harness.describe().modes[0].label, "Owned mode");
@@ -2431,6 +2647,35 @@ mod tests {
     const DESCRIBED: &str = include_str!("../../../../tests/fixtures/harnesses.json");
 
     #[test]
+    fn generic_sign_in_defaults_to_the_described_binary_without_a_slash_command() {
+        let description = Description {
+            binary: Cow::Owned("custom-cli".to_string()),
+            sign_in: SignIn::GENERIC,
+            ..MADE_UP_HARNESS
+        }
+        .with_sign_in_defaults();
+        let sign_in = description.sign_in;
+        assert_eq!(sign_in.setup_command, "custom-cli");
+        let explicit = Description {
+            sign_in: SignIn {
+                setup_command: "custom-cli setup".into(),
+                ..SignIn::GENERIC
+            },
+            ..MADE_UP_HARNESS
+        }
+        .with_sign_in_defaults();
+        assert_eq!(explicit.sign_in.setup_command, "custom-cli setup");
+        assert_eq!(sign_in.hint, SignIn::GENERIC.hint);
+        assert_eq!(sign_in.page, SignIn::GENERIC.page);
+        assert_eq!(sign_in.setup_hint, SignIn::GENERIC.setup_hint);
+        assert_eq!(sign_in.no_plan, "This account has no plan limits to show. A login with an API key or a cloud provider has none.");
+        assert!(sign_in.terminal.is_empty());
+        assert!(sign_in.browser.is_empty());
+        assert!(sign_in.status.is_empty());
+        assert!(!sign_in.one_at_a_time);
+    }
+
+    #[test]
     fn each_harness_is_described_by_its_adapter() {
         let registry = crate::adapter::Registry::default();
         assert_eq!(
@@ -2443,6 +2688,12 @@ mod tests {
         // turns are not heard there.
         if cfg!(windows) {
             fixed[2]["caps"]["heard"] = Value::Bool(false);
+        }
+        if cfg!(windows) {
+            fixed[0]["setup"]["command"] = "irm https://claude.ai/install.ps1 | iex".into();
+        }
+        if cfg!(target_os = "macos") {
+            fixed[2]["setup"]["command"] = "brew install --cask antigravity-cli".into();
         }
         assert_eq!(described, fixed);
         for adapter in registry.adapters() {

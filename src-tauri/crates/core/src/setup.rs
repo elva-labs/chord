@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{account, adapter, env};
+use crate::{adapter, env};
 
 /// How long a program has to answer: to say its version, or whether the
 /// developer tools or a keychain item are there. A program that takes
@@ -87,6 +87,7 @@ struct Wanted<'a> {
     name: &'a str,
     binary: &'a str,
     agent: bool,
+    setup: adapter::Setup,
 }
 
 /// Each harness described, in the order they are offered, then git.
@@ -98,12 +99,14 @@ fn wanted(harnesses: &[adapter::Description]) -> Vec<Wanted<'_>> {
             name: &harness.product,
             binary: &harness.binary,
             agent: true,
+            setup: harness.setup.clone(),
         })
         .chain([Wanted {
             id: "git",
             name: "git",
             binary: "git",
             agent: false,
+            setup: git_setup(),
         }])
         .collect()
 }
@@ -174,7 +177,7 @@ fn check_with(
     let checks = std::thread::scope(|scope| {
         let running: Vec<_> = wanted
             .iter()
-            .map(|wanted| scope.spawn(move || one(wanted, home, vars, keychain)))
+            .map(|wanted| scope.spawn(move || one(registry, wanted, home, vars, keychain)))
             .collect();
         running
             .into_iter()
@@ -189,7 +192,7 @@ fn check_with(
                     version: None,
                     signed_in: None,
                     older_than: None,
-                    install: install(wanted.id),
+                    install: install(&wanted.setup),
                 })
             })
             .collect()
@@ -201,28 +204,34 @@ fn check_with(
 }
 
 fn one(
+    registry: &adapter::Registry,
     wanted: &Wanted,
     home: &Path,
     vars: &HashMap<String, String>,
     keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Check {
     let path = find(wanted.binary, vars);
-    let version = path
-        .as_deref()
-        .and_then(|path| version_of(path, home, vars));
-    let signed_in = match (&path, wanted.id) {
-        (Some(_), "claude-code") => Some(claude_signed_in(home, vars, keychain)),
-        (Some(_), "codex") => codex_signed_in(home, vars),
-        (Some(_), "antigravity") => antigravity_signed_in(home, vars, keychain),
-        _ => None,
-    };
-    let older_than = match (&version, wanted.id) {
-        (Some(found), "antigravity") if crate::antigravity::older_than_oldest(found) => {
-            let (major, minor, patch) = crate::antigravity::ANTIGRAVITY_OLDEST;
-            Some(format!("{major}.{minor}.{patch}"))
-        }
-        _ => None,
-    };
+    let harness = registry.adapter_for(wanted.id);
+    let version = path.as_deref().and_then(|path| match harness {
+        Some(harness) => harness.version(path, home, vars),
+        None => version_of(path, home, vars),
+    });
+    let signed_in = path.as_ref().and_then(|_| {
+        harness.and_then(|harness| {
+            harness.signed_in(&adapter::AccountCtx {
+                home,
+                vars,
+                keychain,
+            })
+        })
+    });
+    let older_than = version.as_ref().and_then(|found| {
+        wanted
+            .setup
+            .oldest
+            .filter(|oldest| crate::version::older_than(found, *oldest))
+            .map(|(major, minor, patch)| format!("{major}.{minor}.{patch}"))
+    });
     Check {
         id: wanted.id.to_string(),
         name: wanted.name.to_string(),
@@ -232,7 +241,7 @@ fn one(
         version,
         signed_in,
         older_than,
-        install: install(wanted.id),
+        install: install(&wanted.setup),
     }
 }
 
@@ -338,56 +347,6 @@ fn version_in(text: &str) -> Option<String> {
     })
 }
 
-/// The variables that sign Claude Code in without a sign-in of its own: an
-/// API key, a token, or a cloud provider's credentials.
-const CLAUDE_SIGNED_IN_VARS: [&str; 5] = [
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CODE_USE_BEDROCK",
-    "CLAUDE_CODE_USE_VERTEX",
-];
-
-/// Whether Claude Code has credentials: a variable that signs it in, the
-/// credentials file in its directory, the account its state file records,
-/// or the item it keeps in the system's keychain.
-fn claude_signed_in(
-    home: &Path,
-    vars: &HashMap<String, String>,
-    keychain: &(dyn Fn(&str) -> bool + Sync),
-) -> bool {
-    if CLAUDE_SIGNED_IN_VARS.iter().any(|name| {
-        vars.get(*name)
-            .is_some_and(|value| !value.trim().is_empty())
-    }) {
-        return true;
-    }
-    if account::harness_dir(&adapter::CLAUDE_CODE_HARNESS, home, None, vars)
-        .join(".credentials.json")
-        .is_file()
-    {
-        return true;
-    }
-    records_account(&account::claude_json(home, None, vars)) || keychain(CLAUDE_KEYCHAIN)
-}
-
-/// Whether Claude Code's state file records an account. The file is read as
-/// it is parsed and the account is passed over, never held.
-fn records_account(path: &Path) -> bool {
-    #[derive(Deserialize)]
-    struct State {
-        #[serde(rename = "oauthAccount")]
-        oauth_account: Option<serde::de::IgnoredAny>,
-    }
-    std::fs::File::open(path)
-        .ok()
-        .and_then(|file| serde_json::from_reader::<_, State>(std::io::BufReader::new(file)).ok())
-        .is_some_and(|state| state.oauth_account.is_some())
-}
-
-/// The keychain service Claude Code keeps its credentials under.
-const CLAUDE_KEYCHAIN: &str = "Claude Code-credentials";
-
 /// Whether the keychain holds an item of `service`. Only the item's
 /// presence is asked for, never its secret, so the system does not ask the
 /// user for leave.
@@ -405,115 +364,29 @@ fn keychain_holds(_service: &str) -> bool {
     false
 }
 
-/// Whether Codex has credentials: the file its sign-in writes. Codex can be
-/// set to keep them in the system's keyring instead, which is not looked
-/// into, so with any store but the file it cannot be told and is None.
-fn codex_signed_in(home: &Path, vars: &HashMap<String, String>) -> Option<bool> {
-    let codex_home = account::harness_dir(&adapter::CODEX_HARNESS, home, None, vars);
-    if codex_home.join("auth.json").is_file() {
-        return Some(true);
-    }
-    let store = std::fs::read_to_string(codex_home.join("config.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .and_then(|config| {
-            config
-                .get("cli_auth_credentials_store")
-                .and_then(|item| item.as_str())
-                .map(str::to_string)
-        });
-    match store.as_deref() {
-        None | Some("file") => Some(false),
-        Some(_) => None,
-    }
-}
-
-/// The keychain service Antigravity CLI keeps its Google login under, one
-/// login the Antigravity app and IDE share.
-const ANTIGRAVITY_KEYCHAIN: &str = "gemini";
-
-/// The variable that signs Antigravity CLI in with the machine's Google
-/// Cloud credentials, when set to `true`.
-const ANTIGRAVITY_ADC_VAR: &str = "AGY_ADC_AUTH";
-
-/// The variable holding a Gemini API key, which signs Antigravity CLI in
-/// only where its settings name the Gemini API as the model provider.
-const ANTIGRAVITY_KEY_VAR: &str = "GEMINI_API_KEY";
-
-/// Antigravity CLI's own settings, under its folder.
-const ANTIGRAVITY_SETTINGS: &str = "antigravity-cli/settings.json";
-
-/// Whether Antigravity CLI has credentials: the machine's Google Cloud
-/// credentials turned on, a Gemini API key where its settings name the
-/// Gemini API as `modelProvider`, or on macOS the item its Google login
-/// keeps in the keychain. Elsewhere the login is not looked for, so with
-/// neither variable it cannot be told and is None.
-fn antigravity_signed_in(
-    home: &Path,
-    vars: &HashMap<String, String>,
-    keychain: &(dyn Fn(&str) -> bool + Sync),
-) -> Option<bool> {
-    if vars
-        .get(ANTIGRAVITY_ADC_VAR)
-        .is_some_and(|value| value == "true")
-    {
-        return Some(true);
-    }
-    let keyed = vars
-        .get(ANTIGRAVITY_KEY_VAR)
-        .is_some_and(|key| !key.trim().is_empty());
-    if keyed {
-        let settings =
-            account::harness_dir(&crate::antigravity::ANTIGRAVITY_HARNESS, home, None, vars)
-                .join(ANTIGRAVITY_SETTINGS);
-        let provider_is_gemini = std::fs::read_to_string(settings)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .is_some_and(|settings| settings["modelProvider"] == "gemini");
-        if provider_is_gemini {
-            return Some(true);
-        }
-    }
-    cfg!(target_os = "macos").then(|| keychain(ANTIGRAVITY_KEYCHAIN))
-}
-
 /// The system's version, `27.2` on macOS, as About copies it for an issue.
 pub fn system_version() -> Option<String> {
     sysinfo::System::os_version().ok()
 }
 
-fn install(id: &str) -> Install {
-    let (command, link) = match id {
-        "claude-code" => (
-            Some(if cfg!(windows) {
-                "irm https://claude.ai/install.ps1 | iex"
-            } else {
-                "curl -fsSL https://claude.ai/install.sh | bash"
-            }),
-            "https://code.claude.com/docs/en/setup",
-        ),
-        "codex" => (
-            Some("npm install -g @openai/codex"),
-            "https://developers.openai.com/codex/cli",
-        ),
-        "antigravity" => (
-            cfg!(target_os = "macos").then_some("brew install --cask antigravity-cli"),
-            "https://antigravity.google/docs/install?tab=cli",
-        ),
-        _ => (
-            if cfg!(target_os = "macos") {
-                Some("xcode-select --install")
-            } else if cfg!(windows) {
-                Some("winget install --id Git.Git -e")
-            } else {
-                None
-            },
-            "https://git-scm.com/downloads",
-        ),
-    };
+fn install(setup: &adapter::Setup) -> Install {
     Install {
-        command: command.map(str::to_string),
-        link: link.to_string(),
+        command: setup.command.as_deref().map(str::to_string),
+        link: setup.link.to_string(),
+    }
+}
+
+fn git_setup() -> adapter::Setup {
+    adapter::Setup {
+        command: if cfg!(target_os = "macos") {
+            Some("xcode-select --install".into())
+        } else if cfg!(windows) {
+            Some("winget install --id Git.Git -e".into())
+        } else {
+            None
+        },
+        link: "https://git-scm.com/downloads".into(),
+        oldest: None,
     }
 }
 
@@ -589,6 +462,12 @@ fn write_welcome(home: &Path, welcome: &Welcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::adapter::CLAUDE_KEYCHAIN;
+    #[cfg(unix)]
+    use crate::antigravity::{
+        ANTIGRAVITY_ADC_VAR, ANTIGRAVITY_KEYCHAIN, ANTIGRAVITY_KEY_VAR, ANTIGRAVITY_SETTINGS,
+    };
     use crate::scratch::Scratch;
 
     #[cfg(unix)]
@@ -816,16 +695,98 @@ mod tests {
         assert_eq!(rows(&four)[4].0, "git");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn setup_uses_a_registered_harness_checks_and_installation() {
+        struct Custom(adapter::Description);
+        impl adapter::Harness for Custom {
+            fn describe(&self) -> &adapter::Description {
+                &self.0
+            }
+            fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn version(
+                &self,
+                _binary: &Path,
+                home: &Path,
+                vars: &HashMap<String, String>,
+            ) -> Option<String> {
+                assert!(home.is_dir());
+                vars.get("CUSTOM_VERSION").cloned()
+            }
+            fn signed_in(&self, ctx: &adapter::AccountCtx<'_>) -> Option<bool> {
+                Some((ctx.keychain)("custom-service"))
+            }
+            fn launch(
+                &self,
+                _ctx: &adapter::LaunchCtx,
+                _session: &str,
+            ) -> Result<adapter::Surface, String> {
+                unreachable!()
+            }
+            fn resume(
+                &self,
+                _ctx: &adapter::LaunchCtx,
+                _session: &str,
+            ) -> Result<adapter::Surface, String> {
+                unreachable!()
+            }
+        }
+        let home = Scratch::new("setup-contract-home");
+        let bin = Scratch::new("setup-contract-bin");
+        program(&bin, "custom-cli", "exit 1");
+        let mut description = adapter::MADE_UP_HARNESS;
+        description.id = "setup-contract".into();
+        description.binary = "custom-cli".into();
+        description.setup = adapter::Setup {
+            command: Some("install custom-cli".into()),
+            link: "https://example.test/custom".into(),
+            oldest: Some((2, 0, 0)),
+        };
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(Custom(description)))
+            .unwrap();
+        let mut vars = vars(&bin);
+        vars.insert("CUSTOM_VERSION".into(), "1.9.9".into());
+        let checked = check_with(&registry, &home, &vars, true, &|service| {
+            service == "custom-service"
+        });
+        let found = by_id(&checked, "setup-contract");
+        assert_eq!(found.version.as_deref(), Some("1.9.9"));
+        assert_eq!(found.signed_in, Some(true));
+        assert_eq!(found.older_than.as_deref(), Some("2.0.0"));
+        assert_eq!(found.install.command.as_deref(), Some("install custom-cli"));
+        assert_eq!(found.install.link, "https://example.test/custom");
+        std::fs::remove_file(bin.join("custom-cli")).unwrap();
+        let checked = check_with(&registry, &home, &vars, true, &no_keychain);
+        let missing = by_id(&checked, "setup-contract");
+        assert_eq!(
+            (
+                missing.version.as_ref(),
+                missing.signed_in,
+                missing.older_than.as_ref()
+            ),
+            (None, None, None)
+        );
+        assert_eq!(missing.install, found.install);
+    }
+
     #[test]
     fn every_check_says_where_to_install_it() {
         let registry = crate::adapter::Registry::default();
         for wanted in &wanted(&registry.harnesses()) {
-            assert!(install(wanted.id).link.starts_with("https://"));
+            assert!(install(&wanted.setup).link.starts_with("https://"));
         }
-        assert!(install("claude-code").command.is_some());
-        assert!(install("codex").command.is_some());
+        assert!(install(&adapter::CLAUDE_CODE_HARNESS.setup)
+            .command
+            .is_some());
+        assert!(install(&adapter::CODEX_HARNESS.setup).command.is_some());
         assert_eq!(
-            install("antigravity").command.as_deref(),
+            install(&crate::antigravity::ANTIGRAVITY_HARNESS.setup)
+                .command
+                .as_deref(),
             cfg!(target_os = "macos").then_some("brew install --cask antigravity-cli")
         );
     }

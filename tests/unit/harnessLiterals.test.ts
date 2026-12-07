@@ -43,10 +43,6 @@ const ALLOW_LIST: Record<string, Allowed> = {
     count: 2,
     why: "InstalledAgent.source union waits for the core to send each installed agent's harness id.",
   },
-  "src/lib/limitsWords.ts": {
-    count: 5,
-    why: "Per-harness sign-in hints, sign-in page phrasing and the no-plan line wait for SignIn words on harness descriptions.",
-  },
   "src/lib/modelCatalog.svelte.ts": {
     count: 3,
     why: "Model catalog reader dispatches to codex_models and antigravity_models until the generic harness_models route lands.",
