@@ -308,7 +308,7 @@ fn target_files(
     if carried.files.len() > MAX_FILES || !carried.files.iter().any(|f| f.path == primary) {
         return Err(Error::Failed("The conversation is incomplete".into()));
     }
-    let target_folder = crate::transcripts::folder_name(&to.folder);
+    let target_folder = crate::claude_records::folder_name(&to.folder);
     let conversation = Conversation::new(1, serde_json::json!({"id": id, "folder": target_folder}));
     handle(&conversation)?;
     let map = PathMap::new(from, to);

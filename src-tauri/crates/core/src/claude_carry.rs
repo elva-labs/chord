@@ -50,7 +50,7 @@ impl Carry for ClaudeCode {
     ) -> Result<Conversation, Error> {
         let conversation = Conversation::new(
             1,
-            json!({"id": session, "folder": crate::transcripts::folder_name(folder)}),
+            json!({"id": session, "folder": crate::claude_records::folder_name(folder)}),
         );
         let (_, _, path) = handle(&conversation)?;
         open_regular_under(ctx.account_dir, &path)?;
@@ -221,7 +221,7 @@ mod tests {
             state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
-        let dir = crate::transcripts::directory_for(&root, Path::new("/repo"));
+        let dir = crate::claude_records::directory_for(&root, Path::new("/repo"));
         std::fs::create_dir_all(dir.join(ID).join("subagents")).unwrap();
         std::fs::write(dir.join(format!("{ID}.jsonl")), b"{}\n").unwrap();
         std::fs::write(dir.join("other.jsonl"), b"private\n").unwrap();
@@ -252,7 +252,7 @@ mod tests {
             state_dir: &crate::scratch::Scratch::new("carry-state"),
             vars: &vars,
         };
-        let dir = crate::transcripts::directory_for(&root, Path::new("/repo"));
+        let dir = crate::claude_records::directory_for(&root, Path::new("/repo"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(root.join("private"), b"private").unwrap();
         let primary = dir.join(format!("{ID}.jsonl"));
@@ -289,7 +289,7 @@ mod review_tests {
         let cwd = std::path::PathBuf::from(format!("/repo/{}", "folder".repeat(50)));
         let directory = root
             .join("projects")
-            .join(crate::transcripts::folder_name(&cwd));
+            .join(crate::claude_records::folder_name(&cwd));
         std::fs::create_dir_all(&directory).unwrap();
         let transcript = directory.join(format!("{ID}.jsonl"));
         std::fs::write(&transcript, b"{}\n").unwrap();
@@ -338,7 +338,7 @@ mod review_tests {
         };
         let directory = account
             .join("projects")
-            .join(crate::transcripts::folder_name(Path::new("/repo")));
+            .join(crate::claude_records::folder_name(Path::new("/repo")));
         std::fs::create_dir_all(directory.join(ID).join("subagents")).unwrap();
         std::fs::write(directory.join(format!("{ID}.jsonl")), b"{}\n").unwrap();
         let handle = ClaudeCode

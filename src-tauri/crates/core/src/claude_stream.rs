@@ -257,7 +257,7 @@ impl Protocol for ClaudeStream {
             command.arg("--append-system-prompt-file").arg(&file);
             files.push(file);
         }
-        let own = launch.extras.claude_code();
+        let own = crate::adapter::ClaudeCodeStart::of(launch.start);
         if launch.resume && own.afresh {
             command.args(["--system-prompt-snapshot", "off"]);
         }
@@ -319,7 +319,7 @@ impl Protocol for ClaudeStream {
             launch.effort,
         );
         stream.reads_only = launch.reads_only;
-        stream.wrap_up_at = launch.extras.claude_code().wrap_up_at;
+        stream.wrap_up_at = crate::adapter::ClaudeCodeStart::of(launch.start).wrap_up_at;
         stream.attached = launch.tool_server.is_some();
         stream.run = launch
             .home
@@ -6604,8 +6604,8 @@ mod tests {
 
     #[test]
     fn a_resumed_conversation_starts_in_the_mode_its_transcript_last_ran_in() {
+        use crate::claude_records::directory_for;
         use crate::scratch::Scratch;
-        use crate::transcripts::directory_for;
         let home = Scratch::new("claude-stream-resumed-mode");
         let config = home.join("account");
         let folder = Path::new("/projects/demo");

@@ -1,7 +1,7 @@
 use super::*;
+use crate::claude_records::directory_for;
 use crate::integrated::ChangeKind;
 use crate::scratch::Scratch;
-use crate::transcripts::directory_for;
 use serde_json::json;
 use std::io::Write;
 
@@ -380,7 +380,7 @@ fn finds_a_long_project_under_the_name_claude_code_shortens_it_to() {
     std::fs::create_dir_all(&projects).unwrap();
     // Nothing under the shortened name yet: the form cannot be confirmed.
     assert!(locate(&home, project, None, SESSION).is_err());
-    let folder = projects.join(crate::transcripts::folder_name(project));
+    let folder = projects.join(crate::claude_records::folder_name(project));
     std::fs::create_dir_all(&folder).unwrap();
     assert_eq!(locate(&home, project, None, SESSION).unwrap(), None);
     std::fs::write(folder.join(format!("{SESSION}.jsonl")), REWOUND).unwrap();
@@ -390,7 +390,7 @@ fn finds_a_long_project_under_the_name_claude_code_shortens_it_to() {
     );
     // A start folder under it is shortened to the same head and found too.
     let worktree = project.join("tidy");
-    let other = projects.join(crate::transcripts::folder_name(&worktree));
+    let other = projects.join(crate::claude_records::folder_name(&worktree));
     std::fs::rename(&folder, &other).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     assert_eq!(

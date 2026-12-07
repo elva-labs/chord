@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::claude_records::{mangle, FOLDER_MOST};
 use crate::claude_stream::{
     file_changes, is_delivery_notice, steps, text_of, tool_kind, usage_limit, PLAN_TOOL, TODO_TOOL,
 };
@@ -30,7 +31,6 @@ use crate::integrated::{
     CommandState, CompactReason, Event, History, Image, LimitKind, MessageState, Outcome, Said,
     ToolKind,
 };
-use crate::transcripts::{mangle, FOLDER_MOST};
 
 /// A line longer than this is passed over.
 #[cfg(not(test))]
@@ -98,7 +98,7 @@ pub fn locate(
     let under = format!("{}-", mangle(project));
     let named: Vec<String> = std::iter::once(project)
         .chain(cwd)
-        .map(crate::transcripts::folder_name)
+        .map(crate::claude_records::folder_name)
         .collect();
     // A shortened name ends in a hash, so a folder of the project or of a
     // path under it is taken by the head it shares with it.

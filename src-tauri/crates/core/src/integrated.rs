@@ -1018,7 +1018,7 @@ pub struct Launch<'a> {
     /// where there is none.
     pub home: Option<&'a Path>,
     /// What the start gives this harness alone, as its adapter made it.
-    pub extras: &'a crate::adapter::Extras,
+    pub start: &'a crate::adapter::Start,
 }
 
 /// How one agent is started and spoken to as an integrated session.
@@ -6838,7 +6838,7 @@ pub(crate) mod tests {
             resume_at: None,
             reads_only: false,
             home: None,
-            extras: &crate::adapter::NO_EXTRAS,
+            start: &crate::adapter::NO_START,
         }
     }
 
@@ -7584,7 +7584,7 @@ pub(crate) mod tests {
         let project = home.join("project");
         let account = home.join("work");
         let server = home.join("chord-remote");
-        let claude = crate::adapter::Extras::ClaudeCode(crate::adapter::ClaudeCodeExtras {
+        let claude = crate::adapter::Start::new(crate::adapter::ClaudeCodeStart {
             afresh: true,
             compact_at: Some(300_000),
             spending: vec![
@@ -7593,7 +7593,7 @@ pub(crate) mod tests {
             ],
             ..Default::default()
         });
-        let codex = crate::adapter::Extras::Codex(crate::adapter::CodexExtras {
+        let codex = crate::adapter::Start::new(crate::adapter::CodexStart {
             profile: vec![
                 "model=gpt-6.1-terra".to_string(),
                 "model_reasoning_effort=high".to_string(),
@@ -7619,7 +7619,7 @@ pub(crate) mod tests {
             for every in [false, true] {
                 for resume in [false, true] {
                     let extras = match (every, agent) {
-                        (false, _) => &crate::adapter::NO_EXTRAS,
+                        (false, _) => &crate::adapter::NO_START,
                         (true, "claude-code") => &claude,
                         (true, _) => &codex,
                     };
@@ -7641,7 +7641,7 @@ pub(crate) mod tests {
                         resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
                         reads_only: every,
                         home: every.then_some(home.path()),
-                        extras,
+                        start: extras,
                     };
                     let start = if resume { "resume" } else { "start" };
                     let case = if every { "every extra" } else { "none" };

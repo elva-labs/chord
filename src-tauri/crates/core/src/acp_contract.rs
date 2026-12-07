@@ -39,7 +39,7 @@ use jsonschema::ValidatorMap;
 
 use super::*;
 use crate::acp_profiles::{ANTIGRAVITY, ANTIGRAVITY_ACP};
-use crate::adapter::NO_EXTRAS;
+use crate::adapter::NO_START;
 use crate::integrated::Ran;
 
 const SCHEMA: &str = include_str!("../fixtures/acp/schema-v1.json");
@@ -775,7 +775,7 @@ impl Drive {
             resume_at: None,
             reads_only: false,
             home: None,
-            extras: &NO_EXTRAS,
+            start: &NO_START,
         };
         adjust(&mut launch);
         let log = Arc::new(Mutex::new(Log::default()));

@@ -256,7 +256,7 @@ impl Conversation {
             resume_at: None,
             reads_only: false,
             home: None,
-            extras: &crate::adapter::NO_EXTRAS,
+            start: &crate::adapter::NO_START,
         };
         let log = Arc::new(Mutex::new(Log::default()));
         let checked = CheckedAcp {
