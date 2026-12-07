@@ -338,7 +338,7 @@ test("continued under an agent whose sessions run in a terminal, it opens as a c
   expect((await sent()).endsWith("\n\nGo on with the meter.")).toBe(true);
 });
 
-test("a Codex session continued here resumes its own thread in the conversation view and tells Codex the line", async ({ page }) => {
+test("a Codex session continued here, its sessions run in a terminal, resumes its own thread in the conversation view and tells Codex the line", async ({ page }) => {
   await open(
     page,
     {
@@ -346,7 +346,7 @@ test("a Codex session continued here resumes its own thread in the conversation 
       __continueOutcome: { "away-1": { ...continued, harness: "codex", placed: { conversation: {}, session: "thread-1", receipt: {} } } },
     },
     { ...session, harness: "codex" },
-    ["codex"],
+    [],
   );
   await page.getByTestId("elsewhere-card").getByTestId("continue-here").click();
   await expect(page.getByTestId("elsewhere-card")).toHaveCount(0);
