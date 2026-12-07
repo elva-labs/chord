@@ -181,13 +181,14 @@ impl Inner {
         }
     }
 
-    /// Writes the move of `token` as it stands now.
+    /// Writes the move of `token` as it stands now. The file is written
+    /// under the lock, so no stage is seen before the state folder holds it
+    /// and no write lands over a newer one.
     fn save_move(&self, token: &str, entry: Move) {
         let mut slot = self.moves();
         slot.moves.entries.insert(token.to_string(), entry);
-        let entries = slot.moves.entries.clone();
+        self.write_moves(&slot.moves.entries);
         drop(slot);
-        self.write_moves(&entries);
         self.poke();
     }
 
