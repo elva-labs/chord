@@ -121,6 +121,16 @@ export const FRAME_POLICY = readFileSync(new URL("../../src-tauri/frame-policy.t
   .map((line) => line.replaceAll("PAGES", "http://chord-page.localhost"))
   .join("; ");
 
+/** The policy a frame is held to, with the script files of a drawing
+    loaded anyhow, as the app adds them. */
+const framePolicy = (scripts: string[]) =>
+  scripts.length === 0
+    ? FRAME_POLICY
+    : FRAME_POLICY.replace(
+        "script-src 'unsafe-inline' 'unsafe-eval'",
+        `script-src 'unsafe-inline' 'unsafe-eval' ${scripts.join(" ")}`,
+      );
+
 /** What the app answers a frame with whose document it no longer keeps. */
 const FRAME_GONE = `<!doctype html><script>parent.postMessage({workbenchFrameGone:location.href},"*")</script>`;
 const FRAME_GONE_POLICY = "default-src 'none'; script-src 'unsafe-inline'; sandbox allow-scripts";
@@ -251,7 +261,7 @@ export async function backgroundAtRest(page: Page) {
 /** The pages that serve frames' documents already: a test may install the
     fake core on a page more than once. */
 /** Each page's frame documents, by token. */
-const framed = new WeakMap<Page, Map<string, string>>();
+const framed = new WeakMap<Page, Map<string, { html: string; scripts: string[] }>>();
 
 /** Lets every frame document the fake keeps for `page` go, as the app does
     with the oldest once it keeps too many. */
@@ -344,14 +354,15 @@ export async function installFakeCore(
   // their own, so a frame takes no policy from the window. A spec that
   // routes these addresses itself falls back to this for a frame's.
   if (!framed.has(page)) {
-    const frames = new Map<string, string>();
+    const frames = new Map<string, { html: string; scripts: string[] }>();
     framed.set(page, frames);
-    await page.exposeBinding("__frameDocument", (_source, id: string, html: string) => {
-      frames.set(id, html);
+    // A spec may hand a document with no scripts: it then runs none from files.
+    await page.exposeBinding("__frameDocument", (_source, id: string, html: string, scripts: string[] = []) => {
+      frames.set(id, { html, scripts });
     });
     await page.route(`${FRAME_ROOT}*`, (route) => {
-      const html = frames.get(route.request().url().slice(FRAME_ROOT.length));
-      return html === undefined
+      const kept = frames.get(route.request().url().slice(FRAME_ROOT.length));
+      return kept === undefined
         ? route.fulfill({
             status: 404,
             contentType: "text/html; charset=utf-8",
@@ -360,8 +371,8 @@ export async function installFakeCore(
           })
         : route.fulfill({
             contentType: "text/html; charset=utf-8",
-            headers: { "Content-Security-Policy": FRAME_POLICY },
-            body: html,
+            headers: { "Content-Security-Policy": framePolicy(kept.scripts) },
+            body: kept.html,
           });
     });
   }
@@ -2211,23 +2222,74 @@ export async function installFakeCore(
           w.__drawings = (w.__drawings ?? 0) + 1;
           return `http://chord-page.localhost/${btoa(page).replace(/[^a-z0-9]/gi, "")}-${w.__drawings}/`;
         },
+        // What a page could load anyhow, from `__pageAnyhow` by the page's
+        // path; nothing when it is not there. Each ask is counted in
+        // `__pageAnyhowAsked`.
+        pageAnyhow: async (page: string) => {
+          const w = window as unknown as {
+            __pageAnyhow?: Record<string, { folder: string[]; files: { file: string; refused: string | null }[] }>;
+            __pageAnyhowAsked?: number;
+          };
+          w.__pageAnyhowAsked = (w.__pageAnyhowAsked ?? 0) + 1;
+          return w.__pageAnyhow?.[page] ?? { folder: [], files: [] };
+        },
+        // A drawing loaded anyhow, at a base of the form the app gives one:
+        // the drawing's address, then the folders from the project's down
+        // to the page's. The script files allowed are kept by the base, so
+        // the frame drawn for it may run them, as the app's would. Each base
+        // given is kept in `__anyhowBases`; while `__pageAnyhowHeld` is set,
+        // the answer waits for it.
+        pageFilesAnyhow: async (page: string, _root: string | null, shown: string[]) => {
+          const w = window as unknown as {
+            __drawings?: number;
+            __anyhowBases?: string[];
+            __pageAnyhowHeld?: Promise<void>;
+            __pageAnyhow?: Record<string, { folder: string[]; files: { file: string; refused: string | null }[] }>;
+            __anyhowScripts?: Record<string, string[]>;
+          };
+          await w.__pageAnyhowHeld;
+          const known = w.__pageAnyhow?.[page] ?? { folder: [], files: [] };
+          // Only what the user was shown is allowed, as the app does.
+          const found = {
+            folder: known.folder,
+            files: known.files.map((one) =>
+              one.refused === null && !shown.includes(one.file)
+                ? { ...one, refused: "was not on the list when Load anyhow was clicked" }
+                : one,
+            ),
+          };
+          w.__drawings = (w.__drawings ?? 0) + 1;
+          const folders = found.folder.map((name) => `${encodeURIComponent(name)}/`).join("");
+          const base = `http://chord-page.localhost/${btoa(page).replace(/[^a-z0-9]/gi, "")}-${w.__drawings}/${folders}`;
+          (w.__anyhowScripts ??= {})[base] = found.files
+            .filter((one) => one.refused === null && /\.m?js$/.test(one.file))
+            .map((one) => new URL(one.file, base).href);
+          (w.__anyhowBases ??= []).push(base);
+          return { base, files: found.files };
+        },
         // A frame's document at an address of its own, as the app serves it
         // on Windows, answered by the route `installFakeCore` sets up.
         // `__pageFrameRefused` makes it refuse, as an app that cannot keep
         // the document would.
-        pageFrame: async (html: string) => {
+        pageFrame: async (html: string, drawing?: string) => {
           const w = window as unknown as {
             __frames?: number;
             __pageFrameRefused?: boolean;
-            __frameDocument: (id: string, html: string) => Promise<void>;
+            __anyhowScripts?: Record<string, string[]>;
+            __frameDocument: (id: string, html: string, scripts: string[]) => Promise<void>;
           };
           if (w.__pageFrameRefused) throw new Error("the document could not be kept");
           w.__frames = (w.__frames ?? 0) + 1;
           const id = `${Date.now().toString(36)}-${w.__frames}`;
-          await w.__frameDocument(id, html);
+          await w.__frameDocument(id, html, (drawing && w.__anyhowScripts?.[drawing]) || []);
           return `http://chord-page.localhost/frame/${id}`;
         },
         forgetPageFrame: async () => {},
+        // Each drawing let go, by its base, in `__forgottenDrawings`.
+        forgetPageFiles: async (base: string) => {
+          const w = window as unknown as { __forgottenDrawings?: string[] };
+          (w.__forgottenDrawings ??= []).push(base);
+        },
         // Why a page may not load a file, from `__pageRefusals` by the path
         // the page gave; any other is there.
         checkPageFile: async (_page: string, file: string) => {

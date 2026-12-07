@@ -119,3 +119,16 @@ loads again after its document went is handed it anew, and a page the app
 cannot serve says it could not be drawn. An image from the web that a
 Markdown document names, once the user loads it, is fetched by the core
 and drawn from its bytes.
+
+A presented page loads the files in its own folder from an address for
+that drawing alone. When the user asks to load it anyhow, the app gives a
+new drawing an address that holds the folders from the page's project down
+to its own, so a file the page names above its folder is asked for under
+the same token and one above the project never is. The drawing keeps the
+files the list showed that the core allowed when the user asked, the core
+checks each again as it is read, and that drawing's frames may run the
+script files among them by their whole addresses, and no other. The window
+lets each drawing go once it draws the page again or stops showing it, and
+the app keeps a bounded number, so a drawing's address answers nothing
+after. What it covers is in [the agent's
+tools](hooks.md#the-agents-tools).

@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   NAME_LENGTH,
   addressOf,
+  anyhowOf,
+  anyhowWhy,
+  coreName,
+  coreNames,
+  drawingTop,
+  fileAddress,
+  loadableAnyhow,
+  mayLoadAnyhow,
   cutMiddle,
   fileOf,
   openedKind,
@@ -122,5 +130,103 @@ describe("a presented page's frame", () => {
     expect(openedKind("note.mp3")).toBe("audio");
     expect(openedKind("style.css")).toBeNull();
     expect(openedKind("other.html")).toBeNull();
+  });
+});
+
+describe("a page loaded anyhow", () => {
+  /** A narrow drawing, and one loaded anyhow of a page two folders down
+      in its project. */
+  const NARROW = "chord-page://localhost/aa11/";
+  const ANYHOW = "chord-page://localhost/bb22/mockups/file%20tree/";
+  const FILES = [
+    { file: "../../src/lib/styles/tokens.css", refused: null },
+    { file: "tree.js", refused: null },
+    { file: "../../lib/run.mjs", refused: null },
+    { file: "../../.env.css", refused: "is hidden, and hidden files are not loaded" },
+    { file: "../../../../outside.css", refused: "is outside the project the page is in" },
+    { file: "../../README.md", refused: "is not a kind a page loads" },
+  ];
+
+  it("asks the core only of a file above the folder or a script file", () => {
+    expect(mayLoadAnyhow("chord-page://localhost/src/lib/styles/tokens.css", NARROW)).toBe(true);
+    expect(mayLoadAnyhow(`${NARROW}tree.js`, NARROW)).toBe(true);
+    expect(mayLoadAnyhow(`${NARROW}lib/run.MJS?v=1`, NARROW)).toBe(true);
+    expect(mayLoadAnyhow(`${NARROW}gone.png`, NARROW)).toBe(false);
+    expect(mayLoadAnyhow("https://cdn.example.com/a.js", NARROW)).toBe(false);
+  });
+
+  it("offers what is on the list and the core says could load, and nothing else", () => {
+    // What the narrow drawing asked for: `..` past its token is gone.
+    const missed = [
+      "chord-page://localhost/src/lib/styles/tokens.css",
+      `${NARROW}tree.js`,
+      "chord-page://localhost/.env.css",
+      "https://cdn.example.com/a.js",
+    ];
+    expect(loadableAnyhow(FILES, missed, NARROW)).toEqual(["../../src/lib/styles/tokens.css", "tree.js"]);
+    expect(loadableAnyhow(FILES, ["chord-page://localhost/.env.css"], NARROW)).toEqual([]);
+    expect(loadableAnyhow([], missed, NARROW)).toEqual([]);
+    // Escaped or not, an address is the same one.
+    expect(
+      loadableAnyhow([{ file: "a b.js", refused: null }], [`${NARROW}a%20b.js`], NARROW),
+    ).toEqual(["a b.js"]);
+  });
+
+  it("runs the script files allowed at their addresses under the drawing's token, and no other", () => {
+    const { anyhow, refused } = anyhowOf(ANYHOW, FILES);
+    expect(anyhow.top).toBe("chord-page://localhost/bb22/");
+    expect(anyhow.scripts).toEqual([
+      `${ANYHOW}tree.js`,
+      "chord-page://localhost/bb22/lib/run.mjs",
+    ]);
+    const policy = directives(pagePolicy(ANYHOW, anyhow));
+    expect(policy["script-src"]).toBe(
+      `'unsafe-inline' 'unsafe-eval' ${ANYHOW}tree.js chord-page://localhost/bb22/lib/run.mjs`,
+    );
+    expect(policy["style-src"]).toBe("chord-page://localhost/bb22/ 'unsafe-inline'");
+    expect(policy["img-src"]).toBe("chord-page://localhost/bb22/ data: blob:");
+    expect(policy["base-uri"]).toBe(ANYHOW);
+    for (const shut of ["connect-src", "frame-src", "child-src", "worker-src", "object-src", "form-action"])
+      expect(policy[shut]).toBe("'none'");
+    expect(pagePolicy(ANYHOW, anyhow)).not.toMatch(/https?:|\*/);
+    // A file above the project would leave the token: it is never allowed.
+    expect(fileAddress("../../../../outside.css", ANYHOW)).toBe("chord-page://localhost/outside.css");
+    expect(refused.get("chord-page://localhost/bb22/.env.css")).toContain("hidden");
+    const outer = outerDocument("<p>hi</p>", ANYHOW, "t", anyhow);
+    expect(outer.match(/run\.mjs/g)?.length).toBe(2);
+  });
+
+  it("names a file above the folder by the path that climbs to it", () => {
+    const top = drawingTop(ANYHOW);
+    expect(addressOf("chord-page://localhost/bb22/src/lib/styles/tokens.css", ANYHOW, top)).toBe(
+      "../../src/lib/styles/tokens.css",
+    );
+    expect(addressOf("chord-page://localhost/bb22/mockups/up.css", ANYHOW, top)).toBe("../up.css");
+    expect(addressOf(`${ANYHOW}shots/a.png`, ANYHOW, top)).toBe("shots/a.png");
+  });
+
+  it("names a file above the files' host as the page wrote it, not where its address lands", () => {
+    const names = coreNames([...FILES, { file: "../../a b.css", refused: null }], NARROW);
+    expect(coreName("chord-page://localhost/outside.css", names)).toBe("../../../../outside.css");
+    expect(coreName("chord-page://localhost/a%20b.css", names)).toBe("../../a%20b.css");
+    expect(coreName(`${NARROW}tree.js`, names)).toBe("tree.js");
+    expect(coreName(`${NARROW}gone.png`, names)).toBeUndefined();
+  });
+
+  it("says why with the core's word, or that only what the page names loads", () => {
+    const { refused } = anyhowOf(ANYHOW, FILES);
+    expect(anyhowWhy("chord-page://localhost/bb22/README.md", "failed", ANYHOW, refused)).toBe(
+      "is not a kind a page loads",
+    );
+    expect(anyhowWhy("chord-page://localhost/bb22/lib/other.css", "failed", ANYHOW, refused)).toContain(
+      "not named by the page",
+    );
+    expect(anyhowWhy(`${ANYHOW}made.js`, "blocked:script-src-elem", ANYHOW, refused)).toContain(
+      "not named by the page",
+    );
+    // The rest is told as in any drawing.
+    expect(anyhowWhy(`${ANYHOW}gone.png`, "failed", ANYHOW, refused)).toBeNull();
+    expect(anyhowWhy("chord-page://localhost/bb22/x.html", "link", ANYHOW, refused)).toBeNull();
+    expect(anyhowWhy("https://cdn.example.com/a.js", "blocked:connect-src", ANYHOW, refused)).toBeNull();
   });
 });

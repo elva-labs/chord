@@ -498,6 +498,21 @@ struct PageFileParams {
 }
 
 #[derive(Deserialize)]
+struct PageAnyhowParams {
+    page: PathBuf,
+    root: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct PageFileAnyhowParams {
+    page: PathBuf,
+    root: Option<PathBuf>,
+    file: String,
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct DocumentImageParams {
     root: PathBuf,
     document: String,
@@ -1289,6 +1304,16 @@ pub fn dispatch(
             let p: PageFileParams = parse(params)?;
             let range = p.from.map(|from| (from, p.to));
             let file = core.read_page_file(&p.page, &p.file, range)?;
+            value(crate::page_files::PageFileWire::from(file))
+        }
+        "page_anyhow" => {
+            let p: PageAnyhowParams = parse(params)?;
+            value(core.page_anyhow(&p.page, p.root.as_deref())?)
+        }
+        "read_page_file_anyhow" => {
+            let p: PageFileAnyhowParams = parse(params)?;
+            let range = p.from.map(|from| (from, p.to));
+            let file = core.read_page_file_anyhow(&p.page, p.root.as_deref(), &p.file, range)?;
             value(crate::page_files::PageFileWire::from(file))
         }
         "check_page_file" => {

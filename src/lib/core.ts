@@ -1670,6 +1670,14 @@ export interface Media {
   size: number;
 }
 
+/** A file a presented page names that it could load anyhow, as the core
+    says: the path relative to the page's folder, `..` for each folder
+    above, and why it still may not be loaded, null when it may. */
+export interface AnyhowFile {
+  file: string;
+  refused: string | null;
+}
+
 export interface FileInfo {
   size: number;
   dir: boolean;
@@ -3549,9 +3557,25 @@ export interface Core {
   /** The address a frame of the window's loads `html` from, served by the
       app with a policy that holds it to no network. A document loaded
       from there takes no policy from the window. */
-  pageFrame(html: string): Promise<string>;
+  pageFrame(html: string, drawing?: string): Promise<string>;
+  /** What a page could load anyhow: each file it names above its folder,
+      or a script file, with why it still may not be loaded, null when it
+      may. `root` is the Chord project it was presented in. Allows
+      nothing. */
+  pageAnyhow(page: string, root: string | null): Promise<{ folder: string[]; files: AnyhowFile[] }>;
+  /** A base address for a drawing of a page that loads anyhow the files
+      in `shown`, what the user was shown as loadable, that the core allows
+      now, and what it said of each file. */
+  pageFilesAnyhow(
+    page: string,
+    root: string | null,
+    shown: string[],
+  ): Promise<{ base: string; files: AnyhowFile[] }>;
   /** Lets the document at an address `pageFrame` gave go. */
   forgetPageFrame(address: string): Promise<void>;
+  /** Lets the drawing at a base address `pageFilesBase` or
+      `pageFilesAnyhow` gave go: it then answers nothing. */
+  forgetPageFiles(base: string): Promise<void>;
   onDiffRequest(handler: (request: DiffRequest) => void): Promise<() => void>;
   onTerminalRequest(
     handler: (request: TerminalRequest) => void,
@@ -4333,8 +4357,13 @@ const tauriCore: Core = {
   pageFilesBase: (page) => invoke<string>("page_files_base", { page }),
   checkPageFile: (page, file) =>
     invoke<{ mime: string; size: number }>("check_page_file", { page, file }),
-  pageFrame: (html) => invoke<string>("page_frame", { html }),
+  pageFrame: (html, drawing) => invoke<string>("page_frame", { html, drawing: drawing ?? null }),
+  pageAnyhow: (page, root) =>
+    invoke<{ folder: string[]; files: AnyhowFile[] }>("page_anyhow", { page, root }),
+  pageFilesAnyhow: (page, root, shown) =>
+    invoke<{ base: string; files: AnyhowFile[] }>("page_files_anyhow", { page, root, shown }),
   forgetPageFrame: (address) => invoke<void>("forget_page_frame", { address }),
+  forgetPageFiles: (base) => invoke<void>("forget_page_files", { base }),
   async onDiffRequest(handler) {
     return listen<DiffRequest>("diff_request", (event) =>
       handler(event.payload),
@@ -4909,7 +4938,14 @@ const detachedCore: Core = {
   async pageFrame() {
     throw new Error("no core");
   },
+  async pageAnyhow() {
+    throw new Error("no core");
+  },
+  async pageFilesAnyhow() {
+    throw new Error("no core");
+  },
   async forgetPageFrame() {},
+  async forgetPageFiles() {},
   async onDiffRequest() {
     return () => {};
   },
