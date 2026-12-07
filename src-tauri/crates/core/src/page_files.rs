@@ -323,6 +323,9 @@ pub fn read(
     read_handle(handle, mime, range)
 }
 
+/// Why a file with more than one name is not loaded anyhow.
+const HARD_LINK: &str = "has more than one name, a hard link, and is not loaded anyhow";
+
 /// A file opened at `joined` as written, and where it resolves, when
 /// `check` allows that. The file is checked, opened without waiting on it,
 /// refused unless it is a regular file, and checked again. On macOS and
@@ -361,7 +364,7 @@ fn opened(
             return Err("changed while it was read, and was not loaded".into());
         }
         if single && at.nlink() > 1 {
-            return Err("has more than one name, a hard link, and is not loaded anyhow".into());
+            return Err(HARD_LINK.into());
         }
     }
     #[cfg(not(unix))]
@@ -987,9 +990,15 @@ fn anyhow_info(
 ) -> Result<PageFileInfo, String> {
     let target = resolve_anyhow(page, root, file, home, named)?;
     let mime = anyhow_type(&target).unwrap_or("application/octet-stream");
-    let size = std::fs::metadata(&target)
-        .map_err(|e| format!("could not be read: {e}"))?
-        .len();
+    let at = std::fs::metadata(&target).map_err(|e| format!("could not be read: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if at.nlink() > 1 {
+            return Err(HARD_LINK.into());
+        }
+    }
+    let size = at.len();
     if size > PAGE_FILE_CAP && !streamed(mime) {
         return Err(too_large(size));
     }
@@ -1616,6 +1625,11 @@ mod tests {
         .unwrap();
         assert!(read_anyhow(&page, None, "../styles/linked.png", None, None)
             .unwrap_err()
+            .contains("hard link"));
+        // Nor is it offered on the list as one the click could load.
+        let found = anyhow(&page, None, None).unwrap();
+        assert!(refused(&found, "../styles/linked.png")
+            .unwrap()
             .contains("hard link"));
         assert!(read_anyhow(&page, None, "../styles/x.css", None, None).is_ok());
     }
