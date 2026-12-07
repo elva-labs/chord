@@ -26,6 +26,9 @@ async function open(page: Page, profiles: unknown[] = PROFILES) {
 
 test("asks which profile a Codex session runs under, and says what each sets", async ({ page }) => {
   await open(page);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __codexProfilesAsked?: { agent: string }[] }).__codexProfilesAsked?.map(({ agent }) => agent),
+  )).toEqual(["codex"]);
   await page.locator("[data-testid='palette-row'][data-kind='change']").click();
   const rows = page.getByTestId("palette-row");
   await expect(page.getByTestId("palette-label")).toHaveText(["No profile", "fast", "review"]);

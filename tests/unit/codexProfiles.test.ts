@@ -21,7 +21,7 @@ const listed = vi.hoisted(() => ({
 
 vi.mock("$lib/core", () => ({
   core: () => ({
-    codexProfiles: (_project: string, dir?: string) => {
+    harnessProfiles: (_agent: string, _project: string, dir?: string) => {
       listed.asked.push(dir);
       return listed.answer(dir);
     },
@@ -151,4 +151,22 @@ describe("the profile a new session starts under", () => {
     expect(pickedBefore(A)).toBe(false);
     expect(pickedBefore(LAB)).toBe(true);
   });
+});
+
+
+it("keeps profile lists and picks separate for each described harness", async () => {
+  const { describeMadeUp } = await import("../madeUpHarness");
+  const other = describeMadeUp("other-profiles", { hasProfiles: true });
+  listed.answer = async () => [{ name: "other", model: null, effort: null, provider: null }];
+  await readProfiles(A, null, other);
+  expect(profilesKnown(A, null)).toBe(false);
+  expect(profilesKnown(A, null, other)).toBe(true);
+  expect(profilesOf(A, null, other).map((profile) => profile.name)).toEqual(["other"]);
+  pickProfile(A, "other", other);
+  expect(profileToStart(A, null)).toBeNull();
+  expect(profileToStart(A, null, other)).toBe("other");
+  resetProfiles();
+  loadPickedProfiles();
+  await readProfiles(A, null, other);
+  expect(profileToStart(A, null, other)).toBe("other");
 });

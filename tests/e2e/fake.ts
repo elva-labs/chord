@@ -1350,7 +1350,20 @@ export async function installFakeCore(
           const w = window as unknown as { __installedAgents?: unknown[] };
           return w.__installedAgents ?? [];
         },
-        codexModels: async (project: string, configDir?: string) => {
+        harnessModels: async (agent: string, project: string, configDir?: string) => {
+          if (agent === "antigravity") return antigravityModels(project);
+          async function antigravityModels(project: string) {
+            // A test puts the models Antigravity CLI lists in
+            // __antigravityModels, and reads what was asked in
+            // __antigravityModelsAsked. With none, it is not on the machine.
+            const w = window as unknown as {
+              __antigravityModels?: { value: string; name: string | null; efforts: string[] }[];
+              __antigravityModelsAsked?: unknown[];
+            };
+            (w.__antigravityModelsAsked ??= []).push({ project });
+            if (w.__antigravityModels === undefined) throw new Error("agy: command not found");
+            return { models: w.__antigravityModels };
+          }
           // A test puts the models Codex lists in __codexModels, and reads
           // what was asked in __codexModelsAsked. With none, Codex is not
           // on the machine.
@@ -1362,19 +1375,7 @@ export async function installFakeCore(
           if (w.__codexModels === undefined) throw new Error("codex: command not found");
           return { models: w.__codexModels };
         },
-        antigravityModels: async (project: string) => {
-          // A test puts the models Antigravity CLI lists in
-          // __antigravityModels, and reads what was asked in
-          // __antigravityModelsAsked. With none, it is not on the machine.
-          const w = window as unknown as {
-            __antigravityModels?: { value: string; name: string | null; efforts: string[] }[];
-            __antigravityModelsAsked?: unknown[];
-          };
-          (w.__antigravityModelsAsked ??= []).push({ project });
-          if (w.__antigravityModels === undefined) throw new Error("agy: command not found");
-          return { models: w.__antigravityModels };
-        },
-        codexProfiles: async (project: string, configDir?: string) => {
+        harnessProfiles: async (agent: string, project: string, configDir?: string) => {
           // A test puts the profiles each Codex home holds in
           // __codexProfiles, by directory, and reads what was asked in
           // __codexProfilesAsked. With none, the home holds none.
@@ -1382,7 +1383,8 @@ export async function installFakeCore(
             __codexProfiles?: Record<string, unknown[]>;
             __codexProfilesAsked?: unknown[];
           };
-          (w.__codexProfilesAsked ??= []).push({ project, configDir: configDir ?? null });
+          (w.__codexProfilesAsked ??= []).push({ agent, project, configDir: configDir ?? null });
+          if (!integrated().harnesses().some((harness) => harness.id === agent && harness.caps.hasProfiles)) return [];
           return w.__codexProfiles?.[configDir ?? ""] ?? [];
         },
         integratedRewindPoints: async (id: string) => integrated().rewindPoints(id),

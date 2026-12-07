@@ -968,7 +968,7 @@ pub(crate) fn test_from_workflows(workflows: &Workflows) -> Vec<Team> {
 }
 
 pub fn from_workflows(registry: &crate::adapter::Registry, workflows: &Workflows) -> Vec<Team> {
-    let stock = Workflows::default().list;
+    let stock = Workflows::for_registry(registry).list;
     let mut teams: Vec<Team> = Vec::new();
     for source in workflows
         .list
@@ -1100,10 +1100,14 @@ fn part_matches(glob: &str, part: &str) -> bool {
 }
 
 /// A model as the start tool is given it: the harness, and the model
-/// unless it is Codex's own default, which takes none.
-fn model_words(model: &Model) -> String {
-    if model.harness == "codex" && model.model == workflow::CODEX_DEFAULT {
-        return "codex with no model".into();
+/// unless its harness uses its own default, which takes none.
+fn model_words(registry: &crate::adapter::Registry, model: &Model) -> String {
+    if registry
+        .adapter_for(&model.harness)
+        .is_some_and(|harness| harness.caps().default_model_only)
+        && model.model == workflow::HARNESS_DEFAULT
+    {
+        return format!("{} with no model", model.harness);
     }
     format!("{} with the model {}", model.harness, model.model)
 }
@@ -1114,9 +1118,13 @@ pub(crate) fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn member_line(member: &Member) -> String {
+fn member_line(registry: &crate::adapter::Registry, member: &Member) -> String {
     let agent = quoted(&member.agent);
-    let models: Vec<String> = member.models.iter().map(model_words).collect();
+    let models: Vec<String> = member
+        .models
+        .iter()
+        .map(|model| model_words(registry, model))
+        .collect();
     match models.split_first() {
         None => format!("{agent}, on the model its agent names."),
         Some((first, [])) => format!("{agent}, on {first}."),
@@ -1156,14 +1164,18 @@ const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is who
 /// What the lead of a team's run is told when it starts: which team it
 /// leads, who builds and who plans, what it does itself, its members and
 /// its gates, numbered.
+#[cfg(test)]
 pub fn lead_instructions(team: &Team) -> String {
-    lead_instructions_for(team, false)
+    lead_instructions_for(&crate::adapter::Registry::default(), team, false)
 }
 
-/// As [`lead_instructions`], for a lead that works as an agent that only
-/// reads when `lead_reads_only`: with no builder named, it is told it
-/// cannot build rather than to build.
-pub fn lead_instructions_for(team: &Team, lead_reads_only: bool) -> String {
+/// What a lead is told about its team. With no builder named, a lead that
+/// only reads is told it cannot build.
+pub fn lead_instructions_for(
+    registry: &crate::adapter::Registry,
+    team: &Team,
+    lead_reads_only: bool,
+) -> String {
     let has_plan_gates = team.gates.iter().any(|gate| gate.when == When::Plan);
     let has_change_gates = team.gates.iter().any(|gate| gate.when == When::Change);
     let build = match &team.build {
@@ -1200,7 +1212,11 @@ pub fn lead_instructions_for(team: &Team, lead_reads_only: bool) -> String {
         OWN_STEPS.to_string(),
         format!("Run at most {AT_ONCE} sessions of one agent at once."),
     ];
-    lines.extend(team.members.iter().map(member_line));
+    lines.extend(
+        team.members
+            .iter()
+            .map(|member| member_line(registry, member)),
+    );
     if team.gates.is_empty() {
         lines.push("The team has no gates. When the work is done, report to the user.".into());
     } else {
@@ -1298,7 +1314,7 @@ mod tests {
             },
             Model {
                 harness: "codex".into(),
-                model: workflow::CODEX_DEFAULT.into(),
+                model: workflow::HARNESS_DEFAULT.into(),
                 later: Map::new(),
             },
         ];
@@ -1335,13 +1351,15 @@ mod tests {
         // A lead working as an agent that only reads, with no builder, is
         // told it cannot build rather than to build.
         let mut reads = shipped().remove(0);
-        let told = lead_instructions_for(&reads, true);
+        let told = lead_instructions_for(&crate::adapter::Registry::default(), &reads, true);
         assert!(told
             .contains("You only read, and the team names no agent to build: do not edit files."));
         assert!(!told.contains("You build the change yourself."));
         reads.build = Some(REVIEWER.into());
-        assert!(lead_instructions_for(&reads, true)
-            .contains("You direct this work: do not edit files."));
+        assert!(
+            lead_instructions_for(&crate::adapter::Registry::default(), &reads, true)
+                .contains("You direct this work: do not edit files.")
+        );
 
         // When no builder is named, the lead builds itself.
         let mut solo = shipped().remove(0);

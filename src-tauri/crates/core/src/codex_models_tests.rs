@@ -119,3 +119,43 @@ fn says_the_catalog_as_the_window_reads_it() {
     assert_eq!(said["models"][0]["name"], "GPT-6.2-Sol");
     assert_eq!(said["models"][0]["isDefault"], true);
 }
+
+#[test]
+fn the_models_part_requires_a_home_before_starting_codex() {
+    use crate::models::{Models, ModelsCtx};
+    let error = CodexModels
+        .read(&ModelsCtx {
+            env: &HashMap::new(),
+            home: None,
+            config_dir: Some("~/x"),
+            project: Path::new("."),
+        })
+        .unwrap_err();
+    assert_eq!(error, "there is no home folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_models_part_expands_the_account_directory_against_its_home() {
+    use crate::models::{Models, ModelsCtx};
+    let scratch = crate::scratch::Scratch::new("codex-models-account");
+    let binary = scratch.join("codex");
+    crate::executable::write(
+        &binary,
+        b"#!/bin/sh\nprintf '%s' \"$CODEX_HOME\" > seen\nexit 1\n",
+    )
+    .unwrap();
+    let env = HashMap::from([("PATH".into(), scratch.to_string_lossy().into_owned())]);
+    assert!(CodexModels
+        .read(&ModelsCtx {
+            env: &env,
+            home: Some(&scratch),
+            config_dir: Some("~/x"),
+            project: &scratch,
+        })
+        .is_err());
+    assert_eq!(
+        std::fs::read_to_string(scratch.join("seen")).unwrap(),
+        scratch.join("x").to_string_lossy()
+    );
+}

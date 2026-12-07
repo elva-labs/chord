@@ -258,20 +258,17 @@ struct IntegratedHistoryParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CodexModelsParams {
+struct HarnessModelsParams {
+    agent: String,
     project: PathBuf,
     #[serde(default)]
     config_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct AntigravityModelsParams {
-    project: PathBuf,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CodexProfilesParams {
+struct HarnessProfilesParams {
+    agent: String,
     #[serde(default)]
     config_dir: Option<String>,
 }
@@ -944,17 +941,13 @@ pub fn dispatch(
                 p.config_dir.as_deref(),
             )?)
         }
-        "codex_models" => {
-            let p: CodexModelsParams = parse(params)?;
-            value(core.codex_models(&p.project, p.config_dir.as_deref())?)
+        "harness_models" => {
+            let p: HarnessModelsParams = parse(params)?;
+            value(core.harness_models(&p.agent, &p.project, p.config_dir.as_deref())?)
         }
-        "antigravity_models" => {
-            let p: AntigravityModelsParams = parse(params)?;
-            value(core.antigravity_models(&p.project)?)
-        }
-        "codex_profiles" => {
-            let p: CodexProfilesParams = parse(params)?;
-            value(core.codex_profiles(p.config_dir.as_deref()))
+        "harness_profiles" => {
+            let p: HarnessProfilesParams = parse(params)?;
+            value(core.harness_profiles(&p.agent, p.config_dir.as_deref()))
         }
         "installed_agents" => {
             let p: InstalledAgentsParams = parse(params)?;
@@ -1347,6 +1340,129 @@ mod tests {
 
     fn no_output(_: &str) -> Output {
         Box::new(|_| true)
+    }
+
+    #[test]
+    fn harness_models_and_profiles_use_the_registered_parts() {
+        use crate::adapter::{Description, Harness, LaunchCtx, Surface};
+        use crate::models::{ModelCatalog, Models, ModelsCtx};
+        use crate::profiles::{Profile, Profiles};
+        use std::{
+            collections::HashMap,
+            path::{Path, PathBuf},
+        };
+
+        struct Listed(Description);
+        impl Harness for Listed {
+            fn describe(&self) -> &Description {
+                &self.0
+            }
+            fn detect(&self, _: &HashMap<String, String>) -> Option<PathBuf> {
+                None
+            }
+            fn launch(&self, _: &LaunchCtx, _: &str) -> Result<Surface, String> {
+                Err("unused".into())
+            }
+            fn resume(&self, ctx: &LaunchCtx, id: &str) -> Result<Surface, String> {
+                self.launch(ctx, id)
+            }
+            fn models(&self) -> Option<&dyn Models> {
+                Some(self)
+            }
+            fn profiles(&self) -> Option<&dyn Profiles> {
+                Some(self)
+            }
+        }
+        impl Models for Listed {
+            fn read(&self, ctx: &ModelsCtx<'_>) -> Result<ModelCatalog, String> {
+                assert_eq!(ctx.project, Path::new("project"));
+                assert_eq!(ctx.config_dir, Some("~/models-account"));
+                Ok(ModelCatalog { models: vec![] })
+            }
+        }
+        impl Profiles for Listed {
+            fn list(&self, dir: &Path) -> Vec<Profile> {
+                vec![Profile {
+                    name: dir.file_name().unwrap().to_string_lossy().into(),
+                    model: Some("chosen".into()),
+                    effort: Some("high".into()),
+                    provider: None,
+                    left_out: vec!["other".into()],
+                }]
+            }
+        }
+        crate::scratch::isolate();
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(Arc::new(Listed(crate::adapter::MADE_UP_HARNESS.clone())))
+            .unwrap();
+        let core = Core::with_registry(Arc::new(Recorder::default()), registry);
+        assert_eq!(
+            dispatch(
+                &core,
+                "harness_models",
+                json!({
+                    "agent": "gemini", "project": "project", "configDir": "~/models-account"
+                }),
+                no_output
+            )
+            .unwrap(),
+            json!({ "models": [] })
+        );
+        let dir = Scratch::new("protocol-profiles");
+        let profiles = dispatch(
+            &core,
+            "harness_profiles",
+            json!({
+                "agent": "gemini", "configDir": dir.to_string_lossy()
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(
+            profiles[0]["name"],
+            dir.file_name().unwrap().to_string_lossy().as_ref()
+        );
+        assert_eq!(profiles[0]["model"], "chosen");
+        assert_eq!(profiles[0]["leftOut"], json!(["other"]));
+        for id in ["claude-code", "unknown"] {
+            assert!(dispatch(
+                &core,
+                "harness_models",
+                json!({"agent": id, "project": "project"}),
+                no_output
+            )
+            .is_err());
+            assert_eq!(
+                dispatch(&core, "harness_profiles", json!({"agent": id}), no_output).unwrap(),
+                json!([])
+            );
+        }
+        for method in ["codex_models", "antigravity_models", "codex_profiles"] {
+            assert!(dispatch(&core, method, json!({}), no_output).is_err());
+        }
+    }
+
+    #[test]
+    fn harness_profiles_reads_the_codex_account_directory() {
+        let dir = Scratch::new("protocol-codex-profile");
+        std::fs::write(
+            dir.join("fast.config.toml"),
+            "model = 'fast-model'\nmodel_reasoning_effort = 'low'\n",
+        )
+        .unwrap();
+        let listed = dispatch(
+            &core(),
+            "harness_profiles",
+            json!({
+                "agent": "codex", "configDir": dir.to_string_lossy()
+            }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(listed[0]["name"], "fast");
+        assert_eq!(listed[0]["model"], "fast-model");
+        assert_eq!(listed[0]["effort"], "low");
     }
 
     // The batch answers with one list per project, in the order asked, each

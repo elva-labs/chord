@@ -1,4 +1,5 @@
-import { core, type CodexProfile } from "$lib/core";
+import { HARNESSES, capsOf } from "$lib/harness.svelte";
+import { core, type NamedProfile, type HarnessId } from "$lib/core";
 import { dirFor } from "$lib/accounts.svelte";
 import { hostOf } from "$lib/remote.svelte";
 
@@ -20,7 +21,7 @@ import { hostOf } from "$lib/remote.svelte";
  */
 
 const profiles = $state<{
-  byKey: Record<string, CodexProfile[]>;
+  byKey: Record<string, NamedProfile[]>;
   /** The last pick in each project: a name, or null for no profile. */
   picked: Record<string, string | null>;
 }>({ byKey: {}, picked: {} });
@@ -38,25 +39,25 @@ export function isProfileName(text: string): boolean {
   return NAME.test(text);
 }
 
-/** A list's key: the machine, empty for this one, and the account. */
-function keyOf(project: string, account: string | null): string {
-  return `${hostOf(project) ?? ""}\n${account ?? ""}`;
+/** A list's key: the harness, the machine, empty for this one, and the account. */
+function keyOf(project: string, account: string | null, agent: HarnessId = profileHarness()): string {
+  return `${agent}\n${hostOf(project) ?? ""}\n${account ?? ""}`;
 }
 
 /** The profiles the account has on the project's machine, by name, as
     last heard. None until heard. */
-export function profilesOf(project: string, account: string | null): CodexProfile[] {
-  return profiles.byKey[keyOf(project, account)] ?? [];
+export function profilesOf(project: string, account: string | null, agent: HarnessId = profileHarness()): NamedProfile[] {
+  return profiles.byKey[keyOf(project, account, agent)] ?? [];
 }
 
 /** Whether the account's list on the project's machine has been heard. */
-export function profilesKnown(project: string, account: string | null): boolean {
-  return profiles.byKey[keyOf(project, account)] !== undefined;
+export function profilesKnown(project: string, account: string | null, agent: HarnessId = profileHarness()): boolean {
+  return profiles.byKey[keyOf(project, account, agent)] !== undefined;
 }
 
 /** The profile of that name the account has on the project's machine. */
-export function profileOf(project: string, account: string | null, name: string): CodexProfile | null {
-  return profilesOf(project, account).find((profile) => profile.name === name) ?? null;
+export function profileOf(project: string, account: string | null, name: string, agent: HarnessId = profileHarness()): NamedProfile | null {
+  return profilesOf(project, account, agent).find((profile) => profile.name === name) ?? null;
 }
 
 /** The most keys left out that are kept of one profile, and the longest. */
@@ -65,7 +66,7 @@ const LONGEST_LEFT_OUT = 130;
 
 /** A profile as the core listed it, or null where it does not read as
     one. The keys left out are none where a core does not say. */
-function readable(profile: unknown): CodexProfile | null {
+function readable(profile: unknown): NamedProfile | null {
   if (typeof profile !== "object" || profile === null) return null;
   const { name, model, effort, provider, leftOut } = profile as Record<string, unknown>;
   const text = (value: unknown): value is string | null => value === null || typeof value === "string";
@@ -80,13 +81,13 @@ function readable(profile: unknown): CodexProfile | null {
 
 /** Reads the profiles the account has on the project's machine. A list
     that cannot be read is none. */
-export function readProfiles(project: string, account: string | null): Promise<void> {
-  const key = keyOf(project, account);
+export function readProfiles(project: string, account: string | null, agent: HarnessId = profileHarness()): Promise<void> {
+  const key = keyOf(project, account, agent);
   const under = reading.get(key);
   if (under !== undefined) return under;
   const read = (async () => {
     try {
-      const listed: unknown = await core().codexProfiles(project, dirFor(account, "codex"));
+      const listed: unknown = await core().harnessProfiles(agent, project, dirFor(account, agent));
       profiles.byKey[key] = Array.isArray(listed)
         ? listed.map(readable).filter((profile) => profile !== null)
         : [];
@@ -104,29 +105,29 @@ export function readProfiles(project: string, account: string | null): Promise<v
 /** The profile a new Codex session in the project starts under unless
     another is picked: the one picked there last, where the account has
     it. Null for none. */
-export function profileToStart(project: string, account: string | null): string | null {
-  const last = profiles.picked[project] ?? null;
-  return last !== null && profileOf(project, account, last) !== null ? last : null;
+export function profileToStart(project: string, account: string | null, agent: HarnessId = profileHarness()): string | null {
+  const last = profiles.picked[pickedKey(project, agent)] ?? null;
+  return last !== null && profileOf(project, account, last, agent) !== null ? last : null;
 }
 
 /** The profile a new Codex session in the project starts under, once the
     account's list has been heard. */
-export async function profileToStartHeard(project: string, account: string | null): Promise<string | null> {
-  if (!profilesKnown(project, account)) await readProfiles(project, account);
-  return profileToStart(project, account);
+export async function profileToStartHeard(project: string, account: string | null, agent: HarnessId = profileHarness()): Promise<string | null> {
+  if (!profilesKnown(project, account, agent)) await readProfiles(project, account, agent);
+  return profileToStart(project, account, agent);
 }
 
 /** Whether a profile, or no profile, was picked in the project before. */
-export function pickedBefore(project: string): boolean {
-  return profiles.picked[project] !== undefined;
+export function pickedBefore(project: string, agent: HarnessId = profileHarness()): boolean {
+  return profiles.picked[pickedKey(project, agent)] !== undefined;
 }
 
 /** Remembers the profile picked for a new session in a project, null for
     no profile. */
-export function pickProfile(project: string, profile: string | null) {
+export function pickProfile(project: string, profile: string | null, agent: HarnessId = profileHarness()) {
   if (profile !== null && !NAME.test(profile)) return;
-  if (profiles.picked[project] === profile) return;
-  profiles.picked[project] = profile;
+  if (profiles.picked[pickedKey(project, agent)] === profile) return;
+  profiles.picked[pickedKey(project, agent)] = profile;
   try {
     localStorage.setItem(PICKED_KEY, JSON.stringify(profiles.picked));
   } catch {
@@ -155,4 +156,14 @@ export function resetProfiles() {
   reading.clear();
   profiles.byKey = {};
   profiles.picked = {};
+}
+
+/** The first harness offering named profiles, in menu order. */
+function profileHarness(): string {
+  return HARNESSES.find((id) => capsOf(id).hasProfiles) ?? "";
+}
+
+/** The first profile harness keeps the project's historical stored pick. */
+function pickedKey(project: string, agent: HarnessId): string {
+  return agent === profileHarness() ? project : `${agent}\n${project}`;
 }

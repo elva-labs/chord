@@ -18,7 +18,7 @@ vi.mock("$lib/core", () => ({
       if (!isRepository) throw new Error("not a repository");
       return { path, name: "repo", repository: path, isGit: true, branch: "main" };
     },
-    codexProfiles: async () => listedProfiles,
+    harnessProfiles: async () => listedProfiles,
   }),
 }));
 

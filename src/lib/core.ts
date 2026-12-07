@@ -150,6 +150,10 @@ export interface HarnessDescriptor {
   caps: HarnessCaps;
   /** Its permission modes, in the order its menus offer them. */
   modes: HarnessMode[];
+  models: { id: string; label: string; tier: number | null }[];
+  efforts: string[];
+  modelListComplete: boolean;
+  modelPrefix: string;
 }
 
 /** A permission mode of a harness, as the core describes it. */
@@ -332,7 +336,7 @@ export interface SpawnOptions {
       when left out. */
   configDir?: string;
   /** The Codex profile a Codex session runs under, by a name
-      `codexProfiles` lists for the account. None when left out. */
+      `harnessProfiles` lists for the account. None when left out. */
   profile?: string;
   /** A workflow's instructions, for a session that follows one: added to
       what the agent tells itself, and the session has the workbench's
@@ -1100,7 +1104,7 @@ export interface IntegratedHistoryOptions {
 /** A Codex profile of an account: a `<name>.config.toml` in its Codex
     home, with the model, effort and provider the file sets, where it sets
     them in a form a session is given. */
-export interface CodexProfile {
+export interface NamedProfile {
   name: string;
   model: string | null;
   effort: string | null;
@@ -1109,17 +1113,9 @@ export interface CodexProfile {
   leftOut: string[];
 }
 
-/** The models Codex offers an account, in the order it lists them. */
-export interface CodexModels {
-  models: { value: string; name: string; isDefault?: boolean }[];
-}
-
-/** The models Antigravity CLI offers its login, in the order it lists
-    them: each family by the name a conversation offers it by, with the
-    efforts it takes from the least to the most, none for a model that
-    takes none. */
-export interface AntigravityModels {
-  models: { value: string; name: string | null; efforts: string[] }[];
+/** The models a harness offers an account, in its list's order. */
+export interface HarnessModels {
+  models: { value: string; name: string | null; isDefault?: boolean; efforts?: string[] }[];
 }
 
 /** Whose usage limits `accountLimits` asks for: the agent's account whose
@@ -3230,19 +3226,9 @@ export interface Core {
       or its own: Claude Code's own, then the project's, then Codex's
       roles. */
   installedAgents(project: string, account: AccountDirs): Promise<InstalledAgent[]>;
-  /** The models Codex offers the account whose home is `configDir`, read
-      by a Codex of the core's own on the project's machine, which takes a
-      second or two. Rejects where Codex cannot be started or will not list
-      them. */
-  codexModels(project: string, configDir?: string): Promise<CodexModels>;
-  /** The models Antigravity CLI offers the user's own login, read by an
-      `agy` of the core's own on the project's machine. Rejects where it is
-      not there, not signed in, or will not list them. */
-  antigravityModels(project: string): Promise<AntigravityModels>;
-  /** The Codex profiles in the Codex home of the account whose
-      configuration directory is `configDir`, on the project's machine, by
-      name. */
-  codexProfiles(project: string, configDir?: string): Promise<CodexProfile[]>;
+  /** Models and profiles read on the project's machine for the harness. */
+  harnessModels(agent: HarnessId, project: string, configDir?: string): Promise<HarnessModels>;
+  harnessProfiles(agent: HarnessId, project: string, configDir?: string): Promise<NamedProfile[]>;
   /** The usage limits of an account, as its machine holds them or has just
       read them; null where there are none. */
   accountLimits(
@@ -4089,10 +4075,8 @@ const tauriCore: Core = {
     invoke<IntegratedHistory | null>("integrated_history", { ...options }),
   installedAgents: (project, account) =>
     invoke<InstalledAgent[]>("installed_agents", { project, account }),
-  codexModels: (project, configDir) => invoke<CodexModels>("codex_models", { project, configDir }),
-  antigravityModels: (project) => invoke<AntigravityModels>("antigravity_models", { project }),
-  codexProfiles: (project, configDir) =>
-    invoke<CodexProfile[]>("codex_profiles", { project, configDir }),
+  harnessModels: (agent, project, configDir) => invoke<HarnessModels>("harness_models", { agent, project, configDir }),
+  harnessProfiles: (agent, project, configDir) => invoke<NamedProfile[]>("harness_profiles", { agent, project, configDir }),
   accountLimits: (options) =>
     invoke<Extract<IntegratedEventBody, { type: "limits" }> | LimitsTold | null>("account_limits", { ...options }),
   refreshLimits: (options) => invoke<LimitsTold | null>("refresh_limits", { ...options }),
@@ -4649,13 +4633,10 @@ const detachedCore: Core = {
   async installedAgents() {
     return [];
   },
-  async codexModels() {
+  async harnessModels() {
     throw new Error("not connected to Chord's core");
   },
-  async antigravityModels() {
-    throw new Error("not connected to Chord's core");
-  },
-  async codexProfiles() {
+  async harnessProfiles() {
     return [];
   },
   async accountLimits() {

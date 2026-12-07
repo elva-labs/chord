@@ -72,7 +72,7 @@ describe("reading Codex's models where no session has listed them", () => {
     answer = async () => ({ models: [SOL] });
     adoptAccounts({ list: { work: { directories: { codex: "~/.codex-work" } } }, everywhere: null, overrides: { "/w": "work" } });
     (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
-      codexModels: (project: string, configDir?: string) => {
+      harnessModels: (_agent: string, project: string, configDir?: string) => {
         asked.push({ project, configDir });
         return answer();
       },
@@ -173,7 +173,7 @@ describe("reading Antigravity CLI's models where no conversation has listed them
     asked.length = 0;
     answer = async () => ({ models: [{ value: "model-a", name: "Model A", efforts: ["low", "high"] }] });
     (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
-      antigravityModels: (project: string) => {
+      harnessModels: (_agent: string, project: string) => {
         asked.push(project);
         return answer();
       },

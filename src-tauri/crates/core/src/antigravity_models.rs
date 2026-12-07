@@ -27,9 +27,9 @@ use std::time::Instant;
 
 use crate::adapter::{prepare_process, process};
 use crate::antigravity::ANTIGRAVITY_HARNESS;
-use crate::codex_models::ModelCatalog;
 use crate::env::find_on_path;
 use crate::integrated::ModelInfo;
+use crate::models::ModelCatalog;
 use crate::short_lived::{Gone, Line, ShortLived};
 
 /// What `agy` is asked.
@@ -150,3 +150,15 @@ pub fn read(
 #[cfg(test)]
 #[path = "antigravity_models_tests.rs"]
 mod tests;
+
+pub struct AntigravityModels;
+
+impl crate::models::Models for AntigravityModels {
+    fn read(&self, ctx: &crate::models::ModelsCtx<'_>) -> Result<ModelCatalog, String> {
+        read(
+            ctx.env,
+            ctx.project,
+            Instant::now() + crate::limits::READ_WAIT,
+        )
+    }
+}

@@ -20,7 +20,6 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use serde::Serialize;
 use toml_edit::{Item, TableLike, Value};
 
 /// What ends a profile's file name.
@@ -65,17 +64,7 @@ const KEPT: &[&str] = &[
 /// A profile as the window lists it: its name, the model, effort and
 /// provider its file sets, where the file sets them in a form that would
 /// be given, and the keys of the settings it is not given.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Profile {
-    pub name: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub provider: Option<String>,
-    /// The first [`MOST_SETTINGS`] keys left out, each shown in letters,
-    /// digits and the ASCII marks, and cut at [`LONGEST_KEY`].
-    pub left_out: Vec<String>,
-}
+pub use crate::profiles::Profile;
 
 /// A profile file's settings: those given, as `key=value`, and the keys
 /// of those left out.
@@ -300,3 +289,11 @@ fn plain_char(c: char) -> bool {
 #[cfg(test)]
 #[path = "codex_profiles_tests.rs"]
 mod tests;
+
+pub struct CodexProfiles;
+
+impl crate::profiles::Profiles for CodexProfiles {
+    fn list(&self, dir: &Path) -> Vec<Profile> {
+        list(dir)
+    }
+}

@@ -24,44 +24,24 @@ interface Allowed {
 
 const ALLOW_LIST: Record<string, Allowed> = {
   "src/lib/agents.svelte.ts": {
-    count: 11,
-    why: "Shipped agent presets (sonnet/opus) and fixed effort lists wait for models and efforts on harness descriptions; source-to-harness map waits for installed agents to carry their harness from the core.",
-  },
-  "src/lib/codexProfiles.svelte.ts": {
-    count: 1,
-    why: "Profile lookup calls the codex_profiles route with the codex account directory until the generic harness_profiles route lands.",
+    count: 6,
+    why: "Source-to-harness map waits for installed agents to carry their harness from the core.",
   },
   "src/lib/components/AgentsTab.svelte": {
     count: 2,
     why: "Installed-agent source groups wait for the core to send each installed agent's harness id.",
   },
   "src/lib/conductor.svelte.ts": {
-    count: 4,
-    why: "modelBelow cheaper-model hint waits for model tiers on harness descriptions (2); LEGACY_AGENT_HARNESSES keeps the two legacy agent-argument harness aliases for one release (2).",
+    count: 2,
+    why: "LEGACY_AGENT_HARNESSES keeps the two legacy agent-argument harness aliases for one release.",
   },
   "src/lib/core.ts": {
     count: 2,
     why: "InstalledAgent.source union waits for the core to send each installed agent's harness id.",
   },
-  "src/lib/modelCatalog.svelte.ts": {
-    count: 3,
-    why: "Model catalog reader dispatches to codex_models and antigravity_models until the generic harness_models route lands.",
-  },
-  "src/lib/models.ts": {
-    count: 8,
-    why: "Static model lists and mostCapable wait for models and tiers on harness descriptions.",
-  },
   "src/lib/sessions.svelte.ts": {
     count: 1,
     why: "keptBy subagent-tools note waits for description words or a capability in the remaining window cleanup.",
-  },
-  "src/lib/settingsTools.svelte.ts": {
-    count: 4,
-    why: "Workflow settings description and listed models text wait for models on harness descriptions.",
-  },
-  "src/lib/workflows.svelte.ts": {
-    count: 4,
-    why: "Shipped defaultWorkflow and directWorkflow presets wait for model tiers on harness descriptions and first heard harness defaults.",
   },
 };
 

@@ -35,6 +35,10 @@ const gemini = {
   setup: { command: null, link: "https://example.test/install", oldest: null },
   signIn: { ...madeUp("gemini").signIn },
   caps: { ...NO_CAPS, resumable: true, acp: true },
+  models: [],
+  efforts: [],
+  modelListComplete: false,
+  modelPrefix: "",
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),
     mode("auto_edit", "Auto edit", 2, { kept: true }),
