@@ -952,18 +952,23 @@ describe("the real app", () => {
   // draws narrow, and once the user clicks Load anyhow, draws again with
   // both: the stylesheet asked for under the drawing's token above the
   // page's folder, and the script run by its whole address in the frame's
-  // policy, as the real webview takes the app's scheme.
+  // policy, as the real webview takes the app's scheme. A script it never
+  // named, which that script then asks for, stays blocked.
   it("loads a presented page's files anyhow once the user asks", async () => {
     const { driver } = app;
     mkdirSync(join(repo, "mock", "site"), { recursive: true });
     writeFileSync(join(repo, "mock", "look.css"), "h1 { color: rgb(0, 128, 128); }");
     writeFileSync(
       join(repo, "mock", "site", "run.js"),
-      'document.getElementById("ran").textContent = "ran";',
+      'document.getElementById("ran").textContent = "ran"; var s = document.createElement("script"); s.src = "other.js"; document.body.appendChild(s);',
+    );
+    writeFileSync(
+      join(repo, "mock", "site", "other.js"),
+      'document.getElementById("other").textContent = "ran";',
     );
     writeFileSync(
       join(repo, "mock", "site", "page.html"),
-      '<!doctype html><link rel="stylesheet" href="../look.css"><h1 id="title">Mock</h1><p id="ran">waiting</p><script src="run.js"></script>',
+      '<!doctype html><link rel="stylesheet" href="../look.css"><h1 id="title">Mock</h1><p id="ran">waiting</p><p id="other">waiting</p><script src="run.js"></script>',
     );
     const messages = [
       {
@@ -998,9 +1003,9 @@ describe("the real app", () => {
       await driver.switchTo().defaultContent();
       await driver.switchTo().frame(await located(driver, "[data-testid='media-page']"));
       await driver.switchTo().frame(await located(driver, "iframe"));
-      return driver.executeScript<{ colour: string; ran: string }>(
-        `var t = document.getElementById("title"), r = document.getElementById("ran");
-         return { colour: t ? getComputedStyle(t).color : "", ran: r ? r.textContent : "" };`,
+      return driver.executeScript<{ colour: string; ran: string; other: string }>(
+        `var t = document.getElementById("title"), r = document.getElementById("ran"), o = document.getElementById("other");
+         return { colour: t ? getComputedStyle(t).color : "", ran: r ? r.textContent : "", other: o ? o.textContent : "" };`,
       );
     };
     const narrow = await page();
@@ -1026,6 +1031,14 @@ describe("the real app", () => {
       10_000,
       "the page loaded anyhow never drew with its stylesheet and script",
     );
+    // The script it did not name was never let run, and is listed.
+    await driver.switchTo().defaultContent();
+    await driver.wait(
+      async () => (await textOf(driver, "[data-testid='media-page-missed']").catch(() => "")).includes("other.js"),
+      10_000,
+      "other.js was never listed",
+    );
+    expect((await page()).other).toBe("waiting");
     await driver.switchTo().defaultContent();
     expect(await textOf(driver, "[data-testid='media-page-anyhow']")).toBe(
       "Loaded anyhow for this presentation: 2 files",
