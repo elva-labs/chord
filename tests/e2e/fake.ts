@@ -2235,13 +2235,18 @@ export async function installFakeCore(
         // A drawing loaded anyhow, at a base of the form the app gives one:
         // the drawing's address, then the folders from the project's down
         // to the page's. The script files allowed are kept by the base, so
-        // the frame drawn for it may run them, as the app's would.
+        // the frame drawn for it may run them, as the app's would. Each base
+        // given is kept in `__anyhowBases`; while `__pageAnyhowHeld` is set,
+        // the answer waits for it.
         pageFilesAnyhow: async (page: string, _root: string | null, shown: string[]) => {
           const w = window as unknown as {
             __drawings?: number;
+            __anyhowBases?: string[];
+            __pageAnyhowHeld?: Promise<void>;
             __pageAnyhow?: Record<string, { folder: string[]; files: { file: string; refused: string | null }[] }>;
             __anyhowScripts?: Record<string, string[]>;
           };
+          await w.__pageAnyhowHeld;
           const known = w.__pageAnyhow?.[page] ?? { folder: [], files: [] };
           // Only what the user was shown is allowed, as the app does.
           const found = {
@@ -2258,6 +2263,7 @@ export async function installFakeCore(
           (w.__anyhowScripts ??= {})[base] = found.files
             .filter((one) => one.refused === null && /\.m?js$/.test(one.file))
             .map((one) => new URL(one.file, base).href);
+          (w.__anyhowBases ??= []).push(base);
           return { base, files: found.files };
         },
         // A frame's document at an address of its own, as the app serves it

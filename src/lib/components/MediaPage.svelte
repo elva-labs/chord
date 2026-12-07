@@ -114,7 +114,9 @@
       .pageFilesBase(shown)
       .then(
         (given) => {
+          // One that comes once the page moved on is let go at once.
           if (current) drawing = { html: markup, base: given, anyhow: null };
+          else void core().forgetPageFiles(given).catch(() => {});
         },
         () => {
           if (current) drawing = { html: markup, base: "", anyhow: null };
@@ -126,6 +128,12 @@
   });
 
   let own = $derived(drawing === null || drawing.base === "" ? null : drawing.base);
+
+  /** Whether the page is no longer shown. */
+  let gone = false;
+  $effect(() => () => {
+    gone = true;
+  });
 
   // A drawing replaced or no longer shown is let go, and its base answers
   // nothing after.
@@ -224,7 +232,10 @@
     loadingAnyhow = true;
     try {
       const given = await core().pageFilesAnyhow(page, root, loadable);
-      if (drawing !== now) return;
+      if (drawing !== now || gone) {
+        void core().forgetPageFiles(given.base).catch(() => {});
+        return;
+      }
       const { anyhow: allowed, refused } = anyhowOf(given.base, given.files);
       drawing = {
         html: now.html,

@@ -244,3 +244,26 @@ test("takes no click on Load anyhow just after the page adds to what it would lo
   await expect(button).toBeDisabled();
   await expect(button).toBeEnabled();
 });
+
+test("lets go a drawing loaded anyhow that comes once the page has moved on", async ({ page }) => {
+  await serve(page);
+  await present(page);
+  await drawnNarrow(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __pageAnyhowHeld?: Promise<void>; __release?: () => void };
+    w.__pageAnyhowHeld = new Promise((release) => (w.__release = release));
+  });
+  await page.getByTestId("media-page-load-anyhow").click();
+  // Presented again before the drawing loaded anyhow comes.
+  await present(page);
+  await page.evaluate(() => (window as unknown as { __release: () => void }).__release());
+  const bases = () =>
+    page.evaluate(() => {
+      const w = window as unknown as { __anyhowBases?: string[]; __forgottenDrawings?: string[] };
+      return { given: w.__anyhowBases ?? [], forgotten: w.__forgottenDrawings ?? [] };
+    });
+  await expect.poll(async () => (await bases()).given.length).toBe(1);
+  const { given } = await bases();
+  await expect.poll(async () => (await bases()).forgotten).toContain(given[0]);
+  await expect(page.getByTestId("media-page-anyhow")).toHaveCount(0);
+});
