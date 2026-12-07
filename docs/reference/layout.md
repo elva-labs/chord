@@ -622,8 +622,9 @@ its extension, and is shown whole when hovered and to a screen reader. A
 file with edits not yet saved carries a dot where its letter goes. The row's
 height, the step in for each level and the colour for modified are the
 custom properties `--tree-row`, `--tree-step` and `--mod`, which a
-[stylesheet of your own](settings.md#custom-styles) can restate; `--mod` is
-the terminal's yellow unless it is.
+[stylesheet of your own](settings.md#custom-styles) can restate. Unless it
+is, `--mod` is the terminal's yellow, and on the amber palette, whose accent
+is a yellow already, a lemon.
 
 Selecting a file opens the folders on the way to it for as long as it is
 selected, whoever selected it: you, the agent's show tool, or a session

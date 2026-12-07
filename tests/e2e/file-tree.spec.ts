@@ -166,3 +166,23 @@ for (const ground of ["plain", "background"] as const) {
     expect(step).toBe(30);
   });
 }
+
+for (const [appearance, lemon] of [
+  ["light", "rgb(168, 150, 28)"],
+  ["dark", "rgb(227, 214, 107)"],
+] as const) {
+  test(`draws modified in a lemon apart from the accent on the amber palette, ${appearance}`, async ({ page }) => {
+    await installFakeCore(page, {
+      open: [PROJECT],
+      fixture: TREE_FIXTURE,
+      settings: { look: "modern", palette: "amber", appearance },
+    });
+    await page.goto("/");
+    const letter = rowOf(page, "github-roles/main.tf").getByTestId("tree-letter");
+    await expect(letter).toHaveCSS("color", lemon);
+    const folder = await rowOf(page, "github-roles")
+      .getByTestId("tree-icon")
+      .evaluate((icon) => getComputedStyle(icon).color);
+    expect(folder).not.toBe(lemon);
+  });
+}

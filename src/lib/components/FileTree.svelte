@@ -712,6 +712,9 @@
     font-family: var(--chrome);
     font-size: var(--row-size);
     line-height: var(--tree-row);
+    /* Modified: the user's --mod, else the palette's, else the terminal's
+       yellow, resolved here so a tinted pane's yellow is the one taken. */
+    --tree-mod: var(--mod, var(--palette-mod, var(--ansi-yellow)));
   }
 
   .tree:focus-visible {
@@ -835,7 +838,7 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--mod, var(--ansi-yellow));
+    background: var(--tree-mod);
   }
 
   .kind:has(.badge) :global(svg) {
@@ -896,7 +899,7 @@
   }
 
   .row[data-status="M"] .letter {
-    color: var(--mod, var(--ansi-yellow));
+    color: var(--tree-mod);
   }
 
   .row[data-status="A"] .letter {
