@@ -213,7 +213,7 @@
       "asksBeforeStart": true,
       "coldAfterMinutes": 58,
       "startedColdAfterMinutes": null,
-      "carries": false
+      "carries": true
     },
     "modes": [
       {
