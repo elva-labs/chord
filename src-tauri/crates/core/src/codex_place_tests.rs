@@ -770,6 +770,34 @@ fn a_part_here_it_lacks_an_archived_part_or_an_index_naming_another_file_is_refu
     let refused = machine.place(&one(&text)).unwrap_err();
     assert!(refused.to_string().contains("archived"), "{refused}");
 
+    // The rollout a fork starts from, archived on the machine it comes from.
+    let machine = Machine::new();
+    machine.write(&leaf_path(), &text);
+    let fork = format!("{DAY}/{}", name(OTHER, "11-00-00", None));
+    let fork_text = based_on(
+        &(first(OTHER, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo")),
+        &text,
+        4,
+    );
+    let refused = machine
+        .place(&Carried {
+            conversation: conversation_of(OTHER).unwrap(),
+            version: Version::new("0.174.0"),
+            files: vec![
+                file(
+                    &format!("archived_sessions/{}", name(ID, "10-00-00", None)),
+                    &text,
+                ),
+                file(&fork, &fork_text),
+            ],
+        })
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("Unarchive it in Codex there"),
+        "{refused}"
+    );
+    assert!(!machine.home.join(&fork).exists());
+
     // Codex's index keeps the thread in another file that is here.
     let machine = Machine::new();
     let elsewhere = machine.home.join("kept.jsonl");

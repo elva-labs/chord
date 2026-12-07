@@ -506,6 +506,12 @@ fn check_here(
                 "Codex has archived part of this conversation here: {here}. Unarchive it in Codex first."
             )));
         }
+        let name = here.as_str().rsplit('/').next().unwrap_or_default();
+        if coming.contains(&format!("archived_sessions/{name}").to_lowercase()) {
+            return Err(Error::Conflict(format!(
+                "Codex has archived an earlier part of this conversation on the other machine: {name}. Unarchive it in Codex there first."
+            )));
+        }
         return Err(Error::Conflict(format!(
             "The copy here has a part this conversation lacks: {here}"
         )));
