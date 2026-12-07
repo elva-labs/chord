@@ -5462,4 +5462,23 @@ describe("the line a continued session is told", () => {
     expect(lineFor(session.token)).toBe("MOVED HERE");
     expect(takeLine(session.token, "after-restart")).toBe("MOVED HERE");
   });
+
+  it("goes ahead of the next message again once the conversation goes back on the message that told it", async () => {
+    const { session, handle } = await started();
+    keepLine(session.token, "MOVED HERE");
+    const carrying = send(session.key, "first")!;
+    fake.startTurn(handle, [carrying]);
+    await settled();
+    expect(lineFor(session.token)).toBeNull();
+    // A restart keeps a line told as told.
+    rereadLines();
+    expect(lineFor(session.token)).toBeNull();
+    send(session.key, "second");
+    expect(sentTexts().filter((text) => text.startsWith("MOVED HERE"))).toHaveLength(1);
+    fake.emit(handle, { type: "rewound", message: carrying, conversation: true, files: [] });
+    await settled();
+    expect(lineFor(session.token)).toBe("MOVED HERE");
+    send(session.key, "again");
+    expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
 });
