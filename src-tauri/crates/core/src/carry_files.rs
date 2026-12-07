@@ -752,6 +752,26 @@ fn rewrite_line(
     );
 }
 
+/// The line with the one value at `keys` replaced by `text`, every other
+/// byte kept. None when the line is not text or holds no single value
+/// there.
+pub(crate) fn set_at(line: &[u8], keys: &[&str], text: &str) -> Option<Vec<u8>> {
+    let line = std::str::from_utf8(line).ok()?;
+    let mut found = 0;
+    let mut output = Vec::with_capacity(line.len());
+    edit_line(
+        line,
+        &mut |steps, _| {
+            at(steps, keys).then(|| {
+                found += 1;
+                text.as_bytes().to_vec()
+            })
+        },
+        &mut output,
+    );
+    (found == 1).then_some(output)
+}
+
 /// Answers a value, given the steps to it and its JSON text, with the bytes
 /// that replace it, or None to keep it.
 type Edit<'a> = dyn FnMut(&[Step], &str) -> Option<Vec<u8>> + 'a;
@@ -834,4 +854,28 @@ fn edit_line(line: &str, edit: &mut Edit<'_>, output: &mut Vec<u8>) {
         at += 1;
     }
     output.extend_from_slice(&bytes[copied.min(bytes.len())..]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_at_replaces_the_one_value_there_and_keeps_every_other_byte() {
+        let line = br#"{"a":{"n": -1.5e3,"m":[1,"x"]},"n":7}"#;
+        assert_eq!(
+            set_at(line, &["a", "n"], "42").unwrap(),
+            br#"{"a":{"n": 42,"m":[1,"x"]},"n":7}"#
+        );
+        assert_eq!(
+            set_at(line, &["a", "m", "[]"], "0"),
+            None,
+            "two values there"
+        );
+        assert_eq!(set_at(line, &["b"], "0"), None);
+        assert_eq!(
+            set_at(br#"{"k":"\"n\":1","n":2}"#, &["n"], "3").unwrap(),
+            br#"{"k":"\"n\":1","n":3}"#
+        );
+    }
 }

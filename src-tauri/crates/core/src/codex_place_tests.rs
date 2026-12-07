@@ -330,16 +330,50 @@ fn a_new_thread_is_placed_with_its_paths_rewritten_registered_and_unplaced() {
     assert_eq!(machine.codex.asked(), ["read", "delete"]);
 }
 
+/// The rollout with its history starting after the first `lines` lines of
+/// `base`, as Codex writes it.
+fn based_on(text: &str, base: &str, lines: u64) -> String {
+    let end = line_end(base.as_bytes(), lines).unwrap();
+    let first = line_end(text.as_bytes(), 1).unwrap() as usize;
+    let mut line = text.as_bytes()[..first].to_vec();
+    for (key, number) in [("end_ordinal_exclusive", lines), ("end_byte_offset", end)] {
+        line = carry_files::set_at(
+            &line,
+            &["payload", "history_base", key],
+            &number.to_string(),
+        )
+        .unwrap();
+    }
+    String::from_utf8(line).unwrap() + &text[first..]
+}
+
+/// Where a rollout's history says it ends in its base, and after how many
+/// lines.
+fn base_end(text: &str) -> (u64, u64) {
+    let base = &value(text.lines().next().unwrap())["payload"]["history_base"];
+    (
+        base["end_ordinal_exclusive"].as_u64().unwrap(),
+        base["end_byte_offset"].as_u64().unwrap(),
+    )
+}
+
 #[test]
-fn the_rollouts_its_history_starts_from_are_placed_byte_for_byte() {
+fn every_rollout_is_rewritten_and_each_history_ends_where_its_base_now_does() {
     let machine = Machine::new();
     let leaf = format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION)));
     let earlier = format!("{DAY}/{}", name(ID, "10-00-00", None));
     let base = format!("archived_sessions/{}", name(BASE, "09-00-00", None));
-    let earlier_text =
-        first(ID, "/Users/a/repo", Some(BASE), "paginated") + &lines("/Users/a/repo");
-    let base_text = first(BASE, "/Users/a/repo", None, "paginated");
-    let leaf_text = first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo");
+    let base_text = first(BASE, "/Users/a/repo", None, "paginated") + &lines("/Users/a/repo");
+    let earlier_text = based_on(
+        &(first(ID, "/Users/a/repo", Some(BASE), "paginated") + &lines("/Users/a/repo")),
+        &base_text,
+        3,
+    );
+    let leaf_text = based_on(
+        &(first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo")),
+        &earlier_text,
+        4,
+    );
     let placed = machine
         .place(&carried(vec![
             file(&earlier, &earlier_text),
@@ -347,14 +381,34 @@ fn the_rollouts_its_history_starts_from_are_placed_byte_for_byte() {
             file(&leaf, &leaf_text),
         ]))
         .unwrap();
-    assert_eq!(machine.read(&earlier), earlier_text);
     // An archived rollout goes where Codex keeps rollouts.
-    assert_eq!(
-        machine.read(&format!("{DAY}/{}", name(BASE, "09-00-00", None))),
-        base_text
-    );
+    let base_here = machine.read(&format!("{DAY}/{}", name(BASE, "09-00-00", None)));
+    assert_eq!(base_here, on_b(&base_text));
     assert!(!machine.home.join("archived_sessions").exists());
-    assert!(machine.read(&leaf).contains("\"cwd\":\"/work/repo\""));
+    // Each history now ends at the same line of its base, at the byte that
+    // line ends at here.
+    let earlier_here = machine.read(&earlier);
+    let leaf_here = machine.read(&leaf);
+    assert!(earlier_here.contains("\"cwd\":\"/work/repo\""));
+    assert!(leaf_here.contains("\"cwd\":\"/work/repo\""));
+    assert_eq!(
+        base_end(&earlier_here),
+        (3, line_end(base_here.as_bytes(), 3).unwrap())
+    );
+    assert_eq!(
+        base_end(&leaf_here),
+        (4, line_end(earlier_here.as_bytes(), 4).unwrap())
+    );
+    assert_ne!(base_end(&leaf_here), base_end(&leaf_text));
+    // Only the paths and those bytes changed.
+    let unsettled = |text: &str| {
+        let keys = ["payload", "history_base", "end_byte_offset"];
+        String::from_utf8(carry_files::set_at(text.as_bytes(), &keys, "0").unwrap()).unwrap()
+    };
+    assert_eq!(
+        unsettled(&earlier_here).replace("/work/repo", "/Users/a/repo"),
+        unsettled(&earlier_text)
+    );
     // The newest rollout went in last, and is the one Codex indexed.
     assert_eq!(
         indexed(&machine.home)[0].1,
@@ -367,6 +421,40 @@ fn the_rollouts_its_history_starts_from_are_placed_byte_for_byte() {
     assert_eq!(receipt.files.last().unwrap().path().as_str(), leaf);
     machine.unplace(&placed).unwrap();
     assert!(machine.rollouts().is_empty());
+}
+
+#[test]
+fn a_history_that_does_not_line_up_with_its_base_is_refused_before_writing() {
+    let machine = Machine::new();
+    let earlier = format!("{DAY}/{}", name(ID, "10-00-00", None));
+    let leaf = format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION)));
+    let earlier_text = leaf_text("/Users/a/repo");
+    let aligned = based_on(
+        &(first(ID, "/Users/a/repo", Some(ID), "paginated") + &lines("/Users/a/repo")),
+        &earlier_text,
+        4,
+    );
+    let (_, end) = base_end(&aligned);
+    for wrong in [end - 1, end + 1] {
+        let leaf_text = String::from_utf8(
+            carry_files::set_at(
+                aligned.as_bytes(),
+                &["payload", "history_base", "end_byte_offset"],
+                &wrong.to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let refused = machine
+            .place(&carried(vec![
+                file(&earlier, &earlier_text),
+                file(&leaf, &leaf_text),
+            ]))
+            .unwrap_err();
+        assert!(matches!(refused, Error::Incompatible(_)), "{refused}");
+    }
+    assert!(!machine.home.join("sessions").exists());
+    assert!(machine.codex.asked().is_empty());
 }
 
 #[test]
@@ -411,6 +499,56 @@ fn carried_there_and_back_it_extends_the_rollout_it_came_from() {
     assert_eq!(machine.read(&leaf_path()), prefix);
     assert_eq!(indexed(&machine.home).len(), 1);
     assert_eq!(machine.codex.asked(), ["read", "read"]);
+}
+
+#[test]
+fn a_thread_forked_after_a_move_is_carried_back_over_the_rollout_it_forked_from() {
+    // Thread T ran on a and was placed on b, which forked it into F; F now
+    // comes back to a, where T is as a wrote it and Codex knows it.
+    let machine = Machine::new();
+    let t = leaf_text("/Users/a/repo");
+    machine.write(&leaf_path(), &t);
+    machine
+        .codex
+        .register(&machine.ctx(), ID, Path::new("/Users/a/repo"))
+        .unwrap();
+    let t_on_b = on_b(&t);
+    let fork = format!("{DAY}/{}", name(OTHER, "11-00-00", None));
+    let fork_on_b = based_on(
+        &(first(OTHER, "/work/repo", Some(ID), "paginated") + &lines("/work/repo")),
+        &t_on_b,
+        4,
+    );
+    let back = Origin {
+        project_root: "/work/repo".into(),
+        folder: "/work/repo".into(),
+        home: "/home/b".into(),
+        platform: Platform::Linux,
+    };
+    let home = Target {
+        project_root: "/Users/a/repo".into(),
+        folder: "/Users/a/repo".into(),
+        home: "/Users/a".into(),
+        platform: Platform::Macos,
+    };
+    let carried = Carried {
+        conversation: conversation_of(OTHER).unwrap(),
+        version: Version::new("0.174.0"),
+        files: vec![file(&leaf_path(), &t_on_b), file(&fork, &fork_on_b)],
+    };
+    let placed = machine.place_from(&carried, &back, &home).unwrap();
+    assert_eq!(machine.read(&leaf_path()), t);
+    let fork_here = machine.read(&fork);
+    assert!(fork_here.contains("\"cwd\":\"/Users/a/repo\""));
+    assert_eq!(
+        base_end(&fork_here),
+        (4, line_end(t.as_bytes(), 4).unwrap())
+    );
+    assert_ne!(base_end(&fork_here), base_end(&fork_on_b));
+    // Undone, F goes and T stays as it was.
+    machine.unplace(&placed).unwrap();
+    assert_eq!(machine.read(&leaf_path()), t);
+    assert!(!machine.home.join(&fork).exists());
 }
 
 #[test]

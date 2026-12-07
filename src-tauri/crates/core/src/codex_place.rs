@@ -4,9 +4,10 @@
 //! Codex's rollouts only grow, so the rollouts are placed through the
 //! shared placing of files that only grow: each lands in the dated folder
 //! Codex files it in, an archived one among them, the thread's newest
-//! rollout last. Only that newest rollout has its paths rewritten; the
-//! rollouts its history starts from are placed byte for byte, since it
-//! names a byte offset into them.
+//! rollout last. Every rollout has its paths rewritten, and a history that
+//! starts from another rollout is pointed at the byte that rollout's lines
+//! now end at, so a rollout carried back to where it came from matches the
+//! copy there.
 //!
 //! Codex is then made to know the thread through its own app-server: asked
 //! to read the thread, it finds the rollout and enters it in its index, as
@@ -19,7 +20,7 @@
 //! one Codex's index places in another file, is refused untouched.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -220,11 +221,12 @@ fn forget_if_gone(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(
 }
 
 /// The carried rollouts as they go here, each in the dated folder Codex
-/// files it in, with the newest rollout's paths rewritten; that rollout's
+/// files it in with its paths rewritten; the thread's newest rollout's
 /// path; and the threads the conversation's history reaches. Refuses a
 /// path that is not a rollout of one of those threads, a history that
-/// reaches a thread with no rollout carried, and a history kept in a form
-/// Codex does not know, before anything is written.
+/// reaches a thread with no rollout carried or does not line up with it,
+/// and a history kept in a form Codex does not know, before anything is
+/// written.
 fn target_files(
     carried: &Carried,
     from: &Origin,
@@ -284,14 +286,14 @@ fn target_files(
                 "This conversation keeps its history in a form this Codex does not know ({mode})."
             )));
         }
-        metas.insert(path.clone(), (rollout.id, meta.base));
+        metas.insert(path.clone(), (rollout.id, meta));
     }
     let mut ids: HashSet<String> = HashSet::from([id.to_string()]);
     let mut grew = true;
     while grew {
         grew = false;
-        for (thread, base) in metas.values() {
-            if let (true, Some(base)) = (ids.contains(*thread), base) {
+        for (thread, meta) in metas.values() {
+            if let (true, Some(base)) = (ids.contains(*thread), &meta.base) {
                 grew |= ids.insert(base.clone());
             }
         }
@@ -306,7 +308,7 @@ fn target_files(
     }
     for base in metas
         .values()
-        .filter_map(|(_, base)| base.as_ref())
+        .filter_map(|(_, meta)| meta.base.as_ref())
         .chain(std::iter::once(&id.to_string()))
     {
         if !metas.values().any(|(thread, _)| thread == base) {
@@ -317,18 +319,95 @@ fn target_files(
     }
 
     let map = PathMap::new(from, to);
-    let files = rollouts
-        .into_iter()
-        .map(|(path, (_, file))| {
-            let bytes = if path == leaf {
-                rewrite(&file.bytes, &map)
-            } else {
-                file.bytes.clone()
-            };
-            (path, bytes)
-        })
+    let mut files: BTreeMap<RelativePath, Vec<u8>> = rollouts
+        .iter()
+        .map(|(path, (_, file))| (path.clone(), rewrite(&file.bytes, &map)))
         .collect();
+    settle_bases(&rollouts, &metas, &mut files)?;
+    let files = files.into_iter().collect();
     Ok((files, leaf, ids))
+}
+
+/// Points each rewritten rollout's history at the byte its base's rewritten
+/// rollout ends the same lines at: a rewritten path changes a rollout's
+/// length, and Codex reads the start of a history up to that byte. A
+/// rollout is settled after the rollouts its history starts from, since its
+/// own first line changes with them. Refuses a history whose lines and byte
+/// match no carried rollout of its base, or match two that now differ.
+fn settle_bases(
+    rollouts: &BTreeMap<RelativePath, (Rollout<'_>, &CarriedFile)>,
+    metas: &BTreeMap<RelativePath, (&str, crate::codex_carry::Meta)>,
+    files: &mut BTreeMap<RelativePath, Vec<u8>>,
+) -> Result<(), Error> {
+    let misaligned = || {
+        Error::Incompatible(
+            "Part of this conversation's history does not line up with the rollout it starts from."
+                .into(),
+        )
+    };
+    let mut pending: BTreeSet<&RelativePath> = metas
+        .iter()
+        .filter(|(_, (_, meta))| meta.base.is_some())
+        .map(|(path, _)| path)
+        .collect();
+    while !pending.is_empty() {
+        let sources_of = |path: &RelativePath| -> Vec<&RelativePath> {
+            let base = metas[path].1.base.as_deref();
+            metas
+                .iter()
+                .filter(|(source, (thread, _))| *source != path && Some(*thread) == base)
+                .map(|(source, _)| source)
+                .collect()
+        };
+        let ready: Vec<&RelativePath> = pending
+            .iter()
+            .copied()
+            .filter(|path| !sources_of(path).iter().any(|s| pending.contains(s)))
+            .collect();
+        if ready.is_empty() {
+            return Err(misaligned());
+        }
+        for path in ready {
+            pending.remove(path);
+            let (lines, end) = metas[path].1.base_end.ok_or_else(misaligned)?;
+            let mut ends = BTreeSet::new();
+            for source in sources_of(path) {
+                if line_end(&rollouts[source].1.bytes, lines) == Some(end) {
+                    ends.insert(line_end(&files[source], lines).ok_or_else(misaligned)?);
+                }
+            }
+            let [settled] = ends.into_iter().collect::<Vec<_>>()[..] else {
+                return Err(misaligned());
+            };
+            if settled != end {
+                let bytes = &files[path];
+                let first = line_end(bytes, 1).unwrap_or(bytes.len() as u64) as usize;
+                let line = carry_files::set_at(
+                    &bytes[..first],
+                    &["payload", "history_base", "end_byte_offset"],
+                    &settled.to_string(),
+                )
+                .ok_or_else(misaligned)?;
+                let settled_bytes = [line, bytes[first..].to_vec()].concat();
+                files.insert(path.clone(), settled_bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The byte the first `lines` whole lines of a rollout end at, if it has
+/// that many.
+fn line_end(bytes: &[u8], lines: u64) -> Option<u64> {
+    if lines == 0 {
+        return Some(0);
+    }
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| **b == b'\n')
+        .nth(usize::try_from(lines - 1).ok()?)
+        .map(|(at, _)| at as u64 + 1)
 }
 
 /// Refuses when Codex here holds a rollout of the conversation's threads

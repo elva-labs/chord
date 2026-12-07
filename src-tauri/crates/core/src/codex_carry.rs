@@ -136,6 +136,9 @@ pub(crate) struct Meta {
     /// The thread whose rollouts the start of this one's history is read
     /// from.
     pub(crate) base: Option<String>,
+    /// How many lines of the base's rollout the history starts from, and
+    /// the byte those lines end at.
+    pub(crate) base_end: Option<(u64, u64)>,
 }
 
 /// Reads the `session_meta` line a rollout starts with. None for a first
@@ -155,6 +158,12 @@ pub(crate) fn meta(head: &[u8]) -> Option<Meta> {
             .get("history_base")
             .filter(|base| !base.is_null())
             .map(|base| text(&base["thread_id"]).unwrap_or_default()),
+        base_end: payload.get("history_base").and_then(|base| {
+            Some((
+                base["end_ordinal_exclusive"].as_u64()?,
+                base["end_byte_offset"].as_u64()?,
+            ))
+        }),
     })
 }
 
