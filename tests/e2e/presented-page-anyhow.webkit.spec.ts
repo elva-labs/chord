@@ -140,7 +140,7 @@ test("loads a page's files above its folder and its script once the user says lo
   await expect(inner(page).locator("#ran")).toHaveText("ran");
   const said = page.getByTestId("media-page-anyhow");
   await expect(said).toBeVisible();
-  await expect(said).toContainText("Loaded anyhow");
+  await expect(said).toHaveText("Loaded anyhow for this presentation: 2 files");
   // It sits under the page, not over it.
   const frame = (await page.getByTestId("media-page").boundingBox())!;
   expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(frame.y + frame.height);

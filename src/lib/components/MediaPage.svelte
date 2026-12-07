@@ -191,6 +191,9 @@
         ),
   );
 
+  /** How many files the drawing was allowed to load anyhow. */
+  let loadedAnyhow = $derived(anyhow?.files.filter((one) => one.refused === null).length ?? 0);
+
   /** What the core calls the files it was asked about, by the address
       each is asked for at in this drawing: a path that climbs above the
       files' host reads as the page wrote it, not as where it lands. */
@@ -372,7 +375,7 @@
 
 {#if anyhow !== null}
   <p class="anyhow" data-testid="media-page-anyhow">
-    Loaded anyhow: the files it names above its folder, and its scripts, for this presentation
+    Loaded anyhow for this presentation: {loadedAnyhow === 1 ? "1 file" : `${loadedAnyhow} files`}
   </p>
 {/if}
 
