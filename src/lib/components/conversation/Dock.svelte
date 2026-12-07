@@ -413,7 +413,7 @@
       )
         return null;
     }
-    return `Tool: ${asked.tool}\n${JSON.stringify(input, null, 2)}`;
+    return `Tool: ${asked.requested ?? asked.tool}\n${JSON.stringify(input, null, 2)}`;
   }
 
   /** The paths a request names that are not plainly in the project: those

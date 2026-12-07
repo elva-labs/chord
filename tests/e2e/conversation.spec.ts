@@ -1669,6 +1669,19 @@ test.describe("a permission is shown whole", () => {
     await expect(page.getByTestId("permission-whole-text")).toContainText("Tool: mcp__deploy__run");
     await expect(page.getByTestId("permission-whole-text")).toContainText('"target": "production"');
   });
+
+  test("with the tool's name as the agent made it, though the line shows it shorter", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "file it"); f.startTurn("${H}");
+       f.ask("${H}", "mcp__Linear__save_issue", { title: "Bug" }, { requested: "mcp__claude_ai_Linear__save_issue" });`,
+    );
+    const dock = page.getByTestId("permission-dock");
+    await expect(dock.locator(".what")).toHaveText("Claude wants to use Linear's");
+    await page.getByTestId("permission-whole").click();
+    await expect(page.getByTestId("permission-whole-text")).toContainText("Tool: mcp__claude_ai_Linear__save_issue");
+  });
 });
 
 test("offers the whole request when a tool that is not a command carries a command", async ({ page }) => {

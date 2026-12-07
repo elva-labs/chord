@@ -335,12 +335,15 @@ pub enum Event {
     /// cut short; the answer carries the whole input back regardless.
     /// `reads_only` says the session reads only and the tool is one that
     /// reading only puts to the user, so that allowing it may let the
-    /// session change something.
+    /// session change something. `tool` is the name the window shows;
+    /// `requested` the name as the agent made it, where that differs.
     PermissionAsked {
         request: String,
         call: Option<String>,
         parent: Option<String>,
         tool: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        requested: Option<String>,
         input: Value,
         truncated: bool,
         description: Option<String>,
@@ -4886,6 +4889,7 @@ pub(crate) mod tests {
             call: None,
             parent: None,
             tool: "Bash".into(),
+            requested: None,
             input: Value::Null,
             truncated: false,
             description: None,

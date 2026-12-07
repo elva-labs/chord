@@ -865,6 +865,9 @@ export type IntegratedEventBody =
       call: string | null;
       parent: string | null;
       tool: string;
+      /** The tool's name as the agent made it, where `tool` shows it
+          shorter. */
+      requested?: string;
       input: unknown;
       truncated: boolean;
       description: string | null;
@@ -3335,8 +3338,7 @@ export interface Core {
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
   /** The agents installed for each harness, harness by harness, read on
       the project's machine under the harness's directory for the account,
-      or its own: Claude Code's own, then the project's, then Codex's
-      roles. */
+      or its own, harness by harness in the order they are offered. */
   installedAgents(project: string, account: AccountDirs): Promise<InstalledAgent[]>;
   /** Models and profiles read on the project's machine for the harness. */
   harnessModels(agent: HarnessId, project: string, configDir?: string): Promise<HarnessModels>;

@@ -2658,11 +2658,13 @@ impl Stream {
                 .cloned()
                 .unwrap_or_default(),
         };
+        let shown = shown_tool(&tool);
         out.events.push(Event::PermissionAsked {
             request: id.to_string(),
             call,
             parent,
-            tool: shown_tool(&tool),
+            requested: (shown != tool).then_some(tool),
+            tool: shown,
             input: asked.input.clone(),
             truncated: false,
             description: text(&request["description"])
@@ -5716,7 +5718,12 @@ mod tests {
             .to_string(),
         );
         assert!(
-            matches!(&asked.events[..], [Event::PermissionAsked { tool, .. }] if tool == "mcp__Linear__list_issues"),
+            matches!(
+                &asked.events[..],
+                [Event::PermissionAsked { tool, requested: Some(requested), .. }]
+                    if tool == "mcp__Linear__list_issues"
+                        && requested == "mcp__claude_ai_Linear__list_issues"
+            ),
             "{:?}",
             asked.events
         );

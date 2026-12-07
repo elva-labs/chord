@@ -904,7 +904,8 @@ request to use one of them reads the same way in the dock, as what it would
 do: asks to start a session, to write to one. Another server's tool reads as
 using that server's tool, by the server's own name; a connector the Claude
 apps add to an account is named without the prefix they give it, which the
-core leaves out before the window sees the call. Some of Chord's tools are not
+core leaves out before the window sees the call; the whole request still
+gives the name as the agent made it. Some of Chord's tools are not
 drawn at all: wait, which an agent calls to hear from the sessions it
 started, notify, which leaves a line on its row, name, which names the
 row, and note and notes. None has a step, a

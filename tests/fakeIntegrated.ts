@@ -337,6 +337,8 @@ export interface FakeIntegrated {
       call?: string | null;
       /** It asks because the session reads only. */
       readsOnly?: boolean;
+      /** The tool's name as the agent made it, where `tool` is shorter. */
+      requested?: string;
     },
   ): string;
   /** Asks questions, from within the subagent call `parent` where one is
@@ -1656,6 +1658,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         call: askOptions.call ?? null,
         parent: null,
         tool,
+        ...(askOptions.requested === undefined ? {} : { requested: askOptions.requested }),
         input,
         truncated: false,
         description: null,
