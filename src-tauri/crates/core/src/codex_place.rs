@@ -3,11 +3,11 @@
 //!
 //! Codex's rollouts only grow, so the rollouts are placed through the
 //! shared placing of files that only grow: each lands in the dated folder
-//! Codex files it in, an archived one among them, the thread's newest
-//! rollout last. Every rollout has its paths rewritten, and a history that
-//! starts from another rollout is pointed at the byte that rollout's lines
-//! now end at, so a rollout carried back to where it came from matches the
-//! copy there.
+//! Codex files it in, or in its archive when it came from there, the
+//! thread's newest rollout last and never archived. Every rollout has its
+//! paths rewritten, and a history that starts from another rollout is
+//! pointed at the byte that rollout's lines now end at, so a rollout
+//! carried back to where it came from matches the copy there.
 //!
 //! Codex is then made to know the thread through its own app-server: asked
 //! to read the thread, it finds the rollout and enters it in its index, as
@@ -62,7 +62,9 @@ impl Layout for Codex {
     }
 
     fn owns(_: &Conversation, path: &RelativePath) -> bool {
-        path.as_str().starts_with("sessions/") && rollout_at(path).is_some()
+        let path_str = path.as_str();
+        (path_str.starts_with("sessions/") || path_str.starts_with("archived_sessions/"))
+            && rollout_at(path).is_some()
     }
 }
 
@@ -221,7 +223,7 @@ fn forget_if_gone(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(
 }
 
 /// The carried rollouts as they go here, each in the dated folder Codex
-/// files it in with its paths rewritten; the thread's newest rollout's
+/// files it in or in its archive, with its paths rewritten; the thread's newest rollout's
 /// path; and the threads the conversation's history reaches. Refuses a
 /// path that is not a rollout of one of those threads, a history that
 /// reaches a thread with no rollout carried or does not line up with it,
@@ -237,31 +239,47 @@ fn target_files(
     if carried.files.len() > MAX_ROLLOUTS {
         return Err(Error::Failed("Too many conversation files".into()));
     }
+    let parsed = carried
+        .files
+        .iter()
+        .map(|file| {
+            let rollout = rollout_at(&file.path).ok_or_else(|| Error::InvalidPath {
+                path: file.path.to_string(),
+                reason: "not a Codex rollout".into(),
+            })?;
+            Ok((rollout, file))
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let leaf_name = parsed
+        .iter()
+        .filter(|(rollout, _)| rollout.id == id)
+        .max_by(|(a, _), (b, _)| a.order().cmp(&b.order()))
+        .map(|(rollout, _)| rollout.name)
+        .ok_or_else(|| Error::Failed("The conversation is incomplete".into()))?;
     let mut rollouts: BTreeMap<RelativePath, (Rollout<'_>, &CarriedFile)> = BTreeMap::new();
-    for file in &carried.files {
-        let rollout = rollout_at(&file.path).ok_or_else(|| Error::InvalidPath {
-            path: file.path.to_string(),
-            reason: "not a Codex rollout".into(),
-        })?;
-        let target = rollout.path()?;
-        let folded = target.as_str().to_lowercase();
-        if rollouts
-            .keys()
-            .any(|path| path.as_str().to_lowercase() == folded)
-        {
+    let mut names = HashSet::new();
+    for (rollout, file) in parsed {
+        if !names.insert(rollout.name.to_lowercase()) {
             return Err(Error::InvalidPath {
                 path: file.path.to_string(),
                 reason: "carried twice, archived and not".into(),
             });
         }
+        // The thread's newest rollout goes where Codex resumes threads from;
+        // the rest stay archived or not as they were.
+        let target =
+            if rollout.name != leaf_name && file.path.as_str().starts_with("archived_sessions/") {
+                file.path.clone()
+            } else {
+                rollout.path()?
+            };
         rollouts.insert(target, (rollout, file));
     }
     let leaf = rollouts
         .iter()
-        .filter(|(_, (rollout, _))| rollout.id == id)
-        .max_by(|(_, (a, _)), (_, (b, _))| a.order().cmp(&b.order()))
+        .find(|(_, (rollout, _))| rollout.name == leaf_name)
         .map(|(path, _)| path.clone())
-        .ok_or_else(|| Error::Failed("The conversation is incomplete".into()))?;
+        .expect("the leaf is among the rollouts");
 
     // Each rollout's first line names its thread and where its history
     // starts; the threads reached from the newest rollout are the
@@ -451,8 +469,8 @@ fn line_end(bytes: &[u8], lines: u64) -> Option<u64> {
 }
 
 /// Refuses when Codex here holds a rollout of the conversation's threads
-/// that did not come with it, keeps one of the carried rollouts archived, or
-/// indexes the thread in another file than the one it goes in.
+/// that does not go in the same place, archived or not, or indexes the
+/// thread in another file than the one it goes in.
 fn check_here(
     root: &Path,
     id: &str,
@@ -466,16 +484,17 @@ fn check_here(
         .map(|(path, _)| path.as_str().to_lowercase())
         .collect();
     for here in rollouts_of(root, &threads)? {
+        if coming.contains(&here.as_str().to_lowercase()) {
+            continue;
+        }
         if here.as_str().starts_with("archived_sessions/") {
             return Err(Error::Conflict(format!(
                 "Codex has archived part of this conversation here: {here}. Unarchive it in Codex first."
             )));
         }
-        if !coming.contains(&here.as_str().to_lowercase()) {
-            return Err(Error::Conflict(format!(
-                "The copy here has a part this conversation lacks: {here}"
-            )));
-        }
+        return Err(Error::Conflict(format!(
+            "The copy here has a part this conversation lacks: {here}"
+        )));
     }
     if let Some(indexed) = crate::codex::rollout_path(root, id) {
         if !same_file(root, leaf, &indexed) {

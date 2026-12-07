@@ -381,10 +381,14 @@ fn every_rollout_is_rewritten_and_each_history_ends_where_its_base_now_does() {
             file(&leaf, &leaf_text),
         ]))
         .unwrap();
-    // An archived rollout goes where Codex keeps rollouts.
-    let base_here = machine.read(&format!("{DAY}/{}", name(BASE, "09-00-00", None)));
+    // An archived rollout stays archived.
+    let base_here = machine.read(&base);
     assert_eq!(base_here, on_b(&base_text));
-    assert!(!machine.home.join("archived_sessions").exists());
+    assert!(!machine
+        .home
+        .join(DAY)
+        .join(name(BASE, "09-00-00", None))
+        .exists());
     // Each history now ends at the same line of its base, at the byte that
     // line ends at here.
     let earlier_here = machine.read(&earlier);
@@ -421,6 +425,18 @@ fn every_rollout_is_rewritten_and_each_history_ends_where_its_base_now_does() {
     assert_eq!(receipt.files.last().unwrap().path().as_str(), leaf);
     machine.unplace(&placed).unwrap();
     assert!(machine.rollouts().is_empty());
+}
+
+#[test]
+fn an_archived_newest_rollout_goes_where_codex_resumes_threads_from() {
+    let machine = Machine::new();
+    let text = leaf_text("/Users/a/repo");
+    let archived = format!("archived_sessions/{}", name(ID, "10-00-00", None));
+    machine
+        .place(&carried(vec![file(&archived, &text)]))
+        .unwrap();
+    assert_eq!(machine.read(&leaf_path()), on_b(&text));
+    assert!(!machine.home.join(&archived).exists());
 }
 
 #[test]
