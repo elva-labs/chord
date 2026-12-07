@@ -708,7 +708,7 @@ fn checkout_of(row: &SessionRow) -> PathBuf {
 const STOPPED_KEPT: &str =
     "Chord stopped while it laid the newer work in. This checkout's own work is kept.";
 const STOPPED_UNKEPT: &str =
-    "Chord stopped while it laid the newer work in. No branch keeps this checkout's work.";
+    "Chord stopped while it laid the newer work in; it found no branch of this checkout's work.";
 
 /// The branches kept, `name` after any kept before it.
 fn also_kept(before: Option<&str>, name: &str) -> String {

@@ -828,7 +828,9 @@ fn a_move_is_acted_on_once_and_a_restart_mid_laying_offers_taking() {
     let view = moved.view().unwrap();
     assert_eq!(view.kept, None);
     assert!(
-        view.why.unwrap().contains("No branch keeps"),
+        view.why
+            .unwrap()
+            .contains("found no branch of this checkout's work"),
         "{:?}",
         moved.view()
     );
