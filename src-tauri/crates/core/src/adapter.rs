@@ -2071,7 +2071,7 @@ impl Harness for Codex {
     }
 
     fn installer(&self) -> Option<&dyn crate::installer::Installer> {
-        Some(&crate::installer::CODEX_INSTALLER)
+        Some(&crate::codex_install::CODEX_INSTALLER)
     }
 
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
@@ -3798,7 +3798,7 @@ mod tests {
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
         crate::hook::test_install(&workbench, &project, &[], &HashMap::new()).unwrap();
-        crate::hook::codex_trust(&codex_home.join("config.toml"), &project).unwrap();
+        crate::codex_install::codex_trust(&codex_home.join("config.toml"), &project).unwrap();
         let said = starts(&[]);
         assert!(said.contains(&*daemon.to_string_lossy()), "{said}");
         approves(&[], &[]);

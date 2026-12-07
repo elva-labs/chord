@@ -753,7 +753,7 @@ fn project_keys(state: &Map<String, Value>) -> Vec<PathBuf> {
 fn codex_projects(config: &Path) -> Vec<PathBuf> {
     std::fs::read_to_string(config)
         .ok()
-        .and_then(|text| hook::parse_codex(&text).ok())
+        .and_then(|text| crate::codex_install::parse_codex(&text).ok())
         .and_then(|document| {
             document
                 .get("projects")
@@ -1163,7 +1163,7 @@ fn edit_codex(
     let Some(text) = read_named(config, changes) else {
         return;
     };
-    let mut document = match hook::parse_codex(&text) {
+    let mut document = match crate::codex_install::parse_codex(&text) {
         Ok(document) => document,
         Err(error) => {
             changes.fail(config, &format!("could not be read as TOML: {error}"));
@@ -1171,7 +1171,10 @@ fn edit_codex(
         }
     };
     if change(&mut document) {
-        match hook::write_whole(config, &hook::as_the_file_was(&text, document.to_string())) {
+        match hook::write_whole(
+            config,
+            &crate::codex_install::as_the_file_was(&text, document.to_string()),
+        ) {
             Ok(()) => changes.add(config, what),
             Err(error) => changes.fail(config, &error),
         }

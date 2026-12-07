@@ -74,6 +74,7 @@ pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;
 pub mod codex_history;
+pub mod codex_install;
 pub mod codex_models;
 mod codex_place;
 pub mod codex_profiles;

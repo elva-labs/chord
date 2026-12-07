@@ -1535,7 +1535,7 @@ impl Core {
         let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
         if vouched {
             if let Some(own) = start.get_mut::<adapter::CodexStart>() {
-                own.trust = Some(hook::codex_trust_setting(project));
+                own.trust = Some(crate::codex_install::codex_trust_setting(project));
             }
         } else {
             let trusted = self.home.as_deref().is_some_and(|home| {
@@ -2031,7 +2031,7 @@ impl Core {
         folder: &Path,
     ) {
         if let Some(own) = start.get_mut::<adapter::CodexStart>() {
-            own.trust = Some(hook::codex_trust_setting(folder));
+            own.trust = Some(crate::codex_install::codex_trust_setting(folder));
         } else if let Some(own) = start.get_mut::<crate::antigravity::AntigravityStart>() {
             own.trusted = true;
         } else {
@@ -4545,7 +4545,7 @@ mod tests {
         core.vouch_in_terminal(&mut codex, protocol, Some(&account), &vars, &chats);
         assert_eq!(
             adapter::CodexStart::of(&codex).trust,
-            Some(hook::codex_trust_setting(&chats))
+            Some(crate::codex_install::codex_trust_setting(&chats))
         );
         assert!(!protocol.trusted(&home, Some(&account), &vars, &chats));
         let mut agy = adapter::Start::new(crate::antigravity::AntigravityStart::default());
