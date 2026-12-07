@@ -29,6 +29,8 @@ import { chordAccount } from "$lib/chordAccount.svelte";
 import type { ElsewhereSession } from "$lib/core";
 import { lineFor, rereadLines } from "$lib/continuedLines";
 import { harnesses } from "$lib/harness.svelte";
+import { heldAway, heldHere, movedAwayOf } from "$lib/movedAway.svelte";
+import { canSend } from "$lib/orchestrator.svelte";
 import { resetSessionKinds } from "$lib/sessionKind.svelte";
 import { create, keepTokenFor, reopenOtherWay, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 
@@ -417,6 +419,39 @@ describe("a run of continuing", () => {
     expect(sessions.all.indexOf(held[0])).toBe(1);
     expect(sessions.all).toHaveLength(3);
     expect(held[0].resumedFrom).toBe("abc");
+  });
+
+  it("takes input at once when a session listed as gone on elsewhere comes back, before the overview's next pass", async () => {
+    keepTokenFor("old", "t1", PROJECT);
+    create(PROJECT, "old", "claude");
+    chordAccount.overview.movedAway = [
+      {
+        token: "t1",
+        machineId: "d2",
+        machine: "Mac mini",
+        at: Date.now(),
+        stage: "done",
+        kept: null,
+        laid: false,
+        laidThere: false,
+        offer: false,
+        why: null,
+      },
+    ];
+
+    await shown();
+    const going = continueHere("t1", PROJECT, "Storage meter");
+    fake.listens[0].resolve(() => {});
+    await flush();
+    fake.runs[0].answer.resolve(continued());
+    const session = (await going)!;
+
+    expect(movedAwayOf("t1")).toBeNull();
+    expect(heldHere(session)).toBeNull();
+    expect(heldAway("t1")).toBe(false);
+    session.status = "running";
+    session.ptyId = "pty-1";
+    expect(canSend(session)).toBe(true);
   });
 
   it("opens in the conversation view for an agent whose sessions run in a terminal, and keeps the line across a reopen", async () => {

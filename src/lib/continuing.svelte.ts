@@ -43,6 +43,7 @@ import {
 import { agoWords, carriedAt, clock, closeElsewhere, showElsewhere } from "$lib/elsewhere.svelte";
 import { harnessName } from "$lib/harness.svelte";
 import { CONTINUED_HEAD } from "$lib/instructions";
+import { broughtBack } from "$lib/movedAway.svelte";
 import { tell } from "$lib/notify.svelte";
 import { canIntegrate } from "$lib/sessionKind.svelte";
 import { close, create, keepTokenFor, named, placeAt, sessions, type Session } from "$lib/sessions.svelte";
@@ -330,6 +331,7 @@ function resume(project: string, title: string | null, continued: Continued): Se
   const held = sessions.all.find((one) => one.token === continued.token);
   const at = held === undefined ? -1 : sessions.all.indexOf(held);
   if (held !== undefined) close(held.key, true);
+  broughtBack(continued.token);
   keepTokenFor(continued.placed.session, continued.token, project);
   keepLine(continued.token, toldLine(continued, chordAccount.overview.machineName));
   // The account it runs under is the one its conversation was placed in:

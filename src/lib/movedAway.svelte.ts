@@ -45,6 +45,16 @@ export function heldHere(row: Pick<Session, "token" | "status">): MovedAway | nu
   return one.stage !== "turn" || row.status === "dormant" ? one : null;
 }
 
+/** Drops the move of the session `token` once it is brought back here.
+    The overview stops listing it on the core's next pass; it is dropped
+    here at once so the row it comes back to takes input from the start. */
+export function broughtBack(token: string): void {
+  const list = chordAccount.overview.movedAway ?? [];
+  if (list.some((one) => one.token === token)) {
+    chordAccount.overview.movedAway = list.filter((one) => one.token !== token);
+  }
+}
+
 /** Why a held row takes nothing here, for the one asking. */
 export function heldWords(name: string, one: MovedAway): string {
   return `${name} continues on ${movedMachine(one)}. Bring it back here first.`;
