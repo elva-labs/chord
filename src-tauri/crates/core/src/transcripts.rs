@@ -7,9 +7,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-/// Only the head and the tail of a transcript are read looking for a title. A
-/// long session is megabytes; the first exchange is where the subject is, and
-/// the names Claude Code gives a session are appended as it goes, so the
+/// How much of the head or the tail of a record is read looking for a
+/// title. A long session is megabytes; the first exchange is where the
+/// subject is, and names given to a session are appended as it goes, so the
 /// latest is near the end.
 pub(crate) const TITLE_SCAN_BYTES: usize = 64 * 1024;
 /// The most read from the end of a file looking for the last turn, where the
@@ -23,8 +23,7 @@ pub(crate) const TITLE_MAX_CHARS: usize = 80;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Transcript {
-    /// The Claude Code session id, which is the filename without .jsonl. This
-    /// is what `claude --resume` takes.
+    /// The harness's session id, which its resume takes.
     pub id: String,
     /// Seconds since the epoch, for ordering and for the fallback label.
     pub modified: u64,

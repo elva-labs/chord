@@ -457,10 +457,15 @@ pub trait Own: std::any::Any + std::fmt::Debug + Send + Sync {
     /// figure wins, as the window is told: the figure `asked` and never the
     /// user's own, for a harness that takes no figure of its own.
     fn compaction(&self, asked: Option<u64>) -> crate::integrated::Compaction {
-        crate::integrated::Compaction {
-            compact_at: asked,
-            compacts_as_set: false,
-        }
+        as_asked(asked)
+    }
+}
+
+/// The figure `asked`, and never the user's own.
+fn as_asked(asked: Option<u64>) -> crate::integrated::Compaction {
+    crate::integrated::Compaction {
+        compact_at: asked,
+        compacts_as_set: false,
     }
 }
 
@@ -498,10 +503,7 @@ impl Start {
     pub fn compaction(&self, asked: Option<u64>) -> crate::integrated::Compaction {
         match &self.0 {
             Some(own) => own.compaction(asked),
-            None => crate::integrated::Compaction {
-                compact_at: asked,
-                compacts_as_set: false,
-            },
+            None => as_asked(asked),
         }
     }
 }
@@ -856,10 +858,10 @@ pub trait Harness: Send + Sync {
         Ok(Start::empty())
     }
 
-    /// Adds to a terminal session's [`Start`] what is known once its tool server
-    /// is: the files of the session's own the harness reads, and the server
-    /// its own configuration already names. An error refuses the start.
-    /// Nothing, by default.
+    /// Adds to a terminal session's [`Start`] what is known once its tool
+    /// server is: the files of the session's own the harness reads, and the
+    /// server its own configuration already names. An error refuses the
+    /// start. Nothing, by default.
     fn terminal_start(&self, _start: &mut Start, _ctx: TerminalCtx) -> Result<(), String> {
         Ok(())
     }
@@ -1770,9 +1772,9 @@ impl Harness for ClaudeCode {
 
     /// A workflow's instructions and the server named, each in a file of
     /// the session's own, so no line of either is on the command line.
-    fn terminal_start(&self, extras: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
+    fn terminal_start(&self, start: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
         let (Some(own), Some(text), Some(write)) = (
-            extras.get_mut::<ClaudeCodeStart>(),
+            start.get_mut::<ClaudeCodeStart>(),
             ctx.instructions,
             ctx.write,
         ) else {
@@ -2096,8 +2098,8 @@ impl Harness for Codex {
     }
 
     /// The server its own configuration names, which it is told again.
-    fn terminal_start(&self, extras: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
-        if let Some(own) = extras.get_mut::<CodexStart>() {
+    fn terminal_start(&self, start: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
+        if let Some(own) = start.get_mut::<CodexStart>() {
             own.configured = ctx.configured.map(Path::to_path_buf);
         }
         Ok(())
@@ -3986,7 +3988,7 @@ mod tests {
             "model=gpt-6.1-terra".to_string(),
             "model_provider=ollama".to_string(),
         ];
-        let extras = Start::new(CodexStart {
+        let start = Start::new(CodexStart {
             profile: profile.to_vec(),
             trust: Some("projects={\"/tmp\"={trust_level=\"trusted\"}}".to_string()),
             configured: Some(daemon.to_path_buf()),
@@ -4006,7 +4008,7 @@ mod tests {
             server: None,
             wakes: false,
             effort: None,
-            start: &extras,
+            start: &start,
         };
         let given = ["-c", "model=gpt-6.1-terra", "-c", "model_provider=ollama"];
         let settings = codex_workflow(&ctx, false, false).unwrap();
@@ -4403,7 +4405,7 @@ mod tests {
     fn claude_code_compacts_at_the_context_it_is_given() {
         let dir = fake_claude("adapter-compact-at");
         let vars = vars_with_path(&dir);
-        let ctx = |extras| LaunchCtx {
+        let ctx = |start| LaunchCtx {
             project: Path::new("/tmp"),
             env: &vars,
             config_dir: None,
@@ -4418,7 +4420,7 @@ mod tests {
             server: None,
             wakes: false,
             effort: None,
-            start: extras,
+            start,
         };
         let argv = |surface: Surface| {
             let Surface::Pty(command) = surface;
@@ -4643,7 +4645,7 @@ mod tests {
     fn claude_code_is_given_the_variables_that_spend_fewer_tokens() {
         let dir = fake_claude("adapter-spending");
         let vars = vars_with_path(&dir);
-        let extras = Start::new(ClaudeCodeStart {
+        let start = Start::new(ClaudeCodeStart {
             spending: vec![
                 (TOOL_SEARCH_VAR.to_string(), "true".to_string()),
                 (CACHE_TTL_VAR.to_string(), "5m".to_string()),
@@ -4665,7 +4667,7 @@ mod tests {
             server: None,
             wakes: false,
             effort: None,
-            start: &extras,
+            start: &start,
         };
         for surface in [
             ClaudeCode.launch(&ctx, "abc").unwrap(),

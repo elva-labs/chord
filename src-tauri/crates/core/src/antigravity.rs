@@ -649,11 +649,11 @@ impl Harness for Antigravity {
     /// server only from its configuration, so a session that follows a
     /// workflow is refused where that names none of Chord's, and where
     /// there is no home to write its file in.
-    fn terminal_start(&self, extras: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
+    fn terminal_start(&self, start: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
         let Some(text) = ctx.instructions else {
             return Ok(());
         };
-        match AntigravityStart::of(extras).permission {
+        match AntigravityStart::of(start).permission {
             ToolPermission::AlwaysProceed => return Err(ANTIGRAVITY_ALWAYS_PROCEEDS.into()),
             ToolPermission::Strict => {}
             _ => {
@@ -674,10 +674,10 @@ impl Harness for Antigravity {
             "injectSteps": [{ "systemMessage": { "systemMessage": text } }],
         });
         let start_file = Some(write("json", &printed.to_string())?);
-        match extras.get_mut::<AntigravityStart>() {
+        match start.get_mut::<AntigravityStart>() {
             Some(own) => own.start_file = start_file,
             None => {
-                *extras = Start::new(AntigravityStart {
+                *start = Start::new(AntigravityStart {
                     start_file,
                     ..AntigravityStart::default()
                 })

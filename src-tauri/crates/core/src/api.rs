@@ -1151,7 +1151,7 @@ impl Core {
             .filter(|dir| !dir.trim().is_empty())
             .filter(|_| adapter.describe().takes_account_dir());
         let model = model.filter(|model| !model.trim().is_empty());
-        let mut extras = adapter.start(&adapter::StartCtx {
+        let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
             config_dir,
@@ -1177,7 +1177,7 @@ impl Core {
         // go. A folder inside it is not given its trust.
         if let (Some(home), Some(protocol)) = (self.home.as_deref(), adapter.integrated()) {
             if self.chats_start(agent, expanded.as_deref(), vars, project)? {
-                self.vouch_in_terminal(&mut extras, protocol, expanded.as_deref(), vars, project);
+                self.vouch_in_terminal(&mut start, protocol, expanded.as_deref(), vars, project);
             } else if crate::chats::beneath(home, project)
                 && protocol.trusted(home, expanded.as_deref(), vars, project)
                 && !self.trusted_beneath_chats(protocol, expanded.as_deref(), vars, project)
@@ -1216,7 +1216,7 @@ impl Core {
             move |extension: &str, text: &str| files.write(home, extension, text)
         });
         adapter.terminal_start(
-            &mut extras,
+            &mut start,
             adapter::TerminalCtx {
                 instructions,
                 server: server.as_deref(),
@@ -1255,7 +1255,7 @@ impl Core {
             start_only: instructions.is_some() && start_only,
             server: server.as_deref(),
             wakes,
-            start: &extras,
+            start: &start,
         };
         let surface = match &session_id {
             Some(id) if resumed => adapter.resume(&ctx, id)?,
@@ -1462,7 +1462,7 @@ impl Core {
             .or_else(|| adapter.takes_id().then(new_session_id));
         let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let model = model.filter(|model| !model.trim().is_empty());
-        let mut extras = adapter.start(&adapter::StartCtx {
+        let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
             project,
             config_dir,
@@ -1534,7 +1534,7 @@ impl Core {
         // chats folder, which does not take the chats folder's trust.
         let vouched = self.chats_start(agent, expanded.as_deref(), &environment.vars, project)?;
         if vouched {
-            if let Some(own) = extras.get_mut::<adapter::CodexStart>() {
+            if let Some(own) = start.get_mut::<adapter::CodexStart>() {
                 own.trust = Some(hook::codex_trust_setting(project));
             }
         } else {
@@ -1573,7 +1573,7 @@ impl Core {
             project,
         );
         let joining = self.engage(&run, project, session.as_deref())?;
-        let compaction = extras.compaction(run.compact_at);
+        let compaction = start.compaction(run.compact_at);
         let launch = crate::integrated::Launch {
             registry: &self.registry,
             project,
@@ -1592,7 +1592,7 @@ impl Core {
             resume_at: at.as_deref().filter(|_| resume),
             reads_only: run.reads_only,
             home: self.home.as_deref(),
-            start: &extras,
+            start: &start,
         };
         let (starting, ending) = (self.plugins.clone(), self.plugins.clone());
         let (folder, starter) = (project.to_string_lossy().to_string(), run.starter.clone());
@@ -2024,15 +2024,15 @@ impl Core {
     /// it leaves the agent to ask.
     fn vouch_in_terminal(
         &self,
-        extras: &mut adapter::Start,
+        start: &mut adapter::Start,
         protocol: &dyn crate::integrated::Protocol,
         config_dir: Option<&Path>,
         env: &HashMap<String, String>,
         folder: &Path,
     ) {
-        if let Some(own) = extras.get_mut::<adapter::CodexStart>() {
+        if let Some(own) = start.get_mut::<adapter::CodexStart>() {
             own.trust = Some(hook::codex_trust_setting(folder));
-        } else if let Some(own) = extras.get_mut::<crate::antigravity::AntigravityStart>() {
+        } else if let Some(own) = start.get_mut::<crate::antigravity::AntigravityStart>() {
             own.trusted = true;
         } else {
             let Some(home) = self.home.as_deref() else {
@@ -3731,7 +3731,7 @@ mod tests {
         vars: &HashMap<String, String>,
     ) -> (Vec<(String, String)>, Option<u64>, bool) {
         let registry = adapter::Registry::default();
-        let extras = match registry.adapter_for(agent) {
+        let start = match registry.adapter_for(agent) {
             Some(adapter) => adapter
                 .start(&adapter::StartCtx {
                     home: Some(home),
@@ -3748,9 +3748,9 @@ mod tests {
                 .unwrap(),
             None => adapter::Start::empty(),
         };
-        let compaction = extras.compaction(compact_at);
+        let compaction = start.compaction(compact_at);
         (
-            adapter::ClaudeCodeStart::of(&extras).spending.clone(),
+            adapter::ClaudeCodeStart::of(&start).spending.clone(),
             compaction.compact_at,
             compaction.compacts_as_set,
         )
@@ -7376,8 +7376,8 @@ mod tests {
     }
 
     /// A harness Chord does not drive that starts in a terminal and keeps
-    /// nothing of its own in its start, telling its command line what its launch was
-    /// given.
+    /// nothing of its own in its start, telling its command line what its
+    /// launch was given.
     struct Launched;
     const LAUNCHED_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("launched"),
@@ -7398,9 +7398,9 @@ mod tests {
                 command.arg(model);
             }
             command.arg(if ctx.start.is_empty() {
-                "no extras"
+                "empty start"
             } else {
-                "extras"
+                "start"
             });
             Surface::Pty(command)
         }
@@ -7466,10 +7466,10 @@ mod tests {
         let started = argv(None).unwrap();
         assert_eq!(started[0], "launched");
         assert_eq!(started[1], "start");
-        assert_eq!(&started[3..], ["big", "no extras"], "{started:?}");
+        assert_eq!(&started[3..], ["big", "empty start"], "{started:?}");
         assert_eq!(
             argv(Some("s-1")).unwrap(),
-            ["launched", "resume", "s-1", "big", "no extras"]
+            ["launched", "resume", "s-1", "big", "empty start"]
         );
     }
 
