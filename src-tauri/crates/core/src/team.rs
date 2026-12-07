@@ -1161,6 +1161,9 @@ const OWN_STEPS: &str = "Do the small steps that change no file yourself, withou
 /// it gave, told to a lead whose team has a gate on the change.
 const KEEP_OR_ASK: &str = "Ask the gate's agent to review once the change is whole, not after each batch of fixes or each rebase: hand out all of a verdict's findings at once and ask for one look when all are in. A change after an approval puts it out of date. When the change since is a follow-up the reviewer named, or changes no behaviour, such as a rename, a comment or formatting, keep the approval with the keep tool and say why in one sentence. An approval is kept once; then ask again. Ask again for a change in behaviour, for anything touching a risk the reviewer flagged, and whenever unsure. An approval of the plan is never kept, nor a gate that asked for changes, was never approved, or waits for the user.";
 
+/// How a lead records that it handed the work over.
+const HAND_OVER: &str = "When you report the work done, call hand_over.";
+
 /// What the lead of a team's run is told when it starts: which team it
 /// leads, who builds and who plans, what it does itself, its members and
 /// its gates, numbered.
@@ -1218,14 +1221,16 @@ pub fn lead_instructions_for(
             .map(|member| member_line(registry, member)),
     );
     if team.gates.is_empty() {
-        lines.push("The team has no gates. When the work is done, report to the user.".into());
+        lines.push(format!(
+            "The team has no gates. When the work is done, report to the user. {HAND_OVER}"
+        ));
     } else {
         lines.extend(team.gates.iter().map(gate_line));
         lines.push("For a gate, start a session of its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, what its last verdict found and the follow-ups it named. You may add a gate with gate_add.".into());
         if has_change_gates {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there. When every gate stands approved, or waits for the user, report to the user."));
+        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there. When every gate stands approved, or waits for the user, report to the user. {HAND_OVER}"));
     }
     let numbered: Vec<String> = lines
         .iter()

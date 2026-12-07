@@ -4407,3 +4407,140 @@ fn a_store_whose_waivers_do_not_name_their_run_gains_the_columns_and_its_waivers
     assert_eq!(reviewer(home.path()).standing, Standing::Waived);
     assert_eq!(test_command_held(home.path(), "lead", "git push"), None);
 }
+
+#[test]
+fn a_hand_over_is_refused_while_a_gate_holds_and_stands_while_the_work_does() {
+    let (home, dir) = started("hand-over", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let home = home.path();
+    write(&dir, "src/main.rs", "fn main() { println!(); }\n");
+    let held = test_hand_over(home, "lead", "PR #1 opened").unwrap_err();
+    assert!(held.starts_with("Handing over is held: "), "{held}");
+    assert_eq!(state(home, "lead").unwrap().unwrap().handed_over, None);
+
+    given(home, "rev", When::Change, true, "", None).unwrap();
+    assert_eq!(
+        test_hand_over(home, "lead", "  ").unwrap_err(),
+        "A hand-over says in one line what is handed over."
+    );
+    assert!(test_hand_over(home, "rev", "Not mine.")
+        .unwrap_err()
+        .starts_with("Only the lead"));
+    let long = "x".repeat(HAND_OVER_MOST + 1);
+    assert!(test_hand_over(home, "lead", &long).is_err());
+    let handed = test_hand_over(home, "lead", "PR #1\n opened").unwrap();
+    assert_eq!(handed.line, "PR #1 opened");
+    let now = state(home, "lead").unwrap().unwrap();
+    assert_eq!(
+        now.handed_over.as_ref().map(|h| h.line.as_str()),
+        Some("PR #1 opened")
+    );
+
+    commit(&dir);
+    assert!(
+        state(home, "lead").unwrap().unwrap().handed_over.is_some(),
+        "a commit of the same work keeps the hand-over"
+    );
+    write(&dir, "src/main.rs", "fn main() { println!(\"later\"); }\n");
+    assert_eq!(
+        state(home, "lead").unwrap().unwrap().handed_over,
+        None,
+        "a change to the work takes the hand-over back"
+    );
+    write(&dir, "src/main.rs", "fn main() { println!(); }\n");
+    assert!(
+        state(home, "lead").unwrap().unwrap().handed_over.is_some(),
+        "the work as it was handed over is handed over"
+    );
+}
+
+#[test]
+fn a_new_plan_or_a_member_that_changes_files_takes_the_hand_over_back() {
+    let (home, dir) = started("hand-over-back", QUICK_FIX, &[]);
+    let home = home.path();
+    write(&dir, "src/main.rs", "fn main() { println!(); }\n");
+    let handed = |home: &Path| state(home, "lead").unwrap().unwrap().handed_over.is_some();
+    // Quick fix's reviewer approves the change; waive it to hand over.
+    let gate = state(home, "lead").unwrap().unwrap().gates[0].gate.id;
+    waived(home, gate, "Trivial.").unwrap();
+    test_hand_over(home, "lead", "Left to commit.").unwrap();
+    assert!(handed(home));
+
+    join(
+        home,
+        "lead",
+        "rev",
+        "Reviewer",
+        &dir,
+        Some("rev-session-0001"),
+        true,
+        "read",
+    )
+    .unwrap();
+    assert!(handed(home), "a member that only reads leaves it");
+    assert!(!sent_work(home, "lead", "rev-session-0001").unwrap());
+    assert!(handed(home));
+
+    plan(home, "lead", "Do it.", &[]).unwrap();
+    assert!(!handed(home), "a new plan takes it back");
+    test_hand_over(home, "lead", "Again.").unwrap();
+    assert!(handed(home));
+
+    let (home2, dir2) = started("hand-over-builder", SHIP_WITH_CHECKS, &[]);
+    let home2 = home2.path();
+    let builds = team(SHIP_WITH_CHECKS).build.unwrap();
+    join(
+        home2,
+        "lead",
+        "dev",
+        &builds,
+        &dir2,
+        Some("dev-session-0001"),
+        false,
+        "build",
+    )
+    .unwrap();
+    for gate in state(home2, "lead").unwrap().unwrap().gates {
+        waived(home2, gate.gate.id, "Waived.").unwrap();
+    }
+    test_hand_over(home2, "lead", "Handed.").unwrap();
+    assert!(handed(home2));
+    assert!(
+        sent_work(home2, "lead", "dev-session-0001").unwrap(),
+        "more work to the builder takes it back"
+    );
+    assert!(!handed(home2));
+    test_hand_over(home2, "lead", "Handed.").unwrap();
+    join(home2, "lead", "dev2", &builds, &dir2, None, false, "build").unwrap();
+    assert!(!handed(home2), "a new builder takes it back");
+    drop(dir);
+}
+
+#[test]
+fn a_store_from_before_hand_overs_gains_them_and_an_old_runs_hand_over_holds_no_new_one() {
+    let (home, dir) = started("hand-over-store", QUICK_FIX, &[]);
+    let home = home.path();
+    Connection::open(folder(home).join(FILE))
+        .unwrap()
+        .execute_batch("DROP TABLE handed_over")
+        .unwrap();
+    write(&dir, "src/main.rs", "fn main() { println!(); }\n");
+    let gate = state(home, "lead").unwrap().unwrap().gates[0].gate.id;
+    waived(home, gate, "Trivial.").unwrap();
+    test_hand_over(home, "lead", "Handed.").unwrap();
+    assert!(state(home, "lead").unwrap().unwrap().handed_over.is_some());
+
+    // A run begun anew for the lead by a build that knows nothing of
+    // hand-overs leaves the row; it names the run before.
+    let conn = Connection::open(folder(home).join(FILE)).unwrap();
+    conn.execute("UPDATE runs SET at = at + 1 WHERE lead = 'lead'", [])
+        .unwrap();
+    assert_eq!(state(home, "lead").unwrap().unwrap().handed_over, None);
+    // And one that deleted the run leaves a row the next prune deletes.
+    conn.execute("DELETE FROM runs WHERE lead = 'lead'", [])
+        .unwrap();
+    Runs::open(home).unwrap().prune().unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM handed_over", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}

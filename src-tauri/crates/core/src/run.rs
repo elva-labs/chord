@@ -77,6 +77,16 @@
 //! waits for the user are never kept. Keeps are a table of their own, so
 //! a build that knows nothing of them reads a kept gate as out of date.
 //!
+//! The lead records the hand-over when it hands the work over, with a
+//! line of what it hands over, while no gate is open. It records the plan
+//! and the change in each place a gate on the change is judged in, as a
+//! waiver does, and stands while those are what the run has: a new plan,
+//! a change to the work, a place it did not record and a gate that opens
+//! again each leave the run not handed over. Starting a member that
+//! changes files, or the lead sending one more work, takes it back. A
+//! hand-over is a table of its own, so a build that knows nothing of it
+//! reads the run as not handed over.
+//!
 //! The record is kept in a small database in the core's home, written by
 //! the tool server and read by the window and the harnesses' holds.
 //! Nothing of it is in the project.
@@ -105,9 +115,10 @@ pub const PATHS_MOST: usize = 500;
 pub const FINDINGS_MOST: usize = 8_000;
 pub const BRIEF_MOST: usize = 8_000;
 pub const REASON_MOST: usize = 500;
+pub const HAND_OVER_MOST: usize = 500;
 
 /// The tables that keep a run, by its lead, the run's own last.
-const RUN_TABLES: [&str; 9] = [
+const RUN_TABLES: [&str; 10] = [
     "members",
     "earlier_sessions",
     "gates",
@@ -116,6 +127,7 @@ const RUN_TABLES: [&str; 9] = [
     "waivers",
     "waived",
     "keeps",
+    "handed_over",
     "runs",
 ];
 
@@ -382,6 +394,20 @@ pub struct Keep {
     pub at: i64,
 }
 
+/// The lead's record that it handed the work over, for the plan and the
+/// change as they were then.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HandOver {
+    /// What the lead says it hands over, in one line.
+    pub line: String,
+    pub at: i64,
+    /// The plan, and the change in each place a gate on the change was
+    /// judged in, when it was recorded.
+    #[serde(skip)]
+    pub covers: Vec<Covered>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Standing {
@@ -639,6 +665,9 @@ pub struct State {
     /// The sessions the lead started in the run, which tell the window
     /// which of its rows is which of the team's agents.
     pub members: Vec<Member>,
+    /// The lead's hand-over, while the work is what it handed over and no
+    /// gate is open.
+    pub handed_over: Option<HandOver>,
 }
 
 impl State {
@@ -769,6 +798,17 @@ impl State {
     pub fn handing_over_held(&self) -> Option<String> {
         self.first_open(None)
             .map(|gate| format!("Handing over is held: {}.", gate.reason))
+    }
+
+    /// Whether a hand-over stands: no gate is open, and the plan and the
+    /// change in each place a gate on the change is judged in are those it
+    /// was recorded for, a rebase that keeps the lines keeping it as it
+    /// keeps an approval.
+    fn handed_over_stands(&self, handed: &HandOver) -> bool {
+        let judged = self.judged();
+        self.first_open(None).is_none()
+            && covers(&handed.covers, When::Plan, self.plan.as_ref(), &judged)
+            && covers(&handed.covers, When::Change, self.plan.as_ref(), &judged)
     }
 
     /// Whether the lead's keep could move on a gate that holds: one on the
@@ -1090,6 +1130,13 @@ impl Runs {
                 at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS keeps_by_gate ON keeps (lead, gate, id);
+            CREATE TABLE IF NOT EXISTS handed_over (
+                lead TEXT PRIMARY KEY,
+                line TEXT NOT NULL,
+                covers TEXT NOT NULL,
+                run_at INTEGER NOT NULL,
+                at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS ended (
                 lead TEXT PRIMARY KEY,
                 at INTEGER NOT NULL
@@ -1167,12 +1214,20 @@ impl Runs {
                 [],
             )
             .map_err(failed)?;
+        // Nor does one that does not know hand-overs delete a run's hand-over.
+        self.conn
+            .execute(
+                "DELETE FROM handed_over WHERE lead NOT IN (SELECT lead FROM runs)",
+                [],
+            )
+            .map_err(failed)?;
         Ok(())
     }
 
     /// Takes back the end of a lead's run, with the waivers the user gave
-    /// it before it ended, so it holds again from now on. Nothing for a
-    /// run that has not ended. True when it had ended.
+    /// it before it ended and the lead's hand-over, so it holds again from
+    /// now on. Nothing for a run that has not ended. True when it had
+    /// ended.
     fn reopen(&self, lead: &str) -> Result<bool, String> {
         let ended = self
             .conn
@@ -1180,7 +1235,7 @@ impl Runs {
             .map_err(failed)?
             > 0;
         if ended {
-            for table in ["waivers", "waived"] {
+            for table in ["waivers", "waived", "handed_over"] {
                 self.conn
                     .execute(
                         &format!("DELETE FROM {table} WHERE lead = ?1"),
@@ -1524,6 +1579,34 @@ impl Runs {
         }
         Ok(waivers)
     }
+
+    /// The lead's hand-over in the run as it began at `run_at`, however
+    /// the work stands.
+    fn hand_over(&self, lead: &str, run_at: i64) -> Result<Option<HandOver>, String> {
+        self.conn
+            .query_row(
+                "SELECT line, at, covers FROM handed_over WHERE lead = ?1 AND run_at = ?2",
+                params![lead, run_at],
+                |row| {
+                    let covers: String = row.get(2)?;
+                    Ok(HandOver {
+                        line: row.get(0)?,
+                        at: row.get(1)?,
+                        covers: serde_json::from_str(&covers).unwrap_or_default(),
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)
+    }
+
+    /// Takes back the lead's hand-over, as the work moves on.
+    fn take_back(&self, lead: &str) -> Result<bool, String> {
+        self.conn
+            .execute("DELETE FROM handed_over WHERE lead = ?1", params![lead])
+            .map(|deleted| deleted > 0)
+            .map_err(failed)
+    }
 }
 
 fn member_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
@@ -1766,9 +1849,13 @@ impl Runs {
                 ],
             )
             .map_err(failed)?;
-        runs.member(token)?
-            .map(Some)
-            .ok_or_else(|| "The member could not be recorded.".to_string())
+        let member = runs
+            .member(token)?
+            .ok_or_else(|| "The member could not be recorded.".to_string())?;
+        if !member.reads_only {
+            runs.take_back(lead)?;
+        }
+        Ok(Some(member))
     }
 }
 
@@ -1960,14 +2047,15 @@ pub fn plan(home: &Path, lead: &str, text: &str, paths: &[String]) -> Result<Pla
                 ],
             )
             .map_err(failed)?;
+        runs.take_back(lead)?;
         Ok(plan)
     })
 }
 
 /// What a session that is not a run's lead is told when it writes a plan,
-/// adds a gate or keeps an approval.
+/// adds a gate, keeps an approval or records the hand-over.
 pub const ONLY_THE_LEAD: &str =
-    "Only the lead of a team's run writes its plan, adds its gates and keeps an approval, and this session leads none.";
+    "Only the lead of a team's run writes its plan, adds its gates, keeps an approval and records the hand-over, and this session leads none.";
 
 /// Adds a gate to the lead's run: `who`, one of its team's agents,
 /// approves the plan or the change, when the work touches `touches` if
@@ -2154,13 +2242,13 @@ pub fn waive(
 /// keeps an approval. A place whose change it does not name is not
 /// covered. A place it was given for that is no longer judged leaves it
 /// standing.
-fn covers(waiver: &Waiver, when: When, plan: Option<&Plan>, judged: &[&Place]) -> bool {
+fn covers(covered: &[Covered], when: When, plan: Option<&Plan>, judged: &[&Place]) -> bool {
     match when {
-        When::Plan => waiver.covers.iter().any(|covered| {
+        When::Plan => covered.iter().any(|covered| {
             covered.folder.is_none() && covered.on.as_deref() == plan.map(|plan| plan.hash.as_str())
         }),
         When::Change => judged.iter().all(|place| {
-            waiver.covers.iter().any(|covered| {
+            covered.iter().any(|covered| {
                 covered
                     .folder
                     .as_deref()
@@ -2381,6 +2469,95 @@ pub fn keep(
     })
 }
 
+/// Records that the lead hands the work over, with `line`, what it hands
+/// over: for the plan and the change in each place a gate on the change
+/// is judged in as they are now, in place of a hand-over before. Refused
+/// while a gate is open, while a change it would record cannot be read,
+/// and while agents are switched off.
+#[cfg(test)]
+pub(crate) fn test_hand_over(home: &Path, lead: &str, line: &str) -> Result<HandOver, String> {
+    hand_over(crate::adapter::test_registry(), home, lead, line)
+}
+
+pub fn hand_over(
+    registry: &crate::adapter::Registry,
+    home: &Path,
+    lead: &str,
+    line: &str,
+) -> Result<HandOver, String> {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return Err("A hand-over says in one line what is handed over.".into());
+    }
+    too_long("line", &line, HAND_OVER_MOST)?;
+    if paused(registry, home) {
+        return Err(
+            "Agents and teams are switched off in the settings, so no run records a hand-over."
+                .into(),
+        );
+    }
+    let now_state = state(home, lead)?.ok_or(ONLY_THE_LEAD)?;
+    if let Some(held) = now_state.handing_over_held() {
+        return Err(format!(
+            "{held} The gates tool says what each gate waits on; record the hand-over once every gate passes."
+        ));
+    }
+    let mut covers = vec![Covered {
+        folder: None,
+        on: now_state.plan.as_ref().map(|plan| plan.hash.clone()),
+        base: None,
+    }];
+    for place in now_state.judged() {
+        let change = place.change.clone().map_err(|_| {
+            format!(
+                "The change in {} cannot be read, so the hand-over is not recorded. Record it again once the change there can be read.",
+                place.folder.display()
+            )
+        })?;
+        covers.push(Covered {
+            folder: Some(place.folder.clone()),
+            on: Some(change),
+            base: place.base.clone(),
+        });
+    }
+    let handed = HandOver {
+        line,
+        at: now(),
+        covers,
+    };
+    let runs = Runs::existing(home)?.ok_or(ONLY_THE_LEAD)?;
+    runs.at_once(|runs| {
+        let run = runs.run(lead)?.ok_or(ONLY_THE_LEAD)?;
+        let covers = serde_json::to_string(&handed.covers).map_err(|e| e.to_string())?;
+        runs.conn
+            .execute(
+                "INSERT INTO handed_over (lead, line, covers, run_at, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (lead) DO UPDATE SET line = excluded.line,
+                     covers = excluded.covers, run_at = excluded.run_at, at = excluded.at",
+                params![lead, handed.line, covers, run.at, handed.at],
+            )
+            .map_err(failed)?;
+        Ok(handed)
+    })
+}
+
+/// Takes back the hand-over of the run `caller` is in when it sends more
+/// work to the member `session` names and that member changes files.
+/// True when a hand-over was taken back.
+pub fn sent_work(home: &Path, caller: &str, session: &str) -> Result<bool, String> {
+    let Some(member) = member_by_session(home, caller, session)? else {
+        return Ok(false);
+    };
+    if member.reads_only {
+        return Ok(false);
+    }
+    let Some(runs) = Runs::existing(home)? else {
+        return Ok(false);
+    };
+    runs.at_once(|runs| runs.take_back(&member.lead))
+}
+
 /// What a gate that waits for the user did, on the plan or the change, or
 /// with a folder on the change there, named where the gate is judged in
 /// more than one.
@@ -2487,6 +2664,7 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
     let waivers = runs.waivers(lead)?;
     let keeps = runs.keeps(lead)?;
     let members = runs.members(lead)?;
+    let handed = runs.hand_over(lead, run.at)?;
     let mut folders: Vec<(&Path, Option<&str>)> = vec![(&run.folder, run.base.as_deref())];
     let mut gone: Vec<PathBuf> = Vec::new();
     for member in members.iter().filter(|member| !member.reads_only) {
@@ -2529,7 +2707,7 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
             stand(gate, &mine, &kept, waiver, plan.as_ref(), &places)
         })
         .collect();
-    Ok(Some(State {
+    let mut state = State {
         run,
         plan,
         places,
@@ -2537,7 +2715,10 @@ pub fn state(home: &Path, lead: &str) -> Result<Option<State>, String> {
         paths,
         gates,
         members,
-    }))
+        handed_over: None,
+    };
+    state.handed_over = handed.filter(|handed| state.handed_over_stands(handed));
+    Ok(Some(state))
 }
 
 /// The places a gate on the change is judged in: those something changed
@@ -2645,7 +2826,7 @@ fn stand(
         folders,
     };
     if let Some(waiver) = &waiver {
-        if covers(waiver, gate.when, plan, &judged_places(places)) {
+        if covers(&waiver.covers, gate.when, plan, &judged_places(places)) {
             return state(
                 Standing::Waived,
                 asks_in(verdicts, None),
