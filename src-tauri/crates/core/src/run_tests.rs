@@ -3241,6 +3241,53 @@ fn a_held_lead_is_told_to_keep_only_where_a_keep_could_move_a_gate_on() {
 }
 
 #[test]
+fn a_held_lead_is_told_to_keep_only_where_keeps_pass_every_folder_the_gate_holds_in() {
+    const KEEP: &str = " keep an approval that is out of date where";
+    let told = |home: &Path| test_stop_held(home, "lead").unwrap();
+    let (home, dir) = started("stop-keep-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    write(&tree_dir, "src/main.rs", "fn main() { work() }\n");
+    given_in(home.path(), Some(&dir)).unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    let standings: Vec<Standing> = change_gate(home.path())
+        .folders
+        .iter()
+        .map(|f| f.standing)
+        .collect();
+    assert_eq!(standings, [Standing::OutOfDate, Standing::Waiting]);
+    let waiting = told(home.path());
+    assert!(
+        !waiting.contains(KEEP),
+        "the worktree waits for a review, which no keep gives: {waiting}"
+    );
+
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    let approved = told(home.path());
+    assert!(approved.contains(KEEP), "{approved}");
+
+    write(&tree_dir, "src/main.rs", "fn main() { work2() }\n");
+    let both = told(home.path());
+    assert!(
+        both.contains(KEEP),
+        "both out of date, both keepable: {both}"
+    );
+    test_kept_in(home.path(), &dir, "A comment.").unwrap();
+    assert!(told(home.path()).contains(KEEP), "the worktree is left");
+}
+
+#[test]
 fn a_kept_approval_holds_uncommitted_work_from_going_out_as_an_approval_does() {
     let (home, dir) = started("keep-sent", QUICK_FIX, &[("rev", "Reviewer", true)]);
     write(&dir, "src/main.rs", "fn main() { run() }\n");

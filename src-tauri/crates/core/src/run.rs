@@ -817,16 +817,20 @@ impl State {
             && covers(&handed.covers, When::Change, self.plan.as_ref(), &judged)
     }
 
-    /// Whether the lead's keep could move on a gate that holds: one on the
-    /// change, out of date in a folder where it does not wait for the user,
-    /// on an approval not kept once already.
+    /// Whether the lead's keeps could pass a gate that holds: one on the
+    /// change whose every open folder is out of date, does not wait for the
+    /// user there, and is on an approval not kept once already.
     fn keepable(&self) -> bool {
         self.gates.iter().any(|gate| {
             gate.gate.when == When::Change
                 && gate.standing.open()
-                && gate.folders.iter().any(|place| {
-                    place.standing == Standing::OutOfDate && place.keepable && !place.at_limit
-                })
+                && gate
+                    .folders
+                    .iter()
+                    .filter(|place| place.standing.open())
+                    .all(|place| {
+                        place.standing == Standing::OutOfDate && place.keepable && !place.at_limit
+                    })
         })
     }
 
