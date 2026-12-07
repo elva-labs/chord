@@ -6604,8 +6604,8 @@ mod tests {
 
     #[test]
     fn a_resumed_conversation_starts_in_the_mode_its_transcript_last_ran_in() {
+        use crate::claude_records::directory_for;
         use crate::scratch::Scratch;
-        use crate::transcripts::directory_for;
         let home = Scratch::new("claude-stream-resumed-mode");
         let config = home.join("account");
         let folder = Path::new("/projects/demo");

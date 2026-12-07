@@ -309,78 +309,12 @@ pub fn missing(notes: impl FnOnce(Option<i64>) -> Option<String>) -> GoingOn {
     }
 }
 
-/// How a Claude Code conversation is taken up again: from its notes when
-/// it is cold and large, and whole otherwise. `notes` answers the session's
-/// brief and list, given the time in seconds after which a note was kept
-/// on a turn the conversation went back on. `held` is the entry the
-/// conversation is held at, where it went back: it is judged and quoted
-/// as it stands there, and one whose line cannot be followed there is
-/// resumed whole.
-pub fn judge(
-    transcript: &Path,
-    notes: impl FnOnce(Option<i64>) -> Option<String>,
-    now: u64,
-    held: Option<&str>,
-) -> GoingOn {
-    judged(transcript, notes, now, held, false)
-}
-
-/// How a Claude Code conversation goes on from its notes whatever its
-/// size and however long it rested: as [`judge`] takes it up, but with the
-/// briefing always, where the conversation can be followed at all.
-pub fn from_notes(
-    transcript: &Path,
-    notes: impl FnOnce(Option<i64>) -> Option<String>,
-    now: u64,
-    held: Option<&str>,
-) -> GoingOn {
-    judged(transcript, notes, now, held, true)
-}
-
-fn judged(
-    transcript: &Path,
-    notes: impl FnOnce(Option<i64>) -> Option<String>,
-    now: u64,
-    held: Option<&str>,
-    always: bool,
-) -> GoingOn {
-    let line = match held {
-        Some(at) => match crate::claude_history::held_line(transcript, at) {
-            Some(line) => Some(line),
-            None => {
-                return GoingOn {
-                    context: None,
-                    idle: None,
-                    goes_on: false,
-                    briefing: None,
-                    missing: false,
-                }
-            }
-        },
-        None => None,
-    };
-    let standing = crate::claude_history::standing(transcript, line.as_ref());
-    decided(
-        transcript,
-        standing,
-        notes,
-        now,
-        always,
-        held.is_some(),
-        || {
-            (
-                crate::claude_history::first_said(transcript),
-                crate::claude_history::last_said(transcript, EXCHANGES, line.as_ref()),
-            )
-        },
-    )
-}
-
 /// How a Codex conversation is taken up again, from its rollout: as
-/// [`judge`] takes a Claude Code one up, or with `always` as [`from_notes`]
-/// does, with the readings [`crate::codex_rollout::standing`] takes where
-/// Codex does not say. A rollout that does not say how the conversation
-/// stands is resumed whole. A Codex conversation is never held at a point.
+/// [`crate::claude_records::judge`] takes a Claude Code one up, or with
+/// `always` as [`crate::claude_records::from_notes`] does, with the
+/// readings [`crate::codex_rollout::standing`] takes where Codex does not
+/// say. A rollout that does not say how the conversation stands is resumed
+/// whole. A Codex conversation is never held at a point.
 pub fn judge_rollout(
     rollout: &Path,
     notes: impl FnOnce(Option<i64>) -> Option<String>,

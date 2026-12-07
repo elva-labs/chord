@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use chord_core::scratch::Scratch;
-use chord_core::{codex, transcripts};
+use chord_core::{claude_records, codex};
 
 const ACCOUNTS: usize = 2;
 const PER_PROJECT: usize = 50;
@@ -30,7 +30,7 @@ fn write_claude(root: &Path, projects: usize, bytes: usize) {
         "x".repeat(900)
     );
     for n in 0..projects {
-        let dir = transcripts::directory_for(root, &project(n));
+        let dir = claude_records::directory_for(root, &project(n));
         std::fs::create_dir_all(&dir).unwrap();
         for t in 0..PER_PROJECT {
             let head = format!(
@@ -97,10 +97,10 @@ fn listing_every_open_project() {
     let all: Vec<PathBuf> = (0..projects).map(project).collect();
     let mut total = 0;
     for pass in ["first", "second"] {
-        let opened = transcripts::opened();
+        let opened = claude_records::opened();
         let started = Instant::now();
         for dir in &claude {
-            for found in transcripts::list_many(dir, &all) {
+            for found in claude_records::list_many(dir, &all) {
                 assert_eq!(found.len(), PER_PROJECT);
                 assert!(found[0]
                     .title
@@ -113,7 +113,7 @@ fn listing_every_open_project() {
         if pass == "second" {
             // Nothing changed between the passes, so nothing is opened again.
             assert_eq!(
-                transcripts::opened(),
+                claude_records::opened(),
                 opened,
                 "the second pass missed the cache"
             );
@@ -122,7 +122,7 @@ fn listing_every_open_project() {
         let started = Instant::now();
         for path in &all {
             for dir in &claude {
-                total += transcripts::list(dir, path).len();
+                total += claude_records::list(dir, path).len();
             }
         }
         let one_by_one = started.elapsed();

@@ -1768,7 +1768,7 @@ impl Harness for ClaudeCode {
     }
 
     fn records(&self) -> Option<&dyn crate::records::Records> {
-        Some(&crate::records::CLAUDE_CODE_RECORDS)
+        Some(&crate::claude_records::CLAUDE_CODE_RECORDS)
     }
 
     fn agents(&self) -> Option<&dyn crate::agents::Agents> {

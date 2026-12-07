@@ -1471,7 +1471,7 @@ mod tests {
     fn sessions_for_several_projects_come_back_one_list_each_in_order() {
         let dir = Scratch::absent("protocol-sessions-many");
         let project = std::path::Path::new("/home/ada/dev/demo");
-        let folder = crate::transcripts::directory_for(&dir, project);
+        let folder = crate::claude_records::directory_for(&dir, project);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("s1.jsonl"),
@@ -1509,7 +1509,7 @@ mod tests {
     fn a_conversations_history_comes_back_as_timed_events() {
         let dir = Scratch::absent("protocol-history");
         let project = std::path::Path::new("/projects/demo");
-        let folder = crate::transcripts::directory_for(&dir, project);
+        let folder = crate::claude_records::directory_for(&dir, project);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
             folder.join("s1.jsonl"),

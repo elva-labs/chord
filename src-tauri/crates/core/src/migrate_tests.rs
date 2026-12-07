@@ -210,7 +210,7 @@ fn a_folder_that_is_a_link_moves_as_a_link() {
     std::os::unix::fs::symlink(&target, home.join(OLD_DIR)).unwrap();
     let transcripts = home
         .join(".claude/projects")
-        .join(crate::transcripts::mangle(&target.join("orchestrator")));
+        .join(crate::claude_records::mangle(&target.join("orchestrator")));
     std::fs::create_dir_all(&transcripts).unwrap();
 
     let note = test_run(&home, Some(&home.join("daemon")), &HashMap::new()).unwrap();

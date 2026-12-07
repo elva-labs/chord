@@ -151,8 +151,8 @@ impl Installer for ClaudeCodeInstaller {
     /// account's `projects`.
     fn records(&self, ctx: &InstallCtx, from: &Path, to: &Path) -> Vec<(PathBuf, String, String)> {
         let (from, to) = (
-            crate::transcripts::mangle(from),
-            crate::transcripts::mangle(to),
+            crate::claude_records::mangle(from),
+            crate::claude_records::mangle(to),
         );
         account::harness_dirs(&CLAUDE_CODE_HARNESS, ctx.home, ctx.accounts, ctx.env)
             .into_iter()

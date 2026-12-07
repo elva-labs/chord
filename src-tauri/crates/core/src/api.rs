@@ -4236,7 +4236,7 @@ mod tests {
             .path()
             .join(".claude")
             .join("projects")
-            .join(crate::transcripts::folder_name(project));
+            .join(crate::claude_records::folder_name(project));
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(
             claude.join("thread.jsonl"),
@@ -4924,7 +4924,7 @@ mod tests {
     fn an_integrated_start_names_a_mode_only_where_the_window_or_a_resumed_transcript_does() {
         let home = Scratch::new("api-start-mode");
         let folder = Path::new("/projects/demo");
-        let dir = crate::transcripts::directory_for(&home.join(".claude"), folder);
+        let dir = crate::claude_records::directory_for(&home.join(".claude"), folder);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("s-1.jsonl"),
@@ -4958,7 +4958,7 @@ mod tests {
         let home = Scratch::new("api-held-history");
         let claude = home.join(".claude-work");
         let folder = Path::new("/projects/demo");
-        let dir = crate::transcripts::directory_for(&claude, folder);
+        let dir = crate::claude_records::directory_for(&claude, folder);
         std::fs::create_dir_all(&dir).unwrap();
         let session = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
         let path = dir.join(format!("{session}.jsonl"));
@@ -5025,7 +5025,7 @@ mod tests {
         let claude = home.join(".claude-work");
         let folder = home.join("demo");
         std::fs::create_dir_all(&folder).unwrap();
-        let dir = crate::transcripts::directory_for(&claude, &folder);
+        let dir = crate::claude_records::directory_for(&claude, &folder);
         std::fs::create_dir_all(&dir).unwrap();
         let session = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
         std::fs::write(
@@ -5200,7 +5200,7 @@ mod tests {
         let home = Scratch::new("api-going-on");
         let claude = home.join(".claude-work");
         let folder = Path::new("/projects/demo");
-        let dir = crate::transcripts::directory_for(&claude, folder);
+        let dir = crate::claude_records::directory_for(&claude, folder);
         std::fs::create_dir_all(&dir).unwrap();
         let session = "5f0c2b1e-7a4d-4c1b-9e3f-2a6b8c0d1e2f";
         std::fs::write(
