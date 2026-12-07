@@ -972,10 +972,14 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
         aborted
     };
     let engine = w.here.inner().slot().engine.clone().unwrap();
-    assert!(engine
-        .pending_delete_streams()
-        .unwrap()
-        .contains(&aborted_id));
+    // The list leaves out a stream whose lock a cleanup pass holds, if only to
+    // find that its backoff has yet to run out.
+    until("aborted stream listed for deletion", || {
+        engine
+            .pending_delete_streams()
+            .unwrap()
+            .contains(&aborted_id)
+    });
 
     // Network recovers: advance past backoff so both pending delete and retry run.
     w.server.state().fail_delete_transcript = false;
