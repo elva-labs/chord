@@ -93,19 +93,36 @@ export function elsewhereFor(path: string): ElsewhereSession[] {
 }
 
 /** The open project a run that waits is shown under: its own project, or
-    for one whose project could not be read the project its checkout is
-    in. A run that only asks to be let go and has no such project is shown
-    under the first open project, so it is always within reach. */
+    else the open project its checkout is in. A run with neither is shown
+    in the fold of its own at the foot of the sessions pane. */
 function waitsUnder(run: ContinueWaitingRun): string | null {
   const open = workspace.open.map((project) => project.path);
   if (run.project !== null) {
     const own = open.find((path) => samePath(run.project!, path));
-    if (own !== undefined || !run.waiting.onlyForget) return own ?? null;
+    if (own !== undefined) return own;
   }
   const checkout = run.waiting.checkout;
-  const holds = checkout === "" ? undefined : open.find((path) => samePath(checkout, path) || within(checkout, path));
-  if (holds !== undefined) return holds;
-  return run.waiting.onlyForget ? (open[0] ?? null) : null;
+  if (checkout === "") return null;
+  return open.find((path) => samePath(checkout, path) || within(checkout, path)) ?? null;
+}
+
+/** A run of continuing that waits on the user with no open project to be
+    shown under, as a row, with the project its card continues in: its
+    own, or none when its record names none. */
+export interface WaitingAlone {
+  session: ElsewhereSession;
+  project: string;
+}
+
+/** The runs that wait on the user with no open project to be shown under,
+    whether or not any project is open, in the order the core lists them.
+    The sessions pane draws them in the fold "Waits on you" at its foot,
+    which is not there while this is empty. */
+export function waitingAlone(): WaitingAlone[] {
+  const shown = new Set(workspace.open.flatMap((project) => elsewhereFor(project.path).map((one) => one.token)));
+  return continuing.waiting
+    .filter((run) => waitsUnder(run) === null && !shown.has(run.token))
+    .map((run) => ({ session: waitingRow(run, ""), project: run.project ?? "" }));
 }
 
 const bare = (path: string) => path.replace(/[\\/]+$/, "");
@@ -145,7 +162,8 @@ export function waitingRow(run: ContinueWaitingRun, project: string): ElsewhereS
 
 /** The session on screen from another machine, with the project it is
     shown under. A session of this machine that went on on another is
-    shown under its row's project, to bring it back here. */
+    shown under its row's project, to bring it back here, and a run that
+    waits with no open project to be shown under goes with its own. */
 export function openElsewhere(): { session: ElsewhereSession; project: string } | null {
   const token = elsewhere.open;
   if (token === null) return null;
@@ -153,6 +171,8 @@ export function openElsewhere(): { session: ElsewhereSession; project: string } 
     const session = elsewhereFor(project.path).find((one) => one.token === token);
     if (session !== undefined) return { session, project: project.path };
   }
+  const alone = waitingAlone().find((one) => one.session.token === token);
+  if (alone !== undefined) return alone;
   const row = sessions.all.find((session) => session.token === token);
   const there = (chordAccount.overview.elsewhere ?? []).find((one) => one.token === token);
   if (row !== undefined && there !== undefined && showsElsewhere(row.project))

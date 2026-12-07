@@ -158,6 +158,7 @@
     opensByItself,
     rowParts,
     showElsewhere,
+    waitingAlone,
   } from "$lib/elsewhere.svelte";
   import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import type { ElsewhereSession } from "$lib/core";
@@ -1088,9 +1089,20 @@
         if (idle.length < split.inactive.length) out.push({ id: "idle-more", run: () => toggle("idle-more") });
       }
     }
+    if (alone.length > 0) {
+      out.push({ id: "waits", run: () => (opened.waits = !waitsOpen) });
+      if (waitsOpen)
+        for (const one of alone) out.push({ id: `away:${one.session.token}`, run: () => pickAway(null, one.session) });
+    }
     if (chats.dir !== null) out.push(...chatsWalk(chats.dir));
     return out;
   });
+
+  /** The runs of continuing that wait on the user with no open project to
+      be shown under, in the fold of their own at the foot. */
+  let alone = $derived(waitingAlone());
+  /** That fold stands open until the user closes it. */
+  let waitsOpen = $derived(opened.waits ?? true);
 
   /** The chats line and what stands under it: the tray's chats while it
       is open with the way to the older ones, else the chat on screen. A
@@ -1321,9 +1333,9 @@
   }
 
   /** Shows another machine's session as a card in the conversation's
-      place. */
-  function pickAway(path: string, one: ElsewhereSession) {
-    if (workspace.active !== path) bringForward(path);
+      place, bringing forward the project it is shown under, if any. */
+  function pickAway(path: string | null, one: ElsewhereSession) {
+    if (path !== null && workspace.active !== path) bringForward(path);
     showElsewhere(one.token);
     focusPane("agent");
   }
@@ -2827,7 +2839,7 @@
      a turn runs there and warm when one was cut off, its machine as a tag
      on the second line, and how its work stands there, warm for what has
      not reached a remote. -->
-{#snippet awayRow(path: string, one: ElsewhereSession)}
+{#snippet awayRow(path: string | null, one: ElsewhereSession)}
   {@const last = lastThere(one)}
   <div
     class="session away-row"
@@ -3169,6 +3181,33 @@
         </div>
       {/if}
   </div>
+  <!-- The runs of continuing that wait on the user with no open project to
+       be shown under, in a fold of their own pinned above the chats, drawn
+       like a project's fold of its other machines' sessions. It is not
+       there while none waits. -->
+  {#if alone.length > 0}
+    <div class="waits" data-testid="waits-on-you">
+      <button
+        class="fold tail"
+        class:cursor={current === "waits"}
+        tabindex="-1"
+        onclick={() => (opened.waits = !waitsOpen)}
+        aria-expanded={waitsOpen}
+        data-row="waits"
+        data-testid="waits-fold"
+      >
+        {@render chevron(waitsOpen)}
+        <span class="fold-text">Waits on you · {alone.length}</span>
+      </button>
+      {#if waitsOpen}
+        {#each alone as one (one.session.token)}
+          <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
+            {@render awayRow(null, one.session)}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  {/if}
   {#if chats.dir !== null}
     <ChatsFoot
       {current}
@@ -4681,6 +4720,25 @@
   .dot.mini {
     width: calc(var(--dot) - 2px);
     height: calc(var(--dot) - 2px);
+  }
+
+  /* The runs that wait with no project to be shown under: pinned under the
+     scrolling projects and above the chats, behind the same hairline. */
+  .waits {
+    flex: none;
+    max-height: 40%;
+    overflow-y: auto;
+    border-top: 1px solid var(--divider);
+    padding: 6px 0 4px;
+    background: var(--pane-bg);
+  }
+
+  :global(:root[data-background][data-look="modern"]) .waits {
+    background: linear-gradient(var(--tint-side), var(--tint-side)), var(--tint-backdrop);
+  }
+
+  .waits .fold {
+    color: var(--ink-2);
   }
 
   /* The projects nobody has used for a while: one fold at the foot, behind

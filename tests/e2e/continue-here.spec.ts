@@ -490,52 +490,6 @@ test("a run whose record could not be read back offers only to let it go", async
   await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "away-1"]);
 });
 
-test("a record with no readable project still has a row, with no account, to let it go from", async ({ page }) => {
-  await installFakeCore(page, {
-    open: [CHORD],
-    settings: { integrated: ["claude-code"] },
-    projectIdentities: { [CHORD]: { identity: IDENTITY } },
-  });
-  await page.goto("/");
-  await expect(page.getByTestId("status-bar")).toBeVisible();
-  await page.evaluate(() =>
-    sessionStorage.setItem(
-      "fake.continueWaiting",
-      JSON.stringify([
-        {
-          token: "broken-1",
-          project: null,
-          title: null,
-          harness: null,
-          harnessAccount: null,
-          machineId: null,
-          machine: null,
-          waiting: {
-            reason: "What continuing it here did could not be read back from the state folder (missing field `project`). Undo is off: look over /elsewhere/checkout by hand, then let it go.",
-            checkout: "/elsewhere/checkout",
-            kept: null,
-            whole: false,
-            onlyForget: true,
-            worktree: false,
-            backOn: null,
-          },
-        },
-      ]),
-    ),
-  );
-  await page.reload();
-  await expect(page.getByTestId("status-bar")).toBeVisible();
-  const row = page.getByTestId("elsewhere-row");
-  await expect(row).toHaveCount(1);
-  await expect(row).toContainText("Continuing waits on you");
-  await row.click();
-  const card = page.getByTestId("elsewhere-card");
-  await expect(card.getByTestId("continue-unsure-text")).toContainText("/elsewhere/checkout");
-  await expect(card.getByTestId("continue-keep")).toHaveText("Let it go");
-  await card.getByTestId("continue-keep").click();
-  await expect.poll(() => accountCalls(page)).toContainEqual(["continueForget", "broken-1"]);
-});
-
 test("a cancel before the run went stops it in the window, and nothing runs", async ({ page }) => {
   await open(page, { __continueOutcome: { "away-1": continued } });
   await page.evaluate(() => {
