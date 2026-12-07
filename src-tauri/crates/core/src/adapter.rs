@@ -3087,12 +3087,14 @@ mod tests {
         let bin = dir.join("codex");
         let asked = dir.join("asked");
         let script = format!(
-            "#!/bin/sh\necho again >> '{}'\nexec /bin/sleep 5\n",
+            "#!/bin/sh\necho again >> '{}'\nexec /bin/sleep 60\n",
             asked.display()
         );
         crate::executable::write(&bin, script.as_bytes()).unwrap();
         let vars = vars_with_path(&dir);
-        let within = std::time::Duration::from_secs(2);
+        // Long enough for a loaded machine to start the shell and reach its
+        // first line, and shorter than the sleep, which must outlast it.
+        let within = std::time::Duration::from_secs(6);
         let first = codex_version_within(&bin, &dir, &vars, within);
         let second = codex_version_within(&bin, &dir, &vars, within);
         assert_eq!((first, second), (None, None));
