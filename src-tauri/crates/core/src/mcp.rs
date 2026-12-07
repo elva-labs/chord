@@ -1056,7 +1056,7 @@ pub fn conductor_tools(registry: &crate::adapter::Registry) -> Vec<Value> {
 pub fn projects_tool() -> Value {
     json!({
         "name": "projects",
-        "description": "The projects open in the user's Chord, each with its path and whether it is the one you are running in. Call it before starting a session in another project.",
+        "description": "The projects open in the user's Chord, each with its path and whether it is the one you are running in. Call it when the user names something that sounds like a project or repository, to find its path without asking or searching the disk, and before starting a session in another project.",
         "inputSchema": { "type": "object", "properties": {} }
     })
 }
