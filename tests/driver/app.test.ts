@@ -948,6 +948,88 @@ describe("the real app", () => {
     await (await located(driver, "[data-testid='viewer'] .close")).click();
   });
 
+  // A page that links a stylesheet above its folder and a script beside it
+  // draws narrow, and once the user clicks Load anyhow, draws again with
+  // both: the stylesheet asked for under the drawing's token above the
+  // page's folder, and the script run by its whole address in the frame's
+  // policy, as the real webview takes the app's scheme.
+  it("loads a presented page's files anyhow once the user asks", async () => {
+    const { driver } = app;
+    mkdirSync(join(repo, "mock", "site"), { recursive: true });
+    writeFileSync(join(repo, "mock", "look.css"), "h1 { color: rgb(0, 128, 128); }");
+    writeFileSync(
+      join(repo, "mock", "site", "run.js"),
+      'document.getElementById("ran").textContent = "ran";',
+    );
+    writeFileSync(
+      join(repo, "mock", "site", "page.html"),
+      '<!doctype html><link rel="stylesheet" href="../look.css"><h1 id="title">Mock</h1><p id="ran">waiting</p><script src="run.js"></script>',
+    );
+    const messages = [
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "test", version: "0" },
+        },
+      },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "present",
+          arguments: { files: ["mock/site/page.html"], caption: "The mock." },
+        },
+      },
+    ];
+    const said = execFileSync(DAEMON, ["mcp"], {
+      cwd: repo,
+      env: { ...process.env, HOME: app.home },
+      input:
+        messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
+    }).toString();
+    expect(said).toContain("Presented 1 file.");
+    const page = async () => {
+      await driver.switchTo().defaultContent();
+      await driver.switchTo().frame(await located(driver, "[data-testid='media-page']"));
+      await driver.switchTo().frame(await located(driver, "iframe"));
+      return driver.executeScript<{ colour: string; ran: string }>(
+        `var t = document.getElementById("title"), r = document.getElementById("ran");
+         return { colour: t ? getComputedStyle(t).color : "", ran: r ? r.textContent : "" };`,
+      );
+    };
+    const narrow = await page();
+    expect(narrow.ran).toBe("waiting");
+    expect(narrow.colour).not.toBe("rgb(0, 128, 128)");
+    await driver.switchTo().defaultContent();
+    const button = await driver.wait(
+      until.elementLocated(By.css("[data-testid='media-page-load-anyhow']")),
+      10_000,
+      "Load anyhow was never offered",
+    );
+    await button.click();
+    await driver.wait(
+      async () => {
+        // The frame is drawn anew after the click, and one gone while it
+        // is looked into is looked for again.
+        const drawn = await page().catch(() => null);
+        return drawn?.ran === "ran" && drawn.colour === "rgb(0, 128, 128)";
+      },
+      10_000,
+      "the page loaded anyhow never drew with its stylesheet and script",
+    );
+    await driver.switchTo().defaultContent();
+    expect(await textOf(driver, "[data-testid='media-page-anyhow']")).toBe(
+      "Loaded anyhow for this presentation: 2 files",
+    );
+    await (await located(driver, "[data-testid='viewer'] .close")).click();
+  });
+
   // The whole of the plugin system, end to end: a directory added as a
   // source in the settings, its plugin turned on and running as a process
   // of node's, the rows it sends drawn under the tree, its actions taken
