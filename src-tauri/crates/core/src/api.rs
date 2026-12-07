@@ -6184,8 +6184,12 @@ mod tests {
 
         core.worktree_remove(&project, "fix", &[]).unwrap();
         assert!(!tree.exists());
-        let state =
-            std::fs::read_to_string(account::claude_json(&home, None, &HashMap::new())).unwrap();
+        let state = std::fs::read_to_string(crate::claude_install::claude_json(
+            &home,
+            None,
+            &HashMap::new(),
+        ))
+        .unwrap();
         let state: serde_json::Value = serde_json::from_str(&state).unwrap();
         let key = tree.to_string_lossy().to_string();
         assert!(state["projects"][&key]["mcpServers"].get("chord").is_none());

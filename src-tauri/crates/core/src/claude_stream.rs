@@ -22,8 +22,8 @@ use crate::adapter::{
     prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CLAUDE_SUBAGENT_TOOLS,
     CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::claude_install;
 use crate::env::find_on_path;
-use crate::hook;
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandInfo, CompactReason,
     Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind, LimitSeverity,
@@ -357,7 +357,7 @@ impl Protocol for ClaudeStream {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> bool {
-        hook::claude_trusts(&state_file(home, config_dir, env), folder)
+        claude_install::claude_trusts(&state_file(home, config_dir, env), folder)
     }
 
     /// Its record of a folder reaches every folder inside it.
@@ -369,7 +369,11 @@ impl Protocol for ClaudeStream {
         folder: &Path,
         apart: &Path,
     ) -> bool {
-        hook::claude_trusts_apart_from(&state_file(home, config_dir, env), folder, Some(apart))
+        claude_install::claude_trusts_apart_from(
+            &state_file(home, config_dir, env),
+            folder,
+            Some(apart),
+        )
     }
 
     fn trust(
@@ -379,7 +383,7 @@ impl Protocol for ClaudeStream {
         env: &HashMap<String, String>,
         folder: &Path,
     ) -> Result<(), String> {
-        hook::claude_trust(&state_file(home, config_dir, env), folder)
+        claude_install::claude_trust(&state_file(home, config_dir, env), folder)
     }
 }
 
@@ -411,7 +415,7 @@ fn write_private(file: &Path, contents: &[u8]) -> std::io::Result<()> {
 /// home directory.
 fn state_file(home: &Path, config_dir: Option<&Path>, env: &HashMap<String, String>) -> PathBuf {
     let dir = config_dir.map(|dir| dir.to_string_lossy().to_string());
-    crate::account::claude_json(home, dir.as_deref(), env)
+    crate::claude_install::claude_json(home, dir.as_deref(), env)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7444,7 +7448,7 @@ mod tests {
         )]);
         // The home's own state trusts the folder; the one the launch
         // environment names does not.
-        hook::claude_trust(&home.join(".claude.json"), &folder).unwrap();
+        claude_install::claude_trust(&home.join(".claude.json"), &folder).unwrap();
         assert!(!CLAUDE_STREAM.trusted(&home, None, &env, &folder));
         CLAUDE_STREAM.trust(&home, None, &env, &folder).unwrap();
         assert!(shell.join(".claude.json").exists());

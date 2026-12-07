@@ -1102,7 +1102,7 @@ const MODEL_VAR: &str = "ANTHROPIC_MODEL";
 /// left out.
 pub fn claude_settings(claude_dir: &Path, project: &Path) -> Vec<Map<String, Value>> {
     let mut files = managed_settings();
-    files.push(project.join(crate::hook::CLAUDE_LOCAL));
+    files.push(project.join(crate::claude_install::CLAUDE_LOCAL));
     files.push(project.join(".claude").join("settings.json"));
     files.push(claude_dir.join("settings.json"));
     files
@@ -1776,7 +1776,7 @@ impl Harness for ClaudeCode {
     }
 
     fn installer(&self) -> Option<&dyn crate::installer::Installer> {
-        Some(&crate::installer::CLAUDE_CODE_INSTALLER)
+        Some(&crate::claude_install::CLAUDE_CODE_INSTALLER)
     }
 
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
@@ -2284,7 +2284,8 @@ fn claude_signed_in(
     {
         return true;
     }
-    records_account(&crate::account::claude_json(home, None, vars)) || keychain(CLAUDE_KEYCHAIN)
+    records_account(&crate::claude_install::claude_json(home, None, vars))
+        || keychain(CLAUDE_KEYCHAIN)
 }
 
 /// Whether Claude Code's state file records an account. The file is read as

@@ -38,7 +38,7 @@ use serde_json::{json, Map, Value};
 use crate::account::{self, Dirs};
 use crate::adapter::{
     CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_HARNESS, CODEX_SERVER_KEY, CODEX_TOOLS,
-    CODEX_TOOL_APPROVAL, SERVER_NAME,
+    CODEX_TOOL_APPROVAL,
 };
 use crate::installer::{InstallCtx, Installer, Part};
 use crate::mcp::RUN_UNASKED;
@@ -55,13 +55,6 @@ pub(crate) fn lock_state() -> MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-/// Only the tools that change files. Reacting to a Read would be noise.
-const MATCHER: &str = "Edit|Write|MultiEdit|NotebookEdit";
-
-/// The tool that runs shell commands, whose calls go to the session log
-/// for the plugins that listen for commands.
-const COMMAND_MATCHER: &str = "Bash";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,67 +86,6 @@ pub fn activity_path(home: &Path) -> PathBuf {
 const ACTIVITY_FILE: &str = "sessions.jsonl";
 const EVENTS_FILE: &str = "last-tool-use.json";
 
-/// The session events each agent can report, by the agent's own name for
-/// them. The permission prompt is the one they spell differently.
-const CLAUDE_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "Notification"];
-
-/// The event Claude Code reports a turn an error ended with, a usage limit
-/// among them, in place of its stop, and the first version that knows it.
-/// A Claude Code older than that reads an event it does not know as a
-/// broken settings file and ignores the whole file, the user's own
-/// permissions with it, so the entry goes in only where the Claude Code on
-/// the machine knows the event. Codex has no such event.
-pub(crate) const FAILED_TURN_EVENT: &str = "StopFailure";
-const FAILED_TURN_SINCE: (u64, u64, u64) = (2, 1, 78);
-
-/// What `claude --version` was found to say of each binary, by its path,
-/// its size and when it last changed, so it is asked once for each.
-type Known = Vec<(PathBuf, Option<(u64, std::time::SystemTime)>, bool)>;
-static KNOWN: Mutex<Known> = Mutex::new(Vec::new());
-
-/// How long `claude --version` is given to answer. The chats folder's
-/// check and the hooks' status wait on it, and the window's projects wait
-/// on the chats folder.
-const VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Whether the Claude Code the environment finds knows the failed-turn
-/// event: it says a version of that one's or later. False where none is
-/// found, or it says no version, or it does not answer in time, so nothing
-/// it cannot read goes in.
-fn claude_knows_failed_turns(home: &Path, env: &HashMap<String, String>) -> bool {
-    let Some(binary) = crate::env::find_on_path(env, "claude") else {
-        return false;
-    };
-    let stamp = std::fs::metadata(&binary)
-        .ok()
-        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
-    let mut known = KNOWN
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((_, _, knows)) = known
-        .iter()
-        .find(|(path, at, _)| path == &binary && at == &stamp)
-    {
-        return *knows;
-    }
-    let mut command = crate::adapter::process(&binary, env);
-    crate::adapter::prepare_process(&mut command, home, env);
-    command
-        .arg("--version")
-        .stdout(std::process::Stdio::piped());
-    // A claude that does not answer in time is asked again next time
-    // rather than remembered as one too old for the event.
-    let Some((_, text)) = crate::setup::run_until(&mut command, VERSION_DEADLINE) else {
-        return false;
-    };
-    let knows = text
-        .split_whitespace()
-        .find_map(crate::version::numbers)
-        .is_some_and(|version| version >= FAILED_TURN_SINCE);
-    known.retain(|(path, _, _)| path != &binary);
-    known.push((binary, stamp, knows));
-    knows
-}
 const CODEX_SESSION_EVENTS: &[&str] = &["UserPromptSubmit", "Stop", "PermissionRequest"];
 
 pub fn events_path(home: &Path) -> PathBuf {
@@ -209,9 +141,7 @@ pub(crate) fn codex_config_path(project: &Path) -> PathBuf {
     project.join(".codex").join("config.toml")
 }
 
-/// The files the hooks write in a folder for Claude Code and for Codex, as
-/// paths inside it.
-pub(crate) const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
+/// The files the hooks write in a folder for Codex, as paths inside it.
 pub(crate) const CODEX_HOOKS: &str = ".codex/hooks.json";
 pub(crate) const CODEX_CONFIG: &str = ".codex/config.toml";
 
@@ -283,29 +213,6 @@ pub fn tool_server(
     }
 }
 
-/// Whether the Claude Code state of the account whose directory is
-/// `config_dir` points Claude Code at the daemon `command` for `dir`.
-pub(crate) fn claude_points_at(
-    home: &Path,
-    env: &HashMap<String, String>,
-    dir: &Path,
-    config_dir: Option<&str>,
-    command: &str,
-) -> bool {
-    let key = dunce::canonicalize(dir)
-        .unwrap_or_else(|_| dir.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    read_settings(&account::claude_json(home, config_dir, env))
-        .get("projects")
-        .and_then(|projects| projects.get(&key))
-        .and_then(|project| project.get("mcpServers"))
-        .and_then(|servers| servers.get(SERVER_NAME))
-        .and_then(|server| server.get("command"))
-        .and_then(Value::as_str)
-        == Some(command)
-}
-
 /// Whether the Codex config in `dir` points Codex at the daemon `command`.
 pub(crate) fn codex_points_at(dir: &Path, command: &str) -> bool {
     std::fs::read_to_string(codex_config_path(dir))
@@ -339,23 +246,19 @@ fn installer_for<'a>(
         .and_then(|adapter| adapter.installer())
 }
 
-pub(crate) fn settings_path(project: &Path) -> PathBuf {
-    project.join(".claude").join("settings.local.json")
-}
-
 pub(crate) fn codex_hooks_path(project: &Path) -> PathBuf {
     project.join(".codex").join("hooks.json")
 }
 
 /// The event at which the agent is told what the sessions it started did,
 /// as the user's message goes in.
-const PROMPT_EVENT: &str = "UserPromptSubmit";
+pub(crate) const PROMPT_EVENT: &str = "UserPromptSubmit";
 
 /// The command the prompt hook runs beside the session hook: the daemon
 /// asks the window what the agent is told, and prints it for the agent.
 /// It never fails the prompt: a daemon from a version without the
 /// command, or one that cannot ask, says nothing and the prompt goes on.
-fn reports_command(home: &Path) -> String {
+pub(crate) fn reports_command(home: &Path) -> String {
     reports_command_of(&daemon_path(home))
 }
 
@@ -366,12 +269,12 @@ fn reports_command_of(daemon: &Path) -> String {
     )
 }
 
-fn reports_entry(home: &Path) -> Value {
+pub(crate) fn reports_entry(home: &Path) -> Value {
     json!({ "hooks": [{ "type": "command", "command": reports_command(home) }] })
 }
 
 /// The command a session hook runs: add what the agent said to the log.
-fn activity_command(home: &Path) -> String {
+pub(crate) fn activity_command(home: &Path) -> String {
     file_command(&activity_path(home), ">>")
 }
 
@@ -399,7 +302,7 @@ pub(crate) fn commands_at(dir: &Path, daemon: &Path) -> [String; 3] {
 /// Claude Code runs hooks through a POSIX shell on every platform, Git Bash
 /// on Windows, so the command is the same everywhere and the paths are
 /// spelled the way that shell reads them.
-fn command(home: &Path) -> String {
+pub(crate) fn command(home: &Path) -> String {
     file_command(&events_path(home), ">")
 }
 
@@ -450,7 +353,7 @@ pub(crate) fn read_settings(path: &Path) -> Map<String, Value> {
 /// is not there is empty; a file that is there and cannot be read as an
 /// object is left alone, since writing it back would keep only our entry
 /// and lose everything the agent kept in it.
-fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn read_for_writing(path: &Path) -> Result<Map<String, Value>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -494,7 +397,7 @@ pub(crate) fn is_ours(entry: &Value, home: &Path) -> bool {
 }
 
 /// Whether an event has an entry that runs this command.
-fn has_command(settings: &Map<String, Value>, event: &str, command: &str) -> bool {
+pub(crate) fn has_command(settings: &Map<String, Value>, event: &str, command: &str) -> bool {
     let commands = [command.to_string()];
     settings
         .get("hooks")
@@ -506,7 +409,11 @@ fn has_command(settings: &Map<String, Value>, event: &str, command: &str) -> boo
 /// Adds our entry under an event, leaving whatever else is there alone. An
 /// event holds each of our commands once, and may hold more than one of
 /// them.
-fn add_entry(settings: &mut Map<String, Value>, event: &str, entry: Value) -> Result<bool, String> {
+pub(crate) fn add_entry(
+    settings: &mut Map<String, Value>,
+    event: &str,
+    entry: Value,
+) -> Result<bool, String> {
     let commands: Vec<String> = entry
         .get("hooks")
         .and_then(Value::as_array)
@@ -534,7 +441,11 @@ fn add_entry(settings: &mut Map<String, Value>, event: &str, entry: Value) -> Re
 
 /// Removes the entries under an event that run this command, and the empty
 /// scaffolding they leave. Says whether there was one.
-fn remove_command(settings: &mut Map<String, Value>, event: &str, command: &str) -> bool {
+pub(crate) fn remove_command(
+    settings: &mut Map<String, Value>,
+    event: &str,
+    command: &str,
+) -> bool {
     let commands = [command.to_string()];
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return false;
@@ -555,7 +466,7 @@ fn remove_command(settings: &mut Map<String, Value>, event: &str, command: &str)
 }
 
 /// Removes our entries under an event, and the empty scaffolding they leave.
-fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
+pub(crate) fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
     let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) else {
         return;
     };
@@ -570,7 +481,7 @@ fn remove_entries(settings: &mut Map<String, Value>, event: &str, home: &Path) {
     }
 }
 
-fn session_entry(home: &Path) -> Value {
+pub(crate) fn session_entry(home: &Path) -> Value {
     json!({ "hooks": [{ "type": "command", "command": activity_command(home) }] })
 }
 
@@ -672,44 +583,6 @@ pub fn status_many(
         .collect()
 }
 
-/// Claude Code's part of the status of each project: installed where its
-/// local settings hold every hook and, with a daemon here, the prompt hook
-/// that asks through it and the server in every account's state; out of
-/// date where they hold a tool hook on the shell tool while no enabled
-/// plugin listens for commands, or none while one does. Each account's
-/// state, which can be large, is read and parsed once for all of them, and
-/// only when a project with the hooks in place needs it.
-pub(crate) fn claude_status(ctx: &InstallCtx, projects: &[PathBuf]) -> Vec<Part> {
-    let home = ctx.home;
-    let daemon_here = daemon_path(home).is_file();
-    let hears = hears_commands(home);
-    let failures = claude_knows_failed_turns(home, ctx.env);
-    let mut servers: Option<Vec<Map<String, Value>>> = None;
-    projects
-        .iter()
-        .map(|project| {
-            let read = read_settings(&settings_path(project));
-            let hooks = has_hooks_in(&read, home, failures);
-            // With a daemon here the server and the prompt hook that asks
-            // through it are part of what is installed: a project that got
-            // the hooks before there was either is brought up to date by the
-            // next install.
-            let installed = hooks
-                && (!daemon_here
-                    || has_command(&read, PROMPT_EVENT, &reports_command(home)) && {
-                        let states = servers
-                            .get_or_insert_with(|| read_servers(home, ctx.accounts, ctx.env));
-                        has_server(states, home, project)
-                    });
-            Part {
-                installed,
-                outdated: has_command(&read, "PostToolUse", &activity_command(home)) != hears,
-                untrusted: false,
-            }
-        })
-        .collect()
-}
-
 /// Codex's part of the status of each project. Its files are written
 /// alongside Claude Code's and not asked about, since a project without
 /// Codex has none, so its part is always installed. It is untrusted where
@@ -795,15 +668,6 @@ pub fn trust_like(
     Ok(())
 }
 
-/// Gives the folder `to` Claude Code's trust where `from` has it, in each
-/// account's state.
-pub(crate) fn claude_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
-    for claude in account::claude_jsons(ctx.home, ctx.accounts, ctx.env) {
-        trust_claude(&claude, from, to)?;
-    }
-    Ok(())
-}
-
 /// Gives the folder `to` Codex's trust where `from` has it, in each
 /// account's config.
 pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result<(), String> {
@@ -811,101 +675,6 @@ pub(crate) fn codex_trust_like(ctx: &InstallCtx, from: &str, to: &str) -> Result
         trust_codex(&codex.join("config.toml"), from, to)?;
     }
     Ok(())
-}
-
-fn trust_claude(claude: &Path, from: &str, to: &str) -> Result<(), String> {
-    update_settings(claude, |state| {
-        let trusted = state
-            .get("projects")
-            .and_then(|projects| projects.get(from))
-            .and_then(|project| project.get("hasTrustDialogAccepted"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if trusted {
-            accept_trust(state, to)
-        } else {
-            Ok(false)
-        }
-    })
-}
-
-/// Sets the record Claude Code's trust question writes for a folder, and
-/// says whether it was not set already.
-fn accept_trust(state: &mut Map<String, Value>, key: &str) -> Result<bool, String> {
-    let entry = state
-        .entry("projects")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("Claude's projects state is not an object")?
-        .entry(key.to_string())
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("Claude's project state is not an object")?;
-    if entry.get("hasTrustDialogAccepted") == Some(&Value::Bool(true)) {
-        return Ok(false);
-    }
-    entry.insert("hasTrustDialogAccepted".into(), Value::Bool(true));
-    Ok(true)
-}
-
-/// The keys Claude Code may file a folder's trust under: the path as given
-/// and as resolved, with forward slashes, as it writes them.
-fn claude_keys(folder: &Path) -> Vec<String> {
-    let mut keys = Vec::new();
-    for path in [
-        folder.to_path_buf(),
-        dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()),
-    ] {
-        let key = path.to_string_lossy().replace('\\', "/");
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    keys
-}
-
-/// Whether Claude Code holds a folder as trusted, by the record its own
-/// trust question writes in the state file given: the folder's, or that of
-/// a folder above it, says yes.
-pub fn claude_trusts(state: &Path, folder: &Path) -> bool {
-    claude_trusts_apart_from(state, folder, None)
-}
-
-/// Whether Claude Code holds a folder as trusted, as [`claude_trusts`]
-/// says, but by no record of the folder `apart`, as given or resolved.
-pub fn claude_trusts_apart_from(state: &Path, folder: &Path, apart: Option<&Path>) -> bool {
-    let skipped = apart.map(claude_keys).unwrap_or_default();
-    let read = read_settings(state);
-    let Some(projects) = read.get("projects").and_then(Value::as_object) else {
-        return false;
-    };
-    let says_yes = |key: &str| {
-        projects
-            .get(key)
-            .and_then(|project| project.get("hasTrustDialogAccepted"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    };
-    claude_keys(folder).iter().any(|key| {
-        let mut at = Some(Path::new(key));
-        while let Some(path) = at {
-            let key = path.to_string_lossy().replace('\\', "/");
-            if !key.is_empty() && !skipped.contains(&key) && says_yes(&key) {
-                return true;
-            }
-            at = path.parent();
-        }
-        false
-    })
-}
-
-/// Records in the state file given that the user trusts a folder, as
-/// Claude Code's own trust question does when the answer is yes.
-pub fn claude_trust(state: &Path, folder: &Path) -> Result<(), String> {
-    let key = claude_keys(folder)
-        .pop()
-        .expect("a folder has at least one key");
-    update_settings(state, |read| accept_trust(read, &key))
 }
 
 /// The keys Codex may file a folder's trust under in its configuration,
@@ -1582,12 +1351,6 @@ fn has_hooks(registry: &crate::adapter::Registry, home: &Path, project: &Path) -
     installers(registry).all(|installer| installer.has_hooks(home, project))
 }
 
-/// Whether Claude Code's local settings in the folder hold the hooks,
-/// whatever else is or is not in place, the failed-turn hook among them.
-pub(crate) fn claude_has_hooks(home: &Path, folder: &Path) -> bool {
-    has_hooks_in(&read_settings(&settings_path(folder)), home, false)
-}
-
 /// Whether Chord hears a turn of this agent's end in a terminal in this
 /// folder: the agent's own hooks there write the stop to the session log,
 /// which is how the window learns a turn ended. A harness with no
@@ -1609,17 +1372,6 @@ pub fn hears_turns(
 /// Whether the hooks file `settings` writes the stop to the session log.
 pub(crate) fn hears_stop_in(home: &Path, settings: &Path) -> bool {
     has_command(&read_settings(settings), "Stop", &activity_command(home))
-}
-
-/// Whether Claude Code's settings hold the tool hook and every session
-/// hook, and the failed-turn hook where `failures` says the Claude Code on
-/// the machine knows it.
-fn has_hooks_in(settings: &Map<String, Value>, home: &Path, failures: bool) -> bool {
-    has_command(settings, "PostToolUse", &command(home))
-        && CLAUDE_SESSION_EVENTS
-            .iter()
-            .all(|event| has_command(settings, event, &activity_command(home)))
-        && (!failures || has_command(settings, FAILED_TURN_EVENT, &activity_command(home)))
 }
 
 /// Gives a worktree of the project the hooks the project has, and says
@@ -1797,7 +1549,7 @@ fn canonical(path: &Path) -> PathBuf {
 }
 
 /// The key Claude Code files a folder's state under: its resolved path.
-fn state_key(folder: &Path) -> String {
+pub(crate) fn state_key(folder: &Path) -> String {
     canonical(folder).to_string_lossy().to_string()
 }
 
@@ -1856,57 +1608,6 @@ fn add_hooks(
     Ok(untrusted)
 }
 
-/// Adds the hooks to Claude Code's local settings in a folder, unless
-/// `leave` names them. The prompt hook that asks through the daemon goes
-/// in only where there is a daemon, and the failed-turn hook only where
-/// the Claude Code the environment finds knows it.
-pub(crate) fn add_claude_hooks(
-    home: &Path,
-    env: &HashMap<String, String>,
-    folder: &Path,
-    leave: &[&str],
-) -> Result<(), String> {
-    let failures = claude_knows_failed_turns(home, env);
-    let asks = daemon_path(home).is_file();
-    if !leave.contains(&CLAUDE_LOCAL) {
-        let path = settings_path(folder);
-        let mut settings = read_for_writing(&path)?;
-        let mut changed = add_entry(
-            &mut settings,
-            "PostToolUse",
-            json!({
-                "matcher": MATCHER,
-                "hooks": [{ "type": "command", "command": command(home) }],
-            }),
-        )?;
-        if hears_commands(home) {
-            changed |= add_entry(
-                &mut settings,
-                "PostToolUse",
-                json!({
-                    "matcher": COMMAND_MATCHER,
-                    "hooks": [{ "type": "command", "command": activity_command(home) }],
-                }),
-            )?;
-        } else {
-            changed |= remove_command(&mut settings, "PostToolUse", &activity_command(home));
-        }
-        for event in CLAUDE_SESSION_EVENTS {
-            changed |= add_entry(&mut settings, event, session_entry(home))?;
-        }
-        if failures {
-            changed |= add_entry(&mut settings, FAILED_TURN_EVENT, session_entry(home))?;
-        }
-        if asks {
-            changed |= add_entry(&mut settings, PROMPT_EVENT, reports_entry(home))?;
-        }
-        if changed {
-            write_settings(&path, &settings)?;
-        }
-    }
-    Ok(())
-}
-
 /// Adds the hooks to Codex's hooks file in a folder, unless `leave` names
 /// it. The prompt hook that asks through the daemon goes in only where
 /// there is a daemon.
@@ -1925,102 +1626,6 @@ pub(crate) fn add_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Res
         if changed {
             write_settings(&codex, &hooks)?;
         }
-    }
-    Ok(())
-}
-
-/// The `projects` of each account's Claude Code state, in the order of the
-/// accounts, each file read and parsed once.
-fn read_servers(
-    home: &Path,
-    accounts: &[Dirs],
-    env: &HashMap<String, String>,
-) -> Vec<Map<String, Value>> {
-    account::claude_jsons(home, accounts, env)
-        .iter()
-        .map(|claude| {
-            #[cfg(test)]
-            tests::STATE_READS.with(|reads| reads.set(reads.get() + 1));
-            match read_settings(claude).remove("projects") {
-                Some(Value::Object(projects)) => projects,
-                _ => Map::new(),
-            }
-        })
-        .collect()
-}
-
-/// Whether every account's state points Claude Code at the daemon here for
-/// the project.
-fn has_server(states: &[Map<String, Value>], home: &Path, project: &Path) -> bool {
-    let key = dunce::canonicalize(project)
-        .unwrap_or_else(|_| project.to_path_buf())
-        .to_string_lossy()
-        .to_string();
-    let daemon = daemon_path(home).to_string_lossy().to_string();
-    states.iter().all(|projects| {
-        projects
-            .get(&key)
-            .and_then(|project| project.get("mcpServers"))
-            .and_then(|servers| servers.get(SERVER_NAME))
-            .and_then(|server| server.get("command"))
-            .and_then(Value::as_str)
-            == Some(daemon.as_str())
-    })
-}
-
-/// Changes where every account's Claude Code state points Claude Code at
-/// the daemon: at it for each folder in `add`, and no longer for each other
-/// folder whose key `drop` picks. Each state file is read and written once,
-/// however many folders there are, and one that is not there is made only
-/// to add to.
-pub(crate) fn claude_servers(
-    home: &Path,
-    accounts: &[Dirs],
-    env: &HashMap<String, String>,
-    add: &[PathBuf],
-    drop: impl Fn(&str) -> bool,
-) -> Result<(), String> {
-    let daemon = daemon_path(home).to_string_lossy().to_string();
-    let entry = json!({ "type": "stdio", "command": daemon, "args": ["mcp"] });
-    let add: Vec<String> = add.iter().map(|folder| state_key(folder)).collect();
-    for claude in account::claude_jsons(home, accounts, env) {
-        if add.is_empty() && !claude.exists() {
-            continue;
-        }
-        update_settings(&claude, |state| {
-            let mut changed = false;
-            if let Some(projects) = state.get_mut("projects").and_then(Value::as_object_mut) {
-                for (key, project) in projects.iter_mut() {
-                    if add.contains(key) || !drop(key) {
-                        continue;
-                    }
-                    changed |= project
-                        .get_mut("mcpServers")
-                        .and_then(Value::as_object_mut)
-                        .is_some_and(|servers| servers.remove(SERVER_NAME).is_some());
-                }
-            }
-            for key in &add {
-                let servers = state
-                    .entry("projects")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .ok_or("Claude's projects state is not an object")?
-                    .entry(key.clone())
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .ok_or("Claude's project state is not an object")?
-                    .entry("mcpServers")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .ok_or("Claude's mcpServers state is not an object")?;
-                if servers.get(SERVER_NAME) != Some(&entry) {
-                    servers.insert(SERVER_NAME.into(), entry.clone());
-                    changed = true;
-                }
-            }
-            Ok(changed)
-        })?;
     }
     Ok(())
 }
@@ -2408,27 +2013,6 @@ fn remove_hooks(
     Ok(())
 }
 
-/// Takes our entries out of Claude Code's local settings in a folder,
-/// unless `leave` names them.
-pub(crate) fn remove_claude_hooks(
-    home: &Path,
-    folder: &Path,
-    leave: &[&str],
-) -> Result<(), String> {
-    let path = settings_path(folder);
-    if path.exists() && !leave.contains(&CLAUDE_LOCAL) {
-        let mut settings = read_for_writing(&path)?;
-        for event in ["PostToolUse", FAILED_TURN_EVENT]
-            .iter()
-            .chain(CLAUDE_SESSION_EVENTS)
-        {
-            remove_entries(&mut settings, event, home);
-        }
-        write_settings(&path, &settings)?;
-    }
-    Ok(())
-}
-
 /// Takes our entries out of Codex's hooks file in a folder, unless `leave`
 /// names it, and a file that held nothing but ours goes with them.
 pub(crate) fn remove_codex_hooks(home: &Path, folder: &Path, leave: &[&str]) -> Result<(), String> {
@@ -2512,7 +2096,7 @@ fn remove_stale_writes(parent: &Path, name: &str) {
 /// to a file of its own beside it, then moved over it. A link is followed
 /// and the file it names is replaced, and the file keeps its permissions.
 /// What an earlier write cut off by a crash left beside it goes.
-fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), String> {
+pub(crate) fn write_settings(path: &Path, settings: &Map<String, Value>) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(&Value::Object(settings.clone()))
         .map_err(|e| format!("could not write settings: {e}"))?;
     text.push('\n');
@@ -2608,23 +2192,25 @@ pub(crate) fn edit_toml(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::adapter::SERVER_NAME;
+    use crate::claude_install::{claude_has_hooks, claude_trust, claude_trusts, settings_path};
+    #[cfg(unix)]
+    use crate::claude_install::{tests::claude_saying, CLAUDE_LOCAL};
     use crate::scratch::Scratch;
 
     thread_local! {
-        /// How many account states `read_servers` has read on this thread.
-        pub(super) static STATE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// How many reads, changes and writes of a state file this thread
         /// has made.
         pub(super) static STATE_CHANGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    fn claude_json_path(home: &Path) -> PathBuf {
-        account::claude_json(home, None, &HashMap::new())
+    pub(crate) fn claude_json_path(home: &Path) -> PathBuf {
+        crate::claude_install::claude_json(home, None, &HashMap::new())
     }
 
-    fn fixture(name: &str) -> (Scratch, Scratch) {
+    pub(crate) fn fixture(name: &str) -> (Scratch, Scratch) {
         (
             Scratch::new(&format!("hook-{name}-home")),
             Scratch::new(&format!("hook-{name}-project")),
@@ -2696,42 +2282,6 @@ mod tests {
             ),
             ToolServer::Named(daemon_path(&home))
         );
-    }
-
-    #[test]
-    fn the_server_is_read_and_written_in_the_directory_the_launch_environment_names() {
-        let (home, project) = fixture("launch-dir");
-        let daemon = daemon_path(&home);
-        std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
-        std::fs::write(&daemon, "").unwrap();
-        let shell = home.join("shell-claude");
-        let env = HashMap::from([(
-            "CLAUDE_CONFIG_DIR".to_string(),
-            shell.to_string_lossy().to_string(),
-        )]);
-        let state = shell.join(".claude.json");
-
-        test_install(&home, &project, &[], &env).unwrap();
-        assert!(state.exists(), "written where the agent reads it");
-        assert!(
-            !home.join(".claude.json").exists(),
-            "nothing under the home"
-        );
-        assert!(test_status(&home, &project, &[], &env).installed);
-        assert_eq!(
-            test_tool_server(&home, &project, "claude-code", None, &env),
-            ToolServer::Configured
-        );
-        // Under the app's own environment the same project is not set up.
-        let none = HashMap::new();
-        assert!(!test_status(&home, &project, &[], &none).installed);
-        assert_eq!(
-            test_tool_server(&home, &project, "claude-code", None, &none),
-            ToolServer::Named(daemon_path(&home))
-        );
-
-        test_uninstall(&home, &project, &[], &env).unwrap();
-        assert!(!test_status(&home, &project, &[], &env).installed);
     }
 
     #[test]
@@ -2852,42 +2402,6 @@ mod tests {
             .contains("hasTrustDialogAccepted"));
         let mode = std::fs::metadata(&real).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn a_folder_is_trusted_by_its_own_record_or_one_above_it() {
-        let (home, project) = fixture("claude-trust");
-        let state = home.join(".claude.json");
-        let inner = project.join("src");
-        std::fs::create_dir_all(&inner).unwrap();
-        assert!(!claude_trusts(&state, &project), "no state file, no trust");
-
-        std::fs::write(&state, r#"{"numStartups": 3, "projects": {}}"#).unwrap();
-        assert!(!claude_trusts(&state, &project));
-        claude_trust(&state, &project).unwrap();
-        assert!(claude_trusts(&state, &project));
-        assert!(
-            claude_trusts(&state, &inner),
-            "a folder inside a trusted one"
-        );
-        assert!(!claude_trusts(&state, &home), "nothing above it");
-
-        let written: Value =
-            serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
-        assert_eq!(written["numStartups"], 3, "the rest of the file stays");
-        let key = dunce::canonicalize(&project)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        assert_eq!(written["projects"][&key]["hasTrustDialogAccepted"], true);
-
-        // A record that says no is no.
-        std::fs::write(
-            &state,
-            json!({"projects": {key: {"hasTrustDialogAccepted": false}}}).to_string(),
-        )
-        .unwrap();
-        assert!(!claude_trusts(&state, &inner));
     }
 
     #[test]
@@ -3248,7 +2762,7 @@ mod tests {
         assert!(state["projects"].get(key(&tree)).is_none());
     }
 
-    fn settings_of(project: &Path) -> Value {
+    pub(crate) fn settings_of(project: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(settings_path(project)).unwrap()).unwrap()
     }
 
@@ -3283,7 +2797,7 @@ mod tests {
         assert!(exclude.contains("/packages/app/.claude/settings.local.json"));
     }
 
-    fn with_daemon(home: &Path) {
+    pub(crate) fn with_daemon(home: &Path) {
         let daemon = daemon_path(home);
         std::fs::create_dir_all(daemon.parent().unwrap()).unwrap();
         std::fs::write(&daemon, "").unwrap();
@@ -3623,26 +3137,6 @@ mod tests {
         assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
-    // The untracked settings file, so nobody finds this in a diff.
-    #[test]
-    fn writes_to_settings_local_not_the_shared_one() {
-        let (home, project) = fixture("local");
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-
-        assert!(project.join(".claude/settings.local.json").exists());
-        assert!(!project.join(".claude/settings.json").exists());
-    }
-
-    #[test]
-    fn only_reacts_to_tools_that_change_files() {
-        let (home, project) = fixture("matcher");
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-
-        let entry = &settings_of(&project)["hooks"]["PostToolUse"][0];
-        assert_eq!(entry["matcher"], MATCHER);
-        assert!(!MATCHER.contains("Read"));
-    }
-
     #[test]
     fn writes_outside_the_project() {
         let (home, project) = fixture("outside");
@@ -3681,101 +3175,6 @@ mod tests {
         );
     }
 
-    // The hook on the shell tool is there only while an enabled plugin
-    // listens for commands: an install without it is current until one
-    // does, and one with it is out of date once none does.
-    #[test]
-    fn hears_the_shell_commands_a_session_runs_only_while_a_plugin_listens() {
-        let (home, project) = fixture("commands");
-        std::fs::create_dir_all(project.join(".claude")).unwrap();
-        std::fs::write(
-            settings_path(&project),
-            r#"{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
-        )
-        .unwrap();
-        let shell_entries = |project: &Path| {
-            settings_of(project)["hooks"]["PostToolUse"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|entry| entry["hooks"][0]["command"] == activity_command(&home))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(shell_entries(&project).is_empty());
-        let without = test_status(&home, &project, &[], &HashMap::new());
-        assert!(without.installed && !without.outdated);
-
-        assert!(set_hears_commands(&home, true));
-        assert!(!set_hears_commands(&home, true));
-        assert!(test_status(&home, &project, &[], &HashMap::new()).outdated);
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-        let shell = shell_entries(&project);
-        assert_eq!(shell.len(), 1);
-        assert_eq!(shell[0]["matcher"], COMMAND_MATCHER);
-        assert!(!test_status(&home, &project, &[], &HashMap::new()).outdated);
-
-        set_hears_commands(&home, false);
-        assert!(!hears_commands_path(&home).exists());
-        let lingering = test_status(&home, &project, &[], &HashMap::new());
-        assert!(lingering.installed && lingering.outdated);
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-        assert!(shell_entries(&project).is_empty());
-        assert!(!test_status(&home, &project, &[], &HashMap::new()).outdated);
-        let others: Vec<_> = settings_of(&project)["hooks"]["PostToolUse"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry["hooks"][0]["command"] == "echo hi")
-            .cloned()
-            .collect();
-        assert_eq!(others.len(), 1);
-    }
-
-    // Somebody else's settings are not ours to rearrange.
-    #[test]
-    fn leaves_unrelated_settings_alone() {
-        let (home, project) = fixture("merge");
-        std::fs::create_dir_all(project.join(".claude")).unwrap();
-        std::fs::write(
-            settings_path(&project),
-            r#"{"model":"opus","permissions":{"allow":["Bash(ls:*)"]}}"#,
-        )
-        .unwrap();
-
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-        let settings = settings_of(&project);
-        assert_eq!(settings["model"], "opus");
-        assert_eq!(settings["permissions"]["allow"][0], "Bash(ls:*)");
-    }
-
-    #[test]
-    fn leaves_someone_elses_post_tool_use_hook_alone() {
-        let (home, project) = fixture("other-hook");
-        std::fs::create_dir_all(project.join(".claude")).unwrap();
-        std::fs::write(
-            settings_path(&project),
-            r#"{"hooks":{"PostToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo hi"}]}]}}"#,
-        )
-        .unwrap();
-
-        test_install(&home, &project, &[], &HashMap::new()).unwrap();
-        let entries = settings_of(&project)["hooks"]["PostToolUse"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(entries.len(), 2);
-
-        test_uninstall(&home, &project, &[], &HashMap::new()).unwrap();
-        let after = settings_of(&project)["hooks"]["PostToolUse"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0]["hooks"][0]["command"], "echo hi");
-    }
-
     #[test]
     fn uninstalling_removes_it() {
         let (home, project) = fixture("uninstall");
@@ -3806,23 +3205,6 @@ mod tests {
                 .unwrap()
                 .installed
         );
-    }
-
-    #[test]
-    fn refuses_a_settings_file_that_is_not_json_rather_than_replace_it() {
-        let (home, project) = fixture("broken");
-        std::fs::create_dir_all(project.join(".claude")).unwrap();
-        std::fs::write(settings_path(&project), "{ not json").unwrap();
-
-        // The file may be one being written, or one the user is mid-way
-        // through: it is theirs, and not ours to start over.
-        let error = test_install(&home, &project, &[], &HashMap::new()).unwrap_err();
-        assert!(error.contains("leaving it alone"), "{error}");
-        assert_eq!(
-            std::fs::read_to_string(settings_path(&project)).unwrap(),
-            "{ not json"
-        );
-        assert!(!test_status(&home, &project, &[], &HashMap::new()).installed);
     }
 
     #[test]
@@ -3884,82 +3266,6 @@ mod tests {
         }
         assert!(activity_path(&home).exists());
         assert!(test_status(&home, &project, &[], &HashMap::new()).installed);
-    }
-
-    /// An environment whose PATH holds a Claude Code that says this version.
-    #[cfg(unix)]
-    fn claude_saying(dir: &Path, version: &str) -> HashMap<String, String> {
-        std::fs::create_dir_all(dir).unwrap();
-        let bin = dir.join("claude");
-        crate::executable::write(&bin, format!("#!/bin/sh\necho '{version} (Claude Code)'\n"))
-            .unwrap();
-        HashMap::from([("PATH".to_string(), dir.to_string_lossy().to_string())])
-    }
-
-    /// A project given the hooks before Claude Code's failed turns were
-    /// heard reads as not installed where the Claude Code on the machine
-    /// knows them, so the next install adds that one entry and leaves the
-    /// rest as they are.
-    #[cfg(unix)]
-    #[test]
-    fn brings_a_project_without_the_failed_turn_hook_up_to_date() {
-        let (home, project) = fixture("sessions-older");
-        let env = claude_saying(&home.join("bin-new"), "2.1.325");
-        test_install(&home, &project, &[], &env).unwrap();
-        let mut older = settings_of(&project);
-        assert!(older["hooks"].get("StopFailure").is_some());
-        older["hooks"]
-            .as_object_mut()
-            .unwrap()
-            .remove("StopFailure");
-        std::fs::write(settings_path(&project), older.to_string()).unwrap();
-        assert!(!test_status(&home, &project, &[], &env).installed);
-
-        test_install(&home, &project, &[], &env).unwrap();
-        let claude = settings_of(&project);
-        assert!(test_status(&home, &project, &[], &env).installed);
-        for event in ["UserPromptSubmit", "Stop", "StopFailure", "Notification"] {
-            assert_eq!(
-                claude["hooks"][event].as_array().unwrap().len(),
-                if event == "UserPromptSubmit" {
-                    older["hooks"][event].as_array().unwrap().len()
-                } else {
-                    1
-                },
-                "{event}"
-            );
-        }
-        test_uninstall(&home, &project, &[], &env).unwrap();
-        assert!(settings_of(&project).get("hooks").is_none());
-    }
-
-    /// A Claude Code before the failed-turn event would ignore the whole
-    /// settings file for an event it does not know, the user's permissions
-    /// with it: it is not given the entry, and its project reads as
-    /// installed without it.
-    #[cfg(unix)]
-    #[test]
-    fn gives_the_failed_turn_hook_only_to_a_claude_code_that_knows_it() {
-        let (home, project) = fixture("sessions-old-claude");
-        let old = claude_saying(&home.join("bin-old"), "2.1.77");
-        test_install(&home, &project, &[], &old).unwrap();
-        assert!(settings_of(&project)["hooks"].get("StopFailure").is_none());
-        assert!(test_status(&home, &project, &[], &old).installed);
-
-        let first = claude_saying(&home.join("bin-first"), "2.1.78");
-        assert!(!test_status(&home, &project, &[], &first).installed);
-        test_install(&home, &project, &[], &first).unwrap();
-        assert!(settings_of(&project)["hooks"].get("StopFailure").is_some());
-        assert!(test_status(&home, &project, &[], &first).installed);
-
-        // Taken out whatever the Claude Code there says now.
-        test_uninstall(&home, &project, &[], &old).unwrap();
-        assert!(settings_of(&project).get("hooks").is_none());
-
-        // One that says no version is taken for one that does not know it.
-        let mute = claude_saying(&home.join("bin-mute"), "claude");
-        test_install(&home, &project, &[], &mute).unwrap();
-        assert!(settings_of(&project)["hooks"].get("StopFailure").is_none());
     }
 
     #[test]
@@ -4445,7 +3751,7 @@ mod tests {
     }
 
     /// Project folders that live as long as this value does.
-    struct Projects {
+    pub(crate) struct Projects {
         paths: Vec<PathBuf>,
         _held: Vec<Scratch>,
     }
@@ -4457,7 +3763,7 @@ mod tests {
         }
     }
 
-    fn many_projects(name: &str, count: usize) -> (Scratch, Projects) {
+    pub(crate) fn many_projects(name: &str, count: usize) -> (Scratch, Projects) {
         let (home, first) = fixture(name);
         let mut held = vec![first];
         for at in 1..count {
@@ -4467,14 +3773,8 @@ mod tests {
         (home, Projects { paths, _held: held })
     }
 
-    fn work_account() -> Vec<Dirs> {
+    pub(crate) fn work_account() -> Vec<Dirs> {
         vec![Dirs::each(&[("claude-code", "~/.claude-work")])]
-    }
-
-    fn reads_during(run: impl FnOnce()) -> usize {
-        let before = STATE_READS.with(|reads| reads.get());
-        run();
-        STATE_READS.with(|reads| reads.get()) - before
     }
 
     #[test]
@@ -4503,46 +3803,6 @@ mod tests {
         }
         let installed: Vec<bool> = batch.iter().map(|answer| answer.installed).collect();
         assert_eq!(installed, [true, false, false, false]);
-    }
-
-    // Thirty projects, two accounts: alone each project reads both states,
-    // in a batch each is read once.
-    #[test]
-    fn a_batch_parses_each_accounts_state_once() {
-        let (home, projects) = many_projects("batch-reads", 30);
-        with_daemon(&home);
-        let accounts = work_account();
-        for project in projects.iter() {
-            test_install(&home, project, &accounts, &HashMap::new()).unwrap();
-        }
-
-        let alone = reads_during(|| {
-            for project in projects.iter() {
-                assert!(test_status(&home, project, &accounts, &HashMap::new()).installed);
-            }
-        });
-        let batch = reads_during(|| {
-            let answers = test_status_many(&home, &projects, &accounts, &HashMap::new());
-            assert!(answers.iter().all(|answer| answer.installed));
-        });
-        assert_eq!(alone, 60);
-        assert_eq!(batch, 2);
-    }
-
-    // Nothing that is not needed is read, and nothing is ever written.
-    #[test]
-    fn a_batch_reads_no_state_when_no_project_has_the_hooks() {
-        let (home, projects) = many_projects("batch-none", 5);
-        with_daemon(&home);
-        let reads = reads_during(|| {
-            let answers = test_status_many(&home, &projects, &[], &HashMap::new());
-            assert!(answers.iter().all(|answer| !answer.installed));
-        });
-        assert_eq!(reads, 0);
-        assert!(!claude_json_path(&home).exists());
-        for project in projects.iter() {
-            assert!(!settings_path(project).exists());
-        }
     }
 
     // Projects share the account's state file; a batch asked after one's
@@ -4578,7 +3838,7 @@ mod tests {
         let (home, projects) = many_projects("concurrent", count);
         with_daemon(&home);
         let accounts = work_account();
-        let states = account::claude_jsons(&home, &accounts, &HashMap::new());
+        let states = crate::claude_install::claude_jsons(&home, &accounts, &HashMap::new());
         let folders: Vec<PathBuf> = (0..count * 2)
             .map(|at| home.join("trusted").join(format!("folder-{at}")))
             .collect();
@@ -4659,7 +3919,7 @@ mod tests {
             written(
                 home,
                 project,
-                &account::claude_json(home, Some("~/work"), &HashMap::new()),
+                &crate::claude_install::claude_json(home, Some("~/work"), &HashMap::new()),
             ),
         ]
     }
@@ -4798,7 +4058,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let work = account::claude_json(&home, Some("~/work"), &HashMap::new());
+        let work = crate::claude_install::claude_json(&home, Some("~/work"), &HashMap::new());
         std::fs::create_dir_all(work.parent().unwrap()).unwrap();
         std::fs::write(
             &work,
@@ -4830,7 +4090,7 @@ mod tests {
         files.push(("~/.claude.json".into(), claude_json_path(&home)));
         files.push((
             "~/work/.claude.json".into(),
-            account::claude_json(&home, Some("~/work"), &HashMap::new()),
+            crate::claude_install::claude_json(&home, Some("~/work"), &HashMap::new()),
         ));
         let files: Vec<(&str, PathBuf)> = files
             .iter()
@@ -4852,7 +4112,7 @@ mod tests {
             ("~/.claude.json", claude_json_path(&home)),
             (
                 "~/work/.claude.json",
-                account::claude_json(&home, Some("~/work"), &HashMap::new()),
+                crate::claude_install::claude_json(&home, Some("~/work"), &HashMap::new()),
             ),
         ];
         assert_eq!(
@@ -4877,7 +4137,7 @@ mod tests {
             Dirs::each(&[("claude-code", "~/never"), ("codex", "~/codex-never")]),
         ];
         let none = HashMap::new();
-        let claude_work = account::claude_json(&home, Some("~/work"), &none);
+        let claude_work = crate::claude_install::claude_json(&home, Some("~/work"), &none);
         let codex = home.join(".codex/config.toml");
         let codex_work = home.join("codex-work/config.toml");
         for file in [&claude_work, &codex, &codex_work] {
@@ -4913,7 +4173,7 @@ mod tests {
             ("~/work/.claude.json", claude_work),
             (
                 "~/never/.claude.json",
-                account::claude_json(&home, Some("~/never"), &none),
+                crate::claude_install::claude_json(&home, Some("~/never"), &none),
             ),
             ("~/.codex/config.toml", codex),
             ("~/codex-work/config.toml", codex_work),
@@ -5365,6 +4625,7 @@ mod tests {
     static STAGED: Staged = Staged;
     const STAGED_HOOKS: &str = ".staged/hooks";
     const STAGED_SERVER: &str = ".staged/server";
+    const STAGED_INSTRUCTIONS: &str = "STAGED.md";
 
     impl crate::adapter::Harness for Staged {
         fn describe(&self) -> &crate::adapter::Description {
@@ -5407,6 +4668,12 @@ mod tests {
     impl Installer for Staged {
         fn files(&self) -> &'static [&'static str] {
             &[STAGED_HOOKS, STAGED_SERVER]
+        }
+        fn instruction_files(&self) -> &'static [&'static str] {
+            &[STAGED_INSTRUCTIONS]
+        }
+        fn instructions_above(&self) -> &'static [&'static str] {
+            &[STAGED_INSTRUCTIONS]
         }
         fn settings(&self, folder: &Path) -> PathBuf {
             folder.join(STAGED_HOOKS)
@@ -5882,6 +5149,34 @@ mod tests {
         assert_eq!(
             crate::chats::foreign(&registry, &home, &dir, &HashMap::new()),
             [STAGED_HOOKS, ".staged/notes"]
+        );
+    }
+
+    #[test]
+    fn a_harness_s_instructions_in_and_above_the_chats_folder_are_named_by_its_installer() {
+        let mut registry = crate::adapter::Registry::default();
+        let (home, _project) = fixture("installer-staged-instructions");
+        registry.register(std::sync::Arc::new(Staged)).unwrap();
+        let dir = crate::chats::path(&home);
+        crate::chats::make(&dir).unwrap();
+        std::fs::write(dir.join(STAGED_INSTRUCTIONS), "theirs").unwrap();
+        std::fs::write(home.join(STAGED_INSTRUCTIONS), "theirs").unwrap();
+        assert_eq!(
+            crate::chats::foreign(&registry, &home, &dir, &HashMap::new()),
+            [
+                STAGED_INSTRUCTIONS.to_string(),
+                format!("~/{STAGED_INSTRUCTIONS}")
+            ]
+        );
+        assert_eq!(
+            crate::chats::foreign(
+                &crate::adapter::Registry::default(),
+                &home,
+                &dir,
+                &HashMap::new()
+            ),
+            Vec::<String>::new(),
+            "a harness not offered names none"
         );
     }
 
