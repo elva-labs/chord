@@ -943,6 +943,31 @@ pub(crate) fn capitalised(text: &str) -> String {
     }
 }
 
+/// Adds to `table` each of `columns`, a name and its type, it lacks. A
+/// column another Chord added in the meantime counts as added.
+fn gain(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<(), String> {
+    let has = |column: &str| {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|found| found > 0)
+        .map_err(failed)
+    };
+    for (column, kind) in columns {
+        if !has(column)? {
+            let add = format!("ALTER TABLE {table} ADD COLUMN {column} {kind}");
+            if let Err(e) = conn.execute_batch(&add) {
+                if !has(column)? {
+                    return Err(failed(e));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
@@ -1073,24 +1098,24 @@ impl Runs {
         .map_err(failed)?;
         // A store made before verdicts recorded their base or follow-ups
         // gains the columns; its verdicts read as recorded without them.
-        let with = |conn: &Connection, column: &str| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('verdicts') WHERE name = ?1",
-                params![column],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|found| found > 0)
-        };
-        for column in ["base", "follow_ups", "tree"] {
-            if !with(&conn, column).map_err(failed)? {
-                let add = format!("ALTER TABLE verdicts ADD COLUMN {column} TEXT");
-                if let Err(e) = conn.execute_batch(&add) {
-                    if !with(&conn, column).map_err(failed)? {
-                        return Err(failed(e));
-                    }
-                }
-            }
-        }
+        gain(
+            &conn,
+            "verdicts",
+            &[("base", "TEXT"), ("follow_ups", "TEXT"), ("tree", "TEXT")],
+        )?;
+        // A store made before waivers named the run and the gate they were
+        // given in gains the columns. Its waivers name run 0, which no run
+        // began at, so they pass no gate.
+        gain(
+            &conn,
+            "waived",
+            &[
+                ("run_at", "INTEGER NOT NULL DEFAULT 0"),
+                ("who", "TEXT NOT NULL DEFAULT ''"),
+                ("time", "TEXT NOT NULL DEFAULT ''"),
+                ("touches", "TEXT"),
+            ],
+        )?;
         if version < SCHEMA {
             conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
                 .map_err(failed)?;
