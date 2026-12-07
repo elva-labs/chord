@@ -323,6 +323,7 @@ pub fn read(
 }
 
 /// Why a file with more than one name is not loaded anyhow.
+#[cfg(unix)]
 const HARD_LINK: &str = "has more than one name, a hard link, and is not loaded anyhow";
 
 /// A file opened at `joined` as written, and where it resolves, when
