@@ -97,22 +97,26 @@ export const ELLIPSIS = "…";
  */
 export function cutMiddle(name: string, room: number, measure: (text: string) => number): string {
   if (measure(name) <= room) return name;
+  // Counted in code points, so a cut never falls inside a character drawn
+  // from two UTF-16 units.
+  const chars = Array.from(name);
   const dot = extensionAt(name);
-  const extension = dot === -1 ? 0 : name.length - dot;
+  const extension = dot === -1 ? 0 : Array.from(name.slice(dot)).length;
+  const part = (from: number, to?: number) => chars.slice(from, to).join("");
 
   // The name with `kept` of its characters kept, the rest given to the
   // ellipsis.
   const cut = (kept: number) => {
     const tail = Math.min(kept, Math.max(extension, Math.round(kept / 3)));
-    return name.slice(0, kept - tail) + ELLIPSIS + name.slice(name.length - tail);
+    return part(0, kept - tail) + ELLIPSIS + part(chars.length - tail);
   };
 
-  const kept = most(name.length - 1, (count) => measure(cut(count)) <= room);
+  const kept = most(chars.length - 1, (count) => measure(cut(count)) <= room);
   // Nothing kept before the extension: the end cut reads better than an
   // ellipsis and a bare extension.
   if (kept <= extension) {
-    const head = most(name.length - 1, (count) => measure(name.slice(0, count) + ELLIPSIS) <= room);
-    return name.slice(0, head) + ELLIPSIS;
+    const head = most(chars.length - 1, (count) => measure(part(0, count) + ELLIPSIS) <= room);
+    return part(0, head) + ELLIPSIS;
   }
   return cut(kept);
 }

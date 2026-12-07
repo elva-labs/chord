@@ -65,6 +65,16 @@ describe("a name cut in the middle", () => {
   });
 });
 
+describe("a cut through characters of two units", () => {
+  it("never splits one", () => {
+    const name = "🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀.tf";
+    for (let room = 3; room < name.length; room++) {
+      const cut = cutMiddle(name, room, chars);
+      expect(cut).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    }
+  });
+});
+
 describe("a row's label", () => {
   it("is the name alone when nothing changed", () => {
     expect(rowLabel("main.tf", { status: null })).toBe("main.tf");
