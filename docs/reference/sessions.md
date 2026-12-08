@@ -1929,7 +1929,8 @@ holds none or an older one, and one Chord paused or stopped is cleared
 there. A transcript that is there and cannot be read changes nothing. A
 goal keeps the messages that carried its sets and resumes until Claude
 Code answers the latest of them, and a goal set in place of another, or
-after one was cleared, keeps those of the other's that had no answer.
+after one was cleared, keeps those the other still kept, the ones
+Claude Code had not answered the latest of.
 Claude Code's transcript writes each `/goal` command under the id of the
 message that carried it, right after the setting it made. So a setting
 one of the goal's own messages made is the goal's, even where Chord heard

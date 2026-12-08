@@ -212,8 +212,8 @@ pub struct NativeSetting {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<String>,
     /// The messages that carried requests of the goals this one replaced
-    /// which had no answer as it did: a setting one of them made is older
-    /// than this goal's.
+    /// whose latest the harness had not answered as it did: a setting one
+    /// of them made is older than this goal's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<String>,
 }
@@ -243,9 +243,9 @@ pub struct GoalGone {
     /// The harness's setting that ran it, where one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting: Option<u64>,
-    /// The messages that carried its requests for a setting with no answer
-    /// as it went: a setting one of them made is its, carried out after
-    /// it went.
+    /// The messages that carried its requests for a setting while the
+    /// harness had not answered the latest of them as it went: a setting
+    /// one of them made is its, carried out after it went.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<String>,
     /// When it went, in milliseconds since the epoch.
@@ -395,16 +395,16 @@ impl Goal {
     }
 
     /// Set in place of `before`, another setting of the goal: the commands
-    /// of `before`'s that had no answer may still make a setting of its,
-    /// which is then older than this one's.
+    /// of `before`'s, kept until the harness answered the latest of them,
+    /// may still make a setting of its, which is then older than this one's.
     pub fn replacing(&mut self, before: &Goal) {
         if let Some(old) = before.native.as_ref() {
             self.carry(old.messages());
         }
     }
 
-    /// Set after `gone` went: the commands of its that had no answer as it
-    /// went may still make a setting of its, older than this one's.
+    /// Set after `gone` went: the commands of its kept as it went may still
+    /// make a setting of its, older than this one's.
     pub fn replacing_gone(&mut self, gone: &GoalGone) {
         self.carry(gone.asked.iter());
     }
