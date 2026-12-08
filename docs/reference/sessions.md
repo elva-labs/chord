@@ -1884,16 +1884,17 @@ is started for a goal.
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused
 goal's check starts nothing. After five tries in a row the goal stops,
-until Resume or a message from the user. Pause lets the running turn
-finish and starts no more turns for the goal until Resume, which also
-counts the tries afresh and takes up a stopped goal again. There is no way
-to mark a goal met by hand.
+and only Resume takes it up again; a message from the user counts the
+tries afresh but leaves a stopped goal stopped. Pause lets the running
+turn finish and starts no more turns for the goal until Resume, which
+also counts the tries afresh. There is no way to mark a goal met by hand.
 
 Requests for one conversation's goal are carried out one at a time, in
-order, and each names the setting of the goal it was made for, so a pause
-or clear never lands on a goal set again meanwhile, from this window or
-another. A request the store then cannot keep is taken back from the
-engine that carried it out. A goal kept by a later version of Chord keeps
+order. A clear, pause or resume names the setting of the goal the window
+saw, and one made for a goal since set again, from this window or
+another, is refused before any engine is asked. A request the store then
+cannot keep is taken back from the engine that carried it out, and a set
+leaves that engine with the goal the store keeps. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
 
