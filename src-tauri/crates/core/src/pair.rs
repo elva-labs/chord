@@ -264,8 +264,7 @@ fn public_address() -> Option<String> {
         .map(|ip| ip.to_string())
 }
 
-/// This machine's name as `hostname` gives it, or `localhost`.
-pub fn hostname() -> String {
+fn hostname() -> String {
     Command::new("hostname")
         .output()
         .ok()

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -57,6 +57,16 @@ impl Stderr {
 
 pub type OnEvent = Box<dyn Fn(&str, Value) + Send + Sync>;
 
+/// What the first exchange on a connection settled about the far end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    /// The protocol both ends speak; None for a daemon from before
+    /// protocol numbers, which speaks only its own version's.
+    pub protocol: Option<u32>,
+    /// The daemon's build version.
+    pub version: String,
+}
+
 pub struct Connection {
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
@@ -65,6 +75,7 @@ pub struct Connection {
     outputs: Mutex<Outputs>,
     alive: AtomicBool,
     stderr: Arc<Stderr>,
+    peer: OnceLock<Peer>,
 }
 
 #[derive(Default)]
@@ -123,6 +134,7 @@ impl Connection {
             pending: Mutex::new(HashMap::new()),
             outputs: Mutex::new(Outputs::default()),
             alive: AtomicBool::new(true),
+            peer: OnceLock::new(),
             stderr: Arc::new(Stderr::default()),
         });
 
@@ -247,6 +259,16 @@ impl Connection {
                 Err(self.explain(&format!("no answer to {method} in time")))
             }
         }
+    }
+
+    /// Keeps what the first exchange settled. The first one kept stands.
+    pub fn agree(&self, peer: Peer) {
+        let _ = self.peer.set(peer);
+    }
+
+    /// What the first exchange settled, once it has.
+    pub fn peer(&self) -> Option<&Peer> {
+        self.peer.get()
     }
 
     /// Where a pty's bytes go from now on, including any that came first.

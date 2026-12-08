@@ -100,6 +100,28 @@ pub const PROTOCOL: u32 = 1;
 /// behind still connects.
 pub const PROTOCOL_OLDEST: u32 = 1;
 
+const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
+
+/// The newest protocol each release spoke, oldest release first. Setting
+/// a release's version adds its row, and a test holds `PROTOCOL_OLDEST` to
+/// at most the last row's number, so an app and a daemon a release apart
+/// always connect. Releases up to `UNNUMBERED_LAST` have no protocol
+/// numbers and no row.
+pub const RELEASES: &[(&str, u32)] = &[];
+
+/// The last release from before protocol numbers, which knows no `hello`.
+pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
+
+/// The protocol a `hello` agreed, from its answer; None for any other
+/// method or a refusal.
+pub fn agreed(method: &str, answer: &Result<Value, String>) -> Option<u32> {
+    if method != "hello" {
+        return None;
+    }
+    let picked = answer.as_ref().ok()?.get("protocol")?.as_u64()?;
+    u32::try_from(picked).ok()
+}
+
 /// The start of the error for a method this core does not have. A caller
 /// of a method that a peer may not have yet reads it as "not there".
 pub const NO_SUCH_METHOD: &str = "no such method";
@@ -2003,6 +2025,65 @@ mod tests {
         let error = dispatch(&core(), "no_such_thing", Value::Null, no_output).unwrap_err();
         assert!(unknown_method(&error), "{error}");
         assert!(!unknown_method("bad parameters: missing field"));
+    }
+
+    #[test]
+    fn each_release_speaks_the_protocol_of_the_one_before() {
+        use crate::version::precedes;
+        let ours = env!("CARGO_PKG_VERSION");
+        for pair in RELEASES.windows(2) {
+            assert!(precedes(pair[0].0, pair[1].0), "{pair:?} out of order");
+            assert!(pair[0].1 <= pair[1].1, "{pair:?} goes back a protocol");
+        }
+        // A version set for a release has its row, so the next release is
+        // held to it.
+        assert!(
+            ours == UNNUMBERED_LAST || RELEASES.iter().any(|(release, _)| *release == ours),
+            "add a row to RELEASES for {ours}"
+        );
+        if let Some((release, newest)) = RELEASES.last() {
+            assert!(precedes(UNNUMBERED_LAST, release));
+            assert!(!precedes(ours, release), "{release} is ahead of {ours}");
+            assert!(
+                PROTOCOL_OLDEST <= *newest,
+                "{release} speaks at most protocol {newest}, so PROTOCOL_OLDEST cannot pass it"
+            );
+            assert!(
+                PROTOCOL >= *newest,
+                "{release} spoke {newest}, past PROTOCOL"
+            );
+        }
+    }
+
+    /// The methods the dispatcher answers, kept in a file of their own so
+    /// that adding or removing one shows in review, where the protocol
+    /// rules in the release doc are checked.
+    #[test]
+    fn the_methods_answered_are_the_ones_on_record() {
+        let source = include_str!("protocol.rs").replace("\r\n", "\n");
+        let start = source.find("pub fn dispatch(").expect("the dispatcher");
+        let end = start + source[start..].find("\n}\n").expect("its end");
+        let mut found: Vec<&str> = source[start..end]
+            .lines()
+            .filter(|line| line.starts_with("        \""))
+            .filter_map(|line| line.split(" =>").next())
+            .flat_map(|names| names.split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        found.sort_unstable();
+        let recorded: Vec<&str> = include_str!("protocol_methods.txt").lines().collect();
+        assert_eq!(
+            found, recorded,
+            "the dispatcher's methods changed: update protocol_methods.txt, and PROTOCOL if one changed shape or went"
+        );
+    }
+
+    #[test]
+    fn a_hello_answer_gives_the_protocol_agreed() {
+        let answer = Ok(json!({"protocol": 3, "version": "x"}));
+        assert_eq!(agreed("hello", &answer), Some(3));
+        assert_eq!(agreed("ping", &answer), None);
+        assert_eq!(agreed("hello", &Err("refused".into())), None);
     }
 
     #[test]

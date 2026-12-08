@@ -61,7 +61,10 @@ ssh configuration all apply, the configuration's host names are offered as
 suggestions, and the daemon is put on the machine over the same connection
 when it is missing or older than the app, from the builds the app carries.
 A newer daemon is left in place, so an app a release behind does not undo
-an update another one made.
+an update another one made. This holds from the release that brought
+protocol numbers on: an app from before it puts its own version in place
+of any other, and calls for the daemon to be updated when the daemon is the
+newer side.
 
 Every destination is checked to be a name and never a flag, since ssh reads
 an argument starting with `-` as an option and an option can name a command

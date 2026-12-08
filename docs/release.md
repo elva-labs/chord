@@ -22,7 +22,9 @@ installer for Windows. Every bundle carries the remote daemon for each
 machine kind it can put one on.
 
 1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
-   manifests of the app and the core, let the lock files follow, commit.
+   manifests of the app and the core, let the lock files follow, add the
+   release's row to the core's table of releases and the protocol each
+   speaks, and commit. The core's tests fail until the row is there.
 2. Tag it: `git tag v0.2.0 && git push origin v0.2.0`.
 3. The release workflow builds the daemons, then the bundles on all four
    targets, and opens a draft release for the tag with everything attached.
@@ -118,6 +120,11 @@ not the app's version, and changes by these rules:
   speaks the older one to a peer that knows only that.
 - Each release speaks at least the newest number of the release before it,
   so an app and a daemon a release apart always connect.
+
+The core's tests hold the last rule: the oldest number a build speaks may
+not pass the newest of the last release in the table. They also compare
+the methods the daemon answers with a list kept beside them, so adding or
+removing a method shows in review, where the first two rules are checked.
 
 ## Signing
 
