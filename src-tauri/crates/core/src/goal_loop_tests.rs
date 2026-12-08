@@ -340,10 +340,13 @@ fn a_message_of_the_user_s_counts_tries_afresh_and_chord_s_own_does_not() {
 
 /// A user's message and a turn's end are taken in and their work queued
 /// while the store is held, as by a goal request waiting on a control
-/// reply that comes out on the same thread as the events.
+/// reply that comes out on the same thread as the events. Work heard while
+/// a worker runs joins that worker, so what was queued shows in what the
+/// work did: the tries counted afresh, then the turn judged and counted.
 #[test]
 fn events_are_taken_in_while_the_store_is_held() {
     let seat = StandIn::with(judged_goal());
+    seat.set(|goal| goal.tries = 3);
     seat.answer(Verdict::NotMet, "not yet");
     let goals = GoalLoop::new(seat.clone());
     ready(&goals);
@@ -370,17 +373,14 @@ fn events_are_taken_in_while_the_store_is_held() {
         assert_eq!(heard_kind, kind);
         works.extend(work);
     }
-    assert_eq!(
-        works.len(),
-        2,
-        "a user's message and a turn's end queue work"
-    );
+    assert!(!works.is_empty(), "a user's message queues work");
     drop(held);
     outbox.join().unwrap();
     for work in works {
         work.join().unwrap();
     }
     assert_eq!(seat.judged(), 1);
+    assert_eq!(seat.kept().tries, 1);
 }
 
 #[test]
