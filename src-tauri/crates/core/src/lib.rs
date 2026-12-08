@@ -129,6 +129,12 @@ pub mod usage;
 pub mod user_command;
 pub(crate) mod version;
 pub mod watch;
+// Fetched by the app on the user's machine only. A build against musl,
+// which is the daemon's, has no HTTPS client and serves no web images.
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 pub mod web_images;
 pub mod work_snapshot;
 pub mod work_state;

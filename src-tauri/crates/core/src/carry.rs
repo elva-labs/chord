@@ -666,9 +666,12 @@ impl Directory {
                     libc::RENAME_EXCL,
                 )
             };
+            // The system call itself, as the musl the daemon links has no
+            // `renameat2` wrapper.
             #[cfg(target_os = "linux")]
             let result = unsafe {
-                libc::renameat2(
+                libc::syscall(
+                    libc::SYS_renameat2,
                     source.opened.file.as_raw_fd(),
                     from.as_ptr(),
                     self.opened.file.as_raw_fd(),
