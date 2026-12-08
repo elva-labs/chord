@@ -1993,9 +1993,14 @@ Chord takes no other shape, no other field and no longer reason.
   is idle and waits on nothing, and the turn judged is still the last,
   this last checked by the session in the step it takes the line in. The
   try is counted in that step, so a line refused counts none and the
-  goal never passes five. Before the line goes its try is kept beside
-  the store, in `sessions.json.owed`, and a line whose try cannot be
-  kept does not go. Where the line went and the goal's new count could
+  goal never passes five. Before the line goes its try is reserved
+  beside the store, in `sessions.json.owed`, and a line whose try cannot
+  be reserved does not go; once the session took the line, the try is
+  marked as gone. Only a try that went is ever counted. A reservation
+  left there, by a Chord that stopped or failed before it heard back
+  from the session, counts nothing: whether its line went is not known,
+  so the goal's next write pauses the goal, and it goes on only once the
+  user resumes it. Where the line went and the goal's new count could
   not be written, the try stays there, owed: the goal's next write, by
   any Chord on the store and after a restart, a turn's report, a line, a
   message of the user's, a pause or a resume, counts it first, and while
