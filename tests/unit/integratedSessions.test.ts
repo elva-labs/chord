@@ -16,6 +16,7 @@ import {
   goOnIfCold,
   handleOf,
   lead,
+  leadFromHere,
   interrupt,
   lastWords,
   launch,
@@ -5433,6 +5434,70 @@ describe("a team's lead", () => {
     await settled();
     expect(starts().at(-1)).toMatchObject({ team: "Quick fix", again: true });
     expect(notesOf(key)).toEqual([OFF, "Started without the team Quick fix: its run is no longer kept."]);
+    expect(byKey(key)!.team).toBeNull();
+  });
+
+  /** A row something was said in, at rest. */
+  async function spoken() {
+    const row = await started();
+    send(row.key, "Add refresh tokens");
+    fake.turn(row.handle, "Done.");
+    await settled();
+    return row;
+  }
+  const lines = (key: string) => conversationOf(key).entries.flatMap((entry) => (entry.kind === "team" ? [entry.text] : []));
+
+  it("takes a team up partway through, resuming its conversation for the core to begin the run from there", async () => {
+    const { key } = await spoken();
+    const { id, token } = byKey(key)!;
+    expect(await leadFromHere(key, "Quick fix")).toBe(true);
+    expect(byKey(key)!.team).toBe("Quick fix");
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", session: id, token });
+    expect(starts().at(-1)!.again).toBeUndefined();
+    expect(lines(key)).toEqual(["Leads Quick fix from here"]);
+    // A later start of the row leads it again, as any lead's does.
+    fake.end(handleOf(key)!, true);
+    await settled();
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", again: true });
+  });
+
+  it("switches, or leaves for none, only once the run it led is ended after the stop", async () => {
+    const { key } = await spoken();
+    await leadFromHere(key, "Quick fix");
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    const order: string[] = [];
+    const stop = core.integratedStop as (id: string) => Promise<void>;
+    core.integratedStop = async (id: string) => {
+      order.push("stop");
+      await stop(id);
+    };
+    core.runEnd = async () => {
+      order.push("runEnd");
+      return true;
+    };
+    const start = core.integratedStart as (options: { team?: string }) => Promise<unknown>;
+    core.integratedStart = (options: { team?: string }) => {
+      order.push(`start:${options.team ?? "none"}`);
+      return start(options);
+    };
+    expect(await leadFromHere(key, "Ship with checks")).toBe(true);
+    expect(order).toEqual(["stop", "runEnd", "start:Ship with checks"]);
+    expect(await leadFromHere(key, null)).toBe(true);
+    expect(order.slice(3)).toEqual(["stop", "runEnd", "start:none"]);
+    expect(starts().at(-1)!.team).toBeUndefined();
+    expect(lines(key)).toEqual(["Leads Quick fix from here", "Left Quick fix, leads Ship with checks from here", "Left Ship with checks here"]);
+  });
+
+  it("does not take a team up while a turn runs", async () => {
+    const { key, handle } = await spoken();
+    send(key, "Keep going");
+    fake.startTurn(handle);
+    await settled();
+    const before = starts().length;
+    expect(await leadFromHere(key, "Quick fix")).toBe(false);
+    expect(starts().length).toBe(before);
     expect(byKey(key)!.team).toBeNull();
   });
 

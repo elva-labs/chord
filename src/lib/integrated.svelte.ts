@@ -53,6 +53,8 @@ import {
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
 import { earlierAtStart, layEarlier, runFrom } from "$lib/earlier";
+import { beganHere } from "$lib/teamSwitch.svelte";
+import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
   askWhole,
@@ -257,6 +259,9 @@ export class Link {
   attaching: Promise<boolean> | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
+  /** The run being started takes up the row's team from here, partway
+      through its conversation: the core begins the team's run anew. */
+  takesTeamUp = false;
   /** The run behind the row is being started again under the workflow
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
@@ -847,6 +852,7 @@ function runOfStart(
 ): { team?: string; again?: boolean; joining?: Joining } {
   if (starting.team === null) return joiningOf(key, starting);
   if (!switches.agents) return {};
+  if (link.takesTeamUp) return { team: starting.team };
   const first = starting.resumedFrom === null && link.conversation.untouched;
   return first ? { team: starting.team } : { team: starting.team, again: true };
 }
@@ -861,6 +867,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   const mode = startMode(starting, link);
   starting.modeNamed = mode ?? null;
   const run = runOfStart(key, link, starting);
+  link.takesTeamUp = false;
   // A new session the user started, leading a team from its first start,
   // begins on the model and at the effort the team gives its lead where
   // it gives them. The core decides: it is told which of the model and
@@ -1071,6 +1078,90 @@ export function lead(key: string, name: string | null) {
   }
   session.team = name;
   settleRun(key);
+}
+
+/** What the thread says where a session took up a team, left one, or
+    switched from one to another. */
+export function teamLineWords(left: string | null, leads: string | null): string {
+  if (left === null) return `Leads ${leads} from here`;
+  if (leads === null) return `Left ${left} here`;
+  return `Left ${left}, leads ${leads} from here`;
+}
+
+/** Whether a session something was said in can take up a team, leave the
+    one it leads or switch now: at rest, with its run up and nothing on its
+    way. */
+export function teamTakesNow(key: string): boolean {
+  const session = byKey(key);
+  const link = links.get(key);
+  return (
+    session !== null &&
+    link !== undefined &&
+    session.id !== null &&
+    link.handle !== null &&
+    !link.busy &&
+    !link.restarting &&
+    !session.working &&
+    link.queued.length === 0
+  );
+}
+
+/**
+ * Has a session something was said in lead a team from here, by its name,
+ * leave the one it leads for none, or switch from one to another. The run
+ * behind the row is stopped and its conversation resumed under what the
+ * row now says: a team taken up begins its run anew, counting from the
+ * commit its folder is at, with what is not committed as its change. A
+ * run the session led is ended first, which the core does only once its
+ * lead is stopped; the sessions its team started keep running, in no
+ * run. The model and the effort stay as they are, and a line in the
+ * thread says what changed. A conversation nothing was said in goes the
+ * way `lead` takes. Answers whether it went.
+ */
+export async function leadFromHere(key: string, name: string | null): Promise<boolean> {
+  const session = byKey(key);
+  if (session === null || session.team === name) return false;
+  if (unspoken(session)) {
+    lead(key, name);
+    return true;
+  }
+  const link = links.get(key);
+  if (link === undefined || !teamTakesNow(key)) return false;
+  const left = session.team;
+  session.team = name;
+  session.resumedFrom = session.id;
+  link.takesTeamUp = name !== null;
+  if (name !== null) beganHere.add(session.token);
+  else beganHere.delete(session.token);
+  link.conversation.teamLine(teamLineWords(left, name), Date.now());
+  const handle = link.handle!;
+  link.handle = null;
+  byHandle.delete(handle);
+  stopped.add(handle);
+  const stopping = core()
+    .integratedStop(handle)
+    .catch(() => {});
+  link.busy = true;
+  link.restarting = true;
+  try {
+    // The core keeps the run of a lead it still runs, so the end waits
+    // for the stop.
+    if (left !== null) {
+      await stopping;
+      await core().runEnd(session.project, session.token);
+    }
+    await begin(key, link, session, toldFor(session));
+    if (left !== null) void readRun(key);
+  } catch (error) {
+    link.takesTeamUp = false;
+    startFailed(key, link, error);
+    link.after = null;
+    upAgain(link, error);
+    return false;
+  }
+  await applyAfter(key, link, true);
+  upAgain(link);
+  return true;
 }
 
 /** The agent a new conversation runs on under no workflow: the one it was
@@ -1712,6 +1803,7 @@ export function send(
   // It went on on another machine: no message of anyone's runs a turn here.
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
+  beganHere.delete(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.

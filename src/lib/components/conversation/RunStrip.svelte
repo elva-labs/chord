@@ -9,6 +9,8 @@
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
   import { STEP_NAMES, trackOf } from "$lib/teamFlow";
   import { teamSummary } from "$lib/teams.svelte";
+  import { linkOf } from "$lib/integrated.svelte";
+  import { heldBefore, switchAsks } from "$lib/teamSwitch.svelte";
   import RunFollow from "../RunFollow.svelte";
   import TeamFlow from "../TeamFlow.svelte";
   import Icon from "./Icon.svelte";
@@ -36,7 +38,12 @@
    * why in no more than the core takes, and one that waits for the user
    * from the closed line as well. Where the run's lead has no row, the run
    * is ended from here once the user says so, and a refusal of either is
-   * said where it was asked. A running lead that has been spoken to, whose
+   * said where it was asked. A pick in the composer that leaves a run on
+   * and not handed over, for another team, an agent or no agent, is asked
+   * here the same way, worded for what was picked, and Cancel keeps all
+   * as it was. A run taken up partway through a session says on its Build
+   * row that it already holds the files changed before, until it has
+   * built. A running lead that has been spoken to, whose
    * row says it leads a team and which is read to be in no run, says
    * nothing is held: that its run has ended and holds again from its next
    * start where this window read it in that run, and only that its run is
@@ -111,6 +118,7 @@
       be in no run. */
   let endedTeam = $derived.by(() => {
     if (run !== null || !(sessionKey in runs.of) || conversation.untouched) return null;
+    if (linkOf(sessionKey)?.restarting) return null;
     const session = byKey(sessionKey);
     return session?.status === "running" ? session.team : null;
   });
@@ -330,11 +338,45 @@
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      cancelEnd();
+      if (asked !== null) cancelSwitch();
+      else cancelEnd();
     }
   }
 
   let endSheet = $state<HTMLDivElement | null>(null);
+
+  /** A pick in the composer that ends the run first, waiting for the
+      user's word. */
+  let asked = $derived(switchAsks.of[sessionKey] ?? null);
+
+  // The ask takes the keyboard as it opens, and goes with the run.
+  $effect(() => {
+    if (asked === null) return;
+    if (run === null) {
+      delete switchAsks.of[untrack(() => sessionKey)];
+      return;
+    }
+    untrack(() => {
+      ending = false;
+      endRefused = null;
+      void tick().then(() => endSheet?.querySelector<HTMLButtonElement>("[data-testid='gate-end-confirm']")?.focus());
+    });
+  });
+
+  function cancelSwitch() {
+    delete switchAsks.of[sessionKey];
+    document.querySelector<HTMLElement>(`[data-testid='composer-input']`)?.focus();
+  }
+
+  function confirmSwitch() {
+    const ask = switchAsks.of[sessionKey];
+    delete switchAsks.of[sessionKey];
+    ask?.go();
+  }
+
+  /** How many files the run held from before the session took its team up,
+      until it has built. */
+  let before = $derived(heldBefore.of[sessionKey] ?? 0);
 
   async function copySummary(gate: RunGateState) {
     await core().copyText(summary(gate));
@@ -602,13 +644,22 @@
       </button>
     </div>
     {#if waiving !== null && fromLine}{@render waiveForm()}{/if}
-    {#if ending}
+    {#if asked !== null}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div class="wpop" role="group" aria-labelledby="gate-end-{sessionKey}" bind:this={endSheet} onkeydown={endKeys} data-testid="gate-end-ask">
+        <p id="gate-end-{sessionKey}"><b>End this run?</b> {asked.begins}</p>
+        <div class="acts">
+          <button type="button" class="quiet" onclick={cancelSwitch} data-testid="gate-end-cancel">Cancel</button>
+          <button type="button" class="primary" onclick={confirmSwitch} data-testid="gate-end-confirm">{asked.button}</button>
+        </div>
+      </div>
+    {:else if ending}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div class="wpop" role="group" aria-labelledby="gate-end-{sessionKey}" bind:this={endSheet} onkeydown={endKeys} data-testid="gate-end-ask">
         <p id="gate-end-{sessionKey}"><b>End this run?</b> Its gates stop holding. It holds again if its lead is started again.</p>
         {#if endRefused !== null}<p class="refused" role="alert" data-testid="gate-end-problem">{endRefused}</p>{/if}
         <div class="acts">
-          <button type="button" class="quiet" onclick={cancelEnd}>Cancel</button>
+          <button type="button" class="quiet" onclick={cancelEnd} data-testid="gate-end-cancel">Cancel</button>
           <button type="button" class="primary" onclick={() => void confirmEnd()} data-testid="gate-end-confirm">End run</button>
         </div>
       </div>
@@ -629,6 +680,9 @@
           <span class="k">{STEP_NAMES.build}{@render stateSaid(mark("build"))}</span>
           <span class="w"><b>{builder(run) ?? "Lead"}</b>{#if buildModel !== null}<span>{buildModel}</span>{/if}</span>
           <span class="e">{step !== null && mark("build") === "todo" ? "after the plan" : ""}</span>
+          {#if before > 0 && mark("build") !== "done" && step !== "done"}<span class="gsub" data-testid="run-build-before"
+              >Already holds the {before === 1 ? "1 file" : `${before} files`} changed before the team joined</span
+            >{/if}
         </li>
         {#each run.gates.filter((gate) => gate.gate.when === "change") as gate (gate.gate.id)}{@render gateRow(gate)}{/each}
         <li class="fr" class:todo={step !== null && step !== "done" && mark("handOver") === "todo"} aria-current={step === "handOver" ? "step" : undefined} data-testid="run-step-hand-over">

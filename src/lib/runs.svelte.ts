@@ -3,6 +3,7 @@ import { SvelteSet } from "svelte/reactivity";
 import { core, type RunSeen, type RunState } from "$lib/core";
 import { stepOf, type Step, type Working } from "$lib/runSteps";
 import { byKey, byToken, isLive } from "$lib/sessions.svelte";
+import { beganHere } from "$lib/teamSwitch.svelte";
 
 /**
  * The team runs of the sessions on screen, as the core reads them. A view
@@ -196,10 +197,12 @@ export function workingOf(state: RunState): Working {
 
 /** The step a run is on, or null where its lead is not running, which
     leaves nothing to say of where it stands, except a hand-over the lead
-    recorded that stands: that needs no live lead to be true. */
+    recorded that stands: that needs no live lead to be true. A run begun
+    where its session was stands at Plan until the lead's next message. */
 export function stepNow(state: RunState): Step | null {
   const lead = byToken(state.run.lead);
-  const step = stepOf(state, workingOf(state));
+  const begun = beganHere.has(state.run.lead) && state.plan === null && state.handedOver == null;
+  const step = begun ? "plan" : stepOf(state, workingOf(state));
   if (lead !== null && isLive(lead)) return step;
   return state.handedOver != null && step === "done" ? step : null;
 }

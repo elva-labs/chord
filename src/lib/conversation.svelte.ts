@@ -275,7 +275,9 @@ export type Entry =
     }
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
-  | { kind: "rewound"; key: string; at: number; undo: boolean };
+  | { kind: "rewound"; key: string; at: number; undo: boolean }
+  /** Where the session took up a team, left one or switched, in `text`. */
+  | { kind: "team"; key: string; at: number; text: string };
 
 type Asked = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
 export type Ready = Extract<IntegratedEventBody, { type: "ready" }>;
@@ -774,6 +776,13 @@ export class Conversation {
     this.entries = this.entries.slice(0, index);
     this.#push({ kind: "rewound", key: "", at, undo: false });
     return gone;
+  }
+
+  /** The session took up a team here, left one or switched, as `text`
+      says, at `at`. */
+  teamLine(text: string, at: number) {
+    this.#changed();
+    this.#push({ kind: "team", key: "", at, text });
   }
 
   /** Going back can be undone from the line that marks it, or no longer. */
