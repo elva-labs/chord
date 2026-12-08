@@ -62,7 +62,7 @@ use crate::installer::{Edit, InstallCtx, Installer};
 const OLD_DIR: &str = ".agent-workbench";
 /// The tool server's earlier name, and its key where a harness's config
 /// spells it with an underscore.
-const OLD_SERVER: &str = "agent-workbench";
+pub(crate) const OLD_SERVER: &str = "agent-workbench";
 pub(crate) const OLD_SERVER_KEY: &str = "agent_workbench";
 /// The daemon's earlier file name.
 const OLD_DAEMON: &str = "agent-workbench-remote";

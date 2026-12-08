@@ -895,11 +895,26 @@ const CONNECTOR_PREFIX: &str = "claude_ai_";
 /// A tool's name as the window is given it: an MCP server's tool as
 /// `mcp__<server>__<tool>`, the form Chord gives such a call of any
 /// harness, with a connector's server named without the prefix the Claude
-/// apps give it. Any other name is Claude Code's own.
+/// apps give it. A connector whose bare name is one Chord's own tool server
+/// has gone by keeps the prefix, so the window never takes its tools for
+/// Chord's. Any other name is Claude Code's own.
 pub(crate) fn shown_tool(name: &str) -> String {
+    let own = |server: &str| {
+        [
+            crate::adapter::SERVER_NAME,
+            crate::migrate::OLD_SERVER,
+            crate::migrate::OLD_SERVER_KEY,
+        ]
+        .iter()
+        .any(|own| server.eq_ignore_ascii_case(own))
+    };
     match name.strip_prefix(MCP_PREFIX) {
         Some(rest) => match rest.strip_prefix(CONNECTOR_PREFIX) {
-            Some(bare) if bare.contains("__") && !bare.starts_with("__") => {
+            Some(bare)
+                if bare
+                    .split_once("__")
+                    .is_some_and(|(server, _)| !server.is_empty() && !own(server)) =>
+            {
                 format!("{MCP_PREFIX}{bare}")
             }
             _ => name.to_string(),
@@ -5690,6 +5705,16 @@ mod tests {
             ("mcp__claude_ai___x", "mcp__claude_ai___x"),
             ("mcp__claude_ai_Linear", "mcp__claude_ai_Linear"),
             ("claude_ai_Linear", "claude_ai_Linear"),
+            ("mcp__claude_ai_chord__wait", "mcp__claude_ai_chord__wait"),
+            ("mcp__claude_ai_Chord__send", "mcp__claude_ai_Chord__send"),
+            (
+                "mcp__claude_ai_agent-workbench__start",
+                "mcp__claude_ai_agent-workbench__start",
+            ),
+            (
+                "mcp__claude_ai_agent_workbench__start",
+                "mcp__claude_ai_agent_workbench__start",
+            ),
             ("Bash", "Bash"),
         ] {
             assert_eq!(shown_tool(name), shown, "{name}");
