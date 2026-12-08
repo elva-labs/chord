@@ -920,6 +920,8 @@ export type IntegratedEventBody =
       /** A subagent's kind as its agent names it, where it says it apart
           from the call that started it. */
       role?: string | null;
+      /** The name its agent gave a subagent, where it gives one. */
+      nickname?: string | null;
     }
   | {
       type: "taskProgress";
@@ -927,8 +929,9 @@ export type IntegratedEventBody =
       call: string | null;
       tool: string | null;
       description: string | null;
-      /** Its kind, where the agent has only now said it. */
+      /** Its kind and name, where the agent has only now said them. */
       role?: string | null;
+      nickname?: string | null;
     }
   /** `lost`: ended without a word of how, by the time the agent's turn or
       its work as a whole was over. `reports`: the agent reports it in a

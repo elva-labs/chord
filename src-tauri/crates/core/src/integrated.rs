@@ -383,7 +383,8 @@ pub enum Event {
     /// it never keeps the session working, and a window may leave it out
     /// of the conversation.
     /// `role` is a subagent's kind as its agent names it, where the agent
-    /// says it apart from the call that started it.
+    /// says it apart from the call that started it, and `nickname` the
+    /// name its agent gave it, where it gives one.
     TaskStarted {
         task: String,
         call: Option<String>,
@@ -393,15 +394,18 @@ pub enum Event {
         background: bool,
         ambient: bool,
         role: Option<String>,
+        nickname: Option<String>,
     },
     /// A task is still at work. `tool` is the last tool it used, and
-    /// `role` its kind where the agent has only now said it.
+    /// `role` and `nickname` its kind and name where the agent has only
+    /// now said them.
     TaskProgress {
         task: String,
         call: Option<String>,
         tool: Option<String>,
         description: Option<String>,
         role: Option<String>,
+        nickname: Option<String>,
     },
     /// A task ended, with how and the agent's summary of it. `reports`
     /// says the agent reports it in a turn of its own, which it begins by
@@ -5019,6 +5023,7 @@ pub(crate) mod tests {
             background: true,
             ambient: false,
             role: None,
+            nickname: None,
         };
         let (_, out) = tracked(vec![
             turn(&[]),
@@ -5052,6 +5057,7 @@ pub(crate) mod tests {
             background: true,
             ambient,
             role: None,
+            nickname: None,
         };
         let (tracker, _) = tracked(vec![turn(&[]), task(true), ended()]);
         assert_eq!(tracker.state(), SessionState::Idle, "housekeeping");
@@ -5220,6 +5226,7 @@ pub(crate) mod tests {
                 background: true,
                 ambient: false,
                 role: None,
+                nickname: None,
             },
             started("sub", Some("agent")),
             ended(),
@@ -5274,6 +5281,7 @@ pub(crate) mod tests {
                 background: true,
                 ambient: false,
                 role: None,
+                nickname: None,
             },
             Event::TaskFinished {
                 task: "t".into(),
@@ -6316,6 +6324,7 @@ pub(crate) mod tests {
             background: true,
             ambient,
             role: None,
+            nickname: None,
         };
         let finish = |task: &str| Event::TaskFinished {
             task: task.into(),

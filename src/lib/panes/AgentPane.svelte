@@ -93,6 +93,13 @@
     const call = linkOf(subThread.key)?.conversation.call(subThread.call) ?? null;
     return call === null ? { about: null, kind: null } : asked(call);
   });
+  /** The name the subagent's agent gave it, which the title's tooltip
+      adds. */
+  let subNickname = $derived.by(() => {
+    if (subThread === null) return null;
+    const call = linkOf(subThread.key)?.conversation.call(subThread.call) ?? null;
+    return call?.tasks.find((task) => task.kind === "agent" && task.nickname !== null)?.nickname ?? null;
+  });
   // The subagent's conversation is left once another session or project
   // is on screen.
   $effect(() => {
@@ -288,6 +295,7 @@
 <Pane
   id="agent"
   {title}
+  tip={subNickname === null ? undefined : `${title}, called ${subNickname}`}
   meta={model ?? undefined}
   mark={subThread !== null ? subMark : chat ? chatMark : undefined}
   head={away !== null ? awayTag : covered ? movedTag : subThread !== null ? subTag : tag !== null ? head : undefined}

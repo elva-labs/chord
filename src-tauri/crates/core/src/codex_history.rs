@@ -710,6 +710,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                             background: true,
                             ambient: false,
                             role: None,
+                            nickname: None,
                         },
                     );
                     if !running {

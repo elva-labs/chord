@@ -389,6 +389,8 @@ export interface FakeIntegrated {
       task?: string;
       /** Its kind as the agent names it apart from the call. */
       role?: string | null;
+      /** The name the agent gave it. */
+      nickname?: string | null;
       prompt?: string | null;
     },
   ): string;
@@ -1724,6 +1726,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         background: taskOptions.background ?? true,
         ambient: taskOptions.ambient ?? false,
         role: taskOptions.role ?? null,
+        nickname: taskOptions.nickname ?? null,
       });
       return task;
     },

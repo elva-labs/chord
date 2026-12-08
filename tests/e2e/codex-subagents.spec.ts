@@ -35,13 +35,23 @@ async function working(page: Page) {
 
 /** Codex starting a subagent as it does: the call returns at once and the
     subagent runs on as a task whose id is its thread's. */
-function spawn(page: Page, thread: string, about: string, role: string) {
+function spawn(page: Page, thread: string, about: string, role: string, nickname: string | null = null) {
   const prompt = `${about}.\nReport the files. Do not change anything.`;
   return agent(
     page,
     `const call = f.startTool("int-1", "spawnAgent", { prompt: ${JSON.stringify(prompt)}, model: "gpt-5.5", effort: "low" }, { kind: "agent" });
      f.finishTool("int-1", call, "");
-     f.task("int-1", call, { task: ${JSON.stringify(thread)}, role: ${JSON.stringify(role)}, prompt: ${JSON.stringify(prompt)} });
+     f.task("int-1", call, { task: ${JSON.stringify(thread)}, role: ${JSON.stringify(role)}, nickname: ${JSON.stringify(nickname)}, prompt: ${JSON.stringify(prompt)} });
+     return call;`,
+  ) as Promise<string>;
+}
+
+/** Codex waiting on its subagents, as a step of its own. */
+function waitOn(page: Page, threads: string[]) {
+  return agent(
+    page,
+    `const call = f.startTool("int-1", "wait", { act: "wait", subagents: ${JSON.stringify(threads)}, prompt: null }, { kind: "subagents" });
+     f.finishTool("int-1", call, "");
      return call;`,
   ) as Promise<string>;
 }
@@ -71,10 +81,14 @@ test.describe("Codex's own subagents", () => {
     await expect(row(page, TESTS).getByTestId("subagent-note")).toHaveText("general");
     await expect(page.locator(`${SESSIONS} [data-testid='subagent-summary']`)).toHaveText("2 subagents running");
 
-    // The step that started it says it runs, though its call returned.
+    // The step that started it says it runs, though its call returned,
+    // and the wait on them reads as a step of its own.
+    const wait = await waitOn(page, ["child-map", "child-tests"]);
     await shown(page).getByTestId("work-line").first().click();
     const step = shown(page).locator(`[data-call="${first}"]`);
     await expect(step.getByTestId("step-status")).toHaveText("running");
+    await expect(step.getByTestId("step-head")).toContainText(`Started a subagent for “${MAP}`);
+    await expect(shown(page).locator(`[data-call="${wait}"]`).getByTestId("step-head")).toContainText("Waited on 2 subagents");
 
     await agent(page, `f.finishTask("int-1", "child-map", "completed", "found", { reports: false });`);
     await expect(row(page, MAP)).toHaveAttribute("data-state", "done");
@@ -93,7 +107,7 @@ test.describe("Codex's own subagents", () => {
   test("a row opens its subagent's conversation read only, and leads back", async ({ page }) => {
     await working(page);
     await childThread(page, "child-map", MAP);
-    await spawn(page, "child-map", MAP, "explorer");
+    await spawn(page, "child-map", MAP, "explorer", "Ada");
     await spawn(page, "child-tests", TESTS, "worker");
 
     await row(page, MAP).click();
@@ -103,6 +117,8 @@ test.describe("Codex's own subagents", () => {
     await expect(view(page).getByTestId("user-message").first()).toContainText(MAP);
     const parent = await page.locator(`${SESSIONS} [data-testid='session-row']`).first().getAttribute("title");
     await expect(view(page).getByTestId("message-sender").first()).toHaveText(parent!);
+    await expect(view(page).getByTestId("user-message").first()).toHaveClass(/asked/);
+    await expect(view(page).getByTestId("user-message").first().locator("header")).toContainText("asked");
     await expect(view(page)).toContainText("useInvoiceFilters()");
     // No composer: a line in its place leads back.
     await expect(view(page).getByTestId("composer-input")).toHaveCount(0);
@@ -120,6 +136,9 @@ test.describe("Codex's own subagents", () => {
     await expect(header.getByTestId("subagent-thread-crumb")).toBeVisible();
     await expect(header.locator(".title")).toContainText(MAP);
     await expect(header.getByTestId("subagent-thread-kind")).toHaveText("explorer");
+    // Codex's nickname for it is in the title's tooltip only.
+    await expect(header.locator(".title")).toHaveAttribute("title", /, called Ada$/);
+    await expect(header.locator(".title")).not.toContainText("Ada");
     await expect(header.locator(".meta")).toHaveText("Codex subagent");
 
     // Its row is the one marked, not its session's.
@@ -171,9 +190,11 @@ test.describe("Codex's own subagents", () => {
       );
       await expect(page.locator("html")).toHaveAttribute("data-theme", appearance);
       await childThread(page, "child-map", MAP);
-      await spawn(page, "child-map", MAP, "explorer");
+      await spawn(page, "child-map", MAP, "explorer", "Ada");
       await spawn(page, "child-dates", "Check the date format on invoices", "explorer");
       await agent(page, `f.finishTask("int-1", "child-dates", "completed", null, { reports: false });`);
+      await waitOn(page, ["child-map"]);
+      await shown(page).getByTestId("work-line").first().click();
       await page.waitForTimeout(300);
       if (process.env.CHORD_SUBAGENT_SHOTS)
         await page.screenshot({ path: `${process.env.CHORD_SUBAGENT_SHOTS}/rows-${appearance}.png` });

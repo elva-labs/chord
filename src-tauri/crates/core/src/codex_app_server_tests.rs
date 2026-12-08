@@ -5888,8 +5888,9 @@ fn codex_s_subagents_are_tasks_of_the_call_that_started_them() {
             background: true,
             ambient: false,
             role: Some("explorer".into()),
+            nickname: Some("Ada".into()),
         }],
-        "its task is its thread, under the call, with the role its thread started with"
+        "its task is its thread, under the call, with the role and nickname its thread started with"
     );
 
     // Waiting on it is a step of its own, and says it ended.
@@ -6022,6 +6023,7 @@ fn a_role_told_after_the_start_comes_as_the_task_s_progress() {
             tool: None,
             description: None,
             role: Some("worker".into()),
+            nickname: Some("Ada".into()),
         }
     );
     assert_eq!(told.len(), 2);

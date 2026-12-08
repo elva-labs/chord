@@ -963,6 +963,14 @@ pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
+/// What Codex calls one of its subagents: its role, such as `explorer`,
+/// and the nickname it gave it.
+#[derive(Debug, Clone, Default)]
+struct Named {
+    role: Option<String>,
+    nickname: Option<String>,
+}
+
 /// A tool call as an item began it, until it completes.
 #[derive(Debug, Clone)]
 struct Call {
@@ -1092,9 +1100,10 @@ struct AppServer {
     /// Codex's own subagents of this thread, by their threads, for as long
     /// as the session runs.
     children: HashMap<String, Child>,
-    /// The role Codex gave each of its subagents as their threads started,
-    /// held until the call that started one names its thread.
-    roles: HashMap<String, String>,
+    /// The role and nickname Codex gave each of its subagents as their
+    /// threads started, held until the call that started one names its
+    /// thread.
+    roles: HashMap<String, Named>,
 
     /// The thread's running total, as the agent last said it, and what it
     /// was when the turn began.
@@ -2878,8 +2887,10 @@ impl AppServer {
                     open: true,
                 },
             );
+            let named = self.roles.remove(&thread).unwrap_or_default();
             out.events.push(Event::TaskStarted {
-                role: self.roles.remove(&thread),
+                role: named.role,
+                nickname: named.nickname,
                 task: thread,
                 call: Some(call.to_string()),
                 kind: TaskKind::Agent,
@@ -2930,7 +2941,7 @@ impl AppServer {
     }
 
     /// A thread started. One whose parent is this session's thread is a
-    /// subagent of it, whose role its task takes.
+    /// subagent of it, whose role and nickname its task takes.
     fn thread_started(&mut self, thread: &Value, out: &mut Reading) {
         let (Some(id), Some(parent)) = (thread["id"].as_str(), thread["parentThreadId"].as_str())
         else {
@@ -2939,19 +2950,25 @@ impl AppServer {
         if self.own_thread() != Some(parent) {
             return;
         }
-        let Some(role) = text(&thread["agentRole"]).filter(|role| !role.trim().is_empty()) else {
-            return;
+        let said = |key: &str| text(&thread[key]).filter(|said| !said.trim().is_empty());
+        let named = Named {
+            role: said("agentRole"),
+            nickname: said("agentNickname"),
         };
+        if named.role.is_none() && named.nickname.is_none() {
+            return;
+        }
         match self.children.get(id) {
             Some(child) => out.events.push(Event::TaskProgress {
                 task: id.to_string(),
                 call: Some(child.call.clone()),
                 tool: None,
                 description: None,
-                role: Some(role),
+                role: named.role,
+                nickname: named.nickname,
             }),
             None => {
-                self.roles.insert(id.to_string(), role);
+                self.roles.insert(id.to_string(), named);
             }
         }
     }
