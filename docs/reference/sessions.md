@@ -460,8 +460,8 @@ see [orchestrator](../orchestrator.md#when-it-is-idle).
 
 ## Subagents on the rail
 
-An in-Chord Claude Code session's subagents hang under its row while they
-run, one line each and a little smaller than a session's, on a rail from
+An in-Chord Claude Code or Codex session's subagents hang under its row
+while they run, one line each and a little smaller than a session's, on a rail from
 the session's dot: a dot for its state, the agent's glyph, what it was
 asked to do, its kind while it runs (Explore, Plan, general) or else
 `asking` in the accent, `done`, `stopped` or `failed`, and how long since
@@ -520,8 +520,42 @@ cross.
 A session in a terminal shows no subagent rows. Its hooks could say when a
 subagent starts and stops, but not what it was asked or which call started
 it without hooks on the agent's own tool besides, so the window does not
-guess. Codex runs its sub-agents as conversations of their own, which the
-window does not follow, so a Codex session shows none either.
+guess.
+
+### Codex's subagents
+
+Codex runs each of its subagents as a conversation of its own. A row's
+kind is the role Codex gave it, such as `explorer`, where the call did not
+name one, and the nickname Codex gave it is in the tooltip of its thread's
+title. Codex's other calls on its subagents are steps that say what they
+do: waiting on them, writing to them, giving them a follow-up task,
+interrupting, stopping or resuming them, or listing them. A call that
+writes to a finished subagent, gives it a follow-up or resumes it sets it
+working again, and each such run of work is a row under the call that set
+it working. Codex's rows leave when the turn ends, since a subagent works
+for the turn that started or woke it; one still at work then ends with no
+word of how.
+
+A subagent's request docks in the session, as a Claude Code subagent's
+does, and is withdrawn when the subagent ends. Only a subagent working for
+the turn that runs may ask; a request from any other is declined.
+
+A click on a Codex row, Enter on it, or Open on the call's step opens the
+subagent's conversation in the agent pane over the session's, read only:
+what it was asked, then its work and its answer. It takes no message, as
+Codex directs its subagents and you write to the session that started
+them. A line in the composer's place, and Back to the session in the
+header, lead back, and so does Esc from anywhere in the pane but a field
+or an overlay that holds the keyboard. The session's own conversation
+stays out of reach while one is open, and the conversation closes when
+another session or project comes on screen. It is read when it opens and
+again every 4 seconds while the subagent runs, and once more as it stops,
+one read at a time: a read that falls due while another is out is
+dropped. Each read starts a Codex app-server, as reading any Codex history
+does, so a subagent left running costs one every 4 seconds while its
+conversation is open.
+
+A subagent's thread is not listed among a project's past sessions.
 
 ## Accounts
 
