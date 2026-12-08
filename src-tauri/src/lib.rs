@@ -1929,6 +1929,13 @@ fn goal_request(
                 "goal_pause" => {
                     value(core.goal_pause(conversation, harness, session, generation)?)
                 }
+                "goal_budget" => value(core.goal_budget(
+                    conversation,
+                    harness,
+                    session,
+                    generation,
+                    params["budget"].as_u64(),
+                )?),
                 _ => value(core.goal_resume(conversation, harness, session, generation)?),
             }
         }
@@ -2007,6 +2014,25 @@ async fn goal_resume(
     let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
     let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
     blocking(move || goal_request(core, remotes, &project, "goal_resume", params)).await
+}
+
+/// Gives the goal of a conversation, the setting of it `generation` names,
+/// `budget` tokens in all, keeping what was spent on it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn goal_budget(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    harness: String,
+    session: Option<String>,
+    generation: String,
+    budget: Option<u64>,
+) -> Result<Value, String> {
+    let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation, "budget": budget });
+    blocking(move || goal_request(core, remotes, &project, "goal_budget", params)).await
 }
 
 /// Adds an entry to a session's usage log, where its project is. For a
@@ -3874,6 +3900,7 @@ pub fn run() {
             goal_clear,
             goal_pause,
             goal_resume,
+            goal_budget,
             usage_log,
             going_on,
             file_info,

@@ -923,7 +923,7 @@ impl Core {
             session,
             generation,
             crate::goals::Ask::Pause,
-            |goal, now| goal.pause(now),
+            |goal, now| Ok(goal.pause(now)),
         )
     }
 
@@ -942,7 +942,38 @@ impl Core {
             session,
             generation,
             crate::goals::Ask::Resume,
-            |goal, now| goal.resume(now),
+            |goal, now| Ok(goal.resume(now)),
+        )
+    }
+
+    /// Gives the goal of `conversation`, the setting of it `generation`
+    /// names, `budget` tokens in all, None for no limit, where its harness
+    /// keeps a budget. The goal is not set again: what was spent on it,
+    /// its tries and its setting are kept, and a budget at or below what
+    /// was spent is refused. One whose budget was spent goes on under the
+    /// larger one. Answers with the goal kept.
+    pub fn goal_budget(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+        generation: &str,
+        budget: Option<u64>,
+    ) -> Result<crate::goals::Goal, String> {
+        let (adapter, _) = self.goal_target(conversation, harness, session)?;
+        if !adapter.caps().goal_budget {
+            return Err(format!(
+                "{} keeps no budget for a goal",
+                adapter.describe().product
+            ));
+        }
+        self.goal_turn(
+            conversation,
+            harness,
+            session,
+            generation,
+            crate::goals::Ask::Budget,
+            |goal, now| goal.budgeted(budget, now),
         )
     }
 
@@ -1148,11 +1179,11 @@ impl Core {
         }
     }
 
-    /// Pauses or resumes the goal of `conversation`, the setting of it
-    /// `generation` names, by `change`: the engine is told of the goal as
-    /// it will be, and the store keeps what the engine took, while it is
-    /// still the same setting of the goal. A goal the change leaves as it
-    /// was is not told of.
+    /// Pauses, resumes or budgets the goal of `conversation`, the setting
+    /// of it `generation` names, by `change`: the engine is told of the
+    /// goal as it will be, and the store keeps what the engine took, while
+    /// it is still the same setting of the goal. A goal the change leaves
+    /// as it was is not told of, and one it refuses is refused.
     fn goal_turn(
         &self,
         conversation: &str,
@@ -1160,7 +1191,7 @@ impl Core {
         session: Option<&str>,
         generation: &str,
         ask: crate::goals::Ask,
-        change: impl Fn(&mut crate::goals::Goal, u64) -> bool,
+        change: impl Fn(&mut crate::goals::Goal, u64) -> Result<bool, String>,
     ) -> Result<crate::goals::Goal, String> {
         let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
@@ -1169,7 +1200,7 @@ impl Core {
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();
-            if !change(&mut goal, now_secs()) {
+            if !change(&mut goal, now_secs())? {
                 return Ok(before);
             }
             let engine = crate::goals::engine_for(adapter, &goal.engine)
@@ -8545,6 +8576,62 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_s_budget_changes_in_place_keeping_what_was_spent() {
+        use crate::goals::{Ask, GoalStatus};
+        let (_home, core, engine) = goaled_core("api-goal-budget");
+        let set = core
+            .goal_set("c1", "goaled", None, "ship", Some(200_000))
+            .unwrap();
+        core.goal_report("c1", &set.generation, |goal| {
+            goal.tokens_used = 200_000;
+            goal.tries = 3;
+            goal.status = GoalStatus::BudgetSpent;
+        })
+        .unwrap();
+
+        let raised = core
+            .goal_budget("c1", "goaled", None, &set.generation, Some(400_000))
+            .unwrap();
+        assert_eq!(raised.generation, set.generation);
+        assert_eq!(
+            (raised.budget, raised.tokens_used, raised.tries),
+            (Some(400_000), 200_000, 3)
+        );
+        assert_eq!(
+            (raised.status, raised.set_at),
+            (GoalStatus::Active, set.set_at)
+        );
+        let store = core.session_store().unwrap();
+        assert_eq!(store.goal("c1").unwrap().unwrap().budget, Some(400_000));
+        assert_eq!(engine.asks("c1"), [Ask::Set, Ask::Budget]);
+
+        // A budget at or below what was spent, the same budget, or one for
+        // a goal set again since reaches no engine.
+        assert_eq!(
+            core.goal_budget("c1", "goaled", None, &set.generation, Some(200_000))
+                .unwrap_err(),
+            "a budget of 200000 tokens is not more than the 200000 spent on the goal"
+        );
+        let same = core
+            .goal_budget("c1", "goaled", None, &set.generation, Some(400_000))
+            .unwrap();
+        assert_eq!(same.updated_at, raised.updated_at);
+        assert!(core
+            .goal_budget("c1", "goaled", None, "another", Some(900_000))
+            .is_err());
+        assert_eq!(engine.asks("c1"), [Ask::Set, Ask::Budget]);
+
+        // An engine that refuses it leaves the goal as it was.
+        engine.on_ask(Arc::new(|_, _| Err("no".into())));
+        assert_eq!(
+            core.goal_budget("c1", "goaled", None, &set.generation, None)
+                .unwrap_err(),
+            "no"
+        );
+        assert_eq!(store.goal("c1").unwrap().unwrap().budget, Some(400_000));
+    }
+
+    #[test]
     fn a_pause_or_clear_never_lands_on_a_goal_set_meanwhile() {
         use crate::goals::Ask;
         let (_home, core, engine) = goaled_core("api-goal-replaced");
@@ -8733,7 +8820,9 @@ mod tests {
             let taken = then(ask, goal)?;
             *held.lock().unwrap() = match ask {
                 Ask::Clear => None,
-                Ask::Set | Ask::Pause | Ask::Resume | Ask::Restore => Some(goal.clone()),
+                Ask::Set | Ask::Pause | Ask::Resume | Ask::Restore | Ask::Budget => {
+                    Some(goal.clone())
+                }
             };
             Ok(taken)
         }));

@@ -312,6 +312,28 @@ impl Goal {
         true
     }
 
+    /// Given `budget` tokens in all at `now`, None for no limit, with what
+    /// was spent on it kept. A budget at or below what was spent is
+    /// refused. One whose budget was spent is active again. Says whether
+    /// that changed it.
+    pub fn budgeted(&mut self, budget: Option<u64>, now: u64) -> Result<bool, String> {
+        if let Some(budget) = budget.filter(|budget| *budget <= self.tokens_used) {
+            return Err(format!(
+                "a budget of {budget} tokens is not more than the {} spent on the goal",
+                self.tokens_used
+            ));
+        }
+        if budget == self.budget {
+            return Ok(false);
+        }
+        self.budget = budget;
+        if self.status == GoalStatus::BudgetSpent {
+            self.status = GoalStatus::Active;
+        }
+        self.updated_at = now;
+        Ok(true)
+    }
+
     /// Found not met at `at`, for `reason`. Records the check and nothing
     /// more: a check, paused or not, counts no try.
     pub fn not_met(&mut self, reason: &str, at: u64) {
@@ -429,6 +451,9 @@ pub enum Ask {
     Pause,
     /// Go on with it.
     Resume,
+    /// Give it the budget it has now, its total in tokens, keeping what
+    /// was spent on it.
+    Budget,
     /// Put back a goal Chord keeps that the engine may no longer have, as
     /// it is kept: with what was spent on it and only what is left of its
     /// budget, never a fresh one.
@@ -630,6 +655,7 @@ pub fn undoing(ask: Ask) -> Ask {
         Ask::Clear => Ask::Restore,
         Ask::Pause => Ask::Resume,
         Ask::Resume => Ask::Pause,
+        Ask::Budget => Ask::Budget,
     }
 }
 
@@ -974,6 +1000,53 @@ mod tests {
         }
         // A set is taken back as a restore is: the goal goes.
         assert_eq!(undoing(Ask::Set), Ask::Clear);
+        // A change of budget is taken back by the budget before it.
+        assert_eq!(undoing(Ask::Budget), Ask::Budget);
+    }
+
+    #[test]
+    fn a_budget_raised_keeps_what_was_spent_and_the_goal_goes_on() {
+        let mut goal = Goal {
+            tokens_used: 200_000,
+            seconds_used: 60,
+            tries: 2,
+            status: GoalStatus::BudgetSpent,
+            ..Goal::new("ship", Some(200_000), GoalEngine::Native, 1).unwrap()
+        };
+        let before = goal.clone();
+        assert!(goal.budgeted(Some(400_000), 9).unwrap());
+        assert_eq!(goal.budget, Some(400_000));
+        assert_eq!(goal.budget_left(), Some(200_000));
+        assert_eq!(goal.status, GoalStatus::Active);
+        assert_eq!(
+            (&goal.generation, goal.tokens_used, goal.seconds_used),
+            (&before.generation, 200_000, 60)
+        );
+        assert_eq!((goal.tries, goal.set_at, goal.updated_at), (2, 1, 9));
+        // The same budget again changes nothing.
+        assert!(!goal.budgeted(Some(400_000), 10).unwrap());
+        assert_eq!(goal.updated_at, 9);
+        // No limit is more than any spent.
+        assert!(goal.budgeted(None, 11).unwrap());
+        assert_eq!(goal.budget, None);
+    }
+
+    #[test]
+    fn a_budget_at_or_below_what_was_spent_is_refused() {
+        let mut goal = Goal {
+            tokens_used: 1000,
+            ..Goal::new("ship", Some(5000), GoalEngine::Native, 0).unwrap()
+        };
+        for budget in [0, 999, 1000] {
+            assert_eq!(
+                goal.budgeted(Some(budget), 1).unwrap_err(),
+                format!("a budget of {budget} tokens is not more than the 1000 spent on the goal")
+            );
+        }
+        assert_eq!(goal.budget, Some(5000));
+        // Lowered above what was spent, it is taken.
+        assert!(goal.budgeted(Some(1001), 2).unwrap());
+        assert_eq!(goal.status, GoalStatus::Active);
     }
 
     /// What a harness tells of its goal, set at `set_at`.

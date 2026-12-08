@@ -1306,6 +1306,16 @@ pub fn dispatch(
                 p.generation()?,
             )?)
         }
+        "goal_budget" => {
+            let p: GoalParams = parse(params)?;
+            value(core.goal_budget(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+                p.budget,
+            )?)
+        }
         "run_end" => {
             let p: RunParams = parse(params)?;
             value(core.run_end(&p.token)?)
@@ -2679,6 +2689,18 @@ mod tests {
         assert_eq!(set("antigravity", None).unwrap()["engine"], json!("chord"));
         let refused = set("claude-code", Some(1000)).unwrap_err();
         assert_eq!(refused, "Claude Code keeps no budget for a goal");
+        let claude = set("claude-code", None).unwrap();
+        let budget = dispatch(
+            &core,
+            "goal_budget",
+            json!({ "conversation": "protocol-engine-claude-code", "harness": "claude-code",
+                    "generation": claude["generation"], "budget": 1000 }),
+            no_output,
+        );
+        assert_eq!(
+            budget.unwrap_err(),
+            "Claude Code keeps no budget for a goal"
+        );
         assert!(set("antigravity", Some(1000)).is_err());
         assert!(set("nothing-such", None).is_err());
         assert!(dispatch(
