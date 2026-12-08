@@ -650,9 +650,11 @@
         </div>
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
-        {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
-        {#if goals}
-          <GoalLine
+        <!-- A run and a goal share one box: the run on top, the goal under it. -->
+        <div class="lead" data-testid="lead-box">
+          {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
+          {#if goals}
+            <GoalLine
             bind:this={goalLine}
             sessionKey={session.key}
             project={session.project}
@@ -663,7 +665,8 @@
             {conversation}
             onBack={toComposer}
           />
-        {/if}
+          {/if}
+        </div>
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
         <Composer
           sessionKey={session.key}
@@ -742,6 +745,44 @@
   .foot {
     flex: none;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* A team's run and the conversation's goal stand in one box, the run
+     on top and the goal as its second line, each opening on its own. The
+     box takes the accent where the run waits on the user or the goal is
+     being written, and the warm colour where the goal stopped short. */
+  .lead:has(> :global([data-testid="gate-line"]) ~ :global(:is([data-testid="goal-line"], [data-testid="goal-form"]))) {
+    max-width: 740px;
+    margin: 0 auto 6px;
+    border-radius: calc(var(--radius) + 5px);
+    background: var(--field-bg);
+    box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+  }
+
+  .lead:has(> :global([data-testid="gate-line"].ask)):has(> :global([data-testid="goal-line"])) {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .lead:has(> :global([data-testid="gate-line"])):has(> :global([data-testid="goal-form"])) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)));
+  }
+
+  .lead:has(> :global([data-testid="gate-line"]:not(.ask))):has(> :global([data-testid="goal-line"].wbox)) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)));
+  }
+
+  .lead :global([data-testid="gate-line"]:has(~ :is([data-testid="goal-line"], [data-testid="goal-form"]))),
+  .lead :global([data-testid="gate-line"] ~ :is([data-testid="goal-line"], [data-testid="goal-form"])) {
+    max-width: none;
+    margin: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .lead :global([data-testid="gate-line"] ~ :is([data-testid="goal-line"], [data-testid="goal-form"])) {
+    border-top: 1px solid var(--divider, var(--rule));
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
   }
 
   .ended {
