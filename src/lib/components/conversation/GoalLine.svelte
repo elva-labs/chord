@@ -255,7 +255,7 @@
 
 {#if form !== null}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div class="gbox edit" role="group" aria-label="Goal" onkeydown={formKeys} data-testid="goal-form">
+  <div class="gbox edit" role="group" aria-label="Goal" onkeydown={formKeys} data-part="goal" data-tone="form" data-testid="goal-form">
     <div class="gform">
       <div class="h"><span class="gl"><Icon name="target" size={13} /></span>Goal</div>
       <textarea
@@ -313,6 +313,8 @@
     aria-label="Goal"
     tabindex="-1"
     onkeydown={lineKeys}
+    data-part="goal"
+    data-tone={warm ? "warm" : undefined}
     data-testid="goal-line"
     data-state={stands.kind}
   >

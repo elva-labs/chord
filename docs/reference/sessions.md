@@ -1927,8 +1927,8 @@ core refuses says why in the form, or under the line.
 Set, the goal is one line above the composer. A conversation that leads
 a team's run shows the run strip and the goal in one box, the run on top
 and the goal as its second line, each opening on its own; the box takes
-the accent while the run waits on the user or the goal's form is open,
-and the warm colour where the goal stopped short. Closed, the goal's line
+the accent while the run waits on the user, a softer accent while the
+goal's form is open, and the warm colour where the goal stopped short. Closed, the goal's line
 says the objective cut to the line and the tokens and time spent, or, for
 a goal with a budget, a meter and the tokens spent of it, or, where the
 goal is not simply at work, a word for where it stands:

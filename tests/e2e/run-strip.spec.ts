@@ -360,7 +360,18 @@ test("a lead with a goal shows the run and the goal in one box, each opening on 
   expect(Math.abs(line!.y + line!.height - (outer!.y + outer!.height))).toBeLessThan(1);
   expect(outer!.y + outer!.height).toBeLessThan(composer!.y);
   const drawn = (one: typeof box) => one.evaluate((el) => getComputedStyle(el).boxShadow);
-  expect(await drawn(box)).not.toBe("none");
+  // The ring a colour draws inside the box, resolved where the box's own
+  // colours are, to hold its computed ring against.
+  const ring = (colour: string) =>
+    box.evaluate((el, colour) => {
+      const probe = document.createElement("i");
+      probe.style.boxShadow = `inset 0 0 0 1px ${colour}`;
+      el.append(probe);
+      const resolved = getComputedStyle(probe).boxShadow;
+      probe.remove();
+      return resolved;
+    }, colour);
+  expect(await drawn(box)).toBe(await ring("var(--divider, var(--rule))"));
   expect(await drawn(strip)).toBe("none");
   expect(await drawn(goal)).toBe("none");
   expect(await goal.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
@@ -388,7 +399,6 @@ test("a lead with a goal shows the run and the goal in one box, each opening on 
 
   // A goal stopped short draws the box in the warm colour; the run's own
   // line keeps none of its own.
-  const before = await drawn(box);
   await page.getByTestId("gate-line-toggle").click();
   await page.evaluate((project) => {
     const w = window as unknown as {
@@ -398,6 +408,12 @@ test("a lead with a goal shows the run and the goal in one box, each opening on 
     w.__goalEngine(project, w.__goalAsks[0]!.conversation, { status: "stopped", tries: 5 });
   }, PROJECT);
   await expect(goal).toHaveAttribute("data-state", "stopped");
-  expect(await drawn(box)).not.toBe(before);
+  expect(await drawn(box)).toBe(await ring("color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)))"));
   expect(await drawn(goal)).toBe("none");
+
+  // Writing the goal again draws the box in the softer accent.
+  await page.getByTestId("goal-toggle").click();
+  await page.getByTestId("goal-edit").click();
+  await expect(page.getByTestId("goal-form")).toBeVisible();
+  expect(await drawn(box)).toBe(await ring("color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)))"));
 });

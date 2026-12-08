@@ -750,9 +750,11 @@
 
   /* A team's run and the conversation's goal stand in one box, the run
      on top and the goal as its second line, each opening on its own. The
-     box takes the accent where the run waits on the user or the goal is
-     being written, and the warm colour where the goal stopped short. */
-  .lead:has(> :global([data-testid="gate-line"]) ~ :global(:is([data-testid="goal-line"], [data-testid="goal-form"]))) {
+     parts are found by the `data-part` and `data-tone` the run strip and
+     the goal line give their boxes. The box takes the accent where the run
+     waits on the user, a softer accent while the goal is being written,
+     and the warm colour where the goal stopped short. */
+  .lead:has(> :global([data-part="run"]) ~ :global([data-part="goal"])) {
     max-width: 740px;
     margin: 0 auto 6px;
     border-radius: calc(var(--radius) + 5px);
@@ -760,27 +762,27 @@
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
   }
 
-  .lead:has(> :global([data-testid="gate-line"].ask)):has(> :global([data-testid="goal-line"])) {
-    box-shadow: inset 0 0 0 1px var(--accent);
-  }
-
-  .lead:has(> :global([data-testid="gate-line"])):has(> :global([data-testid="goal-form"])) {
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)));
-  }
-
-  .lead:has(> :global([data-testid="gate-line"]:not(.ask))):has(> :global([data-testid="goal-line"].wbox)) {
+  .lead:has(> :global([data-part="run"]:not([data-tone="ask"]))):has(> :global([data-part="goal"][data-tone="warm"])) {
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)));
   }
 
-  .lead :global([data-testid="gate-line"]:has(~ :is([data-testid="goal-line"], [data-testid="goal-form"]))),
-  .lead :global([data-testid="gate-line"] ~ :is([data-testid="goal-line"], [data-testid="goal-form"])) {
+  .lead:has(> :global([data-part="run"])):has(> :global([data-part="goal"][data-tone="form"])) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)));
+  }
+
+  .lead:has(> :global([data-part="run"][data-tone="ask"])):has(> :global([data-part="goal"])) {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .lead :global([data-part="run"]:has(~ [data-part="goal"])),
+  .lead :global([data-part="run"] ~ [data-part="goal"]) {
     max-width: none;
     margin: 0;
     background: none;
     box-shadow: none;
   }
 
-  .lead :global([data-testid="gate-line"] ~ :is([data-testid="goal-line"], [data-testid="goal-form"])) {
+  .lead :global([data-part="run"] ~ [data-part="goal"]) {
     border-top: 1px solid var(--divider, var(--rule));
     border-top-left-radius: 0;
     border-top-right-radius: 0;
