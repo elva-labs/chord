@@ -232,13 +232,63 @@ pub(super) enum JobDone {
     },
 }
 
+/// Ends a periodic snapshot worker's hold on the scheduler when it ends, a
+/// panic included, while the slot is of the generation the worker began in,
+/// so a worker of an account since left does not free a newer one's.
+struct WorkerGuard<'a> {
+    inner: &'a Inner,
+    generation: u64,
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        {
+            let mut slot = self.inner.slot();
+            if slot.generation == self.generation {
+                slot.snapshots.working = false;
+            }
+        }
+        self.inner.poke();
+    }
+}
+
+/// The checkouts a worker was handed and has not begun uploading. A panic
+/// frees their upload flags, while the slot is of the generation the worker
+/// began in; each one begun is freed by its own [`UploadLockGuard`].
+struct QueuedGuard<'a> {
+    inner: &'a Inner,
+    generation: u64,
+    checkouts: Vec<PathBuf>,
+}
+
+impl Drop for QueuedGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() || self.checkouts.is_empty() {
+            return;
+        }
+        let mut slot = self.inner.slot();
+        if slot.generation != self.generation {
+            return;
+        }
+        for checkout in &self.checkouts {
+            if let Some(entry) = slot.snapshots.checkouts.get_mut(checkout) {
+                entry.uploading = false;
+            }
+        }
+    }
+}
+
 /// Ends the reservation for deleting pending streams when the deletes end,
-/// a panic included, and wakes the moves waiting for it.
-struct DeletingGuard<'a>(&'a Inner);
+/// a panic included, and wakes the moves waiting for it, while the slot is
+/// of the generation the worker began in.
+struct DeletingGuard<'a>(&'a Inner, u64);
 
 impl Drop for DeletingGuard<'_> {
     fn drop(&mut self) {
-        let held = std::mem::take(&mut self.0.slot().snapshots.deleting);
+        let held = {
+            let mut slot = self.0.slot();
+            slot.generation == self.1 && std::mem::take(&mut slot.snapshots.deleting)
+        };
         if held {
             self.0.poke();
         }
@@ -534,7 +584,7 @@ impl Inner {
             return;
         }
         let moving = self.checkouts_moving();
-        let (runner, limits, since_jobs, snap_jobs) = {
+        let (generation, runner, limits, since_jobs, snap_jobs) = {
             let mut slot = self.slot();
             if slot.snapshots.working
                 || !slot
@@ -579,6 +629,7 @@ impl Inner {
             slot.snapshots.working = true;
             slot.snapshots.deleting = !tasks.pending_deletes.is_empty();
             (
+                slot.generation,
                 slot.runner.clone(),
                 slot.snapshots.limits,
                 since_jobs,
@@ -590,6 +641,10 @@ impl Inner {
         let spawned = std::thread::Builder::new()
             .name("account-snapshots".into())
             .spawn(move || {
+                let _worker = WorkerGuard {
+                    inner: &inner,
+                    generation,
+                };
                 inner.execute_snapshot_jobs(
                     &engine,
                     runner.as_ref(),
@@ -598,8 +653,6 @@ impl Inner {
                     (tasks.pending_deletes, fed),
                     snap_jobs,
                 );
-                inner.slot().snapshots.working = false;
-                inner.poke();
             });
         if spawned.is_err() {
             let mut slot = self.slot();
@@ -925,7 +978,13 @@ impl Inner {
         (pending_deletes, fed): (Vec<Id>, Option<u64>),
         snap_jobs: Vec<SnapJob>,
     ) {
-        let deleting = DeletingGuard(self);
+        let generation = self.slot().generation;
+        let deleting = DeletingGuard(self, generation);
+        let mut queued = QueuedGuard {
+            inner: self,
+            generation,
+            checkouts: snap_jobs.iter().map(|job| job.checkout.clone()).collect(),
+        };
         let mut stamped = false;
         let mut uploaded_any = false;
 
@@ -988,6 +1047,9 @@ impl Inner {
 
         // 4. Build and upload each due checkout snapshot.
         for job in snap_jobs {
+            queued
+                .checkouts
+                .retain(|checkout| *checkout != job.checkout);
             let mut guard = UploadLockGuard::new(self, job.checkout.clone());
             let outcome = run_one_job(engine, &job, limits, &*self.time);
             match &outcome {

@@ -2502,17 +2502,24 @@ fn a_superseded_stream_is_fetchable_through_its_grace_and_deleted_after() {
 
 #[test]
 fn the_scheduler_deletes_a_superseded_stream_once_a_later_feed_read_is_taken_in() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
     let w = SnapWorld::new("superseded-scheduled");
     let first = snapshot_with(&w, "v1.rs", true);
     let second = snapshot_with(&w, "v2.rs", false);
     let engine = w.here.inner().slot().engine.clone().unwrap();
     let due = not_before(&engine, &stream_of(&first)).expect("journaled");
 
-    // Past its time, before the feed is read again, the scheduler keeps it.
+    // Past its time, with no feed read answering, the scheduler keeps it.
+    let gate = Gate::on(&w.server, |request| {
+        request.method == Method::Get && request.path().starts_with("/v1/changes")
+    });
     w.clock.advance(due - w.clock.now() + 60_000);
     cleanup(&w.here);
     assert!(fetchable(&engine, &first));
 
+    gate.release();
     feed_taken_in(&w.here, &w.clock, due);
     cleanup(&w.here);
     until("the superseded stream deleted", || {
@@ -2755,4 +2762,55 @@ fn overlapping_publications_each_journal_the_stream_the_record_named() {
         .pending_delete_streams
         .contains(&stream));
     drop(held);
+}
+
+#[test]
+fn a_snapshot_worker_that_panics_while_deleting_leaves_the_scheduler_free() {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("panic-while-deleting");
+    let first = snapshot_with(&w, "v1.rs", true);
+    snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    let path = format!("/v1/transcripts/{}", stream_of(&first));
+    let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = panicked.clone();
+    w.server.hook(move |request| {
+        if request.method == Method::Delete
+            && request.path() == path
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            panic!("the snapshot worker dies while deleting");
+        }
+    });
+    w.clock.advance(due - w.clock.now() + 60_000);
+    feed_taken_in(&w.here, &w.clock, due);
+
+    // A snapshot of the checkout is due in the same pass as the delete.
+    fs::write(w.repo.join("v3.rs"), "// v3.rs\n").unwrap();
+    let before = w.work_snapshot().0.and_then(|snap| snap.stream);
+    {
+        let now = w.clock.now();
+        let mut slot = w.here.inner().slot();
+        let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+        entry.ran_since_snapshot = true;
+        entry.turn_end_due = Some(now);
+        entry.last_taken_at = None;
+    }
+    drop(held);
+    w.here.run_snapshots_now();
+    until("the worker died", || panicked.load(Ordering::SeqCst));
+
+    // A later pass, from the watcher or this one, can only delete the
+    // stream and take the snapshot if the dead worker freed the scheduler,
+    // the delete reservation and the checkout's upload flag.
+    cleanup(&w.here);
+    until("the next pass ran", || {
+        w.server.state().transcripts[&stream_of(&first)]
+            .removed_at
+            .is_some()
+            && w.work_snapshot().0.and_then(|snap| snap.stream) != before
+    });
 }
