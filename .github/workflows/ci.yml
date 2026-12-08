@@ -1,10 +1,10 @@
 name: CI
 
 # Every push and pull request runs the frontend and the real app on Linux,
-# and the core on Linux, Windows and macOS. The real app's Windows job takes
-# far longer, so it runs when the release workflow calls this one before it
-# builds, where a failure blocks the release, or on request from the Actions
-# tab.
+# the core on Linux, Windows and macOS, and builds the remote daemon against
+# musl. The real app's Windows job takes far longer, so it runs when the
+# release workflow calls this one before it builds, where a failure blocks
+# the release, or on request from the Actions tab.
 on:
   push:
     branches: [main]
@@ -167,6 +167,32 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo test --workspace
+        working-directory: src-tauri
+
+  # The remote daemon as the release builds it for Linux: against musl,
+  # where the core leaves out what needs the operating system's keychain or
+  # an HTTPS client, and whose C library lacks some calls glibc has. Built
+  # and linked, since a missing C function fails only at the link, but in
+  # the debug profile to keep it quick. One target stands for both, as musl
+  # on x86_64 and aarch64 takes the same code.
+  daemon:
+    name: Daemon (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Point apt at the Ubuntu archive
+        run: scripts/apt-fail-fast.sh
+      - timeout-minutes: 10
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: daemon-debug-x86_64-unknown-linux-musl
+      - run: cargo build -p chord-core --bin chord-remote --target x86_64-unknown-linux-musl
         working-directory: src-tauri
 
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
