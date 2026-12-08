@@ -2534,7 +2534,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let conversation = "protocol-goal-codex";
-        let codex = json!({ "conversation": conversation, "harness": "codex", "session": "s1" });
+        let codex = json!({ "conversation": conversation, "harness": "codex" });
 
         // A goal is kept in the store, which must be there first.
         assert!(goal(
@@ -2553,7 +2553,7 @@ mod tests {
 
         let set = goal(
             "goal_set",
-            json!({ "conversation": conversation, "harness": "codex", "session": "s1",
+            json!({ "conversation": conversation, "harness": "codex",
                     "objective": "  make the tests pass ", "budget": 50000 }),
         )
         .unwrap();
@@ -2592,16 +2592,20 @@ mod tests {
         assert!(goal("goal_resume", codex).is_err());
 
         // The stub stands in for Codex's own goals and took each request.
-        let asked: Vec<crate::goals::Ask> = crate::goals::STUB
+        let asked: Vec<crate::goals::Ask> = crate::goals::NATIVE
             .asked(conversation)
             .iter()
             .map(|recorded| recorded.ask)
             .collect();
         use crate::goals::Ask;
         assert_eq!(asked, [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear]);
-        let first = &crate::goals::STUB.asked(conversation)[0];
+        let first = &crate::goals::NATIVE.asked(conversation)[0];
         assert_eq!(first.harness, "codex");
-        assert_eq!(first.session.as_deref(), Some("s1"));
+        assert_eq!(first.session, None);
+        assert_eq!(
+            Some(&first.generation),
+            set["generation"].as_str().map(str::to_string).as_ref()
+        );
         assert_eq!(first.objective, "make the tests pass");
     }
 

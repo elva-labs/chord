@@ -7,20 +7,29 @@
 //! Who runs it is the harness's to say, in its description: the harness's
 //! own goals where it has them, else Chord's judge. Either is an [`Engine`],
 //! which a set, clear, pause or resume is handed to before the store keeps
-//! it.
+//! it. The harness's own engine has the last word for a session: it can
+//! send a session's goal to Chord's judge where that session cannot run its
+//! own, and the goal keeps the engine that runs it.
+//!
+//! Each set gives the goal a fresh [`Goal::generation`], which every later
+//! request and every report from an engine names, so a request or report
+//! for a goal since replaced or cleared never lands on the one there now.
 //!
 //! Chord caps goal work at [`MOST_TRIES`] tries in a row without a message
 //! from the user. A try is each time the goal was found not met and work
-//! went on, so the cap stops every engine at the same point.
+//! went on, so the cap stops every engine at the same point. A check that
+//! finds it not met is recorded apart from the try, which is counted only
+//! once work did go on.
 //!
-//! Every field of a kept goal defaults on read and fields it does not know
-//! are kept through writes, so the store is read by the version before and
-//! the one after.
+//! Every field of a kept goal defaults on read, and fields and values it
+//! does not know are kept through writes, so the store is read by the
+//! version before and the one after.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Told whenever a session's goal is set or changes.
@@ -81,6 +90,37 @@ pub enum GoalOrigin {
     Harness,
 }
 
+/// A value of `T`, or one a later version of Chord wrote that this one
+/// does not know, kept as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Kept<T> {
+    Known(T),
+    Other(Value),
+}
+
+impl<T: Default> Default for Kept<T> {
+    fn default() -> Self {
+        Self::Known(T::default())
+    }
+}
+
+impl<T> From<T> for Kept<T> {
+    fn from(value: T) -> Self {
+        Self::Known(value)
+    }
+}
+
+impl<T: Copy> Kept<T> {
+    /// The value, where this version knows it.
+    pub fn known(&self) -> Option<T> {
+        match self {
+            Self::Known(value) => Some(*value),
+            Self::Other(_) => None,
+        }
+    }
+}
+
 /// The last time a goal was checked and found not met, with why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -89,6 +129,19 @@ pub struct GoalCheck {
     pub reason: String,
     /// When, in seconds since the epoch.
     pub at: u64,
+    /// Fields a later version of Chord wrote.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl GoalCheck {
+    pub fn new(reason: &str, at: u64) -> Self {
+        Self {
+            reason: reason.to_string(),
+            at,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 /// A session's goal as Chord keeps it.
@@ -97,13 +150,15 @@ pub struct GoalCheck {
 pub struct Goal {
     /// What the session works towards.
     pub objective: String,
+    /// Which setting of the goal this is, fresh each time it is set. Empty
+    /// for one kept before goals had it.
+    pub generation: String,
     pub status: GoalStatus,
-    #[serde(deserialize_with = "or_default")]
-    pub origin: GoalOrigin,
-    /// Who runs it, taken from the harness when the goal was set. One a
-    /// later version names that this one does not know is run by Chord.
-    #[serde(deserialize_with = "or_default")]
-    pub engine: GoalEngine,
+    pub origin: Kept<GoalOrigin>,
+    /// Who runs it, as the engine that took it said when it was set. One a
+    /// later version names that this one does not know is run by none of
+    /// this version's engines.
+    pub engine: Kept<GoalEngine>,
     /// The tokens it may spend, for a harness with a budget for goals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<u64>,
@@ -129,23 +184,17 @@ pub struct Goal {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// A value of `T`, or its default where it holds one `T` does not know.
-fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-/// What a check that found the goal not met leads to.
+/// Whether work may go on for a goal found not met.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Work goes on, as one more try.
+    /// It may, as one more try, counted by [`Goal::went_on`] once the
+    /// work did go on.
     GoesOn,
-    /// It had its tries in a row and stops.
+    /// It had its tries in a row and has stopped.
     Stops,
+    /// It is paused, or no longer active: nothing goes on and no try is
+    /// counted.
+    Holds,
 }
 
 impl Goal {
@@ -172,7 +221,8 @@ impl Goal {
         }
         Ok(Self {
             objective: objective.to_string(),
-            engine,
+            generation: uuid::Uuid::new_v4().to_string(),
+            engine: engine.into(),
             budget,
             set_at: now,
             updated_at: now,
@@ -207,21 +257,34 @@ impl Goal {
         true
     }
 
-    /// Found not met at `at`, for `reason`: one more try where it has
-    /// tries left, else it stops.
-    pub fn not_met(&mut self, reason: &str, at: u64) -> Verdict {
-        self.last_check = Some(GoalCheck {
-            reason: reason.to_string(),
-            at,
-        });
+    /// Found not met at `at`, for `reason`. Records the check and nothing
+    /// more: a check, paused or not, counts no try.
+    pub fn not_met(&mut self, reason: &str, at: u64) {
+        self.last_check = Some(GoalCheck::new(reason, at));
         self.updated_at = at;
-        if self.tries < MOST_TRIES {
-            self.tries += 1;
-            Verdict::GoesOn
-        } else {
-            self.status = GoalStatus::Stopped;
-            Verdict::Stops
+    }
+
+    /// Whether work may go on for it once found not met, at `at`. One out
+    /// of tries stops here; one paused or no longer active holds. Neither
+    /// this nor a refusal later, as a permission or a send that fails,
+    /// counts a try: [`Goal::went_on`] does, once work went on.
+    pub fn next_try(&mut self, at: u64) -> Verdict {
+        if !self.goes_on() {
+            return Verdict::Holds;
         }
+        if self.tries >= MOST_TRIES {
+            self.status = GoalStatus::Stopped;
+            self.updated_at = at;
+            return Verdict::Stops;
+        }
+        Verdict::GoesOn
+    }
+
+    /// Work went on for it at `at` after [`Goal::next_try`] let it: one
+    /// more try.
+    pub fn went_on(&mut self, at: u64) {
+        self.tries = self.tries.saturating_add(1);
+        self.updated_at = at;
     }
 
     /// The user wrote to the session: its tries are counted afresh.
@@ -249,24 +312,37 @@ pub enum Ask {
     Resume,
 }
 
-/// A request to an engine, with the goal as Chord keeps it once the
-/// request is carried out; for a clear, the goal that goes.
-pub struct Asked<'a> {
-    /// The conversation the goal belongs to.
+/// Who a goal request is about: the conversation, the harness it runs
+/// on, and the integrated session running it, where one is.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
     pub conversation: &'a str,
-    /// The harness the conversation runs on.
     pub harness: &'a str,
-    /// The integrated session running the conversation, where one is.
     pub session: Option<&'a str>,
-    pub ask: Ask,
-    pub goal: &'a Goal,
 }
 
 /// What runs a session's goal: a harness's own goals, or Chord's judge.
-/// It carries out each request before Chord keeps the goal, and an error
-/// refuses the request with the goal as it was.
+///
+/// Chord asks an engine for one conversation at a time, in order: the
+/// next request or report for that conversation waits until the store has
+/// kept what the engine answered. An engine reports a change it makes on
+/// its own, as tokens spent or a check, through the core with the goal's
+/// generation, never from inside [`Engine::ask`].
 pub trait Engine: Send + Sync {
-    fn ask(&self, asked: &Asked) -> Result<(), String>;
+    /// Which engine runs a goal set on `target`, before anything is asked
+    /// of it: [`GoalEngine::Native`] where this engine runs it,
+    /// [`GoalEngine::Chord`] where this session's goal goes to Chord's
+    /// judge instead, as a session of a harness whose own goals are off.
+    /// An error refuses a target the engine cannot take, with nothing
+    /// carried out.
+    fn admit(&self, target: &Target) -> Result<GoalEngine, String>;
+
+    /// Carries out `ask` for `goal`, the goal as Chord keeps it once the
+    /// request is carried out, or for a clear the goal that goes. Answers
+    /// with the goal as the engine took it, which Chord keeps; it keeps
+    /// the generation and engine it was given. An error refuses the
+    /// request with nothing carried out.
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String>;
 }
 
 /// A request an engine took, as [`Stub`] records it.
@@ -278,12 +354,14 @@ pub struct Recorded {
     pub session: Option<String>,
     pub ask: Ask,
     pub objective: String,
+    pub generation: String,
 }
 
-/// An engine that carries out nothing: it records each request, the last
-/// [`Stub::KEPT`] of them, and leaves the goal to the store. It stands in
-/// for every engine whose harness side is not built.
+/// An engine that records each request, the last [`Stub::KEPT`] of them,
+/// and does no goal work: it takes every target and answers with the goal
+/// as it was given.
 pub struct Stub {
+    runs: GoalEngine,
     asked: Mutex<VecDeque<Recorded>>,
 }
 
@@ -291,8 +369,10 @@ impl Stub {
     /// How many requests it keeps.
     pub const KEPT: usize = 64;
 
-    pub const fn new() -> Self {
+    /// A stub that admits every target as run by `runs`.
+    pub const fn new(runs: GoalEngine) -> Self {
         Self {
+            runs,
             asked: Mutex::new(VecDeque::new()),
         }
     }
@@ -309,14 +389,12 @@ impl Stub {
     }
 }
 
-impl Default for Stub {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Engine for Stub {
-    fn ask(&self, asked: &Asked) -> Result<(), String> {
+    fn admit(&self, _target: &Target) -> Result<GoalEngine, String> {
+        Ok(self.runs)
+    }
+
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
         let mut kept = self
             .asked
             .lock()
@@ -325,30 +403,84 @@ impl Engine for Stub {
             kept.pop_front();
         }
         kept.push_back(Recorded {
-            conversation: asked.conversation.to_string(),
-            harness: asked.harness.to_string(),
-            session: asked.session.map(str::to_string),
-            ask: asked.ask,
-            objective: asked.goal.objective.clone(),
+            conversation: target.conversation.to_string(),
+            harness: target.harness.to_string(),
+            session: target.session.map(str::to_string),
+            ask,
+            objective: goal.objective.clone(),
+            generation: goal.generation.clone(),
         });
-        Ok(())
+        Ok(goal.clone())
     }
 }
 
-/// The engine every harness's goals go through until its own is built.
-pub static STUB: Stub = Stub::new();
+/// The engine Codex's and Claude Code's own goals go through: a stub.
+pub static NATIVE: Stub = Stub::new(GoalEngine::Native);
 
-/// Chord's judge, which runs the goals of a harness with none of its own.
+/// Chord's judge, which runs the goals of a harness with none of its own,
+/// and of a session whose harness's own goals are off: a stub.
+pub static JUDGE: Stub = Stub::new(GoalEngine::Chord);
+
+/// Chord's judge.
 pub fn judge() -> &'static dyn Engine {
-    &STUB
+    &JUDGE
 }
 
 /// The engine that runs a goal of `engine`'s kind for `harness`: its own
 /// goals where the goal is native and it has them, else Chord's judge.
-pub fn engine_for(harness: &dyn crate::adapter::Harness, engine: GoalEngine) -> &dyn Engine {
-    match (engine, harness.goals()) {
-        (GoalEngine::Native, Some(own)) => own,
-        _ => judge(),
+/// None for an engine a later version of Chord names, which this version
+/// does not run.
+pub fn engine_for<'a>(
+    harness: &'a dyn crate::adapter::Harness,
+    engine: &Kept<GoalEngine>,
+) -> Option<&'a dyn Engine> {
+    match (engine.known()?, harness.goals()) {
+        (GoalEngine::Native, Some(own)) => Some(own),
+        _ => Some(judge()),
+    }
+}
+
+/// The request that takes back `ask`, for an engine that carried it out
+/// when the store then could not keep the goal.
+pub fn undoing(ask: Ask) -> Ask {
+    match ask {
+        Ask::Set => Ask::Clear,
+        Ask::Clear => Ask::Set,
+        Ask::Pause => Ask::Resume,
+        Ask::Resume => Ask::Pause,
+    }
+}
+
+/// Goal work in order, one conversation at a time: what is done for a
+/// conversation waits for what is being done for it, and work for other
+/// conversations goes on beside it.
+#[derive(Default)]
+pub struct Lanes {
+    held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl Lanes {
+    /// Runs `work` once nothing else runs for `conversation`.
+    pub fn run<R>(&self, conversation: &str, work: impl FnOnce() -> R) -> R {
+        let lane = {
+            let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(held.entry(conversation.to_string()).or_default())
+        };
+        let done = {
+            let _turn = lane.lock().unwrap_or_else(|p| p.into_inner());
+            work()
+        };
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if Arc::strong_count(&lane) == 2 {
+            held.remove(conversation);
+        }
+        done
+    }
+
+    /// How many conversations have work running or waiting.
+    #[cfg(test)]
+    pub fn busy(&self) -> usize {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 }
 
@@ -382,7 +514,7 @@ mod tests {
         let goal = Goal::new("  ship it  ", Some(5000), GoalEngine::Native, 7).unwrap();
         assert_eq!(goal.objective, "ship it");
         assert_eq!(goal.status, GoalStatus::Active);
-        assert_eq!(goal.origin, GoalOrigin::User);
+        assert_eq!(goal.origin, Kept::Known(GoalOrigin::User));
         assert_eq!(goal.budget, Some(5000));
         assert_eq!((goal.tokens_used, goal.seconds_used, goal.tries), (0, 0, 0));
         assert!(!goal.paused);
@@ -399,35 +531,68 @@ mod tests {
         assert!(Goal::new("ship", Some(0), GoalEngine::Chord, 0).is_err());
     }
 
+    /// Found not met and sent on, as an engine does when the send went
+    /// through.
+    fn try_again(goal: &mut Goal, reason: &str, at: u64) -> Verdict {
+        goal.not_met(reason, at);
+        let verdict = goal.next_try(at);
+        if verdict == Verdict::GoesOn {
+            goal.went_on(at);
+        }
+        verdict
+    }
+
     #[test]
     fn work_goes_on_five_tries_in_a_row_then_stops() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
         for try_ in 1..=MOST_TRIES {
-            assert_eq!(goal.not_met("tests fail", u64::from(try_)), Verdict::GoesOn);
+            assert_eq!(
+                try_again(&mut goal, "tests fail", u64::from(try_)),
+                Verdict::GoesOn
+            );
             assert_eq!(goal.tries, try_);
             assert!(goal.goes_on());
         }
-        assert_eq!(goal.not_met("still failing", 9), Verdict::Stops);
+        assert_eq!(try_again(&mut goal, "still failing", 9), Verdict::Stops);
         assert_eq!(goal.status, GoalStatus::Stopped);
         assert_eq!(goal.tries, MOST_TRIES);
         assert!(!goal.goes_on());
-        assert_eq!(
-            goal.last_check,
-            Some(GoalCheck {
-                reason: "still failing".into(),
-                at: 9
-            })
-        );
+        assert_eq!(goal.last_check, Some(GoalCheck::new("still failing", 9)));
+    }
+
+    #[test]
+    fn a_check_counts_no_try_until_work_went_on() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        // A check whose work was then refused, as by a permission or a send
+        // that failed, records the check and counts nothing.
+        goal.not_met("tests fail", 1);
+        assert_eq!(goal.next_try(1), Verdict::GoesOn);
+        assert_eq!(goal.tries, 0);
+        assert_eq!(goal.last_check, Some(GoalCheck::new("tests fail", 1)));
+        // A paused goal's running turn that ends not met holds, and counts
+        // nothing.
+        goal.pause(2);
+        goal.not_met("still failing", 3);
+        assert_eq!(goal.next_try(3), Verdict::Holds);
+        assert_eq!(goal.tries, 0);
+        assert_eq!(goal.status, GoalStatus::Active);
+        // One no longer active holds too.
+        let mut met = Goal {
+            status: GoalStatus::Met,
+            ..Goal::new("ship", None, GoalEngine::Chord, 0).unwrap()
+        };
+        assert_eq!(met.next_try(4), Verdict::Holds);
+        assert_eq!(met.status, GoalStatus::Met);
     }
 
     #[test]
     fn a_message_from_the_user_counts_the_tries_afresh() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
         for _ in 0..MOST_TRIES {
-            goal.not_met("no", 1);
+            try_again(&mut goal, "no", 1);
         }
         goal.user_wrote();
-        assert_eq!(goal.not_met("no", 2), Verdict::GoesOn);
+        assert_eq!(try_again(&mut goal, "no", 2), Verdict::GoesOn);
         assert_eq!(goal.tries, 1);
     }
 
@@ -449,7 +614,7 @@ mod tests {
     fn resume_takes_up_a_goal_stopped_after_its_tries() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
         for _ in 0..=MOST_TRIES {
-            goal.not_met("no", 1);
+            try_again(&mut goal, "no", 1);
         }
         assert_eq!(goal.status, GoalStatus::Stopped);
         assert!(goal.resume(2));
@@ -480,7 +645,8 @@ mod tests {
                 ..Goal::default()
             }
         );
-        assert_eq!(goal.engine, GoalEngine::Chord);
+        assert_eq!(goal.engine, Kept::Known(GoalEngine::Chord));
+        assert_eq!(goal.generation, "");
         let empty: Goal = serde_json::from_value(json!({})).unwrap();
         assert_eq!(empty, Goal::default());
     }
@@ -489,29 +655,40 @@ mod tests {
     fn a_goal_a_later_version_kept_reads_and_writes_back_what_it_does_not_know() {
         let kept = json!({
             "objective": "ship",
+            "generation": "g1",
             "status": "waitsForReview",
             "origin": "workflow",
             "engine": "remote",
+            "lastCheck": { "reason": "no", "at": 3, "judge": { "model": "small" } },
             "tries": 2,
             "reviewer": { "name": "lead" },
         });
-        let goal: Goal = serde_json::from_value(kept).unwrap();
+        let goal: Goal = serde_json::from_value(kept.clone()).unwrap();
         assert_eq!(goal.status, GoalStatus::Other("waitsForReview".into()));
-        assert_eq!(goal.origin, GoalOrigin::User);
-        assert_eq!(goal.engine, GoalEngine::Chord);
+        assert_eq!(goal.origin, Kept::Other(json!("workflow")));
+        assert_eq!(goal.engine, Kept::Other(json!("remote")));
+        assert_eq!(goal.engine.known(), None);
         assert_eq!(goal.tries, 2);
+        assert_eq!(goal.last_check.as_ref().unwrap().reason, "no");
+        // Written back, every value it does not know is as it was.
         let written = serde_json::to_value(&goal).unwrap();
-        assert_eq!(written["status"], json!("waitsForReview"));
-        assert_eq!(written["reviewer"], json!({ "name": "lead" }));
+        for field in [
+            "status",
+            "origin",
+            "engine",
+            "lastCheck",
+            "reviewer",
+            "generation",
+        ] {
+            assert_eq!(written[field], kept[field], "{field}");
+        }
     }
 
     #[test]
     fn a_goal_is_written_in_the_window_s_words() {
         let goal = Goal {
-            last_check: Some(GoalCheck {
-                reason: "tests fail".into(),
-                at: 4,
-            }),
+            generation: "g1".into(),
+            last_check: Some(GoalCheck::new("tests fail", 4)),
             status: GoalStatus::BudgetSpent,
             ..Goal::new("ship", Some(10), GoalEngine::Native, 1).unwrap()
         };
@@ -519,6 +696,7 @@ mod tests {
             serde_json::to_value(&goal).unwrap(),
             json!({
                 "objective": "ship",
+                "generation": "g1",
                 "status": "budgetSpent",
                 "origin": "user",
                 "engine": "native",
@@ -539,33 +717,76 @@ mod tests {
     }
 
     #[test]
+    fn each_setting_of_a_goal_has_its_own_generation() {
+        let first = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        let again = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        assert!(!first.generation.is_empty());
+        assert_ne!(first.generation, again.generation);
+    }
+
+    #[test]
     fn the_stub_records_each_request_and_keeps_only_the_last() {
-        let stub = Stub::new();
-        let goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        let stub = Stub::new(GoalEngine::Native);
+        let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();
+        let target = |conversation| Target {
+            conversation,
+            harness: "codex",
+            session: Some("s1"),
+        };
+        assert_eq!(stub.admit(&target("c1")), Ok(GoalEngine::Native));
+        assert_eq!(
+            Stub::new(GoalEngine::Chord).admit(&target("c1")),
+            Ok(GoalEngine::Chord)
+        );
         for ask in [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear] {
-            stub.ask(&Asked {
-                conversation: "c1",
-                harness: "codex",
-                session: Some("s1"),
-                ask,
-                goal: &goal,
-            })
-            .unwrap();
+            assert_eq!(stub.ask(&target("c1"), ask, &goal).unwrap(), goal);
         }
         let asks: Vec<Ask> = stub.asked("c1").iter().map(|r| r.ask).collect();
         assert_eq!(asks, [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear]);
+        assert_eq!(stub.asked("c1")[0].generation, goal.generation);
         assert!(stub.asked("c2").is_empty());
         for _ in 0..Stub::KEPT {
-            stub.ask(&Asked {
-                conversation: "c2",
-                harness: "codex",
-                session: None,
-                ask: Ask::Set,
-                goal: &goal,
-            })
-            .unwrap();
+            stub.ask(&target("c2"), Ask::Set, &goal).unwrap();
         }
         assert!(stub.asked("c1").is_empty());
         assert_eq!(stub.asked("c2").len(), Stub::KEPT);
+    }
+
+    #[test]
+    fn each_request_has_one_that_takes_it_back() {
+        for ask in [Ask::Set, Ask::Clear, Ask::Pause, Ask::Resume] {
+            assert_ne!(undoing(ask), ask);
+            assert_eq!(undoing(undoing(ask)), ask);
+        }
+    }
+
+    #[test]
+    fn work_for_a_conversation_waits_for_the_work_before_it() {
+        let lanes = Arc::new(Lanes::default());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (entered, wait_entered) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let first = {
+            let (lanes, order) = (Arc::clone(&lanes), Arc::clone(&order));
+            std::thread::spawn(move || {
+                lanes.run("c1", || {
+                    entered.send(()).unwrap();
+                    wait_release.recv().unwrap();
+                    order.lock().unwrap().push("first");
+                })
+            })
+        };
+        wait_entered.recv().unwrap();
+        // Another conversation is not held up.
+        lanes.run("c2", || order.lock().unwrap().push("other"));
+        let second = {
+            let (lanes, order) = (Arc::clone(&lanes), Arc::clone(&order));
+            std::thread::spawn(move || lanes.run("c1", || order.lock().unwrap().push("second")))
+        };
+        release.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["other", "first", "second"]);
+        assert_eq!(lanes.busy(), 0);
     }
 }

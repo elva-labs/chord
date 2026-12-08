@@ -2172,7 +2172,10 @@ mod tests {
     }
 
     fn goal(objective: &str) -> Goal {
-        Goal::new(objective, None, crate::goals::GoalEngine::Chord, 10).unwrap()
+        Goal {
+            generation: format!("g-{objective}"),
+            ..Goal::new(objective, None, crate::goals::GoalEngine::Chord, 10).unwrap()
+        }
     }
 
     fn told(events: &[(String, Value)]) -> Vec<&str> {
@@ -2266,7 +2269,9 @@ mod tests {
         std::fs::write(
             store.path(),
             r#"{"version":1,"revision":3,"mine":{},"names":{},"ownNames":[],"placeholderNames":[],"tokens":{},
-               "goals":{"s1":{"objective":"ship","reviewer":"lead"},"s2":{"status":"active"}}}"#,
+               "goals":{"s1":{"objective":"ship","reviewer":"lead","origin":"workflow","engine":"remote",
+                        "lastCheck":{"reason":"no","at":4,"judge":{"model":"small"}}},
+                        "s2":{"status":"active"}}}"#,
         )
         .unwrap();
         let kept = store.goal("s1").unwrap().unwrap();
@@ -2285,7 +2290,14 @@ mod tests {
             .unwrap();
         let raw: Value =
             serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
-        assert_eq!(raw["goals"]["s1"]["reviewer"], Value::String("lead".into()));
+        let written = &raw["goals"]["s1"];
+        assert_eq!(written["reviewer"], serde_json::json!("lead"));
+        assert_eq!(written["origin"], serde_json::json!("workflow"));
+        assert_eq!(written["engine"], serde_json::json!("remote"));
+        assert_eq!(
+            written["lastCheck"],
+            serde_json::json!({ "reason": "no", "at": 4, "judge": { "model": "small" } })
+        );
         // One with no objective is no goal.
         let mut data = store.get().unwrap().data;
         data.sanitize();

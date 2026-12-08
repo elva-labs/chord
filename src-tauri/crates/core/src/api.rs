@@ -120,6 +120,8 @@ pub struct Core {
     settings: Option<Arc<crate::settings::Store>>,
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
+    /// Goal requests and engines' reports, in order per conversation.
+    goal_lanes: crate::goals::Lanes,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -501,6 +503,7 @@ impl Core {
             plugins,
             settings,
             session_store,
+            goal_lanes: crate::goals::Lanes::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -721,9 +724,10 @@ impl Core {
 
     /// Sets the goal of `conversation`, a conversation of `harness`, in
     /// place of any it had, with a budget of tokens where the harness keeps
-    /// one. The engine that runs it is told first, through the integrated
-    /// `session` running the conversation where one is; the store keeps it
-    /// once the engine took it. Answers with the goal kept.
+    /// one. The harness's own engine says who runs it for this session, and
+    /// the engine that does is asked first, through the integrated
+    /// `session` running the conversation where one is; the store keeps the
+    /// goal as that engine took it. Answers with the goal kept.
     pub fn goal_set(
         &self,
         conversation: &str,
@@ -732,56 +736,121 @@ impl Core {
         objective: &str,
         budget: Option<u64>,
     ) -> Result<crate::goals::Goal, String> {
-        let adapter = self.goal_harness(harness)?;
+        let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let caps = adapter.caps();
-        let Some(engine) = caps.goals else {
-            return Err(format!(
-                "{} sessions take no goal",
-                adapter.describe().product
-            ));
-        };
         if budget.is_some() && !caps.goal_budget {
             return Err(format!(
                 "{} keeps no budget for a goal",
                 adapter.describe().product
             ));
         }
-        let goal = crate::goals::Goal::new(objective, budget, engine, now_secs())?;
+        let wanted = caps.goals.unwrap_or_default();
+        crate::goals::Goal::new(objective, budget, wanted, 0)?;
         let store = self.goal_store()?;
-        crate::goals::engine_for(adapter, engine).ask(&crate::goals::Asked {
-            conversation,
-            harness,
-            session,
-            ask: crate::goals::Ask::Set,
-            goal: &goal,
-        })?;
-        store
-            .edit_goal(conversation, |_| Ok(Some(goal)))?
-            .ok_or_else(|| "the goal was not kept".to_string())
+        self.goal_lanes.run(conversation, || {
+            let first = crate::goals::engine_for(adapter, &wanted.into())
+                .ok_or("no engine runs this goal")?;
+            let runs = match first.admit(&target)? {
+                crate::goals::GoalEngine::Chord if wanted == crate::goals::GoalEngine::Native => {
+                    crate::goals::judge().admit(&target)?
+                }
+                runs => runs,
+            };
+            let engine = crate::goals::engine_for(adapter, &runs.into())
+                .ok_or("no engine runs this goal")?;
+            let goal = crate::goals::Goal::new(objective, budget, runs, now_secs())?;
+            let before = store.goal(conversation)?;
+            // A goal run by another engine is cleared there first.
+            let before_engine = before.as_ref().and_then(|before| {
+                crate::goals::engine_for(adapter, &before.engine)
+                    .filter(|_| before.engine != goal.engine)
+                    .map(|engine| (engine, before))
+            });
+            if let Some((other, before)) = before_engine {
+                other.ask(&target, crate::goals::Ask::Clear, before)?;
+            }
+            let taken = match engine.ask(&target, crate::goals::Ask::Set, &goal) {
+                Ok(taken) => taken,
+                Err(error) => {
+                    if let Some((other, before)) = before_engine {
+                        let _ = other.ask(&target, crate::goals::Ask::Set, before);
+                    }
+                    return Err(error);
+                }
+            };
+            let taken = match Self::goal_taken(&goal, taken) {
+                Ok(taken) => taken,
+                Err(error) => {
+                    return Err(Self::goal_undone(
+                        engine,
+                        &target,
+                        crate::goals::Ask::Set,
+                        &goal,
+                        error,
+                    ))
+                }
+            };
+            let expected = before.as_ref().map(|before| before.generation.clone());
+            let kept = store.edit_goal(conversation, |kept| {
+                if kept.map(|kept| kept.generation) != expected {
+                    return Err("the goal changed while it was being set".to_string());
+                }
+                Ok(Some(taken.clone()))
+            });
+            match kept {
+                Ok(Some(kept)) => Ok(kept),
+                Ok(None) => Err("the goal was not kept".to_string()),
+                Err(error) => {
+                    let mut error =
+                        Self::goal_undone(engine, &target, crate::goals::Ask::Set, &taken, error);
+                    if let Some((other, before)) = before_engine {
+                        if let Err(again) = other.ask(&target, crate::goals::Ask::Set, before) {
+                            error =
+                                format!("{error}; the goal before it was not set again: {again}");
+                        }
+                    }
+                    Err(error)
+                }
+            }
+        })
     }
 
     /// Clears the goal of `conversation`, telling the engine that runs it
-    /// first. Answers whether there was one.
+    /// first. A goal an engine of a later version of Chord runs goes from
+    /// the store without one. Answers whether there was one.
     pub fn goal_clear(
         &self,
         conversation: &str,
         harness: &str,
         session: Option<&str>,
     ) -> Result<bool, String> {
-        let adapter = self.goal_harness(harness)?;
+        let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
-        let Some(goal) = store.goal(conversation)? else {
-            return Ok(false);
-        };
-        crate::goals::engine_for(adapter, goal.engine).ask(&crate::goals::Asked {
-            conversation,
-            harness,
-            session,
-            ask: crate::goals::Ask::Clear,
-            goal: &goal,
-        })?;
-        store.edit_goal(conversation, |_| Ok(None))?;
-        Ok(true)
+        self.goal_lanes.run(conversation, || {
+            let Some(goal) = store.goal(conversation)? else {
+                return Ok(false);
+            };
+            let engine = crate::goals::engine_for(adapter, &goal.engine);
+            if let Some(engine) = engine {
+                engine.ask(&target, crate::goals::Ask::Clear, &goal)?;
+            }
+            let cleared = store.edit_goal(conversation, |kept| match kept {
+                Some(kept) if kept.generation == goal.generation => Ok(None),
+                Some(_) => Err("the goal was set again while it was being cleared".to_string()),
+                None => Ok(None),
+            });
+            match (cleared, engine) {
+                (Ok(_), _) => Ok(true),
+                (Err(error), Some(engine)) => Err(Self::goal_undone(
+                    engine,
+                    &target,
+                    crate::goals::Ask::Clear,
+                    &goal,
+                    error,
+                )),
+                (Err(error), None) => Err(error),
+            }
+        })
     }
 
     /// Pauses the goal of `conversation`: the running turn finishes and no
@@ -819,11 +888,70 @@ impl Core {
         )
     }
 
-    /// The harness a goal request names.
-    fn goal_harness(&self, harness: &str) -> Result<&dyn adapter::Harness, String> {
-        self.registry
+    /// Makes `change` to the goal of `conversation` that an engine reports
+    /// on its own, as tokens spent or a check, for the setting of it
+    /// `generation` names. Waits for any request for the conversation
+    /// being carried out, so an engine calls it from outside
+    /// [`crate::goals::Engine::ask`]. Answers with the goal kept, or None
+    /// where the goal was since cleared or set again, which the report
+    /// then leaves as it is.
+    pub fn goal_report(
+        &self,
+        conversation: &str,
+        generation: &str,
+        change: impl FnOnce(&mut crate::goals::Goal),
+    ) -> Result<Option<crate::goals::Goal>, String> {
+        let store = self.goal_store()?;
+        self.goal_lanes.run(conversation, || {
+            let mut reported = None;
+            store.edit_goal(conversation, |kept| match kept {
+                Some(mut kept) if kept.generation == generation => {
+                    change(&mut kept);
+                    reported = Some(kept.clone());
+                    Ok(Some(kept))
+                }
+                kept => Ok(kept),
+            })?;
+            Ok(reported)
+        })
+    }
+
+    /// The harness a goal request names and who it is about, checked
+    /// before any engine is asked: a conversation is named, the harness is
+    /// one whose sessions take a goal, and a session named is an
+    /// integrated session here.
+    fn goal_target<'a>(
+        &self,
+        conversation: &'a str,
+        harness: &'a str,
+        session: Option<&'a str>,
+    ) -> Result<(&dyn adapter::Harness, crate::goals::Target<'a>), String> {
+        if conversation.is_empty() {
+            return Err("a goal belongs to a conversation, and none was named".to_string());
+        }
+        let adapter = self
+            .registry
             .adapter_for(harness)
-            .ok_or_else(|| format!("no harness is called {harness}"))
+            .ok_or_else(|| format!("no harness is called {harness}"))?;
+        if adapter.caps().goals.is_none() {
+            return Err(format!(
+                "{} sessions take no goal",
+                adapter.describe().product
+            ));
+        }
+        if let Some(session) = session {
+            if !self.integrated.holds(session) {
+                return Err(format!("no session {session} runs here"));
+            }
+        }
+        Ok((
+            adapter,
+            crate::goals::Target {
+                conversation,
+                harness,
+                session,
+            },
+        ))
     }
 
     /// The session store goals are kept in, once it is there and readable,
@@ -837,10 +965,37 @@ impl Core {
         Ok(store)
     }
 
+    /// The goal an engine answered with, held to the setting and engine
+    /// it was asked about.
+    fn goal_taken(
+        asked: &crate::goals::Goal,
+        taken: crate::goals::Goal,
+    ) -> Result<crate::goals::Goal, String> {
+        if taken.generation != asked.generation || taken.engine != asked.engine {
+            return Err("the engine answered for another goal".to_string());
+        }
+        Ok(taken)
+    }
+
+    /// `error`, from a store that did not keep what `engine` carried out,
+    /// after asking the engine to take `ask` back.
+    fn goal_undone(
+        engine: &dyn crate::goals::Engine,
+        target: &crate::goals::Target,
+        ask: crate::goals::Ask,
+        goal: &crate::goals::Goal,
+        error: String,
+    ) -> String {
+        match engine.ask(target, crate::goals::undoing(ask), goal) {
+            Ok(_) => error,
+            Err(again) => format!("{error}; the engine did not take it back: {again}"),
+        }
+    }
+
     /// Pauses or resumes the goal of `conversation` by `change`: the engine
-    /// is told of the goal as it will be, and the store then makes the same
-    /// change to the goal it keeps. A goal the change leaves as it was is
-    /// not told of.
+    /// is told of the goal as it will be, and the store keeps what the
+    /// engine took, while it is still the same setting of the goal. A goal
+    /// the change leaves as it was is not told of.
     fn goal_turn(
         &self,
         conversation: &str,
@@ -849,28 +1004,32 @@ impl Core {
         ask: crate::goals::Ask,
         change: impl Fn(&mut crate::goals::Goal, u64) -> bool,
     ) -> Result<crate::goals::Goal, String> {
-        let adapter = self.goal_harness(harness)?;
+        let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
-        let mut goal = store.goal(conversation)?.ok_or_else(none)?;
-        let now = now_secs();
-        if !change(&mut goal, now) {
-            return Ok(goal);
-        }
-        crate::goals::engine_for(adapter, goal.engine).ask(&crate::goals::Asked {
-            conversation,
-            harness,
-            session,
-            ask,
-            goal: &goal,
-        })?;
-        store
-            .edit_goal(conversation, |kept| {
-                let mut kept = kept.ok_or_else(none)?;
-                change(&mut kept, now);
-                Ok(Some(kept))
-            })?
-            .ok_or_else(none)
+        self.goal_lanes.run(conversation, || {
+            let before = store.goal(conversation)?.ok_or_else(none)?;
+            let mut goal = before.clone();
+            if !change(&mut goal, now_secs()) {
+                return Ok(before);
+            }
+            let engine = crate::goals::engine_for(adapter, &goal.engine)
+                .ok_or("a later version of Chord runs this goal")?;
+            let taken = Self::goal_taken(&goal, engine.ask(&target, ask, &goal)?);
+            let taken = match taken {
+                Ok(taken) => taken,
+                Err(error) => return Err(Self::goal_undone(engine, &target, ask, &before, error)),
+            };
+            let kept = store.edit_goal(conversation, |kept| match kept {
+                Some(kept) if kept.generation == before.generation => Ok(Some(taken.clone())),
+                Some(_) => Err("the goal was set again meanwhile".to_string()),
+                None => Err("the goal was cleared meanwhile".to_string()),
+            });
+            match kept {
+                Ok(kept) => kept.ok_or_else(none),
+                Err(error) => Err(Self::goal_undone(engine, &target, ask, &before, error)),
+            }
+        })
     }
 
     /// Whether a switch of the settings is on, as stored, or as by default
@@ -3947,6 +4106,7 @@ mod tests {
             plugins: None,
             settings: None,
             session_store: None,
+            goal_lanes: crate::goals::Lanes::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -7970,5 +8130,333 @@ mod tests {
                 work.to_string_lossy().to_string()
             )]
         );
+    }
+
+    /// What a test's goal engine does when asked, in place of the stub.
+    type OnAsk = Arc<
+        dyn Fn(crate::goals::Ask, &crate::goals::Goal) -> Result<crate::goals::Goal, String>
+            + Send
+            + Sync,
+    >;
+
+    /// A goal engine a test scripts: it records each request and admits a
+    /// conversation named `off-…` as one whose own goals are off, which
+    /// Chord's judge then runs.
+    #[derive(Default)]
+    struct Scripted {
+        asked: Mutex<Vec<(String, crate::goals::Ask, String)>>,
+        on_ask: Mutex<Option<OnAsk>>,
+    }
+
+    impl Scripted {
+        fn asks(&self, conversation: &str) -> Vec<crate::goals::Ask> {
+            self.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(asked, _, _)| asked == conversation)
+                .map(|(_, ask, _)| *ask)
+                .collect()
+        }
+
+        fn on_ask(&self, on_ask: OnAsk) {
+            *self.on_ask.lock().unwrap() = Some(on_ask);
+        }
+    }
+
+    impl crate::goals::Engine for Scripted {
+        fn admit(&self, target: &crate::goals::Target) -> Result<crate::goals::GoalEngine, String> {
+            Ok(if target.conversation.starts_with("off-") {
+                crate::goals::GoalEngine::Chord
+            } else {
+                crate::goals::GoalEngine::Native
+            })
+        }
+
+        fn ask(
+            &self,
+            target: &crate::goals::Target,
+            ask: crate::goals::Ask,
+            goal: &crate::goals::Goal,
+        ) -> Result<crate::goals::Goal, String> {
+            self.asked.lock().unwrap().push((
+                target.conversation.to_string(),
+                ask,
+                goal.generation.clone(),
+            ));
+            let on_ask = self.on_ask.lock().unwrap().clone();
+            match on_ask {
+                Some(on_ask) => on_ask(ask, goal),
+                None => Ok(goal.clone()),
+            }
+        }
+    }
+
+    /// A harness whose own goals the test scripts.
+    struct Goaled(Arc<Scripted>);
+    const GOALED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("goaled"),
+        caps: adapter::Caps {
+            goals: Some(crate::goals::GoalEngine::Native),
+            goal_budget: true,
+            ..FIXED_HARNESS.caps
+        },
+        ..FIXED_HARNESS
+    };
+
+    impl adapter::Harness for Goaled {
+        fn describe(&self) -> &adapter::Description {
+            &GOALED_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+            Some(self.0.as_ref())
+        }
+    }
+
+    /// A core with the scripted harness, its store there, and the engine.
+    fn goaled_core(name: &str) -> (Scratch, Arc<Core>, Arc<Scripted>) {
+        let engine = Arc::new(Scripted::default());
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(Arc::new(Goaled(Arc::clone(&engine))))
+            .unwrap();
+        registry.register(Arc::new(Fixed)).unwrap();
+        let home = Scratch::new(name);
+        let core = Arc::new(Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        ));
+        core.session_store_hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        (home, core, engine)
+    }
+
+    #[test]
+    fn a_goal_request_with_a_target_it_cannot_take_reaches_no_engine() {
+        let (_home, core, engine) = goaled_core("api-goal-targets");
+        assert!(core.goal_set("", "goaled", None, "ship", None).is_err());
+        assert!(core
+            .goal_set("c1", "nothing-such", None, "ship", None)
+            .is_err());
+        assert_eq!(
+            core.goal_set("c1", "fixed", None, "ship", None)
+                .unwrap_err(),
+            "Fixed sessions take no goal"
+        );
+        assert_eq!(
+            core.goal_set("c1", "goaled", Some("s-gone"), "ship", None)
+                .unwrap_err(),
+            "no session s-gone runs here"
+        );
+        assert!(core.goal_set("c1", "goaled", None, "  ", None).is_err());
+        assert!(core
+            .goal_set("c1", "goaled", None, "ship", Some(0))
+            .is_err());
+        assert!(core.goal_pause("", "goaled", None).is_err());
+        assert!(core.goal_clear("c1", "goaled", Some("s-gone")).is_err());
+        assert!(engine.asked.lock().unwrap().is_empty());
+        assert!(crate::goals::JUDGE.asked("c1").is_empty());
+        // Nor without a store to keep the goal in.
+        let home = Scratch::new("api-goal-no-store");
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(Arc::new(Goaled(Arc::clone(&engine))))
+            .unwrap();
+        let bare = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        assert!(bare.goal_set("c1", "goaled", None, "ship", None).is_err());
+        assert!(engine.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_harness_s_engine_says_per_session_who_runs_the_goal() {
+        use crate::goals::{Ask, GoalEngine, Kept};
+        let (_home, core, engine) = goaled_core("api-goal-engines");
+        let own = core.goal_set("on-1", "goaled", None, "ship", None).unwrap();
+        let judged = core
+            .goal_set("off-1", "goaled", None, "ship", None)
+            .unwrap();
+        assert_eq!(own.engine, Kept::Known(GoalEngine::Native));
+        assert_eq!(judged.engine, Kept::Known(GoalEngine::Chord));
+        let store = core.session_store().unwrap();
+        assert_eq!(store.goal("off-1").unwrap().unwrap().engine, judged.engine);
+        // Later requests go to the engine the goal keeps.
+        core.goal_pause("off-1", "goaled", None).unwrap();
+        core.goal_pause("on-1", "goaled", None).unwrap();
+        assert_eq!(engine.asks("on-1"), [Ask::Set, Ask::Pause]);
+        assert!(engine.asks("off-1").is_empty());
+        let judge: Vec<Ask> = crate::goals::JUDGE
+            .asked("off-1")
+            .iter()
+            .map(|recorded| recorded.ask)
+            .collect();
+        assert_eq!(judge, [Ask::Set, Ask::Pause]);
+    }
+
+    #[test]
+    fn a_pause_or_clear_never_lands_on_a_goal_set_meanwhile() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-replaced");
+        let first = core.goal_set("c1", "goaled", None, "first", None).unwrap();
+        // While the engine takes the pause, another Chord on the same store
+        // sets the goal again.
+        let store = Arc::clone(core.session_store().unwrap());
+        let replacement =
+            crate::goals::Goal::new("second", None, crate::goals::GoalEngine::Native, now_secs())
+                .unwrap();
+        let replacing = {
+            let (store, replacement) = (Arc::clone(&store), replacement.clone());
+            Arc::new(move |ask: Ask, goal: &crate::goals::Goal| {
+                if matches!(ask, Ask::Pause | Ask::Clear) {
+                    store
+                        .edit_goal("c1", |_| Ok(Some(replacement.clone())))
+                        .unwrap();
+                }
+                Ok(goal.clone())
+            })
+        };
+        engine.on_ask(replacing);
+        assert!(core.goal_pause("c1", "goaled", None).is_err());
+        assert_eq!(store.goal("c1").unwrap(), Some(replacement.clone()));
+        // The engine was asked to take the pause back for the first goal.
+        let asked = engine.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked[1..],
+            [
+                ("c1".to_string(), Ask::Pause, first.generation.clone()),
+                ("c1".to_string(), Ask::Resume, first.generation.clone()),
+            ]
+        );
+        // A clear of the goal as it was read does not take the one set since.
+        engine.asked.lock().unwrap().clear();
+        store.edit_goal("c1", |_| Ok(Some(first.clone()))).unwrap();
+        assert!(core.goal_clear("c1", "goaled", None).is_err());
+        assert_eq!(store.goal("c1").unwrap(), Some(replacement));
+        assert_eq!(engine.asks("c1"), [Ask::Clear, Ask::Set]);
+    }
+
+    #[test]
+    fn goal_requests_for_a_conversation_wait_for_the_one_before() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-order");
+        core.goal_set("c1", "goaled", None, "first", None).unwrap();
+        let (entered, wait_entered) = std::sync::mpsc::channel::<()>();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let entered = Mutex::new(Some(entered));
+        let wait_release = Mutex::new(wait_release);
+        engine.on_ask(Arc::new(move |ask, goal| {
+            if ask == Ask::Pause {
+                if let Some(entered) = entered.lock().unwrap().take() {
+                    entered.send(()).unwrap();
+                }
+                wait_release.lock().unwrap().recv().unwrap();
+            }
+            Ok(goal.clone())
+        }));
+        let pausing = {
+            let core = Arc::clone(&core);
+            std::thread::spawn(move || core.goal_pause("c1", "goaled", None))
+        };
+        wait_entered.recv().unwrap();
+        let setting = {
+            let core = Arc::clone(&core);
+            std::thread::spawn(move || core.goal_set("c1", "goaled", None, "second", None))
+        };
+        release.send(()).unwrap();
+        let paused = pausing.join().unwrap().unwrap();
+        let second = setting.join().unwrap().unwrap();
+        assert!(paused.paused);
+        assert_eq!(paused.objective, "first");
+        assert_eq!(engine.asks("c1"), [Ask::Set, Ask::Pause, Ask::Set]);
+        let kept = core.session_store().unwrap().goal("c1").unwrap().unwrap();
+        assert_eq!(kept, second);
+        assert!(!kept.paused);
+    }
+
+    #[test]
+    fn an_engine_s_report_lands_only_on_the_goal_it_names() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-reports");
+        // A report the engine makes while the set is carried out waits for
+        // it, and lands on the goal set.
+        let reporting = Arc::new(Mutex::new(None));
+        {
+            let (weak, reporting) = (Arc::downgrade(&core), Arc::clone(&reporting));
+            engine.on_ask(Arc::new(move |ask, goal| {
+                if ask == Ask::Set {
+                    let (weak, generation) = (weak.clone(), goal.generation.clone());
+                    *reporting.lock().unwrap() = Some(std::thread::spawn(move || {
+                        weak.upgrade()
+                            .unwrap()
+                            .goal_report("c1", &generation, |goal| {
+                                goal.tokens_used = 120;
+                            })
+                    }));
+                }
+                Ok(goal.clone())
+            }));
+        }
+        let set = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        assert_eq!(set.tokens_used, 0);
+        let reported = reporting.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(reported.unwrap().unwrap().tokens_used, 120);
+        let store = core.session_store().unwrap();
+        assert_eq!(store.goal("c1").unwrap().unwrap().tokens_used, 120);
+        // One for a goal since replaced is left as it is.
+        engine.on_ask(Arc::new(|_, goal| Ok(goal.clone())));
+        let again = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        assert_eq!(
+            core.goal_report("c1", &set.generation, |goal| goal.tokens_used = 9)
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.goal("c1").unwrap(), Some(again));
+    }
+
+    #[test]
+    fn an_engine_that_answers_for_another_goal_is_refused_and_takes_it_back() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-answer");
+        engine.on_ask(Arc::new(|ask, goal| {
+            Ok(match ask {
+                Ask::Set => crate::goals::Goal {
+                    generation: "other".into(),
+                    ..goal.clone()
+                },
+                _ => goal.clone(),
+            })
+        }));
+        assert!(core.goal_set("c1", "goaled", None, "ship", None).is_err());
+        assert_eq!(engine.asks("c1"), [Ask::Set, Ask::Clear]);
+        assert_eq!(core.session_store().unwrap().goal("c1").unwrap(), None);
+    }
+
+    #[test]
+    fn a_goal_a_later_version_runs_is_cleared_but_not_paused() {
+        let (_home, core, engine) = goaled_core("api-goal-later");
+        let store = core.session_store().unwrap();
+        let later = crate::goals::Goal {
+            engine: crate::goals::Kept::Other(serde_json::json!("remote")),
+            ..crate::goals::Goal::new("ship", None, crate::goals::GoalEngine::Native, 1).unwrap()
+        };
+        store.edit_goal("c1", |_| Ok(Some(later.clone()))).unwrap();
+        assert!(core.goal_pause("c1", "goaled", None).is_err());
+        assert_eq!(store.goal("c1").unwrap(), Some(later));
+        assert!(core.goal_clear("c1", "goaled", None).unwrap());
+        assert_eq!(store.goal("c1").unwrap(), None);
+        assert!(engine.asked.lock().unwrap().is_empty());
     }
 }
