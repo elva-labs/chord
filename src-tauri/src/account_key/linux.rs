@@ -11,8 +11,12 @@
 //! A password is taken only while an ask is open: one the check opened by
 //! answering [`NEEDS_PASSWORD`] in the last few minutes. Passwords are
 //! checked one at a time, and an ask ends after three wrong ones, after
-//! which the system refuses for a while. So the window can neither skip
-//! polkit by sending a password up front nor guess at its own pace.
+//! which the system refuses for a while. Only PAM's answer that the
+//! password is wrong counts. When the system cannot check a password, as
+//! where the PAM service file is missing or logins are shut, the check says
+//! so and counts nothing, though the ask ends all the same after a few such
+//! answers. So the window can neither skip polkit by sending a password up
+//! front nor guess at its own pace.
 //!
 //! libpam is opened at runtime rather than linked, so that a bundle never
 //! carries a libpam of its own that cannot find the host's modules.
@@ -69,6 +73,18 @@ const ASK_HOLDS: Duration = Duration::from_secs(5 * 60);
 
 /// How many wrong passwords end an ask.
 const TRIES: u8 = 3;
+
+/// How many answers that the system could not check a password end an ask,
+/// so that provoking them is no way to keep guessing.
+const UNCHECKED_TRIES: u8 = 10;
+
+/// Where PAM looks for a service's rules, in the order it looks.
+#[cfg(any(target_os = "linux", test))]
+const PAM_SERVICE_DIRS: [&str; 3] = ["/etc/pam.d", "/usr/lib/pam.d", "/usr/etc/pam.d"];
+
+/// Files whose presence shuts logins.
+#[cfg(target_os = "linux")]
+const NOLOGIN_FILES: [&str; 2] = ["/run/nologin", "/etc/nologin"];
 
 /// How long passwords are refused after an ask ended in a refusal: as long
 /// as pam_faillock's default lock, so that Chord neither asks while the
@@ -135,10 +151,10 @@ enum PamAnswer {
     Passed,
     /// The password was wrong.
     Wrong,
-    /// The system refused it whatever it was: too many tries, a locked or
-    /// expired account, or logins shut while the system starts or stops.
+    /// PAM itself refused further tries, whatever the password is.
     Locked,
-    /// PAM could not check it; PAM's words for why.
+    /// The password was not judged: PAM could not check it, or its answer
+    /// says nothing of the password. The words say why, and what to look at.
     Failed(String),
 }
 
@@ -154,6 +170,8 @@ struct Open {
     /// When the check opened it or last answered it.
     since: Instant,
     wrong: u8,
+    /// How many answers said the password could not be checked.
+    unchecked: u8,
 }
 
 impl Asks {
@@ -173,6 +191,7 @@ impl Asks {
                 self.open = Some(Open {
                     since: now,
                     wrong: 0,
+                    unchecked: 0,
                 })
             }
         }
@@ -201,6 +220,7 @@ impl Asks {
                 let open = self.open.get_or_insert(Open {
                     since: now,
                     wrong: 0,
+                    unchecked: 0,
                 });
                 open.wrong += 1;
                 open.since = now;
@@ -215,8 +235,17 @@ impl Asks {
                 Err(SYSTEM_REFUSED.to_string())
             }
             PamAnswer::Failed(why) => {
-                self.open = None;
-                Err(format!("the system cannot check the password: {why}"))
+                let message = format!("the system cannot check the password: {why}");
+                let open = self.open.get_or_insert(Open {
+                    since: now,
+                    wrong: 0,
+                    unchecked: 0,
+                });
+                open.unchecked += 1;
+                if open.unchecked >= UNCHECKED_TRIES {
+                    self.refuse(now);
+                }
+                Err(message)
             }
         }
     }
@@ -308,18 +337,44 @@ fn start_time(stat: &str) -> Option<u64> {
 /// Checks `password` as the login password of the user Chord runs as.
 #[cfg(target_os = "linux")]
 fn check_password(password: &Zeroizing<String>, say: &dyn Fn(&str, bool)) -> PamAnswer {
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    if let Some(words) = missing_service(PAM_SERVICE, exists) {
+        return PamAnswer::Failed(words);
+    }
     let Some(user) = user_name() else {
         return PamAnswer::Failed("this user has no name".to_string());
     };
     let answer = pam::authenticate(PAM_SERVICE, &user, password, say);
-    // pam_nologin refuses every password as wrong while logins are shut.
-    let shut = ["/run/nologin", "/etc/nologin"]
+    after_logins(answer, NOLOGIN_FILES.into_iter().find(|path| exists(path)))
+}
+
+/// Words for why PAM cannot check a password, when `service` has no file of
+/// rules. PAM then falls back to its `other` service, which often denies
+/// every password.
+#[cfg(any(target_os = "linux", test))]
+fn missing_service(service: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let found = PAM_SERVICE_DIRS
         .iter()
-        .any(|path| std::path::Path::new(path).exists());
-    if answer == PamAnswer::Wrong && shut {
-        return PamAnswer::Locked;
+        .any(|dir| exists(&format!("{dir}/{service}")));
+    (!found).then(|| {
+        format!(
+            "{}/{service} is missing, so PAM has no rules for the {service} service",
+            PAM_SERVICE_DIRS[0]
+        )
+    })
+}
+
+/// `answer` unless it says wrong while a file in `shut` shuts logins: some
+/// PAM stacks answer every password as wrong then, so the password was not
+/// judged.
+#[cfg(any(target_os = "linux", test))]
+fn after_logins(answer: PamAnswer, shut: Option<&str>) -> PamAnswer {
+    match (answer, shut) {
+        (PamAnswer::Wrong, Some(file)) => PamAnswer::Failed(format!(
+            "{file} exists, which shuts logins until it is removed or the system has started"
+        )),
+        (answer, _) => answer,
     }
-    answer
 }
 
 /// The name of the user Chord runs as, from the user database.
@@ -360,10 +415,9 @@ mod pam {
     // Linux-PAM's values, from `_pam_types.h`.
     const PAM_SUCCESS: c_int = 0;
     const PAM_BUF_ERR: c_int = 5;
-    const PAM_PERM_DENIED: c_int = 6;
     const PAM_AUTH_ERR: c_int = 7;
+    const PAM_USER_UNKNOWN: c_int = 10;
     const PAM_MAXTRIES: c_int = 11;
-    const PAM_ACCT_EXPIRED: c_int = 13;
     const PAM_CONV_ERR: c_int = 19;
     const PAM_PROMPT_ECHO_OFF: c_int = 1;
     const PAM_PROMPT_ECHO_ON: c_int = 2;
@@ -508,7 +562,7 @@ mod pam {
         match status {
             PAM_SUCCESS => PamAnswer::Passed,
             PAM_AUTH_ERR => PamAnswer::Wrong,
-            PAM_MAXTRIES | PAM_PERM_DENIED | PAM_ACCT_EXPIRED => PamAnswer::Locked,
+            PAM_MAXTRIES => PamAnswer::Locked,
             _ => PamAnswer::Failed(words()),
         }
     }
@@ -604,6 +658,9 @@ mod pam {
 
         use super::*;
 
+        const PAM_PERM_DENIED: c_int = 6;
+        const PAM_ACCT_EXPIRED: c_int = 13;
+
         fn message(style: c_int, text: &CStr) -> Message {
             Message {
                 msg_style: style,
@@ -692,8 +749,14 @@ mod pam {
             let words = || "Conversation error".to_string();
             assert_eq!(answer(PAM_SUCCESS, false, words), PamAnswer::Passed);
             assert_eq!(answer(PAM_AUTH_ERR, false, words), PamAnswer::Wrong);
-            for locked in [PAM_MAXTRIES, PAM_PERM_DENIED, PAM_ACCT_EXPIRED] {
-                assert_eq!(answer(locked, false, words), PamAnswer::Locked);
+            assert_eq!(answer(PAM_MAXTRIES, false, words), PamAnswer::Locked);
+            // Only a wrong password counts: a denied permission, an expired
+            // account or an unknown user says nothing of the password.
+            for unjudged in [PAM_PERM_DENIED, PAM_ACCT_EXPIRED, PAM_USER_UNKNOWN] {
+                assert_eq!(
+                    answer(unjudged, false, words),
+                    PamAnswer::Failed("Conversation error".into())
+                );
             }
             assert_eq!(
                 answer(PAM_CONV_ERR, false, words),
@@ -819,15 +882,77 @@ mod tests {
     }
 
     #[test]
-    fn a_pam_failure_ends_the_ask_and_says_why() {
+    fn a_pam_failure_says_why_and_counts_no_wrong_password() {
         let now = Instant::now();
         let mut asks = Asks::default();
         asks.needs_password(now);
+        asks.answered(PamAnswer::Wrong, now).unwrap_err();
         assert_eq!(
             asks.answered(PamAnswer::Failed("Conversation error".into()), now),
             Err("the system cannot check the password: Conversation error".to_string())
         );
-        assert!(!asks.takes_password(now));
+        assert_eq!(asks.open.as_ref().map(|open| open.wrong), Some(1));
+        assert!(!asks.refused(now));
+        assert!(asks.takes_password(now));
+    }
+
+    #[test]
+    fn failures_never_reset_the_wrong_tries_of_an_ask() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
+        for _ in 0..TRIES - 1 {
+            asks.answered(PamAnswer::Wrong, now).unwrap_err();
+            asks.answered(PamAnswer::Failed("x".into()), now)
+                .unwrap_err();
+        }
+        assert_eq!(
+            asks.answered(PamAnswer::Wrong, now),
+            Err(SYSTEM_REFUSED.to_string())
+        );
+    }
+
+    #[test]
+    fn a_run_of_failures_ends_the_ask_so_they_are_no_way_to_keep_guessing() {
+        let now = Instant::now();
+        let mut asks = Asks::default();
+        asks.needs_password(now);
+        for _ in 0..UNCHECKED_TRIES - 1 {
+            asks.answered(PamAnswer::Failed("x".into()), now)
+                .unwrap_err();
+            assert!(!asks.refused(now));
+        }
+        asks.answered(PamAnswer::Failed("x".into()), now)
+            .unwrap_err();
+        assert!(asks.refused(now));
+    }
+
+    #[test]
+    fn a_missing_service_file_names_the_file_to_look_at() {
+        let found = |path: &str| path == "/usr/lib/pam.d/login";
+        assert_eq!(missing_service("login", found), None);
+        assert_eq!(missing_service("login", |_| true), None);
+        assert_eq!(
+            missing_service("login", |_| false),
+            Some("/etc/pam.d/login is missing, so PAM has no rules for the login service".into())
+        );
+    }
+
+    #[test]
+    fn a_wrong_answer_while_logins_are_shut_is_not_a_judged_password() {
+        let shut = after_logins(PamAnswer::Wrong, Some("/run/nologin"));
+        assert!(
+            matches!(&shut, PamAnswer::Failed(words) if words.starts_with("/run/nologin exists"))
+        );
+        assert_eq!(after_logins(PamAnswer::Wrong, None), PamAnswer::Wrong);
+        assert_eq!(
+            after_logins(PamAnswer::Passed, Some("/run/nologin")),
+            PamAnswer::Passed
+        );
+        assert_eq!(
+            after_logins(PamAnswer::Locked, Some("/run/nologin")),
+            PamAnswer::Locked
+        );
     }
 
     #[test]
