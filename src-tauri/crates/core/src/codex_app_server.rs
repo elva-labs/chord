@@ -1618,7 +1618,12 @@ impl AppServer {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
-            start_model: launch.model.map(str::to_string),
+            // Codex's own default model, the one model it names, is no
+            // model to the app server, which reads it as one of that name.
+            start_model: launch
+                .model
+                .filter(|model| *model != crate::workflow::HARNESS_DEFAULT)
+                .map(str::to_string),
             start_mode: launch.mode.map(str::to_string),
             start_effort: launch.effort.map(str::to_string),
             tool_server: launch.tool_server.map(Path::to_path_buf),
