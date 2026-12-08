@@ -110,7 +110,7 @@ pub fn settings(home: &Path, name: &str) -> Result<Vec<String>, String> {
         .ok_or_else(|| {
             format!(
                 "there is no {} {name:?} in {}",
-                crate::adapter::CODEX_HARNESS.profiles.noun,
+                crate::codex_harness::CODEX_HARNESS.profiles.noun,
                 home.display()
             )
         })?;

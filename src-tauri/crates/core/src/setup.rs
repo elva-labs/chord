@@ -688,7 +688,7 @@ mod tests {
         );
         let mut four = registry.harnesses();
         four.push(adapter::Description {
-            caps: adapter::CODEX_HARNESS.caps,
+            caps: crate::codex_harness::CODEX_HARNESS.caps,
             ..adapter::MADE_UP_HARNESS
         });
         assert_eq!(rows(&four)[3], ("gemini", "Gemini CLI", "gemini", true));
@@ -779,10 +779,12 @@ mod tests {
         for wanted in &wanted(&registry.harnesses()) {
             assert!(install(&wanted.setup).link.starts_with("https://"));
         }
-        assert!(install(&adapter::CLAUDE_CODE_HARNESS.setup)
+        assert!(install(&crate::claude_harness::CLAUDE_CODE_HARNESS.setup)
             .command
             .is_some());
-        assert!(install(&adapter::CODEX_HARNESS.setup).command.is_some());
+        assert!(install(&crate::codex_harness::CODEX_HARNESS.setup)
+            .command
+            .is_some());
         assert_eq!(
             install(&crate::antigravity::ANTIGRAVITY_HARNESS.setup)
                 .command

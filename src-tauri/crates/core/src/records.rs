@@ -222,8 +222,9 @@ pub struct GoingBack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{CLAUDE_CODE_HARNESS, CODEX_HARNESS};
     use crate::antigravity_records::ANTIGRAVITY_RECORDS;
+    use crate::claude_harness::CLAUDE_CODE_HARNESS;
+    use crate::codex_harness::CODEX_HARNESS;
     use crate::codex_records::CODEX_RECORDS;
     use crate::scratch::Scratch;
 

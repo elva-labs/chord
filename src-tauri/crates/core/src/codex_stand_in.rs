@@ -5,8 +5,9 @@
 //! scenario a step a line, as the one for Claude Code does: `say` writes a
 //! line to its stdout, `expect` reads its stdin until a line holds the
 //! given text, `reply` writes a line with `@ID@` replaced by the id of the
-//! request last expected, `sleep`, `exit` and `die` do what they say,
-//! `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
+//! request last expected, `has` ends with code 1 unless the line last
+//! expected holds the given text, `lacks` where it does, `sleep`, `exit`
+//! and `die` do what they say, `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
 //! runs a command in the background, writing its pid beside it, `shell`
 //! runs one in the background in a process group of its own, as Codex runs
 //! a command of the user's, and `await` waits until a file of that name is
@@ -47,6 +48,8 @@ while IFS= read -r step || [ -n "$step" ]; do
         case "$got" in *"$want"*) break ;; esac
       done
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
+    "has "*) case "$got" in *"${step#has }"*) ;; *) exit 1 ;; esac ;;
+    "lacks "*) case "$got" in *"${step#lacks }"*) exit 1 ;; esac ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "die") kill -9 $$ ;;
@@ -118,6 +121,69 @@ fn done(turn: &str, status: &str) -> String {
             r#"{{"threadId":"{THREAD}","turn":{{"id":"{turn}","status":"{status}","items":[],"durationMs":5,"error":null}}}}"#
         ),
     )
+}
+
+/// A conversation of one turn, for the suite every harness is run through:
+/// the stand-in under `binary` in `dir` with a scenario that opens, takes
+/// one message, ends its turn and reads until it is stopped, and the
+/// environment that finds them. It ends at once where the thread it was
+/// asked to start or resume does not hold what it was `given`.
+pub(crate) fn one_turn(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+) -> HashMap<String, String> {
+    let mut checks = vec![r#"expect "method":"thread/"#.to_string()];
+    match given.resume {
+        Some(id) => checks.extend([
+            r#"has "method":"thread/resume""#.to_string(),
+            format!(r#"has "threadId":"{id}""#),
+        ]),
+        None => checks.push(r#"has "method":"thread/start""#.to_string()),
+    }
+    if let Some(model) = given.model {
+        checks.push(format!(r#"has "model":"{model}""#));
+    }
+    if given.unsaid.is_some() {
+        checks.push(r#"lacks "model":"#.to_string());
+    }
+    if let Some(mode) = given.mode {
+        let (approval, sandbox, _) = crate::codex_app_server::mode_flags(mode)
+            .unwrap_or_else(|| panic!("Codex has no mode {mode}"));
+        checks.extend([
+            format!(r#"has "approvalPolicy":"{approval}""#),
+            format!(r#"has "sandbox":"{sandbox}""#),
+        ]);
+    }
+    let opened = ready_scenario().replace(r#"expect "method":"thread/"#, &checks.join("\n"));
+    let scenario = [
+        opened,
+        take("turn-1"),
+        item(
+            "item/completed",
+            "turn-1",
+            r#"{"type":"agentMessage","id":"msg","text":"pong"}"#,
+        ),
+        done("turn-1", "completed"),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let scenario = match given.resume {
+        Some(id) => scenario.replace(THREAD, id),
+        None => scenario,
+    };
+    crate::executable::write(dir.join(binary), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_CODEX_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ])
 }
 
 struct Harness {

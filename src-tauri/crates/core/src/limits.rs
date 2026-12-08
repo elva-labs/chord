@@ -60,9 +60,11 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::adapter::{prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR};
+use crate::adapter::{prepare_process, process, CLAUDE_CONFIG_VAR};
+use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::claude_stream::usage_limits;
 use crate::codex_app_server::{limit_windows, merge};
+use crate::codex_harness::CODEX_HARNESS;
 use crate::codex_history::{Answer, AppServer, Ask, LATE as CODEX_LATE};
 use crate::env::find_on_path;
 use crate::events::Sink;
@@ -376,7 +378,7 @@ impl Reader for CodexLimits {
         folder: &Path,
         deadline: Instant,
     ) -> Result<Event, Unread> {
-        if find_on_path(env, "codex").is_none() {
+        if find_on_path(env, &CODEX_HARNESS.binary).is_none() {
             return Err(Unread::Missing);
         }
         let mut server =

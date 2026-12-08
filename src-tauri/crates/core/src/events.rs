@@ -50,19 +50,30 @@ pub mod testing {
             events: impl Fn() -> Vec<serde_json::Value>,
             what: impl Fn(&serde_json::Value) -> bool,
         ) -> Vec<serde_json::Value> {
-            let deadline = Instant::now() + Duration::from_secs(120);
+            self.within(&events, what, Duration::from_secs(120))
+                .unwrap_or_else(|| panic!("never came; the session said {:#?}", events()))
+        }
+
+        /// The same, for no longer than `patience`: None where the event
+        /// did not come by then.
+        pub fn within(
+            &self,
+            events: impl Fn() -> Vec<serde_json::Value>,
+            what: impl Fn(&serde_json::Value) -> bool,
+            patience: Duration,
+        ) -> Option<Vec<serde_json::Value>> {
+            let deadline = Instant::now() + patience;
             loop {
                 let events = events();
                 let from = self.past.get();
                 if let Some(at) = events[from..].iter().position(&what) {
                     let at = from + at;
                     self.past.set(at + 1);
-                    return events[..=at].to_vec();
+                    return Some(events[..=at].to_vec());
                 }
-                assert!(
-                    Instant::now() < deadline,
-                    "never came; the session said {events:#?}"
-                );
+                if Instant::now() >= deadline {
+                    return None;
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }

@@ -1,6 +1,5 @@
-//! The agents that speak the Agent Client Protocol, as the generic driver
-//! needs to know them. None is a harness of the workbench's on this alone:
-//! an agent's adapter names the protocol its integrated sessions take.
+//! Antigravity CLI as the generic Agent Client Protocol driver needs to know
+//! it. Its adapter names this as the protocol its integrated sessions take.
 
 use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 

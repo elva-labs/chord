@@ -6,7 +6,8 @@
 //! stand-ins for Claude Code and Codex do: `say` writes a line to its
 //! stdout, `expect` reads its stdin until a line holds the given text,
 //! `reply` writes a line with `@ID@` replaced by the id of the request last
-//! expected, `sleep`, `exit` and `die` do what they say, `err` writes to
+//! expected, `has` ends with code 1 unless the line last expected holds
+//! the given text, `sleep`, `exit` and `die` do what they say, `err` writes to
 //! stderr, and `drain` reads until stdin closes. It writes its arguments,
 //! its environment and every line it read beside the scenario.
 //!
@@ -21,7 +22,7 @@ use serde_json::{json, Value};
 
 use super::contract::{CheckedAcp, Log};
 use super::*;
-use crate::acp_profiles::ANTIGRAVITY_ACP;
+use crate::antigravity_acp::ANTIGRAVITY_ACP;
 use crate::events::testing::{Recorder, Waits};
 use crate::integrated::{
     control, send, start, stop, Control, Deadlines, Launch, Sessions, INTEGRATED_EVENT,
@@ -46,6 +47,7 @@ while IFS= read -r step || [ -n "$step" ]; do
         case "$got" in *"$want"*) break ;; esac
       done
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
+    "has "*) case "$got" in *"${step#has }"*) ;; *) exit 1 ;; esac ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "pad "*)
@@ -93,7 +95,7 @@ static ABORTING: Profile = Profile {
         system_prompt_append: None,
         tier: None,
     },
-    ..crate::acp_profiles::ANTIGRAVITY
+    ..crate::antigravity_acp::ANTIGRAVITY
 };
 
 static ABORTING_ACP: Acp = Acp::new(&ABORTING);
@@ -186,6 +188,110 @@ fn closed() -> String {
         "drain",
     ]
     .join("\n")
+}
+
+/// A conversation of one turn, for the suite every harness is run through,
+/// played by an agent that speaks ACP and offers no more than loading a
+/// conversation: the stand-in under `binary` in `dir` with a scenario that
+/// opens, takes one message, ends its turn and reads until it is stopped,
+/// and the environment that finds them. It ends at once unless it was asked
+/// to load the session it was `given`, and to put the session on the model
+/// and in the mode given, both of which it offers and opens on neither. A
+/// model it is handed and does not tell the agent is one the agent does not
+/// offer, so the agent cannot be put on it.
+pub(crate) fn one_turn(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+) -> HashMap<String, String> {
+    let opens = match given.resume {
+        None => r#"expect "method":"session/new""#.to_string(),
+        Some(_) => [
+            r#"expect "method":"session/"#,
+            r#"has "method":"session/load""#,
+            &format!(r#"has "sessionId":"{SESSION}""#),
+        ]
+        .join("\n"),
+    };
+    // It opens on a model and a mode other than those given, and offers
+    // both.
+    let model = given.model.unwrap_or("gemini-4-neon");
+    let mode = given.mode.unwrap_or("default");
+    let opening_model = match given.model {
+        Some("gemini-4-neon") => "gemini-4-carbon",
+        _ => "gemini-4-neon",
+    };
+    let opening_mode = match given.mode {
+        Some("default") => "plan",
+        _ => "default",
+    };
+    let offering = |current_model: &str, current_mode: &str| {
+        let mut options = config(current_model, "high", current_mode);
+        if !options.contains(&format!(r#""value":"{model}""#)) {
+            options = options.replace(
+                r#"{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}]"#,
+                &format!(r#"{{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}},{{"value":"{model}","name":"{model}"}}]"#),
+            );
+        }
+        if !options.contains(&format!(r#""value":"{mode}""#)) {
+            options = options.replace(
+                r#"{"value":"plan","name":"Plan"}]"#,
+                &format!(
+                    r#"{{"value":"plan","name":"Plan"}},{{"value":"{mode}","name":"{mode}"}}]"#
+                ),
+            );
+        }
+        options
+    };
+    let set = |id: &str, value: &str, then: String| {
+        [
+            r#"expect "method":"session/"#.to_string(),
+            r#"has "method":"session/set_config_option""#.to_string(),
+            format!(r#"has "configId":"{id}""#),
+            format!(r#"has "value":"{value}""#),
+            format!(r#"reply {{"jsonrpc":"2.0","result":{{"configOptions":{then}}},"id":@ID@}}"#),
+        ]
+        .join("\n")
+    };
+    let mut scenario = vec![
+        handshake(LOAD_ONLY_CAPS),
+        opens,
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}}}"#,
+            offering(opening_model, opening_mode)
+        ),
+    ];
+    let mut now_model = opening_model;
+    if given.model.is_some() {
+        now_model = model;
+        scenario.push(set("model", model, offering(model, opening_mode)));
+    }
+    if given.mode.is_some() {
+        scenario.push(set("mode", mode, offering(now_model, mode)));
+    }
+    scenario.extend([
+        prompted(),
+        chunk("agent_message_chunk", "Done"),
+        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn"}}"#.to_string(),
+        "drain".to_string(),
+    ]);
+    let scenario = scenario.join("\n");
+    let scenario = match given.resume {
+        Some(id) => scenario.replace(SESSION, id),
+        None => scenario,
+    };
+    crate::executable::write(dir.join(binary), STAND_IN).unwrap();
+    std::fs::write(dir.join("scenario"), scenario).unwrap();
+    HashMap::from([
+        (
+            "PATH".to_string(),
+            format!("{}:/usr/bin:/bin", dir.display()),
+        ),
+        (
+            "FAKE_ACP_SCENARIO".to_string(),
+            dir.join("scenario").to_string_lossy().to_string(),
+        ),
+    ])
 }
 
 struct Harness {

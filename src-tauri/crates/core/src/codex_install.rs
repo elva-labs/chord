@@ -16,9 +16,9 @@ use serde_json::Value;
 
 use crate::account;
 use crate::adapter::{
-    CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_HARNESS, CODEX_SERVER_KEY, CODEX_TOOLS,
-    CODEX_TOOL_APPROVAL,
+    CODEX_APPROVAL_SETTING, CODEX_APPROVE, CODEX_SERVER_KEY, CODEX_TOOLS, CODEX_TOOL_APPROVAL,
 };
+use crate::codex_harness::CODEX_HARNESS;
 use crate::hook::{
     activity_command, add_entry, daemon_path, edit_toml, hears_stop_in, lock_state,
     read_for_writing, read_settings, remove_entries, reports_command, reports_entry, session_entry,

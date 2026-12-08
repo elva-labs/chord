@@ -1670,7 +1670,7 @@ mod conversation_worker_fixture {
         }
     }
     pub(super) fn registry(files: &Path, exports: Arc<AtomicU64>) -> crate::adapter::Registry {
-        let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
+        let mut description = crate::claude_harness::CLAUDE_CODE_HARNESS.clone();
         description.id = "test-carrier".into();
         let mut registry = crate::adapter::Registry::default();
         registry

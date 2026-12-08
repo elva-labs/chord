@@ -54,9 +54,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::contract::{CheckedAcp, Log};
-use crate::acp_profiles::ANTIGRAVITY_ACP;
 use crate::adapter::{ROLE_VAR, SESSION_VAR, VIEW_VAR, WAKE_VAR};
 use crate::antigravity::ANTIGRAVITY_HARNESS;
+use crate::antigravity_acp::ANTIGRAVITY_ACP;
 use crate::events::testing::Recorder;
 use crate::integrated::{answer, send, start, stop, Choice, Launch, Sessions, INTEGRATED_EVENT};
 use crate::scratch::Scratch;

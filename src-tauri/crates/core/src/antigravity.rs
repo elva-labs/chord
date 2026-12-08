@@ -1,5 +1,5 @@
 //! Antigravity CLI, run full-screen in a terminal as `agy`, or as a
-//! conversation in Chord as `agy acp`, which [`crate::acp_profiles`]
+//! conversation in Chord as `agy acp`, which [`crate::antigravity_acp`]
 //! describes.
 //!
 //! It mints a fresh conversation's id itself, and resumes one with
@@ -289,7 +289,7 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 ///   and the terminal's own messages a permission and a cancelled turn. So
 ///   `heard` is true.
 /// - It runs as a conversation, `agy acp` driven over ACP as
-///   [`crate::acp_profiles::ANTIGRAVITY`] says, on every platform: a
+///   [`crate::antigravity_acp::ANTIGRAVITY`] says, on every platform: a
 ///   conversation needs none of the hooks, and without the tool server's
 ///   entry, which Windows does not get, it runs without Chord's tools and
 ///   says so. Its id comes with `session/new`. A conversation says its
@@ -637,7 +637,7 @@ impl Harness for Antigravity {
     }
 
     fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
-        Some(&crate::acp_profiles::ANTIGRAVITY_ACP)
+        Some(&crate::antigravity_acp::ANTIGRAVITY_ACP)
     }
 
     /// Whether the session's folder has the user's trust, as

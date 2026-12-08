@@ -393,7 +393,7 @@ impl Two {
 
         let carrier = Arc::new(Carrier {
             description: {
-                let mut description = crate::adapter::CLAUDE_CODE_HARNESS.clone();
+                let mut description = crate::claude_harness::CLAUDE_CODE_HARNESS.clone();
                 description.id = HARNESS.into();
                 description
             },
@@ -405,7 +405,7 @@ impl Two {
         });
         let codex = Arc::new(CodexCarrier {
             description: {
-                let mut description = crate::adapter::CODEX_HARNESS.clone();
+                let mut description = crate::codex_harness::CODEX_HARNESS.clone();
                 description.id = CODEX.into();
                 description
             },

@@ -2978,7 +2978,7 @@ mod contract;
 
 #[cfg(all(test, unix))]
 #[path = "acp_stand_in.rs"]
-mod stand_in;
+pub(crate) mod stand_in;
 
 #[cfg(all(test, unix))]
 #[path = "acp_upgrade_check.rs"]

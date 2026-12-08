@@ -242,7 +242,7 @@ fn takes_a_profile_only_by_a_name_found_among_the_files() {
         // The window knows a missing profile by these words.
         let gone = format!(
             "there is no {} ",
-            crate::adapter::CODEX_HARNESS.profiles.noun
+            crate::codex_harness::CODEX_HARNESS.profiles.noun
         );
         assert!(refused.starts_with(&gone), "{name:?}: {refused}");
     }

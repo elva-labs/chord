@@ -19,9 +19,10 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::adapter::{
-    prepare_process, process, CLAUDE_CODE_HARNESS, CLAUDE_CONFIG_VAR, CLAUDE_SUBAGENT_TOOLS,
-    CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
+    prepare_process, process, CLAUDE_CONFIG_VAR, CLAUDE_SUBAGENT_TOOLS, CONVERSATION_VIEW,
+    ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::claude_install;
 use crate::env::find_on_path;
 use crate::integrated::{
@@ -42,7 +43,7 @@ pub static CLAUDE_STREAM: ClaudeStream = ClaudeStream;
 const TOOL_SERVER: &str = "chord";
 
 /// The agent's id, as a start names it, on the limits it reports.
-pub(crate) const AGENT: &str = "claude-code";
+pub(crate) const AGENT: &str = crate::claude_harness::ID;
 
 /// The media types the agent takes an image in.
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -342,9 +343,12 @@ impl Protocol for ClaudeStream {
     ) -> Option<String> {
         let dir = match config_dir {
             Some(dir) => dir.to_path_buf(),
-            None => {
-                crate::account::harness_dir(&crate::adapter::CLAUDE_CODE_HARNESS, home, None, env)
-            }
+            None => crate::account::harness_dir(
+                &crate::claude_harness::CLAUDE_CODE_HARNESS,
+                home,
+                None,
+                env,
+            ),
         };
         let transcript = crate::claude_history::find(&dir, folder, None, session)?;
         crate::claude_history::last_mode(&transcript).filter(|mode| offers_mode(mode))

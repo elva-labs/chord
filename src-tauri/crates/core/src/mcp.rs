@@ -544,11 +544,19 @@ fn switched_off(
     arguments: &Value,
 ) -> Option<&'static str> {
     let settings = crate::settings::read_from(registry, home);
+    // The id of a harness the start tool still reads as the harness names
+    // no agent.
     let named_agent = || {
         arguments
             .get("agent")
             .and_then(Value::as_str)
-            .is_some_and(|agent| !matches!(agent.trim(), "" | "claude-code" | "codex"))
+            .map(str::trim)
+            .is_some_and(|agent| {
+                !agent.is_empty()
+                    && !registry
+                        .adapter_for(agent)
+                        .is_some_and(|harness| harness.describe().agent_alias)
+            })
     };
     match name {
         "note" | "notes" if !settings.notes_on => {
@@ -3827,6 +3835,10 @@ mod tests {
             test_switched_off(&home, "start", &json!({ "agent": "codex" })),
             None
         );
+        assert!(
+            test_switched_off(&home, "start", &json!({ "agent": "antigravity" })).is_some(),
+            "a harness the start tool never read as the harness is an agent's name"
+        );
         let refused = test_handle(&home, Path::new("/p"), None, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"notes","arguments":{}}}"#).unwrap();
         assert_eq!(refused["result"]["isError"], true);
         switch(&home, true, true);
@@ -6083,7 +6095,7 @@ mod tests {
         let registry = crate::adapter::Registry::default();
         let mut harnesses = registry.harnesses();
         harnesses.push(crate::adapter::Description {
-            caps: crate::adapter::CODEX_HARNESS.caps,
+            caps: crate::codex_harness::CODEX_HARNESS.caps,
             ..crate::adapter::MADE_UP_HARNESS
         });
         let schema = harness_schema(&harnesses);
