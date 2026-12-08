@@ -444,4 +444,46 @@ test("the thread's team lines are drawn again after a reload, each where it stoo
   expect((await box(joined)).y).toBeGreaterThan((await box(first)).y + (await box(first)).height);
   expect((await box(joined)).y + (await box(joined)).height).toBeLessThanOrEqual((await box(asked)).y);
   expect((await box(switched)).y).toBeGreaterThan((await box(second)).y + (await box(second)).height);
+  // Solo with a review has no builder, so the session it leads reads more
+  // than reads only, after the reload as before it.
+  await expect(chip(page, "agent")).toHaveText("Solo with a review");
+  await expect(chip(page, "mode")).toHaveCount(0);
+});
+
+test("going back past a team line keeps it, as a reload draws it, the team staying on", async ({ page }) => {
+  await underWay(page, true);
+  await page.getByTestId("composer-input").fill("Rotate them on use");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const f = (window as unknown as { __integrated: { calls: Call[]; turn: (id: string, text: string) => void } }).__integrated;
+    const id = (f.calls.filter((call) => call.method === "start").at(-1) as unknown as { id: string }).id;
+    f.turn(id, "They rotate on use.");
+  });
+  await expect(page.getByTestId("agent-text").last()).toContainText("They rotate on use");
+  await join(page, "Ship with checks");
+  await page.getByTestId("composer-input").fill("Write the plan");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const f = (window as unknown as { __integrated: { calls: Call[]; turn: (id: string, text: string) => void } }).__integrated;
+    const id = (f.calls.filter((call) => call.method === "start").at(-1) as unknown as { id: string }).id;
+    f.turn(id, "The plan is written.");
+  });
+  await expect(page.getByTestId("agent-text").last()).toContainText("The plan is written");
+
+  const message = page.getByTestId("user-message").filter({ hasText: "Rotate them on use" });
+  await message.hover();
+  await message.getByTestId("go-back-here").click();
+  await page.getByTestId("composer-input").press("Enter");
+  await expect(page.getByTestId("rewound")).toBeVisible();
+  await expect(page.getByTestId("user-message")).toHaveCount(1);
+  await expect(page.getByTestId("team-line")).toHaveText(new RegExp(`^Leads Ship with checks from here${LINE_TIME}`));
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+  const said = (await page.getByTestId("agent-text").last().boundingBox())!;
+  const line = (await page.getByTestId("team-line").boundingBox())!;
+  expect(line.y).toBeGreaterThan(said.y + said.height);
+
+  await page.reload();
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+  await expect(page.getByTestId("team-line")).toHaveCount(1);
+  await expect(page.getByTestId("team-line")).toHaveText(new RegExp(`^Leads Ship with checks from here${LINE_TIME}`));
 });

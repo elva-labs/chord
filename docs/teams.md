@@ -75,11 +75,11 @@ has, under the team the run began with. That includes a resume, a fresh
 conversation from its notes and a start after the window opens again. An
 ended run of the team the start names holds again from then, without the
 waivers it had. An ended run of another team is one the lead left, and
-stays ended. A later start
-never begins a run: where none is kept, or the team is no longer in use,
-the lead starts leading none, says so in its conversation and stops naming
-the team. While agents are switched off it leads none and says so on each
-start, and keeps the team for when they are on. A start is refused while
+stays ended. A later start never begins a run: where none is kept, or the
+team is no longer in use, the lead starts leading none, says so in its
+conversation and stops naming the team. While agents are switched off it
+leads none and says so on each start, and keeps the team for when they
+are on. A start is refused while
 the settings cannot be read.
 The lead starts only the team's agents in its run, and a session it starts
 outside the team is refused.
@@ -408,7 +408,9 @@ session's conversation, and so are where its run stands, what its Build
 step says, and that its run begins here until a start of it goes through,
 so the window opening again, or the app started again, goes on with
 them. The lines in the thread are kept for the conversation too, and are
-drawn again where they stood among what was said.
+drawn again where they stood among what was said, placed by the window's
+clock against the times history carries. Going back in the thread leaves
+them, as it leaves the team.
 
 While a team leads, the list starts with No agent, and the team in use is
 ticked. Picking another team, an agent or no agent ends the run first.
@@ -423,9 +425,9 @@ commit at the switch, so the earlier run's work that is not committed
 counts as the next run's change, and once the earlier run has ended the
 thread says it in one line, `Left <team>, leads <team> from here`. Where
 the run cannot be ended, the session leads its team as before, with its
-run as it stood, and the thread says nothing of it. Leaving for an agent or no agent
-says `Left <team> here`, the line above the composer goes, and an agent
-picked works from the next message. On the Agents tab a
+run as it stood, and the thread says nothing of it. Leaving for an agent
+or no agent says `Left <team> here`, the line above the composer goes,
+and an agent picked works from the next message. On the Agents tab a
 team reads as its flow, Lead, Plan, Build and Hand over, with each
 approval under the step whose result it approves; with no teams in use,
 the tab offers the shipped teams to add, then a blank one.
