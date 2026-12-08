@@ -1589,3 +1589,74 @@ fn a_subagent_set_working_again_reads_back_as_the_live_session_tells_it() {
         .collect();
     assert_eq!(threads, ["child", "child", "child"]);
 }
+
+#[test]
+fn a_follow_up_done_by_the_time_its_call_returned_reads_back_as_a_run() {
+    let mut failed = collab_item(
+        "bad",
+        "followupTask",
+        &["child"],
+        json!({"child": {"status": "completed", "message": "Quick answer"}}),
+        1_000_400,
+    );
+    failed["status"] = json!("failed");
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "t1",
+                "completed",
+                1000,
+                vec![
+                    collab_item(
+                        "sp",
+                        "spawnAgent",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Found it."}}),
+                        1_000_100,
+                    ),
+                    collab_item(
+                        "msg",
+                        "sendInput",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Quick answer"}}),
+                        1_000_200,
+                    ),
+                    collab_item(
+                        "wa",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": null}}),
+                        1_000_300,
+                    ),
+                    // A call that failed gave it nothing to do.
+                    failed,
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        runs_of(&history),
+        [
+            json!(["taskStarted", "child", "sp", null, null, 1_000_100]),
+            json!([
+                "taskFinished",
+                "child",
+                "sp",
+                "completed",
+                "Found it.",
+                1_000_105
+            ]),
+            json!(["taskStarted", "child#msg", "msg", null, null, 1_000_200]),
+            json!([
+                "taskFinished",
+                "child#msg",
+                "msg",
+                "completed",
+                "Quick answer",
+                1_000_205
+            ]),
+        ]
+    );
+}

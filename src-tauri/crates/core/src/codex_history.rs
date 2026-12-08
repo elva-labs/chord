@@ -572,6 +572,9 @@ struct Child {
     runs: Vec<String>,
     /// Its last run is at work.
     open: bool,
+    /// A call that did not fail gave it more to do since its last run,
+    /// which no run has taken up yet.
+    pending: bool,
 }
 
 /// The subagents one turn's calls tell of, by their threads, followed as
@@ -587,6 +590,7 @@ impl Children {
             return;
         }
         let prompt = item["prompt"].as_str().map(str::to_string);
+        let failed = item["status"] == "failed";
         if matches!(
             item["tool"].as_str(),
             Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
@@ -597,8 +601,10 @@ impl Children {
                     prompt: None,
                     runs: vec![thread],
                     open: false,
+                    pending: false,
                 });
                 if !child.open {
+                    child.pending = !failed;
                     child.call = call.to_string();
                     child.prompt.clone_from(&prompt);
                 }
@@ -615,6 +621,7 @@ impl Children {
                     prompt: prompt.clone(),
                     runs: vec![],
                     open: false,
+                    pending: false,
                 },
             );
             self.start(&thread, started, out);
@@ -625,6 +632,15 @@ impl Children {
                 continue;
             };
             if let Some(status) = child_ended(status) {
+                // More to do it had already done by the time the call that
+                // gave it returned is a run that ended.
+                if self
+                    .0
+                    .get(thread)
+                    .is_some_and(|child| !child.open && child.pending)
+                {
+                    self.start(thread, started, out);
+                }
                 let summary = state["message"].as_str().map(str::to_string);
                 self.finish(thread, status, summary, ended, out);
             } else if child_working(status) {
@@ -633,6 +649,7 @@ impl Children {
                     prompt: prompt.clone(),
                     runs: vec![thread.clone()],
                     open: false,
+                    pending: false,
                 });
                 self.start(thread, started, out);
             }
@@ -644,6 +661,7 @@ impl Children {
             return;
         };
         child.open = true;
+        child.pending = false;
         let task = run_task(thread, &child.call, &child.runs);
         child.runs.push(task.clone());
         out.push(Said {

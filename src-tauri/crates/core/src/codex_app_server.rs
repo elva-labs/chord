@@ -946,6 +946,8 @@ struct Child {
     /// A call has given it more to do since its last run ended, which no
     /// run has taken up yet.
     pending: bool,
+    /// The call its last run was under, which has nothing more to give it.
+    ran_under: Option<String>,
 }
 
 impl Child {
@@ -2960,12 +2962,14 @@ impl AppServer {
         // Its next run belongs to that call, while it has none at work. A
         // subagent this session has not seen start, one of the
         // conversation's before it was resumed, is taken up as its own.
+        // A call that failed set nothing working.
+        let failed = item["status"] == "failed";
         if sets_working && self.turn.is_some() {
             for thread in receivers(item) {
                 let child = self.known_child(&thread, call);
                 child.active = true;
-                if !child.open {
-                    child.pending = true;
+                if !child.open && child.ran_under.as_deref() != Some(call) {
+                    child.pending = !failed;
                     child.call = call.to_string();
                     child.prompt = text(&item["prompt"]);
                 }
@@ -2985,6 +2989,7 @@ impl AppServer {
                     open: false,
                     active: true,
                     pending: false,
+                    ran_under: None,
                 },
             );
             self.start_run(&thread, out);
@@ -3000,6 +3005,16 @@ impl AppServer {
             .collect();
         for (thread, status, summary) in states {
             if let Some(ended) = child_ended(&status) {
+                // More to do it has already done, by the time the call
+                // that gave it returned, is a run that ended.
+                if !failed
+                    && self
+                        .children
+                        .get(&thread)
+                        .is_some_and(|c| !c.open && c.pending)
+                {
+                    self.start_run(&thread, out);
+                }
                 self.end_child(&thread, ended, summary, out);
                 continue;
             }
@@ -3039,6 +3054,7 @@ impl AppServer {
                 open: false,
                 active: false,
                 pending: false,
+                ran_under: None,
             });
         if let Some(named) = named {
             child.named = named;
@@ -3054,6 +3070,7 @@ impl AppServer {
         };
         child.open = true;
         child.pending = false;
+        child.ran_under = Some(child.call.clone());
         let task = run_task(thread, &child.call, &child.runs);
         child.runs.push(task.clone());
         out.events.push(Event::TaskStarted {

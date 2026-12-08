@@ -6734,3 +6734,76 @@ fn a_subagent_whose_run_ended_asks_only_once_set_working_again() {
         asked.events
     );
 }
+
+#[test]
+fn a_follow_up_done_by_the_time_its_call_returns_is_a_run_that_ended() {
+    let start = |tool: &str| {
+        let mut began = collab("msg", tool, json!({"child-1": {}}));
+        began["method"] = json!("item/started");
+        began["params"]["item"]["status"] = json!("inProgress");
+        began
+    };
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    let out = events(
+        &mut driver,
+        &[
+            start("sendInput"),
+            collab(
+                "msg",
+                "sendInput",
+                json!({"child-1": {"status": "completed", "message": "Quick answer"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1#msg msg child-1",
+            "end child-1#msg msg Completed"
+        ]
+    );
+    assert!(out
+        .iter()
+        .any(|e| matches!(e, Event::TaskFinished { summary: Some(s), .. } if s == "Quick answer")));
+    // Told again, the call's run has ended already.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    assert!(runs(&out).is_empty(), "{out:?}");
+
+    // A call that failed gave it nothing to do, whatever state it gives.
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    let mut failed = collab(
+        "msg",
+        "followupTask",
+        json!({"child-1": {"status": "completed", "message": "Earlier answer"}}),
+    );
+    failed["params"]["item"]["status"] = json!("failed");
+    let out = events(&mut driver, &[start("followupTask"), failed]);
+    assert!(runs(&out).is_empty(), "{out:?}");
+    let late = read(&mut driver, child_elicits(206, "child-1"));
+    assert!(late.events.is_empty(), "{:?}", late.events);
+}
