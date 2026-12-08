@@ -130,7 +130,7 @@ pub struct Core {
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
-    goal_lanes: crate::goals::Lanes,
+    goal_lanes: Arc<crate::goals::Lanes>,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -512,7 +512,7 @@ impl Core {
             plugins,
             settings,
             session_store,
-            goal_lanes: crate::goals::Lanes::default(),
+            goal_lanes: Arc::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -912,18 +912,16 @@ impl Core {
         generation: &str,
         change: impl FnOnce(&mut crate::goals::Goal),
     ) -> Result<Option<crate::goals::Goal>, String> {
-        let store = self.goal_store()?;
-        self.goal_lanes.run(conversation, || {
-            let mut reported = None;
-            store.edit_goal(conversation, |kept| match kept {
-                Some(mut kept) if kept.generation == generation => {
-                    change(&mut kept);
-                    reported = Some(kept.clone());
-                    Ok(Some(kept))
-                }
-                kept => Ok(kept),
-            })?;
-            Ok(reported)
+        self.goal_desk()?.report(conversation, generation, change)
+    }
+
+    /// What goal work is carried out with, once the session store is there
+    /// and readable.
+    fn goal_desk(&self) -> Result<crate::goal_watch::Desk, String> {
+        Ok(crate::goal_watch::Desk {
+            lanes: Arc::clone(&self.goal_lanes),
+            store: Arc::clone(self.goal_store()?),
+            sessions: Arc::clone(&self.integrated),
         })
     }
 
@@ -932,11 +930,11 @@ impl Core {
     /// one whose sessions take a goal, and a session named is an
     /// integrated session here.
     fn goal_target<'a>(
-        &self,
+        &'a self,
         conversation: &'a str,
         harness: &'a str,
         session: Option<&'a str>,
-    ) -> Result<(&dyn adapter::Harness, crate::goals::Target<'a>), String> {
+    ) -> Result<(&'a dyn adapter::Harness, crate::goals::Target<'a>), String> {
         if conversation.is_empty() {
             return Err("a goal belongs to a conversation, and none was named".to_string());
         }
@@ -961,6 +959,7 @@ impl Core {
                 conversation,
                 harness,
                 session,
+                sessions: Some(&self.integrated),
             },
         ))
     }
@@ -1974,6 +1973,14 @@ impl Core {
         let sink = match self.limits_dir(agent, config_dir, &environment.vars) {
             Some(dir) => self.limits.tap(Arc::clone(&self.sink), agent, dir),
             None => Arc::clone(&self.sink),
+        };
+        // A harness that runs goals itself says what becomes of the
+        // session's goal, which is kept by it.
+        let sink = match self.goal_desk() {
+            Ok(desk) if adapter.caps().goals == Some(crate::goals::GoalEngine::Native) => {
+                crate::goal_watch::tap(sink, desk, self.registry.clone(), agent, session.clone())
+            }
+            _ => sink,
         };
         let kept = Run {
             session: session.clone(),
@@ -3848,7 +3855,7 @@ pub fn home_directory() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -4181,7 +4188,7 @@ mod tests {
             plugins: None,
             settings: None,
             session_store: None,
-            goal_lanes: crate::goals::Lanes::default(),
+            goal_lanes: Arc::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")

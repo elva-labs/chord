@@ -1,0 +1,460 @@
+//! Claude Code's own goals: how a goal is set in a session, how the
+//! session says what becomes of it, and where its transcript keeps that.
+//!
+//! A goal is set by sending the session `/goal <objective>` as a message,
+//! and cleared by `/goal clear`. The agent answers each at once with a
+//! line of its own, `Goal set: <objective>` or `Goal cleared: <objective>`,
+//! or with why it will not take the goal: where hooks are off for the user,
+//! or the folder is not trusted. A command sent while a turn runs waits for
+//! that turn to end.
+//!
+//! The goal is a Stop hook of its own: at every stop a small model reads
+//! the transcript and judges whether the objective is met. Where it is not,
+//! the agent says so on its stream as a Stop hook's feedback, `[<objective>]:
+//! <reason>`, and goes on in the same turn. The transcript keeps a
+//! `goal_status` record of each judgment: not met with the reason, met with
+//! the reason, the tries, time and output tokens it took, or failed, where
+//! the judge found it cannot be met. A record marked as a sentinel says the
+//! goal was set, or with met, that it was cleared. The agent reads the last
+//! of them back on a resume, so the goal survives one.
+//!
+//! Chord pauses a goal by clearing it in the session once the running turn
+//! ends, keeping it, and resumes it by setting it again, which starts a
+//! turn. It stops one that had its tries by stopping the turn and clearing
+//! it there.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::goals::{Ask, Engine, Goal, GoalEngine, GoalSaid, Target};
+
+/// The command that sets, clears and shows a session's goal.
+pub const COMMAND: &str = "/goal";
+
+/// What the agent takes after the command as clearing the goal.
+const CLEARS: &[&str] = &["clear", "stop", "off", "reset", "none", "cancel"];
+
+/// How the agent's own answers to the command begin. A refusal begins with
+/// the command's name.
+const SET: &str = "Goal set: ";
+const CLEARED: &str = "Goal cleared: ";
+const NONE_SET: &str = "No goal set";
+const ANSWERS: &[&str] = &[
+    SET,
+    CLEARED,
+    NONE_SET,
+    "Goal active: ",
+    "Goal paused: ",
+    "Goal condition is limited",
+    "/goal ",
+];
+
+/// The kind of the transcript's records of the goal.
+const GOAL_STATUS: &str = "goal_status";
+
+/// What follows the command in `text`, trimmed, where `text` is a goal
+/// command; None where it is not one.
+pub(crate) fn args(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix(COMMAND)?;
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest.trim())
+}
+
+/// Whether the agent takes `args` after the command as clearing the goal.
+fn clears(args: &str) -> bool {
+    CLEARS.iter().any(|word| args.eq_ignore_ascii_case(word))
+}
+
+/// What the agent's answer `said` to a goal command with `args` says of
+/// the goal; None where `said` is no answer to one.
+pub(crate) fn answered(args: &str, said: &str) -> Option<GoalSaid> {
+    let said = said.trim();
+    if !ANSWERS.iter().any(|answer| said.starts_with(answer)) {
+        return None;
+    }
+    if let Some(objective) = said.strip_prefix(SET) {
+        return Some(GoalSaid::Set {
+            objective: objective.trim().to_string(),
+        });
+    }
+    if let Some(objective) = said.strip_prefix(CLEARED) {
+        return Some(GoalSaid::Cleared {
+            objective: Some(objective.trim().to_string()),
+        });
+    }
+    if clears(args) && said.starts_with(NONE_SET) {
+        return Some(GoalSaid::Cleared { objective: None });
+    }
+    if args.is_empty() || clears(args) {
+        return Some(GoalSaid::Shown {
+            text: said.to_string(),
+        });
+    }
+    Some(GoalSaid::Refused {
+        objective: args.to_string(),
+        reason: said.to_string(),
+    })
+}
+
+/// The goal's part of what the Stop hooks fed the agent, `said`, where the
+/// goal is `objective`: its reason, and what the other hooks said, apart.
+/// None where the goal's hook said nothing.
+pub(crate) fn fed(said: &str, objective: &str) -> Option<(String, String)> {
+    let label = format!("[{}]: ", objective.trim());
+    let start = said.find(&label)?;
+    let from = start + label.len();
+    let end = said[from..]
+        .find("\n\n[")
+        .map_or(said.len(), |next| from + next);
+    let reason = said[from..end].trim().to_string();
+    let rest = format!("{}{}", &said[..start], &said[end..]);
+    Some((reason, rest.trim().to_string()))
+}
+
+/// What a transcript entry says of the goal, with when, in seconds since
+/// the epoch; None for an entry that is no record of it.
+pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
+    let status = &entry["attachment"];
+    if entry["type"] != "attachment" || status["type"] != GOAL_STATUS {
+        return None;
+    }
+    let objective = status["condition"].as_str()?.trim().to_string();
+    let reason = status["reason"].as_str().unwrap_or_default().trim().to_string();
+    let met = status["met"] == true;
+    let said = if status["sentinel"] == true {
+        if met {
+            GoalSaid::Cleared {
+                objective: Some(objective),
+            }
+        } else {
+            GoalSaid::Set { objective }
+        }
+    } else if met {
+        GoalSaid::Met {
+            objective,
+            reason,
+            tokens: status["tokens"].as_u64(),
+            seconds: status["durationMs"].as_u64().map(|ms| (ms + 500) / 1000),
+        }
+    } else if status["failed"] == true {
+        GoalSaid::Failed { objective, reason }
+    } else {
+        GoalSaid::NotMet { objective, reason }
+    };
+    let at = entry["timestamp"]
+        .as_str()
+        .and_then(crate::claude_history::millis)
+        .map(|ms| ms / 1000);
+    Some((said, at))
+}
+
+/// The most of a transcript read past where the last read ended.
+const READ_KEEP: u64 = 8 * 1024 * 1024;
+
+/// A session's transcript, read for the goal's records as it grows.
+pub(crate) struct Records {
+    /// The account's configuration folder, the project and the session,
+    /// by which the transcript is found once there is one.
+    dir: PathBuf,
+    project: PathBuf,
+    session: String,
+    path: Option<PathBuf>,
+    /// Where the last read ended: past the last whole line read.
+    read: u64,
+}
+
+impl Records {
+    pub(crate) fn new(dir: PathBuf, project: PathBuf, session: &str) -> Self {
+        Self {
+            dir,
+            project,
+            session: session.to_string(),
+            path: None,
+            read: 0,
+        }
+    }
+
+    /// The records written since the last read, in order. A transcript
+    /// that grew past [`READ_KEEP`] since is read from that far before its
+    /// end.
+    pub(crate) fn since(&mut self) -> Vec<(GoalSaid, Option<u64>)> {
+        if self.path.is_none() {
+            self.path = crate::claude_history::find(&self.dir, &self.project, None, &self.session);
+        }
+        let Some(path) = &self.path else {
+            return Vec::new();
+        };
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return Vec::new();
+        };
+        let length = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if length < self.read {
+            self.read = 0;
+        }
+        let from = self.read.max(length.saturating_sub(READ_KEEP));
+        if file.seek(SeekFrom::Start(from)).is_err() {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        if file.take(length - from).read_to_end(&mut bytes).is_err() {
+            return Vec::new();
+        }
+        let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        self.read = from + whole as u64;
+        let marker = GOAL_STATUS.as_bytes();
+        bytes[..whole]
+            .split(|&b| b == b'\n')
+            .filter(|line| line.windows(marker.len()).any(|w| w == marker))
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter_map(|entry| record(&entry))
+            .collect()
+    }
+}
+
+/// Claude Code's own goals, run through its session.
+pub struct Goals;
+
+/// The engine Claude Code's own goals go through.
+pub static GOALS: Goals = Goals;
+
+impl Goals {
+    /// Sends `line` to the session running the target's conversation,
+    /// where one is there. A conversation with none has its goal set as
+    /// its session next starts.
+    fn send(target: &Target, line: &str) -> Result<(), String> {
+        let Some((sessions, session)) = target.live() else {
+            return Ok(());
+        };
+        let message = uuid::Uuid::new_v4().to_string();
+        crate::integrated::send(sessions, session, &message, line, &[])
+    }
+}
+
+impl Engine for Goals {
+    /// Every session is taken: one whose hooks are off, or whose folder is
+    /// not trusted, refuses the goal as it is set, which then goes to
+    /// Chord's judge.
+    fn admit(&self, _target: &Target) -> Result<GoalEngine, String> {
+        Ok(GoalEngine::Native)
+    }
+
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
+        match ask {
+            Ask::Set | Ask::Resume => {
+                if clears(&goal.objective) {
+                    return Err(format!(
+                        "Claude Code takes \u{201c}{}\u{201d} as clearing its goal",
+                        goal.objective
+                    ));
+                }
+                if goal.goes_on() {
+                    Self::send(target, &format!("{COMMAND} {}", goal.objective))?;
+                }
+            }
+            Ask::Clear | Ask::Pause => Self::send(target, &format!("{COMMAND} clear"))?,
+        }
+        Ok(goal.clone())
+    }
+
+    fn stop(&self, target: &Target, _goal: &Goal) -> Result<(), String> {
+        if let Some((sessions, session)) = target.live() {
+            let _ = crate::integrated::control(
+                sessions,
+                session,
+                &crate::integrated::Control::Interrupt,
+            );
+        }
+        Self::send(target, &format!("{COMMAND} clear"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_goal_command_is_the_command_and_what_follows() {
+        assert_eq!(args("/goal ship it"), Some("ship it"));
+        assert_eq!(args("  /goal  \n"), Some(""));
+        assert_eq!(args("/goal clear"), Some("clear"));
+        assert_eq!(args("/goals"), None);
+        assert_eq!(args("set a /goal"), None);
+    }
+
+    #[test]
+    fn the_agent_s_answers_say_what_became_of_the_goal() {
+        let set = "Goal set: The file b.txt exists containing the word done";
+        assert_eq!(
+            answered("The file b.txt exists containing the word done", set),
+            Some(GoalSaid::Set {
+                objective: "The file b.txt exists containing the word done".into()
+            })
+        );
+        assert_eq!(
+            answered("clear", "Goal cleared: ship"),
+            Some(GoalSaid::Cleared {
+                objective: Some("ship".into())
+            })
+        );
+        assert_eq!(
+            answered("clear", "No goal set"),
+            Some(GoalSaid::Cleared { objective: None })
+        );
+        assert_eq!(
+            answered("", "No goal set. Usage: `/goal <condition>`"),
+            Some(GoalSaid::Shown {
+                text: "No goal set. Usage: `/goal <condition>`".into()
+            })
+        );
+        let refused = "/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).";
+        assert_eq!(
+            answered("The file e.txt exists", refused),
+            Some(GoalSaid::Refused {
+                objective: "The file e.txt exists".into(),
+                reason: refused.into(),
+            })
+        );
+        let untrusted = "/goal is only available in trusted workspaces. Restart, accept the trust dialog, and try again.";
+        assert!(matches!(
+            answered("ship", untrusted),
+            Some(GoalSaid::Refused { .. })
+        ));
+        // Another command's answer is none of the goal's.
+        assert_eq!(answered("ship", "Set effort level to high"), None);
+    }
+
+    #[test]
+    fn the_goal_s_feedback_is_found_among_the_hooks() {
+        let said = "[The file c.txt exists]: insufficient evidence in transcript";
+        assert_eq!(
+            fed(said, "The file c.txt exists"),
+            Some(("insufficient evidence in transcript".into(), String::new()))
+        );
+        let both = "[ship]: tests fail\n\n[/tmp/hooks/lint.sh]: lint failed";
+        assert_eq!(
+            fed(both, "ship"),
+            Some((
+                "tests fail".into(),
+                "[/tmp/hooks/lint.sh]: lint failed".into()
+            ))
+        );
+        let after = "[/tmp/hooks/lint.sh]: lint failed\n\n[ship]: tests fail";
+        assert_eq!(
+            fed(after, "ship"),
+            Some((
+                "tests fail".into(),
+                "[/tmp/hooks/lint.sh]: lint failed".into()
+            ))
+        );
+        assert_eq!(fed("[/tmp/hooks/lint.sh]: lint failed", "ship"), None);
+    }
+
+    /// Records as the transcript of a real session on 2.1.337 keeps them.
+    fn status(attachment: Value) -> Value {
+        json!({
+            "parentUuid": null,
+            "type": "attachment",
+            "uuid": "63fa5f66-f801-46b8-9daf-d087fa03e36d",
+            "timestamp": "2026-12-08T10:39:36.913Z",
+            "attachment": attachment,
+        })
+    }
+
+    #[test]
+    fn the_transcript_s_records_say_each_judgment() {
+        let at = Some(1_796_726_376);
+        let set = status(json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}));
+        assert_eq!(
+            record(&set),
+            Some((
+                GoalSaid::Set {
+                    objective: "ship".into()
+                },
+                at
+            ))
+        );
+        let not_met = status(json!({"type":"goal_status","met":false,"condition":"ship","reason":"insufficient evidence"}));
+        assert_eq!(
+            record(&not_met).unwrap().0,
+            GoalSaid::NotMet {
+                objective: "ship".into(),
+                reason: "insufficient evidence".into()
+            }
+        );
+        let met = status(json!({"type":"goal_status","met":true,"condition":"ship","reason":"done","iterations":1,"durationMs":10038,"tokens":997}));
+        assert_eq!(
+            record(&met).unwrap().0,
+            GoalSaid::Met {
+                objective: "ship".into(),
+                reason: "done".into(),
+                tokens: Some(997),
+                seconds: Some(10),
+            }
+        );
+        let failed = status(json!({"type":"goal_status","met":false,"failed":true,"condition":"ship","reason":"only the user can","iterations":3,"durationMs":1,"tokens":5}));
+        assert_eq!(
+            record(&failed).unwrap().0,
+            GoalSaid::Failed {
+                objective: "ship".into(),
+                reason: "only the user can".into()
+            }
+        );
+        let cleared = status(json!({"type":"goal_status","met":true,"sentinel":true,"condition":"ship"}));
+        assert_eq!(
+            record(&cleared).unwrap().0,
+            GoalSaid::Cleared {
+                objective: Some("ship".into())
+            }
+        );
+        assert_eq!(
+            record(&json!({"type":"attachment","attachment":{"type":"date"}})),
+            None
+        );
+    }
+
+    #[test]
+    fn the_records_are_read_as_the_transcript_grows() {
+        let home = crate::scratch::Scratch::new("claude-goals-records");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let folder = home
+            .join("projects")
+            .join(crate::claude_records::mangle(&project));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("s1.jsonl");
+        let line = |value: Value| format!("{value}\n");
+        let mut written = line(json!({"type":"user","message":{"role":"user","content":"goal_status in words"}}));
+        written.push_str(&line(status(
+            json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}),
+        )));
+        std::fs::write(&file, &written).unwrap();
+        let mut records = Records::new(home.to_path_buf(), project, "s1");
+        let read: Vec<GoalSaid> = records.since().into_iter().map(|(said, _)| said).collect();
+        assert_eq!(
+            read,
+            [GoalSaid::Set {
+                objective: "ship".into()
+            }]
+        );
+        assert!(records.since().is_empty());
+        // A line not yet whole waits for its end.
+        let met = line(status(
+            json!({"type":"goal_status","met":true,"condition":"ship","reason":"done"}),
+        ));
+        let (head, tail) = met.split_at(20);
+        written.push_str(head);
+        std::fs::write(&file, &written).unwrap();
+        assert!(records.since().is_empty());
+        written.push_str(tail);
+        std::fs::write(&file, &written).unwrap();
+        assert!(matches!(
+            records.since().as_slice(),
+            [(GoalSaid::Met { .. }, _)]
+        ));
+    }
+}

@@ -1081,6 +1081,7 @@ impl Reader {
                 error: None,
                 text: Some(text),
                 images,
+                goal: false,
             });
             return;
         }
@@ -1091,6 +1092,7 @@ impl Reader {
             error: None,
             text: Some(text),
             images,
+            goal: false,
         });
         self.begin(vec![id]);
     }
@@ -1456,6 +1458,7 @@ impl Reader {
                 error: None,
                 text: Some(text),
                 images,
+                goal: false,
             }),
             None => self.said(id, text, images),
         }

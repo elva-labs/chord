@@ -219,6 +219,11 @@ pub enum Event {
         error: Option<String>,
         text: Option<String>,
         images: Vec<Image>,
+        /// The message is a command about the session's goal, which the
+        /// window draws as a goal line rather than as a message of the
+        /// user's. Left out when it is not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        goal: bool,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -478,6 +483,9 @@ pub enum Event {
     Error { kind: ErrorKind, message: String },
     /// The process is gone. Nothing follows it.
     Ended { code: Option<i32>, clean: bool },
+    /// What the agent said of the session's goal, drawn as a goal line in
+    /// place of the lines that carried it.
+    Goal { said: crate::goals::GoalSaid },
     /// The session went back to before `message`, a message of the user's:
     /// with `conversation`, the message and everything after it left the
     /// conversation; `files` are those put back as they were before it,
@@ -950,6 +958,7 @@ impl Event {
             error,
             text: None,
             images: vec![],
+            goal: false,
         }
     }
 
@@ -1223,6 +1232,12 @@ pub trait Driver: Send {
     /// The line that sends the user's message, under the window's id. An
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
+
+    /// Whether a message of `text` is a command about the session's goal,
+    /// which the agent answers with goal lines and the window draws as one.
+    fn goal_command(&self, _text: &str) -> bool {
+        false
+    }
 
     /// For an agent that takes no message while a turn runs, the line that
     /// steers a held message into the running turn, under the window's id.
@@ -4003,6 +4018,7 @@ fn deliver(
             error: None,
             text: Some(text.to_string()),
             images: images.to_vec(),
+            goal: images.is_empty() && machine.driver.goal_command(text),
         };
         machine
             .tracker

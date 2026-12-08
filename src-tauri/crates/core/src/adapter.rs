@@ -1663,7 +1663,7 @@ impl Harness for ClaudeCode {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        Some(&crate::claude_goals::GOALS)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {

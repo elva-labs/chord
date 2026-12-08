@@ -313,12 +313,23 @@ pub enum Ask {
 }
 
 /// Who a goal request is about: the conversation, the harness it runs
-/// on, and the integrated session running it, where one is.
-#[derive(Debug, Clone, Copy)]
+/// on, and the integrated session running it, where one is, with the
+/// integrated sessions it is found among.
+#[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub conversation: &'a str,
     pub harness: &'a str,
     pub session: Option<&'a str>,
+    pub sessions: Option<&'a crate::integrated::Sessions>,
+}
+
+impl Target<'_> {
+    /// The integrated session running the conversation, with the sessions
+    /// it is among, while it is there.
+    pub fn live(&self) -> Option<(&crate::integrated::Sessions, &str)> {
+        let (sessions, session) = (self.sessions?, self.session?);
+        sessions.holds(session).then_some((sessions, session))
+    }
 }
 
 /// What runs a session's goal: a harness's own goals, or Chord's judge.
@@ -344,6 +355,53 @@ pub trait Engine: Send + Sync {
     /// the generation and engine it was given. An error refuses the
     /// request with nothing carried out.
     fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String>;
+
+    /// Stops the harness's own work on `goal` at once, as when it has had
+    /// its tries: Chord keeps the goal. Nothing for an engine whose turns
+    /// Chord starts itself.
+    fn stop(&self, _target: &Target, _goal: &Goal) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// What a session said of its goal, in the harness's own words, which the
+/// window draws as goal lines in place of the lines that carried it, and
+/// which Chord keeps the goal by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum GoalSaid {
+    /// The harness took `objective` as the session's goal.
+    Set { objective: String },
+    /// The harness would not take `objective` as a goal, for `reason`, as
+    /// where its hooks are off or the folder is not trusted.
+    Refused { objective: String, reason: String },
+    /// The harness let its goal go: `objective`, or none where it had none.
+    Cleared { objective: Option<String> },
+    /// The harness's answer to being asked where its goal stands.
+    Shown { text: String },
+    /// A check found `objective` not met, for `reason`; work goes on.
+    NotMet { objective: String, reason: String },
+    /// A check found `objective` met, for `reason`, with the tokens and
+    /// seconds spent on it, where the harness counts them.
+    Met {
+        objective: String,
+        reason: String,
+        tokens: Option<u64>,
+        seconds: Option<u64>,
+    },
+    /// A check found `objective` cannot be met, for `reason`.
+    Failed { objective: String, reason: String },
+    /// As a session starts, the last its harness's own record says of
+    /// the goal, and when, in seconds since the epoch; none where it says
+    /// nothing. Not a line of the thread.
+    Holds {
+        last: Option<Box<GoalSaid>>,
+        at: Option<u64>,
+    },
 }
 
 /// A request an engine took, as [`Stub`] records it.
@@ -415,7 +473,7 @@ impl Engine for Stub {
     }
 }
 
-/// The engine Codex's and Claude Code's own goals go through: a stub.
+/// The engine Codex's own goals go through: a stub.
 pub static NATIVE: Stub = Stub::new(GoalEngine::Native);
 
 /// Chord's judge, which runs the goals of a harness with none of its own,
@@ -733,6 +791,7 @@ mod tests {
             conversation,
             harness: "codex",
             session: Some("s1"),
+            sessions: None,
         };
         assert_eq!(stub.admit(&target("c1")), Ok(GoalEngine::Native));
         assert_eq!(
