@@ -1015,7 +1015,7 @@ impl Core {
     }
 
     /// The integrated sessions it runs, for a test that starts one itself.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn integrated_sessions(&self) -> Arc<crate::integrated::Sessions> {
         Arc::clone(&self.integrated)
     }
@@ -10903,6 +10903,7 @@ pub(crate) mod tests {
     }
 
     /// A run of `agent`, as the core keeps one for a session it started.
+    #[cfg(unix)]
     fn run_of(agent: &str) -> Run {
         Run {
             agent: agent.into(),
