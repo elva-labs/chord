@@ -73,7 +73,7 @@ An optional account, signed in with GitHub, that keeps your look, agents and pre
 
 ## Agent accounts
 
-An agent account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. Antigravity CLI always runs on the login of your own home, whatever the account. See [agent accounts](reference/settings.md#agent-accounts).
+An agent account is a separate login: a directory of its own for each harness, such as `~/.claude-work` for Claude Code and `~/.codex-work` for Codex. Naming an account logs nothing in. Run the harness once in a terminal with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, and it asks for a login and keeps it there. Each project then runs under the account chosen for it. On macOS an Antigravity CLI account is a home of its own, signed in with `HOME` set to it; its sessions run under that home, while the commands the agent runs in zsh keep your own home, git identity and `gh` login. Elsewhere Antigravity CLI runs on the login of your own home, whatever the account. See [agent accounts](reference/settings.md#agent-accounts).
 
 ## Plugins
 
