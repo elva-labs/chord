@@ -281,6 +281,21 @@ impl World {
         until("running", || self.here.overview().sync == SyncView::Running);
     }
 
+    /// Claims the ask for the keys at `epoch` as the watch does, once no
+    /// ask is under way, so that no ask of the watch's ends after the
+    /// test's own and lays its answer over it. The test then asks with
+    /// `fetch_keys` itself.
+    fn ask_for_keys(&self, epoch: u32) {
+        until("no ask for the keys under way", || {
+            let mut slot = self.here.inner().slot();
+            let free = slot.asked.is_none();
+            if free {
+                slot.asked = Some(epoch);
+            }
+            free
+        });
+    }
+
     fn engine(&self) -> Engine {
         Engine::new(
             &self.home,
@@ -729,8 +744,12 @@ fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
         .push_raw(json!({"type": "keys", "feed": 1, "epoch": 2}));
     world.clock.advance(60_000);
     world.here.focused();
-    until("the new keys asked for", || {
-        world.here.overview().new_keys_wanted == Some(2)
+    // The ask ends without the keys and is let go in one hold of the slot,
+    // and the watch may make it again after the runner's next pass, so
+    // both are looked at together.
+    until("the new keys asked for and the ask let go", || {
+        let slot = world.here.inner().slot();
+        slot.keys_wanted == Some(2) && slot.asked.is_none()
     });
     assert!(matches!(
         world.here.overview().sync,
@@ -750,14 +769,10 @@ fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
     };
     let asked = asks();
     assert!(asked > 0);
-    assert_eq!(
-        world.here.inner().slot().asked,
-        None,
-        "an ask that did not end with the keys is made again"
-    );
     world.clock.advance(60_000);
     world.here.focused();
     until("the new keys asked for again", || asks() > asked);
+    world.ask_for_keys(2);
     let next = world.keys.next();
     world
         .store
