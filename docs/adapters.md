@@ -446,7 +446,7 @@ does not carry conversations.
    is the order harnesses are offered in. The list names the harness's
    module, which is one path into it from shared code, so the count the core
    guard lists for the file that holds the list rises by one. The window
-   takes the harness from its description and needs no change.
+   takes the harness from its description and needs no other change.
 
 ## How the contract is held
 
