@@ -876,6 +876,9 @@ struct State {
     /// Whether the file was read.
     loaded: bool,
     accounts: HashMap<Key, Account>,
+    /// The account of each integrated session tapped, by the session's id,
+    /// from its start till its end.
+    sessions: HashMap<String, Key>,
 }
 
 /// The time now in seconds since the epoch, from the system's clock or a
@@ -952,6 +955,33 @@ impl Limits {
         let state = self.state();
         let figures = state.accounts.get(&key(agent, dir))?.figures.as_ref()?;
         Some(figures.event(agent))
+    }
+
+    /// Whether a window of the account integrated session `session` runs
+    /// under is used up, as its figures held say, at `now`: Some with the
+    /// latest of when they reset, where every one says. None where none
+    /// is, a window whose reset has passed among them, or the session is
+    /// not one tapped.
+    pub fn spent(&self, session: &str, now: u64) -> Option<Option<u64>> {
+        let state = self.state();
+        let key = state.sessions.get(session)?;
+        let figures = state.accounts.get(key)?.figures.as_ref()?;
+        let spent: Vec<Option<u64>> = figures
+            .windows
+            .iter()
+            .filter(|window| window.percent >= 100.0)
+            .map(|window| window.resets_at)
+            .filter(|resets| resets.is_none_or(|at| at > now))
+            .collect();
+        if spent.is_empty() {
+            return None;
+        }
+        Some(
+            spent
+                .into_iter()
+                .collect::<Option<Vec<u64>>>()
+                .and_then(|at| at.into_iter().max()),
+        )
     }
 
     /// Reads the account's limits with `read` where a read is due, and
@@ -1252,8 +1282,20 @@ struct Tap {
 
 impl Sink for Tap {
     fn emit(&self, event: &str, payload: Value) {
-        if event == INTEGRATED_EVENT && payload["type"] == "limits" {
-            self.limits.heard(&self.agent, &self.dir, &payload);
+        if event == INTEGRATED_EVENT {
+            match (payload["type"].as_str(), payload["id"].as_str()) {
+                (Some("limits"), _) => self.limits.heard(&self.agent, &self.dir, &payload),
+                (Some("ready"), Some(id)) => {
+                    self.limits
+                        .state()
+                        .sessions
+                        .insert(id.to_string(), key(&self.agent, &self.dir));
+                }
+                (Some("ended"), Some(id)) => {
+                    self.limits.state().sessions.remove(id);
+                }
+                _ => {}
+            }
         }
         self.sink.emit(event, payload);
     }

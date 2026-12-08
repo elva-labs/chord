@@ -514,6 +514,7 @@ impl Core {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: session_store.clone(),
             lanes: Arc::clone(&goal_lanes),
@@ -521,6 +522,7 @@ impl Core {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: home.clone(),
+            limits: Arc::clone(&limits),
         }));
         Self {
             registry,
@@ -540,7 +542,7 @@ impl Core {
             ))]
             account,
             deadlines: Arc::default(),
-            limits: Arc::new(crate::limits::Limits::new(home.as_deref())),
+            limits,
             runs,
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
@@ -4223,6 +4225,7 @@ mod tests {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        let limits = Arc::new(crate::limits::Limits::new(Some(home)));
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: None,
             lanes: Arc::clone(&goal_lanes),
@@ -4230,6 +4233,7 @@ mod tests {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: Some(home.to_path_buf()),
+            limits: Arc::clone(&limits),
         }));
         Core {
             registry,
@@ -4250,7 +4254,7 @@ mod tests {
             ))]
             account: None,
             deadlines: Arc::default(),
-            limits: Arc::new(crate::limits::Limits::new(Some(home))),
+            limits,
             runs,
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),

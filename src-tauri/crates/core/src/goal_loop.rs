@@ -21,7 +21,12 @@
 //!
 //! Every turn that ends counts its tokens and time for its goal. A turn
 //! the usage limit refused leaves the goal waiting for the limit, and the
-//! next turn that ends fine takes it up again. A turn that ended done, of
+//! next turn that ends fine takes it up again. A turn that fails, or a
+//! line of Chord's the session drops, leaves nothing running for a goal
+//! that goes on: it is recorded as the goal's last check with the error
+//! said, and a dropped continue line gives its try back. Where the
+//! account's usage limit is then used up, as [`Seat::limit_spent`] reads
+//! it, the goal waits for the limit instead. A turn that ended done, of
 //! a goal that is active and not paused, is judged where it is still the
 //! session's last and the session waits on nothing: not on the user, not
 //! on the sessions it started and not at a gate of its run. A verdict is
@@ -136,6 +141,13 @@ pub trait Seat: Send + Sync {
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
     ) -> Result<Goal, Refused>;
 
+    /// Whether the usage limit of the account `session` runs under is used
+    /// up, as Chord last read it: Some with when it resets, where that is
+    /// known. None where it is not, or nothing says.
+    fn limit_spent(&self, _session: &str) -> Option<Option<u64>> {
+        None
+    }
+
     /// Now, in seconds since the epoch.
     fn now(&self) -> u64 {
         crate::integrated::now_seconds()
@@ -173,6 +185,8 @@ struct Ended {
     /// The session's activity when the turn ended, as its end said it.
     activity: Option<u64>,
     done: bool,
+    /// Why a turn that failed did. None for one that did not.
+    failed: Option<String>,
     limited: bool,
     waits: bool,
     text: String,
@@ -204,6 +218,15 @@ enum Work {
         conversation: String,
         generation: String,
     },
+    /// The session dropped a line of Chord's, with no turn.
+    Dropped {
+        conversation: String,
+        generation: String,
+        /// The session's revision when it dropped it.
+        revision: u64,
+        message: String,
+        error: String,
+    },
     Wake,
 }
 
@@ -222,6 +245,9 @@ struct Heard {
     queued: HashSet<String>,
     /// The ids of the lines Chord sent.
     own: HashSet<String>,
+    /// The continue lines that went since the last turn started, by id,
+    /// each with the count of tries and the tries it left the goal at.
+    counted: HashMap<String, (String, u32)>,
     /// Moved on by each turn that starts and each message of the user's.
     revision: u64,
     work: VecDeque<Work>,
@@ -307,6 +333,7 @@ impl GoalLoop {
                 heard.commands.clear();
                 heard.limited = false;
                 heard.open.clear();
+                heard.counted.clear();
             }
             "text" if payload["parent"].is_null() && payload["done"] == true => {
                 heard.text = payload["text"].as_str().map(str::to_string);
@@ -373,8 +400,24 @@ impl GoalLoop {
                             );
                         }
                     }
-                    _ => {
+                    state => {
                         heard.queued.remove(&message);
+                        if state == "dropped" && heard.own.contains(&message) {
+                            let conversation = heard.conversation.clone()?;
+                            let revision = heard.revision;
+                            drop(all);
+                            let generation = self.chord_goal(&conversation)?;
+                            return self.queue(
+                                &session,
+                                Work::Dropped {
+                                    conversation,
+                                    generation,
+                                    revision,
+                                    message,
+                                    error: said(&payload["error"]),
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -388,6 +431,7 @@ impl GoalLoop {
                 let revision = heard.revision;
                 let activity = payload["activity"].as_u64();
                 let done = payload["outcome"] == "done";
+                let failed = (payload["outcome"] == "failed").then(|| said(&payload["error"]));
                 let limited = heard.limited;
                 let waits = !heard.open.is_empty() || !heard.queued.is_empty();
                 let text = heard.text.take().unwrap_or_default();
@@ -402,6 +446,7 @@ impl GoalLoop {
                         revision,
                         activity,
                         done,
+                        failed,
                         limited,
                         waits,
                         text,
@@ -414,6 +459,15 @@ impl GoalLoop {
             _ => {}
         }
         None
+    }
+
+    /// Whether nothing waits or runs off any session's thread, for a test
+    /// to wait on.
+    #[cfg(test)]
+    pub(crate) fn settled(&self) -> bool {
+        self.heard()
+            .values()
+            .all(|heard| !heard.working && heard.work.is_empty())
     }
 
     /// Puts `work` behind what the session has to do, and starts a worker
@@ -456,6 +510,26 @@ impl GoalLoop {
                     let _ = self
                         .seat
                         .report(&conversation, &generation, &mut |goal| goal.user_wrote());
+                }
+                Work::Dropped {
+                    conversation,
+                    generation,
+                    revision,
+                    message,
+                    error,
+                } => {
+                    let line = self
+                        .heard()
+                        .get_mut(session)
+                        .and_then(|heard| heard.counted.remove(&message));
+                    self.stalled(
+                        session,
+                        &conversation,
+                        &generation,
+                        revision,
+                        &format!("The session refused the goal line: {error}"),
+                        line,
+                    );
                 }
                 Work::Wake => self.wake(session),
             }
@@ -587,7 +661,10 @@ impl GoalLoop {
     }
 
     /// Sends `text` to `session` under an id of Chord's own, through
-    /// [`Seat::deliver`].
+    /// [`Seat::deliver`]. A line that `counts` a try is kept with the
+    /// tries it left the goal at, for the session dropping it to give the
+    /// try back.
+    #[allow(clippy::too_many_arguments)]
     fn deliver(
         &self,
         session: &str,
@@ -595,6 +672,7 @@ impl GoalLoop {
         generation: &str,
         activity: u64,
         text: &str,
+        counts: bool,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
     ) -> Result<Goal, Refused> {
         let message = uuid::Uuid::new_v4().to_string();
@@ -603,7 +681,7 @@ impl GoalLoop {
             .or_default()
             .own
             .insert(message.clone());
-        self.seat.deliver(
+        let went = self.seat.deliver(
             session,
             conversation,
             generation,
@@ -611,7 +689,15 @@ impl GoalLoop {
             &message,
             text,
             admit,
-        )
+        );
+        if let (true, Ok(goal)) = (counts, &went) {
+            if let Some(heard) = self.heard().get_mut(session) {
+                heard
+                    .counted
+                    .insert(message, (goal.streak.clone(), goal.tries));
+            }
+        }
+        went
     }
 
     /// Starts the work of a goal Chord's judge runs, just set or resumed,
@@ -637,6 +723,7 @@ impl GoalLoop {
             &goal.generation,
             activity,
             &start_line(&goal.objective),
+            false,
             &mut |kept| {
                 if kept.goes_on() {
                     Ok(kept.clone())
@@ -692,6 +779,19 @@ impl GoalLoop {
         let Some(goal) = goal.ok().flatten() else {
             return;
         };
+        if let (Some(error), false) = (&ended.failed, ended.limited) {
+            if goal.goes_on() {
+                self.stalled(
+                    session,
+                    conversation,
+                    &ended.generation,
+                    ended.revision,
+                    &format!("The goal's turn failed: {error}"),
+                    None,
+                );
+            }
+            return;
+        }
         if !ended.done || ended.limited || ended.waits || !goal.goes_on() {
             return;
         }
@@ -776,6 +876,51 @@ impl GoalLoop {
         }
     }
 
+    /// Records why nothing runs for the goal of `conversation` after a
+    /// turn failed or a line of Chord's was dropped, as `what` says, while
+    /// that is still the session's latest, at `revision`, and the goal goes
+    /// on. It waits for the limit where the account's is used up. A
+    /// dropped continue `line` gives its try back where the goal is still
+    /// at the tries it left.
+    fn stalled(
+        &self,
+        session: &str,
+        conversation: &str,
+        generation: &str,
+        revision: u64,
+        what: &str,
+        line: Option<(String, u32)>,
+    ) {
+        let latest = self
+            .heard()
+            .get(session)
+            .is_some_and(|heard| heard.revision == revision);
+        let what = what.trim_end_matches('.');
+        let spent = latest.then(|| self.seat.limit_spent(session)).flatten();
+        let reason = match spent {
+            Some(_) => format!(
+                "{what}. The account's usage limit is used up: the goal waits for it, and goes on with your next message once it resets."
+            ),
+            None => format!("{what}. The goal goes on with your next message."),
+        };
+        let now = self.seat.now();
+        let _ = self.seat.report(conversation, generation, &mut |goal| {
+            if let Some((streak, after)) = &line {
+                if goal.streak == *streak && goal.tries == *after {
+                    goal.tries = after.saturating_sub(1);
+                    goal.updated_at = now;
+                }
+            }
+            if latest && goal.goes_on() {
+                goal.last_check = Some(GoalCheck::new(&reason, now));
+                if spent.is_some() {
+                    goal.status = GoalStatus::WaitsForLimit;
+                }
+                goal.updated_at = now;
+            }
+        });
+    }
+
     /// Sends the session on with its goal found not met for `reason`, as
     /// one more try, where the turn judged is still its last.
     fn go_on(&self, session: &str, ended: &Ended, reason: &str) {
@@ -790,6 +935,7 @@ impl GoalLoop {
             &ended.generation,
             activity,
             &line,
+            true,
             &mut |kept| {
                 if !self.current(session, ended) {
                     return Err("the session went on since the turn judged".into());
@@ -815,6 +961,21 @@ impl GoalLoop {
             );
         }
     }
+}
+
+/// What an event's `error` says, on one line and as long as a judge's
+/// reason may be, or that it said nothing.
+fn said(error: &Value) -> String {
+    let error = error
+        .as_str()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .unwrap_or("no reason was given");
+    error
+        .chars()
+        .take(crate::judge::REASON_MOST)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The shell command a tool call's input names, in the shapes the

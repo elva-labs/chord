@@ -24,6 +24,7 @@ pub(super) struct CoreSeat {
     pub(super) runs: Arc<Mutex<HashMap<String, Run>>>,
     pub(super) registry: crate::adapter::Registry,
     pub(super) home: Option<PathBuf>,
+    pub(super) limits: Arc<crate::limits::Limits>,
 }
 
 /// Makes `change` to the goal of `conversation` while it is the setting
@@ -135,6 +136,10 @@ impl Seat for CoreSeat {
                 && self.busy(id)
         });
         waits_on_members.then(|| Wait::Blocked("it waits on the sessions it started".into()))
+    }
+
+    fn limit_spent(&self, session: &str) -> Option<Option<u64>> {
+        self.limits.spent(session, self.now())
     }
 
     fn diff_stat(&self, session: &str) -> Option<String> {
