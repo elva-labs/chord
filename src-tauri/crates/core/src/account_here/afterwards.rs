@@ -30,14 +30,14 @@
 //! under way when Chord stopped is not laid again by itself; taking the
 //! newer work is offered for it instead, since its own work is kept.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::streams::fetch_stream;
-use super::{Inner, SessionRow};
+use super::streams::{fetch_stream, FetchError};
+use super::{Inner, SessionRow, Slot};
 use crate::account_crypto::wire::Id;
 use crate::account_sync::moving::{MovedAway, Took};
 use crate::account_sync::Engine;
@@ -104,6 +104,39 @@ pub(super) struct Moves {
     checked_at: Option<u64>,
     /// A worker acts on moves, or the newer work is being taken.
     working: bool,
+    /// The checkouts that worker acts on, or the newer work is taken
+    /// into. Set and cleared with `working`.
+    acting: BTreeSet<PathBuf>,
+}
+
+/// Clears `working` and `acting` when the work it guards ends, a panic
+/// included, so a worker that dies holds back no move and no snapshot.
+struct WorkingGuard<'a> {
+    inner: &'a Inner,
+    armed: bool,
+}
+
+impl<'a> WorkingGuard<'a> {
+    fn new(inner: &'a Inner) -> Self {
+        Self { inner, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorkingGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            {
+                let mut slot = self.inner.slot();
+                slot.moves.working = false;
+                slot.moves.acting.clear();
+            }
+            self.inner.poke();
+        }
+    }
 }
 
 /// A session of this machine that went on on another, as the window shows
@@ -190,6 +223,24 @@ impl Inner {
         self.write_moves(&slot.moves.entries);
         drop(slot);
         self.poke();
+    }
+
+    /// The checkouts of the sessions the window holds whose move is not
+    /// done yet, by token. Found outside the lock, since finding a checkout
+    /// runs git.
+    pub(super) fn checkouts_moving(&self) -> BTreeMap<String, PathBuf> {
+        let rows: Vec<SessionRow> = {
+            let slot = self.moves();
+            slot.held
+                .rows
+                .iter()
+                .filter(|row| under_way(&slot, &row.token))
+                .cloned()
+                .collect()
+        };
+        rows.iter()
+            .map(|row| (row.token.clone(), checkout_of(row)))
+            .collect()
     }
 
     /// The sessions of this machine that went on on another, as their
@@ -306,11 +357,15 @@ impl Inner {
                 let entries = entries.clone();
                 self.write_moves(&entries);
             }
-            if !todo.is_empty() {
+            if !todo.is_empty() || !stopped.is_empty() {
                 slot.moves.working = true;
             }
             (todo, rows, stopped)
         };
+        if todo.is_empty() && stopped.is_empty() {
+            return;
+        }
+        let mut guard = WorkingGuard::new(self);
         if !stopped.is_empty() {
             let here = self.machine_name();
             for (token, checkout, project, since) in stopped {
@@ -336,18 +391,49 @@ impl Inner {
         if todo.is_empty() {
             return;
         }
+        // A snapshot of the checkout under way reads its files and replaces
+        // the stream the move may lay from, so the move waits for it and is
+        // acted on at a later look. The checkouts acted on are set aside in
+        // the same lock, so no snapshot of them starts after this.
+        let checkouts: Vec<(MovedAway, PathBuf)> = todo
+            .into_iter()
+            .filter_map(|one| {
+                let row = rows.iter().find(|row| row.token == one.token)?;
+                let checkout = checkout_of(row);
+                Some((one, checkout))
+            })
+            .collect();
+        let todo: Vec<MovedAway> = {
+            let mut slot = self.slot();
+            let todo: Vec<(MovedAway, PathBuf)> = checkouts
+                .into_iter()
+                .filter(|(_, checkout)| {
+                    !slot
+                        .snapshots
+                        .checkouts
+                        .get(checkout)
+                        .is_some_and(|snap| snap.uploading)
+                })
+                .collect();
+            slot.moves
+                .acting
+                .extend(todo.iter().map(|(_, checkout)| checkout.clone()));
+            todo.into_iter().map(|(one, _)| one).collect()
+        };
+        if todo.is_empty() {
+            return;
+        }
         let inner = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("account-moved-away".into())
             .spawn(move || {
+                let _working = WorkingGuard::new(&inner);
                 for one in todo {
                     inner.act_on_move(&engine, &one, &rows);
                 }
-                inner.slot().moves.working = false;
-                inner.poke();
             });
-        if spawned.is_err() {
-            self.slot().moves.working = false;
+        if spawned.is_ok() {
+            guard.disarm();
         }
     }
 
@@ -507,6 +593,18 @@ impl Inner {
                     "A session here is working in this checkout. Take it once it stops.".into(),
                 );
             }
+            // A snapshot of the checkout under way replaces the stream the
+            // newer work may be taken from.
+            if slot
+                .snapshots
+                .checkouts
+                .get(&checkout)
+                .is_some_and(|snap| snap.uploading)
+            {
+                return Err(
+                    "A snapshot of this checkout is being taken. Try again shortly.".into(),
+                );
+            }
             let entry = slot
                 .moves
                 .entries
@@ -515,8 +613,10 @@ impl Inner {
                 .cloned()
                 .ok_or("Taking the newer work is not offered for it")?;
             slot.moves.working = true;
+            slot.moves.acting.insert(checkout);
             (row, entry)
         };
+        let working = WorkingGuard::new(self);
         let done = (|| {
             let checkout = checkout_of(&row);
             let source = source(&one, true).ok_or("There is no newer work to take")?;
@@ -556,8 +656,7 @@ impl Inner {
             entry.stage = Stage::Done;
         }
         self.save_move(token, entry);
-        self.slot().moves.working = false;
-        self.poke();
+        drop(working);
         done?;
         self.moved_away_views()
             .into_iter()
@@ -594,10 +693,23 @@ impl Inner {
         newer: bool,
     ) -> Result<Option<String>, String> {
         let repo = crate::git::workdir(checkout)?;
+        let tip = |head: &str| {
+            continue_work::work_at(&repo, head).map_err(|e| match e {
+                WorkError::Lacks => {
+                    "This checkout lacks the commit the newer work is at. Fetch from the remote, then take it."
+                        .to_string()
+                }
+                other => other.to_string(),
+            })
+        };
         let (work, branch) = match source {
-            Source::Snapshot { stream, head, .. } => {
+            Source::Snapshot {
+                stream,
+                head,
+                from_there,
+            } => {
                 let keys = engine.epoch_keys().map_err(|e| e.to_string())?;
-                let archives = fetch_stream(
+                let fetched = fetch_stream(
                     engine.api(),
                     &keys,
                     &engine.account_id(),
@@ -605,8 +717,36 @@ impl Inner {
                     &head,
                     DEFAULT_MAX_SNAPSHOT_BYTES,
                     &|| false,
-                )
-                .map_err(|_| "The newer work could not be fetched from the account.".to_string())?;
+                );
+                let archives = match fetched {
+                    Ok(archives) => archives,
+                    Err(error) => {
+                        // A snapshot of this checkout taken before the move
+                        // was seen replaces the stream the other machine
+                        // took. Its branch tip is still here, and what the
+                        // checkout holds is kept before anything is laid, so
+                        // the tip is laid in its place.
+                        let took_head = one
+                            .took
+                            .as_ref()
+                            .and_then(|took| took.head.as_deref())
+                            .filter(|_| !from_there && matches!(error, FetchError::Gone))
+                            .filter(|head| continue_work::has_commit(&repo, head));
+                        let Some(head) = took_head else {
+                            return Err(
+                                "The newer work could not be fetched from the account.".into()
+                            );
+                        };
+                        return self.lay_work(
+                            checkout,
+                            one,
+                            tip(head)?,
+                            branch_now(checkout),
+                            kept,
+                            newer,
+                        );
+                    }
+                };
                 let folder = std::env::temp_dir()
                     .join(format!("chord-moved-{}", uuid::Uuid::new_v4().simple()));
                 std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -623,17 +763,23 @@ impl Inner {
                     .or_else(|| branch_now(checkout));
                 (work, branch)
             }
-            Source::Tip(head) => {
-                let work = continue_work::work_at(&repo, &head).map_err(|e| match e {
-                    WorkError::Lacks => {
-                        "This checkout lacks the commit the newer work is at. Fetch from the remote, then take it."
-                            .to_string()
-                    }
-                    other => other.to_string(),
-                })?;
-                (work, branch_now(checkout))
-            }
+            Source::Tip(head) => (tip(&head)?, branch_now(checkout)),
         };
+        self.lay_work(checkout, one, work, branch, kept, newer)
+    }
+
+    /// Lays `work` into `checkout` on `branch`, keeping what the checkout
+    /// holds first. Answers the branch it was kept on, or why nothing was
+    /// laid.
+    fn lay_work(
+        &self,
+        checkout: &Path,
+        one: &MovedAway,
+        work: Work,
+        branch: Option<String>,
+        kept: &KeptName<'_>,
+        newer: bool,
+    ) -> Result<Option<String>, String> {
         let machine = self
             .slot()
             .labels
@@ -669,18 +815,53 @@ impl Inner {
 /// What a test does to a checkout just before the work is laid into it,
 /// by checkout.
 #[cfg(test)]
-pub(super) static BEFORE_LAY: std::sync::Mutex<BTreeMap<std::path::PathBuf, Box<dyn Fn() + Send>>> =
-    std::sync::Mutex::new(BTreeMap::new());
+pub(super) static BEFORE_LAY: std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, Arc<dyn Fn() + Send + Sync>>,
+> = std::sync::Mutex::new(BTreeMap::new());
 
 #[cfg(test)]
 fn before_lay(checkout: &Path) {
-    let hooks = BEFORE_LAY.lock().unwrap_or_else(|e| e.into_inner());
-    let found = hooks
+    // Called with the hooks unlocked, since a hook may block.
+    let found = BEFORE_LAY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .find(|(dir, _)| dunce::canonicalize(dir).ok() == dunce::canonicalize(checkout).ok());
-    if let Some((_, hook)) = found {
+        .find(|(dir, _)| dunce::canonicalize(dir).ok() == dunce::canonicalize(checkout).ok())
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = found {
         hook();
     }
+}
+
+/// Whether the move of the session `token` is not done yet.
+fn under_way(slot: &Slot, token: &str) -> bool {
+    slot.moves
+        .entries
+        .get(token)
+        .is_some_and(|entry| entry.stage != Stage::Done)
+}
+
+/// Whether a snapshot of `checkout` waits for a move: a snapshot replaces
+/// the stream the checkout's work record names, which may be the work the
+/// other machine took and the move lays back. It waits while a move of that
+/// checkout is acted on or its newer work taken, and while the move of a
+/// session the window holds in that checkout, by `moving`, is not done; a
+/// session not in `moving` was held after it was found, so every checkout
+/// waits for it. A move not done includes one whose turn still runs here,
+/// so the whole of that turn holds back the checkout's snapshots, for the
+/// other sessions in it too.
+pub(super) fn snapshot_waits(
+    slot: &Slot,
+    moving: &BTreeMap<String, PathBuf>,
+    checkout: &Path,
+) -> bool {
+    slot.moves.acting.contains(checkout)
+        || slot
+            .held
+            .rows
+            .iter()
+            .filter(|row| under_way(slot, &row.token))
+            .any(|row| moving.get(&row.token).is_none_or(|at| at == checkout))
 }
 
 fn fresh(to: &str, at: u64) -> Move {
