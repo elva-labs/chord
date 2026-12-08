@@ -193,7 +193,7 @@ with `chord-remote stop` at the test's end whatever happened. A test that
 waits for the daemon to end waits on the lock the daemon holds for its life,
 and the idle limit is set in seconds through `CHORD_REMOTE_IDLE_SECONDS` and
 `CHORD_REMOTE_EMPTY_SECONDS`. The other daemon tests and the driver tier
-set `CHORD_REMOTE_INLINE`, so their daemon ends with its connection.
+send no hello asking for it, so their daemon ends with its connection.
 
 ## After an Antigravity CLI upgrade
 
