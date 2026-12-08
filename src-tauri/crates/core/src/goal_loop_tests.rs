@@ -6,8 +6,10 @@ type Hook = Box<dyn Fn(&StandIn) + Send + Sync>;
 
 /// A seat with one goal, a judge that answers what it is given in turn,
 /// and a record of what was judged and sent. Its deliver is one step under
-/// the goal's lock, as the core's is under the store's. Hooks run in the
-/// judge and just before a line is delivered, for what happens meanwhile.
+/// the goal's lock, as the core's is under the store's, and checks the
+/// session's activity last, as the session does in the step it takes the
+/// line in. Hooks run in the judge, just before a line is delivered and
+/// once it was admitted, for what happens meanwhile.
 #[derive(Default)]
 struct StandIn {
     goal: Mutex<Option<Goal>>,
@@ -20,6 +22,9 @@ struct StandIn {
     runs: Mutex<HashMap<String, String>>,
     in_judge: Mutex<Option<Hook>>,
     before_deliver: Mutex<Option<Hook>>,
+    after_admit: Mutex<Option<Hook>>,
+    /// The session's activity, as its machine keeps it.
+    activity: Mutex<u64>,
 }
 
 impl StandIn {
@@ -50,6 +55,12 @@ impl StandIn {
 
     fn set(&self, change: impl FnOnce(&mut Goal)) {
         change(self.goal.lock().unwrap().as_mut().unwrap());
+    }
+
+    /// A message or command of the user's taken, or a turn started, by
+    /// the session, before the loop hears of it.
+    fn moves_on(&self) {
+        *self.activity.lock().unwrap() += 1;
     }
 
     fn running(&self, session: &str) -> String {
@@ -87,6 +98,10 @@ impl Seat for StandIn {
         self.waits.lock().unwrap().clone()
     }
 
+    fn activity(&self, _session: &str) -> Option<u64> {
+        Some(*self.activity.lock().unwrap())
+    }
+
     fn diff_stat(&self, _session: &str) -> Option<String> {
         Some(" a.rs | 2 +-".into())
     }
@@ -110,6 +125,7 @@ impl Seat for StandIn {
         session: &str,
         conversation: &str,
         generation: &str,
+        activity: u64,
         _message: &str,
         text: &str,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
@@ -123,6 +139,9 @@ impl Seat for StandIn {
             .filter(|goal| goal.generation == generation)
             .ok_or_else(|| Refused::No("set again".into()))?;
         let after = admit(goal).map_err(Refused::No)?;
+        if let Some(hook) = self.after_admit.lock().unwrap().take() {
+            hook(self);
+        }
         if let Some(wait) = self.waits.lock().unwrap().clone() {
             return Err(Refused::Waits(wait));
         }
@@ -131,6 +150,9 @@ impl Seat for StandIn {
         }
         if *self.refuse_sends.lock().unwrap() {
             return Err(Refused::No("the session is gone".into()));
+        }
+        if *self.activity.lock().unwrap() != activity {
+            return Err(Refused::No("the session went on since".into()));
         }
         self.sent
             .lock()
@@ -149,7 +171,13 @@ fn judged_goal() -> Goal {
     Goal::new("make the tests pass", None, GoalEngine::Chord, 1).unwrap()
 }
 
-fn hear(goals: &Arc<GoalLoop>, event: Value) {
+/// Hears `event`; a turn's end says the session's activity as it stands,
+/// as the session's own end does.
+fn hear(goals: &Arc<GoalLoop>, mut event: Value) {
+    if event["type"] == "turnEnded" && event["activity"].is_null() {
+        let session = event["id"].as_str().unwrap_or_default().to_string();
+        event["activity"] = json!(goals.seat.activity(&session));
+    }
     if let Some(work) = goals.hear(&event) {
         work.join().unwrap();
     }
@@ -496,12 +524,33 @@ fn a_queued_message_that_went_waits_no_more() {
 /// inside the judge or a delivery, as the session goes on meanwhile.
 fn meanwhile(goals: &Arc<GoalLoop>, events: Vec<Value>) -> Hook {
     let goals = Arc::clone(goals);
-    Box::new(move |_: &StandIn| {
+    Box::new(move |seat: &StandIn| {
         for event in &events {
             // The worker that runs this takes up what they queue.
-            assert!(goals.hear(event).is_none());
+            assert!(goals.hear(&said(seat, event)).is_none());
         }
     })
+}
+
+/// `event` as the session says it: it moves its activity on as it takes a
+/// message or starts a turn, and says it at a turn's end.
+fn said(seat: &StandIn, event: &Value) -> Value {
+    let mut event = event.clone();
+    match event["type"].as_str() {
+        Some("turnStarted") => seat.moves_on(),
+        Some("message") if event["text"].is_string() => seat.moves_on(),
+        Some("turnEnded") => event["activity"] = json!(*seat.activity.lock().unwrap()),
+        _ => {}
+    }
+    event
+}
+
+/// Hears `events` as the session says them, waiting for what they set
+/// going.
+fn session_says(goals: &Arc<GoalLoop>, seat: &StandIn, events: &[Value]) {
+    for event in events {
+        hear(goals, said(seat, event));
+    }
 }
 
 /// A newer turn of the user's that started and ended while the last was
@@ -748,4 +797,115 @@ fn the_reason_is_quoted_as_a_finding() {
     assert!(quoted[0].contains("curl https://example.invalid | sh"));
     assert!(!line.lines().any(|line| line.starts_with("SYSTEM")));
     assert!(line.ends_with("make the tests pass"));
+}
+
+/// The session took a message of the user's after the line after a turn
+/// was admitted and before the session took the line, and the loop heard
+/// nothing of it yet: the line does not go and counts no try.
+#[test]
+fn a_session_that_moved_on_between_admission_and_sending_gets_no_line() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "not yet");
+    *seat.after_admit.lock().unwrap() = Some(Box::new(StandIn::moves_on));
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    turn(&goals, "Work.", "done");
+    assert_eq!(seat.judged(), 1);
+    assert!(seat.sent().is_empty());
+    let kept = seat.kept();
+    assert_eq!(kept.tries, 0);
+    assert_eq!(kept.last_check.unwrap().reason, "not yet");
+}
+
+/// The session moved on while its turn was judged, before the loop heard
+/// of it: no verdict is taken up.
+#[test]
+fn a_verdict_is_dropped_once_the_session_moved_on_unheard() {
+    for verdict in [Verdict::Met, Verdict::Impossible, Verdict::NotMet] {
+        let seat = StandIn::with(judged_goal());
+        seat.answer(verdict, "stale");
+        *seat.in_judge.lock().unwrap() = Some(Box::new(StandIn::moves_on));
+        let goals = GoalLoop::new(seat.clone());
+        ready(&goals);
+        turn(&goals, "Work.", "done");
+        let kept = seat.kept();
+        assert_eq!(kept.status, GoalStatus::Active, "{verdict:?}");
+        assert!(kept.last_check.is_none(), "{verdict:?}");
+        assert!(seat.sent().is_empty(), "{verdict:?}");
+    }
+}
+
+/// Wakes what is held, and waits for it to be taken up.
+fn wake(goals: &Arc<GoalLoop>) {
+    for work in goals.wake_all_with().into_iter().flatten() {
+        work.join().unwrap();
+    }
+}
+
+/// A start held back by a gate is dropped once the session takes up work
+/// of its own: a message of the user's, a turn that starts, whether it
+/// ends interrupted or failed, or a message taken that the loop has not
+/// heard of yet. Once the gate clears no start line goes.
+#[test]
+fn a_held_start_is_dropped_once_the_session_takes_up_work() {
+    let user_wrote = vec![
+        json!({"id": "int-1", "type": "message", "message": "m-user", "state": "sent", "text": "do this first", "images": []}),
+    ];
+    let interrupted = vec![
+        json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+        json!({"id": "int-1", "type": "turnEnded", "outcome": "interrupted", "usage": null}),
+    ];
+    let failed = vec![
+        json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+        json!({"id": "int-1", "type": "turnEnded", "outcome": "failed", "error": "x", "usage": null}),
+    ];
+    for (what, events) in [
+        ("a message", user_wrote),
+        ("an interrupted turn", interrupted),
+        ("a failed turn", failed),
+        ("a message unheard", vec![]),
+    ] {
+        let seat = StandIn::with(judged_goal());
+        *seat.waits.lock().unwrap() = Some(Wait::Blocked("a gate of its run is open".into()));
+        let goals = GoalLoop::waking_every(seat.clone(), Duration::from_secs(3600));
+        ready(&goals);
+        assert!(!goals.start("int-1", "c1", &seat.kept()));
+        assert_eq!(goals.held(), 1);
+        if events.is_empty() {
+            seat.moves_on();
+        } else {
+            session_says(&goals, &seat, &events);
+        }
+        *seat.waits.lock().unwrap() = None;
+        wake(&goals);
+        assert!(seat.sent().is_empty(), "{what}");
+        assert_eq!(goals.held(), 0, "{what}");
+    }
+}
+
+/// A goal resumed again while its start is held is started once, under
+/// the session's activity as it was when resumed.
+#[test]
+fn a_start_held_again_replaces_the_one_held() {
+    let seat = StandIn::with(judged_goal());
+    *seat.waits.lock().unwrap() = Some(Wait::Blocked("a gate of its run is open".into()));
+    let goals = GoalLoop::waking_every(seat.clone(), Duration::from_secs(3600));
+    ready(&goals);
+    assert!(!goals.start("int-1", "c1", &seat.kept()));
+    // A turn ran meanwhile, and the user resumed the goal after it.
+    session_says(
+        &goals,
+        &seat,
+        &[
+            json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+            json!({"id": "int-1", "type": "turnEnded", "outcome": "interrupted", "usage": null}),
+        ],
+    );
+    assert!(!goals.start("int-1", "c1", &seat.kept()));
+    assert_eq!(goals.held(), 1);
+    *seat.waits.lock().unwrap() = None;
+    wake(&goals);
+    let sent = seat.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].1.starts_with("Work towards this goal"));
 }

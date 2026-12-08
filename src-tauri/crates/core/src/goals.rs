@@ -460,9 +460,59 @@ pub fn undoing(ask: Ask) -> Ask {
 #[derive(Default)]
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The try owed to each conversation's goal for a line that went and
+    /// could not be counted.
+    owed: Mutex<HashMap<String, Owed>>,
+}
+
+/// A try counted for a goal line that went and could not be written: the
+/// goal's setting, and its tries before and after the line. No goal line
+/// goes for the conversation while one is owed, and the next write of
+/// its goal counts it first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owed {
+    pub generation: String,
+    pub before: u32,
+    pub after: u32,
+}
+
+impl Owed {
+    /// Counts the try on `goal` where it is still the same setting and its
+    /// tries are still as they were before the line: a count begun afresh
+    /// since, by the user, is left as it is.
+    pub fn settle(&self, goal: &mut Goal) {
+        if goal.generation == self.generation && goal.tries == self.before {
+            goal.tries = self.after;
+        }
+    }
 }
 
 impl Lanes {
+    /// Keeps `owed` for `conversation` till it is written.
+    pub fn owe(&self, conversation: &str, owed: Owed) {
+        self.owed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(conversation.to_string(), owed);
+    }
+
+    /// The try owed to `conversation`'s goal, if any.
+    pub fn owed(&self, conversation: &str) -> Option<Owed> {
+        self.owed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(conversation)
+            .cloned()
+    }
+
+    /// `owed` was written for `conversation`.
+    pub fn paid(&self, conversation: &str, owed: &Owed) {
+        let mut all = self.owed.lock().unwrap_or_else(|p| p.into_inner());
+        if all.get(conversation) == Some(owed) {
+            all.remove(conversation);
+        }
+    }
+
     /// Runs `work` once nothing else runs for `conversation`.
     pub fn run<R>(&self, conversation: &str, work: impl FnOnce() -> R) -> R {
         let lane = {

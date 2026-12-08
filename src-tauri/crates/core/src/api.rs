@@ -1102,7 +1102,8 @@ impl Core {
     /// `generation` names, by `change`: the engine is told of the goal as
     /// it will be, and the store keeps what the engine took, while it is
     /// still the same setting of the goal. A goal the change leaves as it
-    /// was is not told of.
+    /// was is not told of. A try owed to the goal is counted first, and
+    /// while it cannot be, the request is refused.
     fn goal_turn(
         &self,
         conversation: &str,
@@ -1116,6 +1117,9 @@ impl Core {
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
         self.goal_lanes.run(conversation, || {
+            // A try owed to the goal is counted before Resume counts them
+            // afresh, never after.
+            goal_seat::settled(store, &self.goal_lanes, conversation)?;
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();

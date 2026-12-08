@@ -25,7 +25,10 @@
 //! a goal that is active and not paused, is judged where it is still the
 //! session's last and the session waits on nothing: not on the user, not
 //! on the sessions it started and not at a gate of its run. A verdict is
-//! taken up only while the turn judged is still the last.
+//! taken up only while the turn judged is still the last: the loop has
+//! heard nothing since, and the session's own activity, which a message or
+//! command taken and a turn started move on at once, is still what its end
+//! said.
 //!
 //! - **Met**: the goal is met.
 //! - **Impossible**: the goal is stuck, with the judge's reason.
@@ -36,12 +39,15 @@
 //! A line of Chord's goes through [`Seat::deliver`]: in one step with the
 //! goal's requests, it goes only while the goal is the same setting, goes
 //! on and has the try, the session runs the goal's conversation, is idle
-//! and waits on nothing, and the turn judged is still the last; the try is
-//! counted in that step. A goal set or resumed on an idle session is
-//! started with a line of its own, which counts no try. A start or a
-//! judgment held back by members at work or a gate open is kept, and
-//! taken up once that clears: when another session's turn or session
-//! ends, and every little while besides.
+//! and waits on nothing, and the session's activity is still that of the
+//! turn judged, checked in the step the session takes the line in; the
+//! try is counted in that step. A goal set or resumed on an idle session
+//! is started with a line of its own, which counts no try, under the
+//! activity the session had then. A start or a judgment held back by
+//! members at work or a gate open is kept, and taken up once that clears:
+//! when another session's turn or session ends, and every little while
+//! besides. A turn that starts or a message of the user's drops what is
+//! held, which is then no longer the session's latest.
 //!
 //! Chord's own lines are sent under ids the loop keeps, so that a message
 //! of the user's, which counts the goal's tries afresh, is told apart from
@@ -101,6 +107,9 @@ pub trait Seat: Send + Sync {
     /// What `session`, running `conversation`, waits on, if anything.
     fn waits(&self, session: &str, conversation: &str) -> Option<Wait>;
 
+    /// `session`'s activity as it stands, as its turns' ends say it.
+    fn activity(&self, session: &str) -> Option<u64>;
+
     /// How the files of `session`'s folder stand against the last commit.
     fn diff_stat(&self, session: &str) -> Option<String>;
 
@@ -111,14 +120,17 @@ pub trait Seat: Send + Sync {
     /// the goal's requests, here and in any other Chord on the same store:
     /// only while the goal of `conversation` is the setting `generation`
     /// names, `admit` hands back the goal as the line going makes it, and
-    /// `session` runs `conversation`, is idle and waits on nothing. The
-    /// goal is kept as `admit` made it once the line went. Answers with
-    /// the goal kept.
+    /// `session` runs `conversation`, is idle, waits on nothing and its
+    /// activity is still `activity`, that last checked in the step the
+    /// session takes the line in. The goal is kept as `admit` made it once
+    /// the line went. Answers with the goal kept.
+    #[allow(clippy::too_many_arguments)]
     fn deliver(
         &self,
         session: &str,
         conversation: &str,
         generation: &str,
+        activity: u64,
         message: &str,
         text: &str,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
@@ -158,6 +170,8 @@ struct Ended {
     generation: String,
     /// The session's revision when the turn ended.
     revision: u64,
+    /// The session's activity when the turn ended, as its end said it.
+    activity: Option<u64>,
     done: bool,
     limited: bool,
     waits: bool,
@@ -173,6 +187,8 @@ enum Held {
     Start {
         conversation: String,
         generation: String,
+        /// The session's activity when the start was held.
+        activity: u64,
     },
     Judge(Ended),
     Continue {
@@ -285,6 +301,7 @@ impl GoalLoop {
             }
             "turnStarted" => {
                 heard.revision += 1;
+                heard.held = None;
                 heard.text = None;
                 heard.check = None;
                 heard.commands.clear();
@@ -343,6 +360,7 @@ impl GoalLoop {
                         }
                         if payload["text"].is_string() && !own {
                             heard.revision += 1;
+                            heard.held = None;
                             let conversation = heard.conversation.clone()?;
                             drop(all);
                             let generation = self.chord_goal(&conversation)?;
@@ -368,6 +386,7 @@ impl GoalLoop {
                     .unwrap_or(0)
                     .saturating_sub(usage["cachedTokens"].as_u64().unwrap_or(0));
                 let revision = heard.revision;
+                let activity = payload["activity"].as_u64();
                 let done = payload["outcome"] == "done";
                 let limited = heard.limited;
                 let waits = !heard.open.is_empty() || !heard.queued.is_empty();
@@ -381,6 +400,7 @@ impl GoalLoop {
                         conversation,
                         generation,
                         revision,
+                        activity,
                         done,
                         limited,
                         waits,
@@ -442,12 +462,15 @@ impl GoalLoop {
         }
     }
 
-    /// Whether `revision` is still the session's: no turn started and the
-    /// user wrote nothing since.
-    fn current(&self, session: &str, revision: u64) -> bool {
+    /// Whether `ended` is still the session's last turn: the loop heard
+    /// no turn start and no message of the user's since, and the session's
+    /// activity is still what the turn's end said.
+    fn current(&self, session: &str, ended: &Ended) -> bool {
         self.heard()
             .get(session)
-            .is_some_and(|heard| heard.revision == revision)
+            .is_some_and(|heard| heard.revision == ended.revision)
+            && ended.activity.is_some()
+            && self.seat.activity(session) == ended.activity
     }
 
     /// Keeps `held` for `session` until what holds it back clears.
@@ -548,13 +571,14 @@ impl GoalLoop {
             Held::Start {
                 conversation,
                 generation,
+                activity,
             } => {
                 if let Some(goal) = self
                     .seat
                     .goal(&conversation)
                     .filter(|goal| goal.generation == generation)
                 {
-                    self.start(session, &conversation, &goal);
+                    self.start_at(session, &conversation, &goal, activity);
                 }
             }
             Held::Judge(ended) => self.judge(session, ended),
@@ -569,6 +593,7 @@ impl GoalLoop {
         session: &str,
         conversation: &str,
         generation: &str,
+        activity: u64,
         text: &str,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
     ) -> Result<Goal, Refused> {
@@ -578,8 +603,15 @@ impl GoalLoop {
             .or_default()
             .own
             .insert(message.clone());
-        self.seat
-            .deliver(session, conversation, generation, &message, text, admit)
+        self.seat.deliver(
+            session,
+            conversation,
+            generation,
+            activity,
+            &message,
+            text,
+            admit,
+        )
     }
 
     /// Starts the work of a goal Chord's judge runs, just set or resumed,
@@ -587,6 +619,15 @@ impl GoalLoop {
     /// members at work or a gate is started once that clears. Says whether
     /// a line went.
     pub fn start(&self, session: &str, conversation: &str, goal: &Goal) -> bool {
+        match self.seat.activity(session) {
+            Some(activity) => self.start_at(session, conversation, goal, activity),
+            None => false,
+        }
+    }
+
+    /// Starts the goal's work as [`GoalLoop::start`] does, while the
+    /// session's activity is still `activity`.
+    fn start_at(&self, session: &str, conversation: &str, goal: &Goal, activity: u64) -> bool {
         if goal.engine.known() != Some(GoalEngine::Chord) || !goal.goes_on() {
             return false;
         }
@@ -594,6 +635,7 @@ impl GoalLoop {
             session,
             conversation,
             &goal.generation,
+            activity,
             &start_line(&goal.objective),
             &mut |kept| {
                 if kept.goes_on() {
@@ -611,6 +653,7 @@ impl GoalLoop {
                     Held::Start {
                         conversation: conversation.to_string(),
                         generation: goal.generation.clone(),
+                        activity,
                     },
                 );
                 false
@@ -661,7 +704,7 @@ impl GoalLoop {
     fn judge(&self, session: &str, ended: Ended) {
         let seat = &self.seat;
         let conversation = ended.conversation.as_str();
-        if !self.current(session, ended.revision) {
+        if !self.current(session, &ended) {
             return;
         }
         let Some(goal) = seat
@@ -683,7 +726,7 @@ impl GoalLoop {
         };
         let answer = seat.judge(session, &turn);
         let now = seat.now();
-        let fresh = || self.current(session, ended.revision);
+        let fresh = || self.current(session, &ended);
         let report = |change: &mut dyn FnMut(&mut Goal)| {
             seat.report(conversation, &ended.generation, change)
                 .ok()
@@ -736,7 +779,8 @@ impl GoalLoop {
     /// Sends the session on with its goal found not met for `reason`, as
     /// one more try, where the turn judged is still its last.
     fn go_on(&self, session: &str, ended: &Ended, reason: &str) {
-        let Some(goal) = self.seat.goal(&ended.conversation) else {
+        let (Some(goal), Some(activity)) = (self.seat.goal(&ended.conversation), ended.activity)
+        else {
             return;
         };
         let line = continue_line(&goal.objective, reason);
@@ -744,9 +788,10 @@ impl GoalLoop {
             session,
             &ended.conversation,
             &ended.generation,
+            activity,
             &line,
             &mut |kept| {
-                if !self.current(session, ended.revision) {
+                if !self.current(session, ended) {
                     return Err("the session went on since the turn judged".into());
                 }
                 let mut after = kept.clone();

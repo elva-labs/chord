@@ -259,6 +259,11 @@ pub enum Event {
         total_cost_usd: Option<f64>,
         duration_ms: Option<u64>,
         usage: Option<Usage>,
+        /// The session's activity once the turn ended, which Chord's goal
+        /// loop names when it sends the session on after this turn; set
+        /// by the core as the turn's end is taken in, never by the agent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<u64>,
     },
     /// Text from the agent, by block. While it streams `done` is false and
     /// `text` is the piece that just came; once the block is complete
@@ -1648,6 +1653,10 @@ struct Tracker {
     resumed_at: Option<u64>,
     /// A turn has started in this run.
     turned: bool,
+    /// Moved on by each message or command taken and each turn that
+    /// starts, so that what was said of the session at one value is known
+    /// to be all there is while it holds.
+    activity: u64,
 }
 
 impl Tracker {
@@ -1679,6 +1688,7 @@ impl Tracker {
     /// waits behind something.
     fn send(&mut self, message: &str) -> Result<bool, String> {
         self.claim(message, "message")?;
+        self.activity += 1;
         let queued = self.turn || !self.pending.is_empty();
         self.pending.push(message.to_string());
         Ok(queued)
@@ -1773,7 +1783,7 @@ impl Tracker {
 
     /// Takes an event from the driver, fills in what the tracker knows, and
     /// hands back what goes out.
-    fn observe(&mut self, event: Event, out: &mut Vec<Event>) {
+    fn observe(&mut self, mut event: Event, out: &mut Vec<Event>) {
         if matches!(event, Event::Command { .. } | Event::CommandOutput { .. }) {
             out.extend(self.commanded(event));
             return;
@@ -1825,6 +1835,7 @@ impl Tracker {
                 }
                 self.turn = true;
                 self.turned = true;
+                self.activity += 1;
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
@@ -1867,6 +1878,9 @@ impl Tracker {
                 self.turn = false;
                 self.reporting = false;
                 self.compacting = false;
+                if let Event::TurnEnded { activity, .. } = &mut event {
+                    *activity = Some(self.activity);
+                }
             }
             Event::ToolStarted { call, parent, .. } => {
                 self.calls.insert(call.clone(), parent.clone());
@@ -2084,6 +2098,7 @@ impl Tracker {
                 total_cost_usd: None,
                 duration_ms: None,
                 usage: None,
+                activity: Some(self.activity),
             });
         }
         for asked in std::mem::take(&mut self.asking) {
@@ -3911,18 +3926,36 @@ pub fn send(
 }
 
 /// Sends Chord's own line `text` to the session as [`send`] does, only
-/// where the session runs `conversation`, is idle, asks nothing and holds
-/// no message: all checked in the step the line is written in, so that a
-/// message of the user's sent meanwhile goes first and this line not at
+/// where the session runs `conversation`, is idle, asks nothing, holds no
+/// message and its activity is still `activity`: all checked in the step
+/// the line is written in, so that a message or command of the user's
+/// taken meanwhile, or a turn started, goes first and this line not at
 /// all.
 pub fn send_when_idle(
     sessions: &Sessions,
     id: &str,
     conversation: &str,
+    activity: u64,
     message: &str,
     text: &str,
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, &[], &[], Some(conversation))
+    deliver(
+        sessions,
+        id,
+        message,
+        text,
+        &[],
+        &[],
+        Some((conversation, activity)),
+    )
+}
+
+/// The session's activity as it stands: moved on by each message or
+/// command taken and each turn that starts.
+pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    Ok(machine.tracker.activity)
 }
 
 /// The state of the session and the conversation it runs, once it said,
@@ -3962,7 +3995,7 @@ fn deliver(
     text: &str,
     images: &[Image],
     replying: &[String],
-    idle_in: Option<&str>,
+    idle_in: Option<(&str, u64)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -3973,7 +4006,7 @@ fn deliver(
         if machine.going_back {
             return Err(GOING_BACK.into());
         }
-        if let Some(conversation) = idle_in {
+        if let Some((conversation, activity)) = idle_in {
             match &machine.tracker.ready {
                 Some(Event::Ready { session_id, .. }) if session_id == conversation => {}
                 _ => {
@@ -3988,6 +4021,9 @@ fn deliver(
                 || machine.handed.is_some()
             {
                 return Err("the session is not idle".into());
+            }
+            if machine.tracker.activity != activity {
+                return Err("the session went on since".into());
             }
         }
         // An agent that takes no message mid-turn may have no conversation
@@ -4131,6 +4167,7 @@ pub fn run(
         return Err(GOING_BACK.into());
     }
     machine.tracker.claim(command, "command")?;
+    machine.tracker.activity += 1;
     machine.hold(command, text, &[], true);
     if let Some(held) = machine.held.back_mut() {
         held.offered = offered;
@@ -4925,6 +4962,7 @@ pub(crate) mod tests {
             total_cost_usd: None,
             duration_ms: None,
             usage: None,
+            activity: None,
         }
     }
 
@@ -5801,11 +5839,12 @@ pub(crate) mod tests {
     #[test]
     fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
         let bench = Bench::new(fake());
+        let now = || activity(&bench.sessions, "int-bench").unwrap();
         // Not ready: it runs no conversation yet.
-        assert!(send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go").is_err());
+        assert!(send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go").is_err());
         bench.live.take("ready c1");
         // Another conversation's line, as for a crossed session id.
-        let crossed = send_when_idle(&bench.sessions, "int-bench", "c2", M1, "go");
+        let crossed = send_when_idle(&bench.sessions, "int-bench", "c2", now(), M1, "go");
         assert_eq!(
             crossed,
             Err("the session does not run conversation c2".into())
@@ -5815,14 +5854,66 @@ pub(crate) mod tests {
         bench.send(M2, "the user's");
         assert!(bench.next().is_some());
         bench.live.take(&format!("start {M2}"));
-        let busy = send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go");
+        let busy = send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go");
         assert_eq!(busy, Err("the session is not idle".into()));
         bench.live.take("end");
         assert!(bench.next().is_none());
-        send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go").unwrap();
+        send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go").unwrap();
         assert!(bench.next().is_some());
         // A session gone.
-        assert!(send_when_idle(&bench.sessions, "int-gone", "c1", M3, "go").is_err());
+        assert!(send_when_idle(&bench.sessions, "int-gone", "c1", 0, M3, "go").is_err());
+    }
+
+    /// A turn's end says the session's activity as it ended. A line sent
+    /// on after that turn goes while nothing was taken and no turn started
+    /// since, and not once a message of the user's was taken, even when
+    /// the turn it started has ended and the session is idle again.
+    #[test]
+    fn a_line_after_a_turn_goes_only_while_the_session_did_nothing_since() {
+        let bench = Bench::new(fake());
+        let ended = || {
+            bench
+                .events()
+                .iter()
+                .rev()
+                .find(|event| event["type"] == "turnEnded")
+                .and_then(|event| event["activity"].as_u64())
+                .unwrap()
+        };
+        bench.live.take("ready c1");
+        bench.send(M1, "the user's");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("end");
+        let a = ended();
+        assert_eq!(activity(&bench.sessions, "int-bench").unwrap(), a);
+        // The user writes again and that turn runs and ends before the line
+        // after the first turn is sent.
+        bench.send(M2, "more");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M2}"));
+        bench.live.take("end");
+        let b = ended();
+        assert!(b > a);
+        assert_eq!(
+            send_when_idle(&bench.sessions, "int-bench", "c1", a, M3, "go on"),
+            Err("the session went on since".into())
+        );
+        assert!(bench.next().is_none());
+        // The line after the last turn goes.
+        send_when_idle(&bench.sessions, "int-bench", "c1", b, M3, "go on").unwrap();
+        assert!(bench.next().is_some());
+    }
+
+    /// A message taken moves the activity on at once, before any turn
+    /// starts or its news goes out.
+    #[test]
+    fn a_message_taken_moves_the_activity_on_at_once() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        let before = activity(&bench.sessions, "int-bench").unwrap();
+        bench.send(M1, "the user's");
+        assert!(activity(&bench.sessions, "int-bench").unwrap() > before);
     }
 
     #[test]
@@ -7080,6 +7171,7 @@ pub(crate) mod tests {
             total_cost_usd: Some(0.5),
             duration_ms: Some(10),
             usage: Some(Usage::default()),
+            activity: None,
         };
         let value = serde_json::to_value(Payload {
             id: "int-1",

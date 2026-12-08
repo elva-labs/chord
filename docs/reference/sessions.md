@@ -1919,12 +1919,18 @@ started that is still at work, or a gate of its team's run that is open.
 A turn the user stopped, or one that failed, is not judged. A verdict is
 taken up only while the turn judged is still the last: one that comes
 after the user wrote or another turn started is dropped, and that turn is
-judged in its place.
+judged in its place. The session counts what it takes up, each message or
+command of the user's the moment it is taken and each turn as it starts,
+and a turn's end says the count it ended at; the turn is still the last
+while the count is still that, whether or not Chord has yet heard of what
+moved it on.
 
 A turn, or a goal's start, held back by a session still at work or a gate
 open is kept and taken up once that clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
-while it is held.
+while it is held. A message of the user's or a turn that starts drops
+what is held, a start included, since the session has taken up other
+work; a goal resumed again holds its start afresh.
 
 The judge is a small model, run once for the question on a harness the
 user is signed in to, with no key of Chord's own: Claude Code on Haiku
@@ -1974,17 +1980,24 @@ Chord takes no other shape, no other field and no longer reason.
   The line goes in one step with the goal's requests, in this Chord and
   any other on the same store: only while the goal is the same setting,
   is not paused and has the try, the session runs the goal's conversation,
-  is idle and waits on nothing, and the turn judged is still the last. The
+  is idle and waits on nothing, and the turn judged is still the last,
+  this last checked by the session in the step it takes the line in. The
   try is counted in that step, so a line refused counts none and the
-  goal never passes five. A goal that has had its five tries stops.
+  goal never passes five. Where the line went and the try could not be
+  written, the try is owed: no goal line goes for the conversation while
+  it is, and the goal's next write, a turn's report, a message of the
+  user's, a pause or a resume, counts it first. A try owed is not laid
+  over tries another Chord counted afresh since. A goal that has had its
+  five tries stops.
 
 A judge that cannot run, or answers in another shape, keeps why as the
 goal's last check and sends nothing.
 
 A goal Chord's judge runs that is set, or resumed, while its session is
 idle and waits on nothing is started with a line of Chord's giving the
-objective, sent in one step with the goal as a continue line is. It
-counts no try. A goal request that names a session is refused where that
+objective, sent in one step with the goal as a continue line is, while
+the session's count is still what it was when the goal was set or
+resumed. It counts no try. A goal request that names a session is refused where that
 session does not run the named conversation on the named harness. Chord tells its own lines apart from the
 user's: a message of the user's counts the tries afresh, a line of
 Chord's does not.

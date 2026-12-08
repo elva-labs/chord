@@ -759,6 +759,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
             total_cost_usd: None,
             duration_ms: turn["durationMs"].as_u64(),
             usage: None,
+            activity: None,
         },
     );
     out
