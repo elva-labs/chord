@@ -234,7 +234,9 @@ pub struct Description {
     pub binary: Cow<'static, str>,
     /// The variable it reads its configuration directory from. Empty for a
     /// harness that no variable moves, which an account names no directory
-    /// for.
+    /// for. `HOME` for a harness that only the home moves: an account's
+    /// directory is then the home it runs under, and its configuration
+    /// directory is its default directory under that home.
     pub dir_var: Cow<'static, str>,
     /// Its configuration directory when that variable is not set, under the
     /// home.
@@ -369,6 +371,12 @@ impl Description {
     /// variable moves its directory.
     pub fn takes_account_dir(&self) -> bool {
         !self.dir_var.is_empty()
+    }
+
+    /// Whether an account's directory for it is a home of its own, which
+    /// it runs under, rather than its configuration directory.
+    pub fn moves_home(&self) -> bool {
+        self.dir_var == HOME_VAR
     }
 
     pub fn mode(&self, id: &str) -> Option<&PermissionMode> {
@@ -789,6 +797,16 @@ pub const CODEX_TOOL_APPROVAL: &str = "approval_mode";
 /// short by Codex and its answer left unread.
 pub const CODEX_TOOL_TIMEOUT: &str = "tool_timeout_sec";
 pub const CODEX_TOOL_SECONDS: u64 = crate::mcp::WATCH_CAP.as_secs() + 60;
+
+/// The home variable, which moves the whole home of the harness that an
+/// account points at it with, as [`Description::moves_home`] says.
+pub const HOME_VAR: &str = "HOME";
+
+/// The variable that names the user's own home to Chord's daemon, where the
+/// agent it runs under runs under another home: an account's, for a harness
+/// whose account is a home of its own. The daemon's tool server and hooks
+/// find the user's files by it.
+pub const USER_HOME_VAR: &str = "CHORD_HOME";
 
 /// The variable that names the session to the tools the agent starts: the
 /// token the workbench chose for it.
@@ -2770,6 +2788,8 @@ mod tests {
         }
         if cfg!(target_os = "macos") {
             fixed[2]["setup"]["command"] = "brew install --cask antigravity-cli".into();
+            // An Antigravity CLI account is a home of its own on macOS.
+            fixed[2]["dirVar"] = "HOME".into();
         }
         assert_eq!(described, fixed);
         // The rest of what a description says of its parts, the

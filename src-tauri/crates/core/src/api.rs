@@ -4096,8 +4096,12 @@ fn start_mode(
     protocol.resumed_mode(home?, config_dir, env, folder, resumed?)
 }
 
+/// The user's home: the one Chord names to its daemon where the agent it
+/// runs under has another, else the process's own.
 pub fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::adapter::USER_HOME_VAR)
+        .filter(|home| Path::new(home).is_absolute())
+        .or_else(|| std::env::var_os("HOME"))
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
 }

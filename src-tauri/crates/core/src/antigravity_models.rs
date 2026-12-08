@@ -17,9 +17,9 @@
 //!
 //! Without its login, `agy models` says so on one line and ends; the read
 //! ends then too, as soon as the line comes. The read runs on the machine
-//! the project is on, in the project's folder, under the user's own home,
-//! since a session of the CLI runs on the user's own login whatever the
-//! project's account.
+//! the project is on, in the project's folder, under the home a session of
+//! the project's account runs under: the account's own where it is a home
+//! of its own, as [`crate::account`] says, and the user's otherwise.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -110,10 +110,12 @@ pub(crate) fn listed(lines: &[String]) -> Vec<ModelInfo> {
 }
 
 /// Antigravity CLI's models, asked of the `agy` on the PATH of `env`,
-/// started in `project`. An error where `agy` is not there, has no login,
-/// or lists none by `deadline`.
+/// started in `project`, under the home `account` where one is given. An
+/// error where `agy` is not there, has no login, or lists none by
+/// `deadline`.
 pub fn read(
     env: &HashMap<String, String>,
+    account: Option<&Path>,
     project: &Path,
     deadline: Instant,
 ) -> Result<ModelCatalog, String> {
@@ -123,6 +125,9 @@ pub fn read(
     let mut command = process(&binary, env);
     command.args(ARGS);
     prepare_process(&mut command, project, env);
+    if let Some(account) = account {
+        command.env(crate::adapter::HOME_VAR, account);
+    }
     let mut agy = ShortLived::start_with_errors(command, deadline)?;
     agy.close_input();
     let mut lines = Vec::new();
@@ -155,8 +160,15 @@ pub struct AntigravityModels;
 
 impl crate::models::Models for AntigravityModels {
     fn read(&self, ctx: &crate::models::ModelsCtx<'_>) -> Result<ModelCatalog, String> {
+        let account = ctx
+            .home
+            .zip(ctx.config_dir)
+            .filter(|_| ANTIGRAVITY_HARNESS.moves_home())
+            .map(|(home, dir)| crate::account::run_home(&ANTIGRAVITY_HARNESS, home, Some(dir)))
+            .filter(|account| Some(account.as_path()) != ctx.home);
         read(
             ctx.env,
+            account.as_deref(),
             ctx.project,
             Instant::now() + crate::limits::READ_WAIT,
         )

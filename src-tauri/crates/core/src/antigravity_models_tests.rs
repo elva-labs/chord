@@ -66,7 +66,7 @@ fn no_agy_on_the_path_says_so() {
     let dir = Scratch::new("agy-models-missing");
     let vars = HashMap::from([("PATH".to_string(), dir.display().to_string())]);
     assert_eq!(
-        read(&vars, &dir, Instant::now() + Duration::from_secs(10)),
+        read(&vars, None, &dir, Instant::now() + Duration::from_secs(10)),
         Err("Antigravity CLI is not on the PATH".to_string())
     );
 }
@@ -96,7 +96,13 @@ fn a_stand_in_s_list_is_read_with_the_models_command_in_the_folder_given() {
     );
     let folder = dir.join("project");
     std::fs::create_dir_all(&folder).unwrap();
-    let catalog = read(&vars, &folder, Instant::now() + Duration::from_secs(10)).unwrap();
+    let catalog = read(
+        &vars,
+        None,
+        &folder,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .unwrap();
     assert_eq!(catalog.models.len(), 1);
     assert_eq!(catalog.models[0].efforts, ["low", "high"]);
     assert_eq!(
@@ -109,12 +115,40 @@ fn a_stand_in_s_list_is_read_with_the_models_command_in_the_folder_given() {
     );
 }
 
+/// Under an account's home, `agy` is asked with that home, which holds the
+/// account's login.
+#[cfg(unix)]
+#[test]
+fn a_stand_in_is_asked_under_the_account_s_home_where_one_is_given() {
+    let (dir, vars) = stand_in(
+        "agy-models-account",
+        "printf '%s' \"$HOME\" > \"$(dirname \"$0\")/home\"\nprintf 'model-a-low\\tModel A (Low)\\n'",
+    );
+    let account = dir.join("agy-work");
+    read(
+        &vars,
+        Some(&account),
+        &dir,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("home")).unwrap(),
+        account.to_string_lossy()
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stand_in_without_a_login_or_a_list_or_in_time_lists_nothing() {
     let read_in = |name: &str, script: &str, wait: u64| {
         let (dir, vars) = stand_in(name, script);
-        read(&vars, &dir, Instant::now() + Duration::from_secs(wait))
+        read(
+            &vars,
+            None,
+            &dir,
+            Instant::now() + Duration::from_secs(wait),
+        )
     };
     assert_eq!(
         read_in(

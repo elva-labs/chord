@@ -5312,10 +5312,12 @@ mod tests {
         let mut out = String::new();
         for (name, account) in &settings.accounts.list {
             out.push_str(name);
+            // The harnesses each platform describes alike: an Antigravity
+            // CLI account is a home of its own on macOS alone.
             for harness in crate::adapter::Registry::default()
                 .harnesses()
                 .into_iter()
-                .filter(|harness| harness.takes_account_dir())
+                .filter(|harness| harness.takes_account_dir() && !harness.moves_home())
             {
                 out.push_str(&format!(
                     " {}={:?}",
@@ -5608,6 +5610,12 @@ mod tests {
             .iter()
             .map(|(case, accounts)| read_and_written(case, accounts))
             .collect();
+        // The pinned words name the harnesses every platform describes; on
+        // macOS an Antigravity CLI account is a directory as well.
+        let out = out.replace(
+            "Claude Code, one for Codex and one for Antigravity CLI",
+            "Claude Code and one for Codex",
+        );
         assert_eq!(out, include_str!("../fixtures/accounts/hand-edits.txt"));
     }
 
@@ -5689,7 +5697,11 @@ mod tests {
                 ("Lab", "a directory of Lab is a path, not \"\""),
                 (
                     "Work",
-                    "Work is a directory for Claude Code and one for Codex"
+                    if cfg!(target_os = "macos") {
+                        "Work is a directory for Claude Code, one for Codex and one for Antigravity CLI"
+                    } else {
+                        "Work is a directory for Claude Code and one for Codex"
+                    }
                 ),
             ]
         );

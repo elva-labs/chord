@@ -734,7 +734,7 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
             registry
                 .harnesses()
                 .iter()
-                .filter(|harness| harness.takes_account_dir())
+                .filter(|harness| harness.takes_account_dir() && !harness.moves_home())
                 .map(|harness| format!("{}={:?}", harness.id, given(dirs, &harness.id)))
                 .collect::<Vec<_>>()
                 .join(" ")

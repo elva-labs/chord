@@ -1191,3 +1191,63 @@ fn hook_commands_keep_their_names_and_missing_argument_status() {
     }
     assert_eq!(ANTIGRAVITY_INSTALLER.own_folders(), PROJECT_DIRS);
 }
+
+/// On macOS an account is a home of its own, where `agy` reads the same two
+/// files: an install writes the set and the entry there as under the user's
+/// home, for an account whose home a sign-in has made `agy`'s folder in and
+/// for no other, the status asks of each, the account's session finds the
+/// entry under its home, and the last removal takes them out of each.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_account_s_home_is_given_the_set_and_the_entry_and_loses_them_with_the_last_folder() {
+    let (home, project, env) = fixture("agy-account-homes");
+    with_daemon(&home);
+    let work = home.join("agy-work");
+    std::fs::create_dir_all(work.join(ANTIGRAVITY_DIR)).unwrap();
+    let fresh = home.join("agy-fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let accounts = [
+        crate::account::Dirs::one("antigravity", "~/agy-work"),
+        crate::account::Dirs::one("antigravity", "~/agy-fresh"),
+    ];
+    let ctx = InstallCtx {
+        home: &home,
+        accounts: &accounts,
+        env: &env,
+    };
+    ANTIGRAVITY_INSTALLER
+        .add_hooks(&ctx, &project, &[])
+        .unwrap();
+    ANTIGRAVITY_INSTALLER
+        .point_accounts(&ctx, std::slice::from_ref(&project), &|_| false)
+        .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(hooks_path(&work)).unwrap(),
+        std::fs::read_to_string(hooks_path(&home)).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(servers_path(&work)).unwrap(),
+        std::fs::read_to_string(servers_path(&home)).unwrap()
+    );
+    assert!(!fresh.join(ANTIGRAVITY_DIR).exists());
+    assert!(ANTIGRAVITY_INSTALLER.status(&ctx, std::slice::from_ref(&project))[0].installed);
+    let command = daemon_path(&home).to_string_lossy().into_owned();
+    assert!(ANTIGRAVITY_INSTALLER.points_at(&home, &env, &project, Some("~/agy-work"), &command));
+    assert!(!ANTIGRAVITY_INSTALLER.points_at(&home, &env, &project, Some("~/agy-fresh"), &command));
+
+    // A set taken out of the account's file by hand is no longer in place.
+    std::fs::remove_file(hooks_path(&work)).unwrap();
+    assert!(!ANTIGRAVITY_INSTALLER.status(&ctx, std::slice::from_ref(&project))[0].installed);
+    ANTIGRAVITY_INSTALLER
+        .add_hooks(&ctx, &project, &[])
+        .unwrap();
+    assert!(ANTIGRAVITY_INSTALLER.status(&ctx, std::slice::from_ref(&project))[0].installed);
+
+    ANTIGRAVITY_INSTALLER
+        .remove_hooks(&home, &project, &[])
+        .unwrap();
+    assert!(!hooks_path(&work).exists());
+    assert_eq!(std::fs::read_to_string(servers_path(&work)).unwrap(), "");
+    assert!(!homes_path(&home).exists());
+}
