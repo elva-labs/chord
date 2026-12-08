@@ -888,6 +888,7 @@ export async function installFakeCore(
         target: GoalTarget,
         ask: "set" | "clear" | "pause" | "resume",
         change: (goal: FakeGoal) => FakeGoal | null,
+        generation?: string,
       ) => {
         goalHarness(target);
         const res = readSessionStore(target.project);
@@ -896,22 +897,32 @@ export async function installFakeCore(
         const goals = { ...(data.goals ?? {}) };
         const kept = goals[target.conversation];
         if (kept === undefined && ask !== "set") throw new Error("this session has no goal");
+        if (ask !== "set" && kept?.generation !== generation) {
+          throw new Error("the goal was set again since this request was made");
+        }
         const next = change(kept as FakeGoal);
         if (next === kept) return kept;
+        const asked = next ?? kept;
+        const known = asked.engine === "native" || asked.engine === "chord";
+        if ((ask === "pause" || ask === "resume") && !known) {
+          throw new Error("a later version of Chord runs this goal");
+        }
         const w = window as unknown as {
           __goalAsks?: unknown[];
           __goalChanged?: (event: unknown) => void;
           __goalCleared?: (event: unknown) => void;
         };
-        const asked = next ?? kept;
-        (w.__goalAsks ??= []).push({
-          conversation: target.conversation,
-          harness: target.harness,
-          session: target.session ?? null,
-          ask,
-          objective: asked.objective,
-          generation: asked.generation,
-        });
+        // A goal no engine here runs goes from the store without one.
+        if (known) {
+          (w.__goalAsks ??= []).push({
+            conversation: target.conversation,
+            harness: target.harness,
+            session: target.session ?? null,
+            ask,
+            objective: asked.objective,
+            generation: asked.generation,
+          });
+        }
         if (next === null) delete goals[target.conversation];
         else goals[target.conversation] = next;
         data.goals = goals;
@@ -3891,20 +3902,23 @@ export async function installFakeCore(
           };
           return keepGoal(target, "set", () => goal);
         },
-        goalClear: async (target: GoalTarget) => {
+        goalClear: async (target: GoalTarget, generation: string) => {
           goalHarness(target);
           const res = readSessionStore(target.project);
           if (res.unreadable || !res.found) throw new Error("the session store is not there to keep a goal in");
           const kept = goalsOf(target.project)[target.conversation];
           if (kept === undefined) return false;
-          keepGoal(target, "clear", () => null);
+          keepGoal(target, "clear", () => null, generation);
           return true;
         },
-        goalPause: async (target: GoalTarget) =>
-          keepGoal(target, "pause", (goal) =>
-            goal.paused ? goal : { ...goal, paused: true, updatedAt: Math.floor(Date.now() / 1000) },
+        goalPause: async (target: GoalTarget, generation: string) =>
+          keepGoal(
+            target,
+            "pause",
+            (goal) => (goal.paused ? goal : { ...goal, paused: true, updatedAt: Math.floor(Date.now() / 1000) }),
+            generation,
           ),
-        goalResume: async (target: GoalTarget) =>
+        goalResume: async (target: GoalTarget, generation: string) =>
           keepGoal(target, "resume", (goal) =>
             !goal.paused && goal.status !== "stopped" && goal.tries === 0
               ? goal
@@ -3915,6 +3929,7 @@ export async function installFakeCore(
                   status: goal.status === "stopped" ? "active" : goal.status,
                   updatedAt: Math.floor(Date.now() / 1000),
                 },
+            generation,
           ),
         onGoalChanged: async (handler: (event: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__goalChanged = handler;

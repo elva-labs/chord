@@ -3793,12 +3793,15 @@ export interface Core {
   /** Sets a conversation's goal in place of any it had, with a budget of
       tokens where its harness keeps one; answers with the goal kept. */
   goalSet(target: GoalTarget, objective: string, budget?: number | null): Promise<SessionGoal>;
-  /** Clears a conversation's goal; answers whether it had one. */
-  goalClear(target: GoalTarget): Promise<boolean>;
-  /** Pauses a conversation's goal: no more goal turns after the running one. */
-  goalPause(target: GoalTarget): Promise<SessionGoal>;
-  /** Resumes a conversation's goal, with its tries counted afresh. */
-  goalResume(target: GoalTarget): Promise<SessionGoal>;
+  /** Clears a conversation's goal, the setting of it `generation` names;
+      answers whether it had one. A goal set again since is refused. */
+  goalClear(target: GoalTarget, generation: string): Promise<boolean>;
+  /** Pauses a conversation's goal, the setting of it `generation` names:
+      no more goal turns after the running one. */
+  goalPause(target: GoalTarget, generation: string): Promise<SessionGoal>;
+  /** Resumes a conversation's goal, the setting of it `generation` names,
+      with its tries counted afresh. */
+  goalResume(target: GoalTarget, generation: string): Promise<SessionGoal>;
   /** A conversation's goal was set or changed, on a local or remote core. */
   onGoalChanged(handler: (event: GoalChanged) => void): Promise<() => void>;
   /** A conversation's goal was cleared, on a local or remote core. */
@@ -4555,9 +4558,12 @@ const tauriCore: Core = {
   },
   goalSet: (target, objective, budget) =>
     invoke<SessionGoal>("goal_set", { ...target, session: target.session ?? null, objective, budget: budget ?? null }),
-  goalClear: (target) => invoke<boolean>("goal_clear", { ...target, session: target.session ?? null }),
-  goalPause: (target) => invoke<SessionGoal>("goal_pause", { ...target, session: target.session ?? null }),
-  goalResume: (target) => invoke<SessionGoal>("goal_resume", { ...target, session: target.session ?? null }),
+  goalClear: (target, generation) =>
+    invoke<boolean>("goal_clear", { ...target, session: target.session ?? null, generation }),
+  goalPause: (target, generation) =>
+    invoke<SessionGoal>("goal_pause", { ...target, session: target.session ?? null, generation }),
+  goalResume: (target, generation) =>
+    invoke<SessionGoal>("goal_resume", { ...target, session: target.session ?? null, generation }),
   async onGoalChanged(handler) {
     return listen<GoalChanged>("goal_changed", (event) => handler(event.payload));
   },
