@@ -1999,12 +1999,15 @@ Chord takes no other shape, no other field and no longer reason.
   marked as gone. Only a try that went is ever counted. A reservation
   left there, by a Chord that stopped or failed before it heard back
   from the session, counts nothing: whether its line went is not known,
-  so the goal's next write pauses the goal, and it goes on only once the
-  user resumes it. Where the line went and the goal's new count could
-  not be written, the try stays there, owed: the goal's next write, by
-  any Chord on the store and after a restart, a turn's report, a line, a
-  message of the user's, a pause or a resume, counts it first, and while
-  it cannot, nothing is changed and no goal line goes. Each count of
+  so the next read of the store, by any Chord on it and after a restart,
+  pauses the goal with that as its last check, and it goes on only once
+  the user resumes it. Where the line went and the goal's new count
+  could not be written, the try stays there, owed: the next read or
+  write of the store, by any Chord on it and after a restart, counts it
+  first, and while a write of the goal cannot, nothing is changed and no
+  goal line goes. Where the mark that the line went could not be
+  written either, the try stays reserved, and the goal is paused instead
+  of counting it. Each count of
   tries in a row is a streak of its own, begun afresh by a message of the
   user's and by Resume, and a try owed to one streak is never laid over
   another, even one at the same number. A goal that has had its five
