@@ -21,6 +21,18 @@ as it is. Each request gets a thread, so a slow `git status` never holds up
 a keystroke. It ends when stdin does, and with it every session it was
 running.
 
+**The hub** stands between the daemon's core and its clients. Answers go
+only to the client that asked, under the id it gave. Every event goes to
+every client with a sequence number, and the latest events, up to 4 MB or
+ten minutes, are kept so that a client can be sent what came after a number
+it names. Each pty keeps its last megabyte of output with the running byte
+offset; the client that started a pty hears it from the first byte, and
+`pty_attach` sends any other client the bytes from an offset, then the live
+ones. Nothing the hub sends waits on a client: each has a queue drained by a
+thread of its own, and one that falls 16 MB behind is cut off, so a client
+that stops reading never holds up an agent. The daemon has one client, its
+stdout, and ends when that one is cut off as it does at the end of stdin.
+
 **The connection** is the near end: the process that carries the lines,
 calls that block for their answer, events to a callback, and a pty's bytes
 to the output attached for it. Bytes that arrive before anyone attached are

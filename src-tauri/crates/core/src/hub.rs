@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::events::{Output, Sink};
-use crate::protocol::{dispatch, Message, Request, PTY_OUTPUT};
+use crate::protocol::{agreed, dispatch, Message, Request, PTY_OUTPUT};
 use crate::Core;
 
 /// The request that attaches a client to a pty's output.
@@ -111,6 +111,8 @@ struct State {
 struct Client {
     queue: Arc<Queue>,
     closer: Option<Closer>,
+    /// The protocol this client's hello agreed, 0 until one has.
+    protocol: u32,
 }
 
 struct Logged {
@@ -177,6 +179,7 @@ impl Hub {
             Client {
                 queue: Arc::clone(&queue),
                 closer,
+                protocol: 0,
             },
         );
         drop(state);
@@ -201,6 +204,12 @@ impl Hub {
                 state.empty_since = Some(Instant::now());
             }
         }
+    }
+
+    /// The protocol `client`'s hello agreed, 0 until one has or once it
+    /// has gone.
+    pub fn protocol(&self, client: ClientId) -> u32 {
+        self.lock().clients.get(&client).map_or(0, |c| c.protocol)
     }
 
     /// How many clients are attached.
@@ -251,6 +260,11 @@ impl Hub {
             };
             dispatch(core, &request.method, request.params, make_output)
         };
+        if let Some(picked) = agreed(&request.method, &result) {
+            if let Some(c) = self.lock().clients.get_mut(&client) {
+                c.protocol = picked;
+            }
+        }
         let answer = match result {
             Ok(result) => Message::ok(request.id, result),
             Err(error) => Message::err(request.id, error),
@@ -777,6 +791,28 @@ mod tests {
             assert!(heard.iter().all(|line| line["event"] == "tick"));
         }
         assert_eq!(hub.latest(), 5);
+    }
+
+    #[test]
+    fn each_client_keeps_the_protocol_its_own_hello_agreed() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Core::new(hub.clone());
+        let (one, two) = (Lines::default(), Lines::default());
+        let (a, _) = hub.connect(one.writer(), None, None);
+        let (b, _) = hub.connect(two.writer(), None, None);
+        let hello = |id, range: [u32; 2]| Request {
+            id,
+            method: "hello".into(),
+            params: json!({ "protocol": range }),
+        };
+        hub.serve(&core, a, hello(1, [crate::protocol::PROTOCOL; 2]));
+        // A range this core cannot meet is refused and agrees nothing.
+        hub.serve(&core, b, hello(1, [u32::MAX; 2]));
+        assert_eq!(hub.protocol(a), crate::protocol::PROTOCOL);
+        assert_eq!(hub.protocol(b), 0);
+        hub.leave(a);
+        assert_eq!(hub.protocol(a), 0);
     }
 
     #[test]
