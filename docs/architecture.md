@@ -118,7 +118,9 @@ bounded number of frame documents and lets the oldest go; a frame that
 loads again after its document went is handed it anew, and a page the app
 cannot serve says it could not be drawn. An image from the web that a
 Markdown document names, once the user loads it, is fetched by the core
-and drawn from its bytes.
+on the user's machine and drawn from its bytes, also for a document on a
+remote machine; the remote daemon never fetches from the web for the
+window.
 
 A presented page loads the files in its own folder from an address for
 that drawing alone. When the user asks to load it anyhow, the app gives a
