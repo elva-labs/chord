@@ -746,7 +746,8 @@ export class Conversation {
   /**
    * The conversation went back to before `message`: its entry and every
    * one after it leave the thread, with the messages and turns they held,
-   * and a line marks the place, at `at`. What left is kept until anything
+   * and a line marks the place, at `at`. The team lines among them stay,
+   * going back leaving the team as it is. What left is kept until anything
    * is said from there, for undoing it. Answers the ids of the messages
    * that left, oldest first; none where the thread does not hold the
    * message.
@@ -778,6 +779,7 @@ export class Conversation {
     this.order = this.order.filter((id) => !gone.includes(id) && !ran.has(id));
     this.current = null;
     this.entries = this.entries.slice(0, index);
+    for (const entry of left) if (entry.kind === "team") this.#push({ ...entry });
     this.#push({ kind: "rewound", key: "", at, undo: false });
     return gone;
   }
