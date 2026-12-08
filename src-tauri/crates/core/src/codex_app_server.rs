@@ -933,8 +933,8 @@ struct Child {
     call: String,
     /// What that call asked of it, which the next run it starts takes.
     prompt: Option<String>,
-    /// How many runs of work it has started, each a task of its own.
-    runs: u32,
+    /// The tasks of the runs of work it has started, the last its latest.
+    runs: Vec<String>,
     /// What Codex calls it.
     named: Named,
     /// Its last run's task is still told as at work.
@@ -975,13 +975,19 @@ pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// The task of a subagent's run: its first run's is its thread, and each
-/// later one's its thread with the run's number, `thread#2`.
-pub(crate) fn run_task(thread: &str, run: u32) -> String {
-    if run <= 1 {
-        thread.to_string()
+/// The task of a subagent's next run, under `call`, after the runs it has
+/// had: its first run's is its thread, and a later one's its thread and
+/// the call, `thread#call`, with how many runs it has had to tell apart
+/// two under one call, `thread#call#3`.
+pub(crate) fn run_task(thread: &str, call: &str, runs: &[String]) -> String {
+    if runs.is_empty() {
+        return thread.to_string();
+    }
+    let task = format!("{thread}#{call}");
+    if runs.contains(&task) {
+        format!("{task}#{}", runs.len() + 1)
     } else {
-        format!("{thread}#{run}")
+        task
     }
 }
 
@@ -2948,7 +2954,7 @@ impl AppServer {
                 Child {
                     call: call.to_string(),
                     prompt: text(&item["prompt"]),
-                    runs: 0,
+                    runs: Vec::new(),
                     named: self.roles.remove(&thread).unwrap_or_default(),
                     open: false,
                     active: true,
@@ -2995,9 +3001,10 @@ impl AppServer {
             return;
         };
         child.open = true;
-        child.runs += 1;
+        let task = run_task(thread, &child.call, &child.runs);
+        child.runs.push(task.clone());
         out.events.push(Event::TaskStarted {
-            task: run_task(thread, child.runs),
+            task,
             call: Some(child.call.clone()),
             kind: TaskKind::Agent,
             description: None,
@@ -3025,7 +3032,11 @@ impl AppServer {
         };
         child.open = false;
         out.events.push(Event::TaskFinished {
-            task: run_task(thread, child.runs),
+            task: child
+                .runs
+                .last()
+                .cloned()
+                .unwrap_or_else(|| thread.to_string()),
             call: Some(child.call.clone()),
             status,
             summary: summary.filter(|summary| !summary.trim().is_empty()),
@@ -3065,7 +3076,7 @@ impl AppServer {
             Some(child) => {
                 child.named = named.clone();
                 out.events.push(Event::TaskProgress {
-                    task: run_task(id, child.runs),
+                    task: child.runs.last().cloned().unwrap_or_else(|| id.to_string()),
                     call: Some(child.call.clone()),
                     tool: None,
                     description: None,

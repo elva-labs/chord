@@ -6288,7 +6288,7 @@ fn a_subagent_set_working_again_runs_again_as_a_task_of_its_own() {
     );
     message["params"]["item"]["prompt"] = json!("Now check the tests.");
     let out = events(&mut driver, &[message]);
-    assert_eq!(runs(&out), ["start child-1#2 msg child-1"]);
+    assert_eq!(runs(&out), ["start child-1#msg msg child-1"]);
     assert!(
         out.iter().any(|event| matches!(event, Event::TaskStarted { prompt: Some(prompt), role: Some(role), nickname: Some(_), .. }
             if prompt == "Now check the tests." && role == "explorer")),
@@ -6324,12 +6324,12 @@ fn a_subagent_set_working_again_runs_again_as_a_task_of_its_own() {
     assert_eq!(
         runs(&out),
         [
-            "end child-1#2 msg Completed",
-            "start child-1#3 more child-1"
+            "end child-1#msg msg Completed",
+            "start child-1#more more child-1"
         ]
     );
     let out = events(&mut driver, &[completed("completed")]);
-    assert_eq!(runs(&out), ["end child-1#3 more Lost"]);
+    assert_eq!(runs(&out), ["end child-1#more more Lost"]);
 }
 
 #[test]
@@ -6363,8 +6363,8 @@ fn a_subagent_of_an_earlier_turn_runs_again_under_the_later_turn_s_call() {
     assert_eq!(
         runs(&out),
         [
-            "start child-1#2 again child-1",
-            "end child-1#2 again Failed"
+            "start child-1#again again child-1",
+            "end child-1#again again Failed"
         ]
     );
 
@@ -6380,7 +6380,7 @@ fn a_subagent_of_an_earlier_turn_runs_again_under_the_later_turn_s_call() {
             json!({"child-1": {"status": "running"}}),
         )],
     );
-    assert_eq!(runs(&out), ["start child-1#3 wa3 child-1"]);
+    assert_eq!(runs(&out), ["start child-1#wa3 wa3 child-1"]);
 }
 
 #[test]
@@ -6500,4 +6500,40 @@ fn a_subagent_s_end_withdraws_what_it_asked_however_it_ends() {
             .position(|e| matches!(e, Event::TaskFinished { .. }));
         assert!(withdrawn < finished, "{how}: {:?}", reading.events);
     }
+}
+
+#[test]
+fn two_runs_under_one_call_are_told_apart() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let child_turn = |method: &str, id: &str| {
+        notification(
+            method,
+            json!({"threadId": "child-1", "turn": {"id": id, "status": "completed", "items": [], "error": null}}),
+        )
+    };
+    let out = events(
+        &mut driver,
+        &[
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "completed"}}),
+            ),
+            collab("msg", "sendMessage", json!({"child-1": {}})),
+            child_turn("turn/started", "c2"),
+            child_turn("turn/completed", "c2"),
+            child_turn("turn/started", "c3"),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1 sp child-1",
+            "end child-1 sp Completed",
+            "start child-1#msg msg child-1",
+            "end child-1#msg msg Completed",
+            "start child-1#msg#3 msg child-1"
+        ]
+    );
 }

@@ -402,13 +402,13 @@ describe("subagents that are conversations of their own", () => {
     expect(subagentsOf(conversation).map((one) => [one.call, one.thread, one.state])).toEqual([["sp1", "child-1", "done"]]);
 
     at(3000);
-    play(...setWorking("msg", "child-1", "child-1#2", "Now check the tests.\nQuietly."));
+    play(...setWorking("msg", "child-1", "child-1#msg", "Now check the tests.\nQuietly."));
     expect(subagentsOf(conversation)).toEqual([
       { call: "sp1", about: "Map how invoices are exported today.", kind: "explorer", thread: "child-1", state: "done", at: 2000, began: 1000 },
       { call: "msg", about: "Now check the tests.", kind: "explorer", thread: "child-1", state: "running", at: 3000, began: 3000 },
     ]);
     at(4000);
-    play(taskEnded("child-1#2", "msg", "completed"));
+    play(taskEnded("child-1#msg", "msg", "completed"));
     expect(subagentsOf(conversation).map((one) => [one.call, one.state])).toEqual([
       ["sp1", "done"],
       ["msg", "done"],
@@ -422,7 +422,7 @@ describe("subagents that are conversations of their own", () => {
     play(taskEnded("child-1", "sp1", "completed"), ended(), state("idle"));
     expect(subagentsOf(conversation)).toEqual([]);
     at(3000);
-    play(state("working"), turn(), ...setWorking("msg", "child-1", "child-1#2", "Again."));
+    play(state("working"), turn(), ...setWorking("msg", "child-1", "child-1#msg", "Again."));
     expect(subagentsOf(conversation).map((one) => [one.call, one.thread, one.state])).toEqual([["msg", "child-1", "running"]]);
     // It asks under that call.
     play({
