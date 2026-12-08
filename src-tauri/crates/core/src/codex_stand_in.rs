@@ -4252,7 +4252,7 @@ fn goal_session(
     adjust: impl FnOnce(&mut Launch),
 ) -> Harness {
     let recorder = Arc::new(Recorder::default());
-    let sink = core.goal_tap(recorder.clone());
+    let sink = core.goal_tap(recorder.clone(), crate::codex_harness::ID, None);
     start_on(
         name,
         scenario,
@@ -4420,7 +4420,7 @@ fn a_goal_is_set_paused_resumed_and_cleared_in_the_thread_and_kept_as_codex_has_
         ]
     );
     // The window hears of the goal, not of what Codex told of it.
-    assert!(h.events().iter().all(|event| event["type"] != "goal"));
+    assert!(h.events().iter().all(|event| event["type"] != "goalReport"));
     h.stop();
 }
 
@@ -4849,7 +4849,7 @@ fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
         .unwrap_err();
     assert_eq!(
         elsewhere,
-        format!("the session {} is on another conversation", h.id)
+        format!("session {} runs another conversation", h.id)
     );
     // Nor is a goal set outside a session running in Chord.
     assert_eq!(

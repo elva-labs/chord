@@ -784,7 +784,8 @@ naming the session and its kind:
   the main agent's Stop hook keeps it from stopping or fails, the notice
   says what the hook said, without its colour codes and cut to its first
   three lines: as information when it sent the agent back to work, as a
-  warning when it failed. A subagent's Stop hook is not told apart from
+  warning when it failed. A check of the session's goal that sent the
+  agent on is a goal line instead, left out of the notice. A subagent's Stop hook is not told apart from
   the main agent's in what the harness writes, so its notice says only
   that a stop hook reported a problem. When Chord's own hold sent a team's
   lead back, the notice says so in Chord's words, with the gate that

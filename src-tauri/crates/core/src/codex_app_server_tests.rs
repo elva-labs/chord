@@ -7002,14 +7002,14 @@ fn unordered(told: Vec<Event>) -> Vec<Event> {
     let mut last = 0;
     told.into_iter()
         .map(|event| match event {
-            Event::Goal {
+            Event::GoalReport {
                 conversation,
                 goal,
                 order,
             } => {
                 assert!(order > last, "{order} after {last}");
                 last = order;
-                Event::Goal {
+                Event::GoalReport {
                     conversation,
                     goal,
                     order: 0,
@@ -7226,12 +7226,12 @@ fn codex_tells_its_goal_as_it_changes_and_never_another_thread_s() {
             ]
         )),
         [
-            Event::Goal {
+            Event::GoalReport {
                 conversation: THREAD.into(),
                 goal: Some(heard_as(GoalStatus::Stuck, false)),
                 order: 0,
             },
-            Event::Goal {
+            Event::GoalReport {
                 conversation: THREAD.into(),
                 goal: None,
                 order: 0,
@@ -7253,7 +7253,7 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
     for (answer, told) in [
         (
             json!({"result": {"goal": codex_goal("paused")}}),
-            vec![Event::Goal {
+            vec![Event::GoalReport {
                 conversation: THREAD.into(),
                 goal: Some(heard_as(GoalStatus::Active, true)),
                 order: 0,
@@ -7261,7 +7261,7 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
         ),
         (
             json!({"result": {"goal": null}}),
-            vec![Event::Goal {
+            vec![Event::GoalReport {
                 conversation: THREAD.into(),
                 goal: None,
                 order: 0,

@@ -442,6 +442,8 @@ function isWork(body: IntegratedEventBody): boolean {
     case "compacting":
     case "compacted":
     case "compactFailed":
+    case "goal":
+    case "goalReport":
     case "state":
     case "ready":
     case "configured":

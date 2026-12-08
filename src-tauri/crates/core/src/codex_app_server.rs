@@ -2632,7 +2632,7 @@ impl AppServer {
             Sent::GoalRead => {
                 // A Codex with no goals, or a read that fails, tells nothing.
                 if let (Ok(result), Some(thread)) = (&reply, self.own_thread()) {
-                    out.events.push(Event::Goal {
+                    out.events.push(Event::GoalReport {
                         conversation: thread.to_string(),
                         goal: heard_goal(&result["goal"]),
                         order: goal_order(),
@@ -3797,7 +3797,7 @@ impl AppServer {
             "thread/goal/updated" => {
                 if let (Some(thread), Some(goal)) = (self.own_thread(), heard_goal(&params["goal"]))
                 {
-                    out.events.push(Event::Goal {
+                    out.events.push(Event::GoalReport {
                         conversation: thread.to_string(),
                         goal: Some(goal),
                         order: goal_order(),
@@ -3806,7 +3806,7 @@ impl AppServer {
             }
             "thread/goal/cleared" => {
                 if let Some(thread) = self.own_thread() {
-                    out.events.push(Event::Goal {
+                    out.events.push(Event::GoalReport {
                         conversation: thread.to_string(),
                         goal: None,
                         order: goal_order(),

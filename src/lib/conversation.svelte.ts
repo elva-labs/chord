@@ -78,6 +78,9 @@ export interface Message {
       that went on from its notes, or was started again as a new one, is
       another than the one the agent runs now. */
   conversationId?: string | null;
+  /** A command about the session's goal, drawn as a goal line rather
+      than in the thread. */
+  goal?: boolean;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -1314,6 +1317,7 @@ export class Conversation {
       message.text = event.text;
       message.images = event.images;
     }
+    if (event.goal === true) message.goal = true;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
@@ -1350,6 +1354,7 @@ export class Conversation {
   #place(message: Message) {
     if (message.placed) return;
     message.placed = true;
+    if (message.goal === true) return;
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
   }
