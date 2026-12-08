@@ -1911,9 +1911,42 @@ Who runs a goal is the harness's to say in its
 Codex and Claude Code have, or Chord's judge, as for Antigravity CLI. A
 harness's own goals can send one session's goal to Chord's judge where
 that session cannot run them, and the goal keeps the engine that runs it,
-which its later requests go to. In this version each engine records the
-requests it is given and does no goal work: no check is made and no turn
-is started for a goal.
+which its later requests go to. Codex runs its goals itself, as below.
+In this version Claude Code's own goals and Chord's judge record the
+requests they are given and do no goal work: no check is made and no turn
+is started for such a goal.
+
+A Codex goal is Codex's own goal for the conversation's thread. It is
+set, cleared, paused and resumed only in a session running in Chord, and
+each request goes to the thread through that session. Setting a goal
+clears any the thread had first, so a goal set again starts with nothing
+spent, and an active goal sets Codex to work on it at once. The budget of
+tokens is Codex's, and Codex decides by itself when the goal is met, when
+it is stuck, when its budget is spent and when a usage limit holds it.
+Chord keeps each change Codex tells, with the tokens and time Codex says
+it spent, and the window hears of it as a goal changed. Pause and Resume
+are Codex's own paused and active: a paused goal gets no more work from
+Codex. Codex goes on with an active goal by itself, turn after turn, and
+in this version Chord counts none of those turns as tries, so the cap of
+five tries in a row below does not stop a Codex goal: Pause, its budget and
+Codex's own judgement do. A goal Chord stopped is paused in Codex too. Codex
+gives no reason when it finds a goal not met, so a Codex goal has no last
+check.
+
+When a Codex conversation is resumed in Chord, Chord reads the thread's
+goal, and in a running session it hears each change Codex tells. A goal
+with another objective than the one Chord keeps, or one set again since,
+was set or changed in Codex's own terminal: it takes the kept goal's place
+as a fresh setting, with what Codex spent on it and none of Chord's tries,
+shows as set by the harness, and a request made for the goal before it is
+refused. A pause or resume Codex carries out on a goal changed in its
+terminal meanwhile is refused, and the goal Codex answered with is kept
+as such a fresh setting. Where another Chord set the goal again or cleared
+it meanwhile, Codex is instead left with the goal the store keeps. A goal Chord kept that the thread no longer has is cleared, and
+Chord's own goal takes what Codex spent on it meanwhile. Codex's news of the goal is taken in the order Codex told it:
+what it told before the answer to one of Chord's requests is passed over,
+and what it told after, such as the goal met or changed in the terminal a
+moment later, is kept once that answer is.
 
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused
@@ -1927,10 +1960,18 @@ Requests for one conversation's goal are carried out one at a time, in
 order. A clear, pause or resume names the setting of the goal the window
 saw, and one made for a goal since set again, from this window or
 another, is refused before any engine is asked. A request the store then
-cannot keep leaves the engines with the goal the store keeps: the
-request is taken back, or, where another Chord on the same store set the
+cannot keep, and one an engine may have carried out in part or whole
+though it failed, as a Codex set refused after the clear before it, a
+set, pause or resume Codex took but answered with no goal it names, or a
+request Codex never answered, leaves the engines with the goal the store
+keeps: the request is taken back, or, where another Chord on the same store set the
 goal again or cleared it meanwhile, the engine is given that goal or
-none. A goal kept by a later version of Chord keeps
+none. A goal given back keeps what was spent on it: Codex starts a goal it
+is given with nothing spent, so it gets only what is left of the budget,
+and what it spends after adds to what was spent before. It is kept as
+its engine took it before another Chord on the same store can change it.
+A goal whose
+budget is spent is not given back, and the request says so. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
 

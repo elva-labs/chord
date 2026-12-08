@@ -15,11 +15,20 @@
 //! request and every report from an engine names, so a request or report
 //! for a goal since replaced or cleared never lands on the one there now.
 //!
+//! A harness that runs goals of its own also tells what it has of the
+//! goal, as [`Heard`]: its work's standing and what it spent, and a goal
+//! the user set in its own terminal. Each report and each request's answer
+//! is numbered in the order the harness's output was read, so a report read
+//! before an answer Chord kept is passed over, and one read after it is
+//! kept, however late it is carried out.
+//!
 //! Chord caps goal work at [`MOST_TRIES`] tries in a row without a message
 //! from the user. A try is each time the goal was found not met and work
 //! went on, so the cap stops every engine at the same point. A check that
 //! finds it not met is recorded apart from the try, which is counted only
-//! once work did go on.
+//! once work did go on. The turns a harness that runs goals of its own
+//! starts by itself are not counted as tries, so the cap does not stop
+//! them.
 //!
 //! Every field of a kept goal defaults on read, and fields and values it
 //! does not know are kept through writes, so the store is read by the
@@ -75,7 +84,8 @@ pub enum GoalStatus {
     BudgetSpent,
     /// A usage limit holds it until the limit resets.
     WaitsForLimit,
-    /// A standing a later version of Chord wrote, kept as it was.
+    /// A standing this version does not know, as a later version of Chord
+    /// or the harness named it, kept as it was.
     #[serde(untagged)]
     Other(String),
 }
@@ -144,6 +154,28 @@ impl GoalCheck {
     }
 }
 
+/// A goal as a harness that runs goals of its own has it, in Chord's
+/// words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heard {
+    pub objective: String,
+    /// Where its work stands. Read only where it is not paused.
+    pub status: GoalStatus,
+    pub paused: bool,
+    pub budget: Option<u64>,
+    pub tokens_used: u64,
+    pub seconds_used: u64,
+    /// When the harness set it, in seconds since the epoch, which tells
+    /// one setting of the harness's goal from another.
+    pub set_at: u64,
+    pub updated_at: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// A session's goal as Chord keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -166,6 +198,13 @@ pub struct Goal {
     pub tokens_used: u64,
     /// The seconds worked on it since it was set.
     pub seconds_used: u64,
+    /// The tokens and seconds spent on it before a harness that runs goals
+    /// of its own was given it back with nothing spent, which what the
+    /// harness tells it spent adds to, as its budget does.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub carried_tokens: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub carried_seconds: u64,
     /// The last check that found it not met. None before one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_check: Option<GoalCheck>,
@@ -228,6 +267,22 @@ impl Goal {
             updated_at: now,
             ..Self::default()
         })
+    }
+
+    /// What is left of its budget, None for none.
+    pub fn budget_left(&self) -> Option<u64> {
+        self.budget
+            .map(|budget| budget.saturating_sub(self.tokens_used))
+    }
+
+    /// It as an engine given it back with nothing spent on it has it: what
+    /// was spent is carried, so what the engine tells it spent adds to it.
+    pub fn carried(&self) -> Self {
+        Self {
+            carried_tokens: self.tokens_used,
+            carried_seconds: self.seconds_used,
+            ..self.clone()
+        }
     }
 
     /// Paused by the user at `now`. Says whether that changed it.
@@ -296,6 +351,70 @@ impl Goal {
     pub fn goes_on(&self) -> bool {
         !self.paused && self.status == GoalStatus::Active
     }
+
+    /// One the harness has that Chord did not set, as the user set it in
+    /// the harness's own terminal, run by the harness's own goals.
+    pub fn of_harness(heard: &Heard) -> Self {
+        let mut goal = Self {
+            generation: uuid::Uuid::new_v4().to_string(),
+            origin: GoalOrigin::Harness.into(),
+            engine: GoalEngine::Native.into(),
+            ..Self::default()
+        };
+        goal.hear(heard);
+        goal
+    }
+
+    /// Whether the harness's goal `heard` is this one: the same objective,
+    /// set at the same time. Any other was set or changed in the harness's
+    /// own terminal.
+    pub fn is(&self, heard: &Heard) -> bool {
+        heard.set_at == self.set_at && heard.objective == self.objective
+    }
+
+    /// Takes what the harness has of it: its objective, standing, budget
+    /// and what it spent, after what was carried. Paused, its standing is
+    /// kept as it was.
+    pub fn hear(&mut self, heard: &Heard) {
+        if !heard.objective.trim().is_empty() {
+            self.objective.clone_from(&heard.objective);
+        }
+        self.paused = heard.paused;
+        if !heard.paused {
+            self.status = heard.status.clone();
+        }
+        self.budget = heard
+            .budget
+            .map(|budget| budget.saturating_add(self.carried_tokens));
+        self.tokens_used = heard.tokens_used.saturating_add(self.carried_tokens);
+        self.seconds_used = heard.seconds_used.saturating_add(self.carried_seconds);
+        self.set_at = heard.set_at;
+        self.updated_at = heard.updated_at;
+    }
+}
+
+/// The goal to keep once the harness told `heard` of its own goal, or that
+/// it has none, where `kept` is the one kept. A report comes after every
+/// request's answer Chord kept, so it is the harness's goal as it is now.
+/// The harness's goal is the one kept where it has the same objective and
+/// was set at the same time; any other is a goal set or changed in the
+/// harness's own terminal, which takes the kept one's place as a fresh
+/// setting. A goal run by Chord's judge, or by an engine of a later
+/// version, is left as it is.
+pub fn heard(kept: Option<Goal>, heard: Option<&Heard>) -> Option<Goal> {
+    match (kept, heard) {
+        (Some(kept), _) if kept.engine.known() != Some(GoalEngine::Native) => Some(kept),
+        (Some(_), None) | (None, None) => None,
+        (None, Some(heard)) => Some(Goal::of_harness(heard)),
+        (Some(mut kept), Some(heard)) => {
+            if kept.is(heard) {
+                kept.hear(heard);
+                Some(kept)
+            } else {
+                Some(Goal::of_harness(heard))
+            }
+        }
+    }
 }
 
 /// What an engine is asked to do with a session's goal.
@@ -310,15 +429,24 @@ pub enum Ask {
     Pause,
     /// Go on with it.
     Resume,
+    /// Put back a goal Chord keeps that the engine may no longer have, as
+    /// it is kept: with what was spent on it and only what is left of its
+    /// budget, never a fresh one.
+    Restore,
 }
 
 /// Who a goal request is about: the conversation, the harness it runs
-/// on, and the integrated session running it, where one is.
-#[derive(Debug, Clone, Copy)]
+/// on, and the integrated session running it, where one is, among the
+/// integrated sessions here.
+#[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub conversation: &'a str,
     pub harness: &'a str,
     pub session: Option<&'a str>,
+    pub sessions: &'a crate::integrated::Sessions,
+    /// Where an engine whose answers are numbered as its reports are says
+    /// which it answered with.
+    pub lanes: &'a Lanes,
 }
 
 /// What runs a session's goal: a harness's own goals, or Chord's judge.
@@ -341,9 +469,62 @@ pub trait Engine: Send + Sync {
     /// Carries out `ask` for `goal`, the goal as Chord keeps it once the
     /// request is carried out, or for a clear the goal that goes. Answers
     /// with the goal as the engine took it, which Chord keeps; it keeps
-    /// the generation and engine it was given. An error refuses the
-    /// request with nothing carried out.
-    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String>;
+    /// the generation and engine it was given. A refusal says whether the
+    /// engine may have carried out some or all of the request all the same.
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal>;
+}
+
+/// Why an engine did not carry out a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    /// The engine may have carried out some or all of the request: it
+    /// failed after a first step it took, or was not heard from once the
+    /// request went to it. Chord then leaves the engine with the goal it
+    /// keeps. False where nothing was carried out.
+    pub unsettled: bool,
+    /// The goal the engine holds in place of the one the request was for,
+    /// set or changed in the harness's own terminal meanwhile, as the
+    /// engine has it once the request was carried out on it. Chord keeps
+    /// it as a fresh setting in place of the one the request was for.
+    pub replaced: Option<Box<Goal>>,
+}
+
+impl Refusal {
+    /// A refusal where the engine may have carried out the request.
+    pub fn unsettled(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            unsettled: true,
+            replaced: None,
+        }
+    }
+
+    /// A refusal of a request about a goal the engine holds `now` in
+    /// place of.
+    pub fn replaced(now: Goal) -> Self {
+        Self {
+            reason: "the goal was changed in the agent's own terminal meanwhile".into(),
+            unsettled: false,
+            replaced: Some(Box::new(now)),
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            unsettled: false,
+            replaced: None,
+        }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
 }
 
 /// A request an engine took, as [`Stub`] records it.
@@ -395,7 +576,7 @@ impl Engine for Stub {
         Ok(self.runs)
     }
 
-    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
         let mut kept = self
             .asked
             .lock()
@@ -415,7 +596,7 @@ impl Engine for Stub {
     }
 }
 
-/// The engine Codex's and Claude Code's own goals go through: a stub.
+/// The engine Claude Code's own goals go through: a stub.
 pub static NATIVE: Stub = Stub::new(GoalEngine::Native);
 
 /// Chord's judge, which runs the goals of a harness with none of its own,
@@ -445,8 +626,8 @@ pub fn engine_for<'a>(
 /// when the store then could not keep the goal.
 pub fn undoing(ask: Ask) -> Ask {
     match ask {
-        Ask::Set => Ask::Clear,
-        Ask::Clear => Ask::Set,
+        Ask::Set | Ask::Restore => Ask::Clear,
+        Ask::Clear => Ask::Restore,
         Ask::Pause => Ask::Resume,
         Ask::Resume => Ask::Pause,
     }
@@ -454,13 +635,41 @@ pub fn undoing(ask: Ask) -> Ask {
 
 /// Goal work in order, one conversation at a time: what is done for a
 /// conversation waits for what is being done for it, and work for other
-/// conversations goes on beside it.
+/// conversations goes on beside it. It also holds, per conversation, the
+/// number of the latest of a harness's reports or answers Chord took, so
+/// that one read before it does not undo it.
 #[derive(Default)]
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    heard: Mutex<HashMap<String, u64>>,
 }
 
 impl Lanes {
+    /// Says that the goal of `conversation` was taken as the harness had it
+    /// once it told `order`.
+    pub fn answered(&self, conversation: &str, order: u64) {
+        let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        let latest = heard.entry(conversation.to_string()).or_default();
+        *latest = (*latest).max(order);
+    }
+
+    /// Runs `work` for what a harness told of `conversation`'s goal as
+    /// `order`, as [`Lanes::run`] does, unless what Chord took of it since
+    /// was told later. None where it was.
+    pub fn hear<R>(&self, conversation: &str, order: u64, work: impl FnOnce() -> R) -> Option<R> {
+        self.run(conversation, || {
+            {
+                let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+                let latest = heard.entry(conversation.to_string()).or_default();
+                if order <= *latest {
+                    return None;
+                }
+                *latest = order;
+            }
+            Some(work())
+        })
+    }
+
     /// Runs `work` once nothing else runs for `conversation`.
     pub fn run<R>(&self, conversation: &str, work: impl FnOnce() -> R) -> R {
         let lane = {
@@ -729,10 +938,14 @@ mod tests {
     fn the_stub_records_each_request_and_keeps_only_the_last() {
         let stub = Stub::new(GoalEngine::Native);
         let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();
+        let sessions = crate::integrated::Sessions::default();
+        let lanes = Lanes::default();
         let target = |conversation| Target {
             conversation,
             harness: "codex",
             session: Some("s1"),
+            sessions: &sessions,
+            lanes: &lanes,
         };
         assert_eq!(stub.admit(&target("c1")), Ok(GoalEngine::Native));
         assert_eq!(
@@ -755,10 +968,168 @@ mod tests {
 
     #[test]
     fn each_request_has_one_that_takes_it_back() {
-        for ask in [Ask::Set, Ask::Clear, Ask::Pause, Ask::Resume] {
+        for ask in [Ask::Clear, Ask::Pause, Ask::Resume, Ask::Restore] {
             assert_ne!(undoing(ask), ask);
             assert_eq!(undoing(undoing(ask)), ask);
         }
+        // A set is taken back as a restore is: the goal goes.
+        assert_eq!(undoing(Ask::Set), Ask::Clear);
+    }
+
+    /// What a harness tells of its goal, set at `set_at`.
+    fn told(objective: &str, set_at: u64) -> Heard {
+        Heard {
+            objective: objective.into(),
+            status: GoalStatus::Active,
+            paused: false,
+            budget: Some(900),
+            tokens_used: 40,
+            seconds_used: 5,
+            set_at,
+            updated_at: set_at + 5,
+        }
+    }
+
+    /// A goal Chord set at `set_at`, run by the harness's own goals.
+    fn native(objective: &str, set_at: u64) -> Goal {
+        Goal::new(objective, None, GoalEngine::Native, set_at).unwrap()
+    }
+
+    #[test]
+    fn what_a_harness_tells_of_its_goal_lands_on_the_goal_it_is() {
+        let kept = native("ship", 100);
+        // The same setting takes what the harness spent.
+        let same = heard(Some(kept.clone()), Some(&told("ship", 100))).unwrap();
+        assert_eq!(same.generation, kept.generation);
+        assert_eq!((same.tokens_used, same.seconds_used), (40, 5));
+        assert_eq!((same.budget, same.updated_at), (Some(900), 105));
+        assert_eq!(same.origin, Kept::Known(GoalOrigin::User));
+        // Codex keeps a goal's creation time when its objective is changed
+        // in the terminal: that is a goal of the harness's own, a fresh
+        // setting with what the harness spent and none of Chord's tries.
+        let tried = Goal {
+            tries: 3,
+            ..kept.clone()
+        };
+        let edited = heard(Some(tried), Some(&told("ship it", 100))).unwrap();
+        assert_ne!(edited.generation, kept.generation);
+        assert_eq!(edited.origin, Kept::Known(GoalOrigin::Harness));
+        assert_eq!(edited.engine, Kept::Known(GoalEngine::Native));
+        assert_eq!((edited.objective.as_str(), edited.tries), ("ship it", 0));
+        assert_eq!((edited.tokens_used, edited.set_at), (40, 100));
+        // So is the same objective set again there, and another one, set
+        // later or earlier.
+        for (objective, set_at) in [("ship", 300), ("other", 300), ("older", 50)] {
+            let replaced = heard(Some(kept.clone()), Some(&told(objective, set_at))).unwrap();
+            assert_ne!(replaced.generation, kept.generation, "{objective}");
+            assert_eq!(replaced.origin, Kept::Known(GoalOrigin::Harness));
+            assert_eq!(
+                (replaced.objective.as_str(), replaced.set_at),
+                (objective, set_at)
+            );
+        }
+        // A harness with no goal clears the kept one.
+        assert_eq!(heard(Some(kept), None), None);
+        // One told where none is kept is the harness's own.
+        let own = heard(None, Some(&told("own", 10))).unwrap();
+        assert_eq!(own.origin, Kept::Known(GoalOrigin::Harness));
+        assert!(!own.generation.is_empty());
+        assert_eq!(heard(None, None), None);
+    }
+
+    #[test]
+    fn what_a_harness_tells_leaves_a_goal_it_does_not_run() {
+        let judged = Goal::new("ship", None, GoalEngine::Chord, 100).unwrap();
+        let later = Goal {
+            engine: Kept::Other(json!("remote")),
+            ..native("ship", 100)
+        };
+        for kept in [judged, later] {
+            assert_eq!(
+                heard(Some(kept.clone()), Some(&told("other", 300))),
+                Some(kept.clone())
+            );
+            assert_eq!(heard(Some(kept.clone()), None), Some(kept));
+        }
+    }
+
+    #[test]
+    fn what_was_spent_on_a_goal_put_back_is_carried() {
+        let goal = Goal {
+            tokens_used: 900,
+            seconds_used: 60,
+            ..Goal::new("ship", Some(1000), GoalEngine::Native, 100).unwrap()
+        };
+        assert_eq!(goal.budget_left(), Some(100));
+        let mut put_back = goal.carried();
+        // The harness has it with nothing spent and what was left.
+        put_back.hear(&Heard {
+            budget: Some(100),
+            tokens_used: 30,
+            seconds_used: 5,
+            ..told("ship", 200)
+        });
+        assert_eq!((put_back.tokens_used, put_back.seconds_used), (930, 65));
+        assert_eq!(
+            (put_back.budget, put_back.budget_left()),
+            (Some(1000), Some(70))
+        );
+        assert_eq!(put_back.generation, goal.generation);
+        // Carried is kept with it, and read back.
+        let kept: Goal = serde_json::from_value(serde_json::to_value(&put_back).unwrap()).unwrap();
+        assert_eq!(kept, put_back);
+        // A goal with none carried writes no such field.
+        let fresh = serde_json::to_value(&goal).unwrap();
+        assert!(fresh.get("carriedTokens").is_none(), "{fresh}");
+        assert_eq!(
+            Goal::new("ship", None, GoalEngine::Native, 0)
+                .unwrap()
+                .budget_left(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_goal_the_harness_paused_keeps_its_standing() {
+        let mut goal = Goal {
+            status: GoalStatus::Met,
+            ..native("ship", 100)
+        };
+        goal.hear(&Heard {
+            paused: true,
+            ..told("ship", 100)
+        });
+        assert!(goal.paused);
+        assert_eq!(goal.status, GoalStatus::Met);
+        goal.hear(&Heard {
+            status: GoalStatus::Stuck,
+            ..told("ship", 100)
+        });
+        assert!(!goal.paused);
+        assert_eq!(goal.status, GoalStatus::Stuck);
+        // An objective told empty leaves the one kept.
+        goal.hear(&told("", 100));
+        assert_eq!(goal.objective, "ship");
+    }
+
+    #[test]
+    fn goal_news_told_before_what_chord_took_is_passed_over() {
+        let lanes = Lanes::default();
+        assert_eq!(lanes.hear("c1", 1, || 1), Some(1));
+        // A request's answer read as 5: a report read before it, an echo
+        // of the request or older news, is passed over, however late it
+        // comes; one read after it is kept.
+        lanes.answered("c1", 5);
+        assert_eq!(lanes.hear("c1", 4, || 2), None);
+        assert_eq!(lanes.hear("c1", 6, || 3), Some(3));
+        // As is one read before the one last kept.
+        assert_eq!(lanes.hear("c1", 6, || 4), None);
+        // An answer read before what was kept changes nothing.
+        lanes.answered("c1", 2);
+        assert_eq!(lanes.hear("c1", 7, || 5), Some(5));
+        // Another conversation's numbers are its own.
+        assert_eq!(lanes.hear("c2", 3, || 6), Some(6));
+        assert_eq!(lanes.busy(), 0);
     }
 
     #[test]
