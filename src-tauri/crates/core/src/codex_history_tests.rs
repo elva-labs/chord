@@ -1355,3 +1355,71 @@ fn a_command_line_not_run_through_a_posix_shell_is_kept_whole() {
     assert_eq!(typed("/bin/sh -c ls"), "ls");
     assert_eq!(typed("/bin/zsh -lc 'unclosed"), "/bin/zsh -lc 'unclosed");
 }
+
+/// A start of a subagent read back names its subagent's thread as a task of
+/// the call, so the window can open it; one of a turn that is over has
+/// ended, as Codex last gave its state or with no word of how. A start in
+/// the turn that still runs leaves its subagent to the live session.
+#[test]
+fn a_subagent_s_start_reads_back_as_the_task_of_its_thread() {
+    let spawn = |id: &str, threads: &[&str], states: Value, at: u64| {
+        json!({
+            "type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": "completed",
+            "senderThreadId": THREAD, "receiverThreadIds": threads, "prompt": "Map the export.",
+            "model": "gpt-a", "reasoningEffort": "low", "agentsStates": states,
+            "startedAtMs": at, "completedAtMs": at + 5,
+        })
+    };
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![
+                turn(
+                    "t2",
+                    "inProgress",
+                    2_000,
+                    vec![spawn(
+                        "sp2",
+                        &["live"],
+                        json!({"live": {"status": "running"}}),
+                        2_000_100,
+                    )],
+                ),
+                turn(
+                    "t1",
+                    "completed",
+                    1_000,
+                    vec![spawn(
+                        "sp1",
+                        &["done", "unsaid"],
+                        json!({"done": {"status": "completed", "message": null}}),
+                        1_000_100,
+                    )],
+                ),
+            ],
+            None,
+        ),
+    )]);
+    let tasks: Vec<Value> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .filter(|event| event["type"] == "taskStarted" || event["type"] == "taskFinished")
+        .map(|event| json!([event["type"], event["task"], event["call"], event["status"]]))
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            json!(["taskStarted", "done", "sp1", null]),
+            json!(["taskFinished", "done", "sp1", "completed"]),
+            json!(["taskStarted", "unsaid", "sp1", null]),
+            json!(["taskFinished", "unsaid", "sp1", "lost"]),
+            json!(["taskStarted", "live", "sp2", null]),
+        ]
+    );
+    let call = history.items.iter().find_map(|said| match &said.event {
+        Event::ToolStarted { call, kind, .. } if call == "sp1" => Some(*kind),
+        _ => None,
+    });
+    assert_eq!(call, Some(ToolKind::Agent));
+}

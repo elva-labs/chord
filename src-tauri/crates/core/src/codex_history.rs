@@ -32,11 +32,13 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::adapter::{prepare_process, process, CODEX_HOME_VAR};
-use crate::codex_app_server::{call_of, finished, said, turned_down, OFFERED_INPUT};
+use crate::codex_app_server::{
+    call_of, child_ended, finished, said, spawned, turned_down, OFFERED_INPUT,
+};
 use crate::env::find_on_path;
 use crate::integrated::{
     cut, now_millis, CommandState, CompactReason, Event, History, Image, MessageState, Outcome,
-    Said,
+    Said, TaskKind, TaskStatus,
 };
 use crate::short_lived::{Gone, Line, ShortLived};
 
@@ -693,6 +695,40 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                         truncated: false,
                     },
                 );
+                // The subagents a start began, each a thread of its own. One
+                // of a turn that is over has ended, by its word or without.
+                for (thread, state) in spawned(item) {
+                    push(
+                        &mut out,
+                        started,
+                        Event::TaskStarted {
+                            task: thread.clone(),
+                            call: Some(id.to_string()),
+                            kind: TaskKind::Agent,
+                            description: None,
+                            prompt: item["prompt"].as_str().map(str::to_string),
+                            background: true,
+                            ambient: false,
+                            role: None,
+                        },
+                    );
+                    if !running {
+                        push(
+                            &mut out,
+                            ended,
+                            Event::TaskFinished {
+                                task: thread,
+                                call: Some(id.to_string()),
+                                status: state
+                                    .as_deref()
+                                    .and_then(child_ended)
+                                    .unwrap_or(TaskStatus::Lost),
+                                summary: None,
+                                reports: false,
+                            },
+                        );
+                    }
+                }
                 if item["status"] == "inProgress" {
                     open.push(id.to_string());
                     continue;
