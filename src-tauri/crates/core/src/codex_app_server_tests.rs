@@ -6231,6 +6231,42 @@ fn a_budget_is_changed_on_the_goal_codex_has_less_what_chord_carried() {
 }
 
 #[test]
+fn a_budget_tells_codex_the_goal_is_active_only_where_it_goes_on_or_was_spent() {
+    let mut driver = ready();
+    let goal = Goal::new("ship", Some(2000), GoalEngine::Native, 0).unwrap();
+    // A goal whose budget was spent, as an undo puts it back, is told it is
+    // active, and Codex stops it again where the budget has no room.
+    let spent = Goal {
+        status: GoalStatus::BudgetSpent,
+        ..goal.clone()
+    };
+    let (line, _) = goal_request(&mut driver, Ask::Budget, &spent);
+    assert_eq!(line["params"]["status"], "active");
+    // A paused, met, stuck or waiting goal is told no status, so Codex
+    // keeps the one it has.
+    let paused = Goal {
+        paused: true,
+        ..goal.clone()
+    };
+    let standing = [
+        GoalStatus::Met,
+        GoalStatus::Stuck,
+        GoalStatus::WaitsForLimit,
+        GoalStatus::Stopped,
+    ];
+    let others = standing.into_iter().map(|status| Goal {
+        status,
+        ..goal.clone()
+    });
+    for goal in std::iter::once(paused).chain(others) {
+        let (line, _) = goal_request(&mut driver, Ask::Budget, &goal);
+        assert_eq!(line["method"], "thread/goal/set");
+        assert!(line["params"].get("status").is_none(), "{goal:?}");
+        assert_eq!(line["params"]["tokenBudget"], 2000);
+    }
+}
+
+#[test]
 fn a_goal_set_the_core_gave_up_on_is_not_sent_after_its_clear() {
     let mut driver = ready();
     let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();

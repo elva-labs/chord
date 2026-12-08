@@ -4059,19 +4059,27 @@ impl Driver for AppServer {
                         None,
                     ),
                     // With no objective, Codex changes the goal it has and
-                    // keeps its usage. The standing goes with the budget, as
-                    // Codex leaves a goal whose budget was spent so unless
-                    // it is told it is active.
-                    Ask::Budget => (
-                        "thread/goal/set",
-                        json!({
+                    // keeps its usage. Codex leaves a goal whose budget was
+                    // spent so unless it is told it is active, and then
+                    // stops it again where the budget still has no room, so
+                    // a goal that goes on, or whose budget was spent, is
+                    // told it is active. Any other goal is told no status:
+                    // Codex keeps the one it has, which may be newer than
+                    // Chord's, and puts no status the user did not choose
+                    // into the thread for the model to read.
+                    Ask::Budget => {
+                        let mut params = json!({
                             "threadId": thread,
-                            "status": status,
                             "tokenBudget": budget,
                             "origin": GOAL_ORIGIN,
-                        }),
-                        None,
-                    ),
+                        });
+                        let goes_on =
+                            matches!(goal.status, GoalStatus::Active | GoalStatus::BudgetSpent);
+                        if goes_on && !goal.paused {
+                            params["status"] = json!("active");
+                        }
+                        ("thread/goal/set", params, None)
+                    }
                 };
                 let key = self.next + 1;
                 let sent = Sent::Goal {
