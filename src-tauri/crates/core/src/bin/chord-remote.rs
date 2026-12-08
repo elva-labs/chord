@@ -9,7 +9,7 @@
 //! as its one client. It ends when stdin does.
 
 use std::io::BufRead;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use chord_core::hub::{Hub, Limits};
@@ -27,19 +27,19 @@ fn serve(registry: chord_core::adapter::Registry) {
     }
     // Stdout is the one client. One that falls so far behind that the hub
     // cuts it off has lost what it was sent, so the daemon ends as it would
-    // at the end of stdin.
+    // at the end of stdin. It hears every event from the first, those the
+    // core emitted while starting included.
     let cut_off = {
         let core = Arc::clone(&core);
         Box::new(move || {
             std::thread::spawn(move || {
                 eprintln!("the desktop fell too far behind");
-                core.sign_in_cancel_all();
-                core.integrated_stop_all();
+                stop_all(&core);
                 std::process::exit(1);
             });
         })
     };
-    let (client, _) = hub.connect(Box::new(std::io::stdout()), Some(cut_off), None);
+    let (client, _) = hub.connect(Box::new(std::io::stdout()), Some(cut_off), Some(0));
 
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -58,10 +58,18 @@ fn serve(registry: chord_core::adapter::Registry) {
         let hub = Arc::clone(&hub);
         std::thread::spawn(move || hub.serve(&core, client, request));
     }
-    // The desktop is gone: no agent or sign-in is left running for it.
-    core.sign_in_cancel_all();
-    core.integrated_stop_all();
+    stop_all(&core);
     hub.flush(client, LAST_WORDS);
+}
+
+/// The desktop is gone: no agent or sign-in is left running for it. Runs
+/// once, whichever of stdin's end and a cut-off comes first.
+fn stop_all(core: &Core) {
+    static STOPPED: Once = Once::new();
+    STOPPED.call_once(|| {
+        core.sign_in_cancel_all();
+        core.integrated_stop_all();
+    });
 }
 
 /// `connect [--host <address>] [--port <n>]`: pairs this machine with a
