@@ -4574,7 +4574,7 @@ fn a_goal_codex_refuses_after_clearing_the_one_before_puts_that_one_back() {
             r#"expect "method":"thread/goal/set""#.into(),
             r#"has "objective":"first""#.into(),
             r#"has "status":"active""#.into(),
-            goal_answer(&codex_goal("first", "active", None, (0, 0), (1000, 1100))),
+            goal_answer(&codex_goal("first", "active", None, (0, 0), (1100, 1100))),
             "drain".into(),
         ],
     ]
@@ -4591,10 +4591,10 @@ fn a_goal_codex_refuses_after_clearing_the_one_before_puts_that_one_back() {
             .unwrap_err(),
         "goals are off"
     );
-    assert_eq!(
-        core.session_store().unwrap().goal(THREAD).unwrap(),
-        Some(first)
-    );
+    // Chord keeps the goal put back, the same setting, as Codex has it.
+    let kept = core.session_store().unwrap().goal(THREAD).unwrap().unwrap();
+    assert_eq!(kept.generation, first.generation);
+    assert_eq!((kept.set_at, kept.updated_at), (1100, 1100));
     assert_eq!(
         goal_requests(&h),
         [
@@ -4610,6 +4610,126 @@ fn a_goal_codex_refuses_after_clearing_the_one_before_puts_that_one_back() {
     // The thread is left with the goal Chord keeps.
     let last = h.sent("thread/goal/set").pop().unwrap();
     assert_eq!(last["params"]["objective"], "first");
+    h.stop();
+}
+
+/// The scenario for a thread whose goal Chord set as `first` with a budget
+/// of 1000 tokens, of which Codex then spent `spent`, `status`, then asked
+/// to replace with `second`, which Codex refuses after clearing `first`.
+fn spent_then_refused(spent: u64, status: &str) -> Vec<String> {
+    vec![
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&codex_goal(
+            "first",
+            "active",
+            Some(1000),
+            (0, 0),
+            (1000, 1000),
+        )),
+        goal_updated(&codex_goal(
+            "first",
+            status,
+            Some(1000),
+            (spent, 60),
+            (1000, 1060),
+        )),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"reply {"id":@ID@,"error":{"code":-32600,"message":"goals are off"}}"#.into(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+    ]
+}
+
+#[test]
+fn a_goal_put_back_gets_only_what_is_left_of_its_budget() {
+    use crate::goals::GoalStatus;
+    let put_back = |used| codex_goal("first", "active", Some(100), (used, 0), (1200, 1200 + used));
+    let scenario = [
+        spent_then_refused(900, "active"),
+        vec![
+            r#"expect "method":"thread/goal/clear""#.into(),
+            goal_cleared(false),
+            r#"expect "method":"thread/goal/set""#.into(),
+            r#"has "objective":"first""#.into(),
+            r#"has "tokenBudget":100}"#.into(),
+            goal_answer(&put_back(0)),
+            goal_updated(&put_back(0)),
+            "await more".into(),
+            goal_updated(&put_back(50)),
+            "drain".into(),
+        ],
+    ]
+    .concat()
+    .join("\n");
+    let (_home, core) = goal_core("goal-put-back-budget");
+    let h = goal_session(&core, "goal-put-back-budget", &scenario, |_| {});
+    h.until_type("ready");
+    let first = core
+        .goal_set(THREAD, "codex", Some(&h.id), "first", Some(1000))
+        .unwrap();
+    kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.tokens_used == 900)
+    });
+    assert_eq!(
+        core.goal_set(THREAD, "codex", Some(&h.id), "second", None)
+            .unwrap_err(),
+        "goals are off"
+    );
+    // Codex has 100 tokens left to spend on it, and Chord says the same:
+    // 900 of 1000 spent, on the same setting of the goal.
+    let kept = core.session_store().unwrap().goal(THREAD).unwrap().unwrap();
+    assert_eq!(kept.generation, first.generation);
+    assert_eq!((kept.tokens_used, kept.budget), (900, Some(1000)));
+    assert_eq!(kept.budget_left(), Some(100));
+    assert_eq!((kept.seconds_used, kept.set_at), (60, 1200));
+    assert_eq!(kept.status, GoalStatus::Active);
+    // What Codex spends after adds to it.
+    std::fs::write(h.dir.join("more"), "").unwrap();
+    let more = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.tokens_used == 950)
+    })
+    .unwrap();
+    assert_eq!(
+        (more.generation, more.budget),
+        (first.generation, Some(1000))
+    );
+    h.stop();
+}
+
+#[test]
+fn a_goal_whose_budget_is_spent_is_not_put_back_with_a_fresh_one() {
+    use crate::goals::GoalStatus;
+    let scenario = [
+        spent_then_refused(1000, "budgetLimited"),
+        vec!["drain".into()],
+    ]
+    .concat()
+    .join("\n");
+    let (_home, core) = goal_core("goal-put-back-spent");
+    let h = goal_session(&core, "goal-put-back-spent", &scenario, |_| {});
+    h.until_type("ready");
+    core.goal_set(THREAD, "codex", Some(&h.id), "first", Some(1000))
+        .unwrap();
+    let spent = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::BudgetSpent)
+    });
+    let error = core
+        .goal_set(THREAD, "codex", Some(&h.id), "second", None)
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "goals are off; the engine was not left with the goal kept: \
+         the goal's budget is spent, so it is not put back"
+    );
+    // Chord keeps it as it was, and Codex is given no goal with tokens to
+    // spend.
+    assert_eq!(core.session_store().unwrap().goal(THREAD).unwrap(), spent);
+    assert_eq!(h.sent("thread/goal/set").len(), 2);
     h.stop();
 }
 

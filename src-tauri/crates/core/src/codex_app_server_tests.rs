@@ -6068,6 +6068,42 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
 }
 
 #[test]
+fn a_goal_put_back_is_set_with_what_is_left_of_its_budget() {
+    let mut driver = ready();
+    let goal = Goal {
+        tokens_used: 900,
+        ..Goal::new("ship", Some(1000), GoalEngine::Native, 0).unwrap()
+    };
+    let (clear, _) = goal_request(&mut driver, Ask::Restore, &goal);
+    assert_eq!(clear["method"], "thread/goal/clear");
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    let set = written(&reading.writes);
+    assert_eq!(
+        set[0]["params"],
+        json!({"threadId": THREAD, "objective": "ship", "status": "active",
+               "tokenBudget": 100, "origin": "user"})
+    );
+    // With none left, it is not put back: Codex takes no budget of none,
+    // and one of none would be no budget at all.
+    let spent = Goal {
+        tokens_used: 1000,
+        status: GoalStatus::BudgetSpent,
+        ..goal
+    };
+    let control = Control::Goal {
+        ask: Ask::Restore,
+        goal: Box::new(spent),
+    };
+    assert_eq!(
+        driver.control(&control).unwrap_err(),
+        "the goal's budget is spent, so it is not put back"
+    );
+}
+
+#[test]
 fn a_goal_set_the_core_gave_up_on_is_not_sent_after_its_clear() {
     let mut driver = ready();
     let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();

@@ -1065,13 +1065,19 @@ impl Core {
         error: String,
     ) -> String {
         use crate::goals::Ask;
-        let reconcile = |kept: Option<crate::goals::Goal>| -> Vec<String> {
+        // The goals put back, as their engines took them, and the requests
+        // that failed.
+        let reconcile = |kept: Option<crate::goals::Goal>| {
             let mut failed = Vec::new();
-            let mut ask = |engine: &dyn crate::goals::Engine, ask, goal: &crate::goals::Goal| {
-                if let Err(again) = engine.ask(target, ask, goal) {
-                    failed.push(again.reason);
-                }
-            };
+            let mut restored = None;
+            let mut ask =
+                |engine: &dyn crate::goals::Engine, ask, goal: &crate::goals::Goal| match engine
+                    .ask(target, ask, goal)
+                {
+                    Ok(taken) if ask == Ask::Restore => restored = Some(taken),
+                    Ok(_) => {}
+                    Err(again) => failed.push(again.reason),
+                };
             match (undo.done, &kept) {
                 (Some(done), Some(kept))
                     if undo.ask != Ask::Set && kept.generation == done.generation =>
@@ -1086,23 +1092,36 @@ impl Core {
                         crate::goals::engine_for(adapter, &kept.engine).map(|engine| (engine, kept))
                     });
                     if let Some((engine, kept)) = runs {
-                        ask(engine, Ask::Set, kept);
+                        ask(engine, Ask::Restore, kept);
                     }
                 }
             }
-            failed
+            (failed, restored)
         };
-        let failed = store
+        let (failed, restored) = store
             .hold_goal(target.conversation, reconcile)
             .unwrap_or_else(|_| reconcile(before.cloned()));
-        if failed.is_empty() {
-            error
-        } else {
-            format!(
+        let mut error = error;
+        if !failed.is_empty() {
+            error = format!(
                 "{error}; the engine was not left with the goal kept: {}",
                 failed.join("; ")
-            )
+            );
         }
+        // The goal put back is kept as its engine took it, with what was
+        // spent on it carried, while it is still the setting kept.
+        if let Some(restored) = restored {
+            let kept = store.edit_goal(target.conversation, |kept| {
+                Ok(match kept {
+                    Some(kept) if kept.generation == restored.generation => Some(restored.clone()),
+                    kept => kept,
+                })
+            });
+            if let Err(unkept) = kept {
+                error = format!("{error}; the goal put back was not kept: {unkept}");
+            }
+        }
+        error
     }
 
     /// Pauses or resumes the goal of `conversation`, the setting of it
@@ -8519,7 +8538,11 @@ mod tests {
             [
                 ("c1".to_string(), Ask::Pause, first.generation.clone()),
                 ("c1".to_string(), Ask::Clear, first.generation.clone()),
-                ("c1".to_string(), Ask::Set, replacement.generation.clone()),
+                (
+                    "c1".to_string(),
+                    Ask::Restore,
+                    replacement.generation.clone()
+                ),
             ]
         );
         // A clear of the goal as it was read does not take the one set since.
@@ -8530,7 +8553,7 @@ mod tests {
             .goal_clear("c1", "goaled", None, &first.generation)
             .is_err());
         assert_eq!(store.goal("c1").unwrap(), Some(replacement));
-        assert_eq!(engine.asks("c1"), [Ask::Clear, Ask::Set]);
+        assert_eq!(engine.asks("c1"), [Ask::Clear, Ask::Restore]);
     }
 
     #[test]
@@ -8665,7 +8688,7 @@ mod tests {
             let taken = then(ask, goal)?;
             *held.lock().unwrap() = match ask {
                 Ask::Clear => None,
-                Ask::Set | Ask::Pause | Ask::Resume => Some(goal.clone()),
+                Ask::Set | Ask::Pause | Ask::Resume | Ask::Restore => Some(goal.clone()),
             };
             Ok(taken)
         }));
@@ -8775,7 +8798,7 @@ mod tests {
                 (Ask::Set, first.generation.clone()),
                 (Ask::Set, second.clone()),
                 (Ask::Clear, second),
-                (Ask::Set, first.generation),
+                (Ask::Restore, first.generation),
             ]
         );
     }
@@ -8800,7 +8823,7 @@ mod tests {
         assert_eq!(held.lock().unwrap().clone(), Some(first));
         assert_eq!(
             engine.asks("c1"),
-            [Ask::Set, Ask::Set, Ask::Clear, Ask::Set]
+            [Ask::Set, Ask::Set, Ask::Clear, Ask::Restore]
         );
     }
 
@@ -8856,10 +8879,10 @@ mod tests {
                 // goal kept set again.
                 (Ask::Set, second.clone()),
                 (Ask::Clear, second),
-                (Ask::Set, first.clone()),
+                (Ask::Restore, first.clone()),
                 // So may the clear: the goal kept is set again.
                 (Ask::Clear, first.clone()),
-                (Ask::Set, first.clone()),
+                (Ask::Restore, first.clone()),
                 // And the pause: it is taken back.
                 (Ask::Pause, first.clone()),
                 (Ask::Resume, first.clone()),
@@ -8895,7 +8918,7 @@ mod tests {
             .is_err());
         assert_eq!(store.goal("off-rollback").unwrap(), Some(native.clone()));
         assert_eq!(held.lock().unwrap().clone(), Some(native.clone()));
-        assert_eq!(engine.asks("off-rollback"), [Ask::Clear, Ask::Set]);
+        assert_eq!(engine.asks("off-rollback"), [Ask::Clear, Ask::Restore]);
         let judge: Vec<Ask> = crate::goals::JUDGE
             .asked("off-rollback")
             .iter()
@@ -8935,7 +8958,7 @@ mod tests {
             judge,
             [
                 (Ask::Clear, judged.generation.clone()),
-                (Ask::Set, judged.generation)
+                (Ask::Restore, judged.generation)
             ]
         );
     }
@@ -8968,7 +8991,7 @@ mod tests {
                 (Ask::Set, first.generation),
                 (Ask::Set, second.clone()),
                 (Ask::Clear, second),
-                (Ask::Set, newer.generation),
+                (Ask::Restore, newer.generation),
             ]
         );
     }

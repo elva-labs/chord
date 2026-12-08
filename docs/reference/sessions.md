@@ -1925,7 +1925,10 @@ though it failed, as a Codex set refused after the clear before it or a
 request Codex never answered, leaves the engines with the goal the store
 keeps: the request is taken back, or, where another Chord on the same store set the
 goal again or cleared it meanwhile, the engine is given that goal or
-none. A goal kept by a later version of Chord keeps
+none. A goal given back keeps what was spent on it: Codex starts a goal it
+is given with nothing spent, so it gets only what is left of the budget,
+and what it spends after adds to what was spent before. A goal whose
+budget is spent is not given back, and the request says so. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
 

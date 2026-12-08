@@ -619,7 +619,11 @@ impl crate::goals::Engine for CodexGoals {
         if let Some(order) = reply["order"].as_u64() {
             target.lanes.answered(target.conversation, order);
         }
-        let mut taken = goal.clone();
+        // Put back with nothing spent, what was spent on it is carried.
+        let mut taken = match ask {
+            Ask::Restore => goal.carried(),
+            _ => goal.clone(),
+        };
         if ask != Ask::Clear {
             let heard: Heard = serde_json::from_value(reply["goal"].clone())
                 .map_err(|_| "Codex answered with no goal")?;
@@ -4001,15 +4005,25 @@ impl Driver for AppServer {
                 let status = codex_status(goal);
                 // Codex keeps what was spent on a goal whose objective is
                 // set again, so a goal set in its place follows a clear.
+                // A goal put back gets only what is left of its budget, as
+                // Codex starts it with nothing spent. Codex takes no budget
+                // of none, so a goal with its budget spent is not put back.
+                let budget = match ask {
+                    Ask::Restore if goal.budget_left() == Some(0) => {
+                        return Err("the goal's budget is spent, so it is not put back".into());
+                    }
+                    Ask::Restore => goal.budget_left(),
+                    _ => goal.budget,
+                };
                 let (method, params, then) = match ask {
-                    Ask::Set => (
+                    Ask::Set | Ask::Restore => (
                         "thread/goal/clear",
                         cleared,
                         Some(json!({
                             "threadId": thread,
                             "objective": goal.objective,
                             "status": status,
-                            "tokenBudget": goal.budget,
+                            "tokenBudget": budget,
                             "origin": GOAL_ORIGIN,
                         })),
                     ),

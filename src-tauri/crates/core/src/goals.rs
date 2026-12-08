@@ -170,6 +170,10 @@ pub struct Heard {
     pub updated_at: u64,
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// A session's goal as Chord keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -192,6 +196,13 @@ pub struct Goal {
     pub tokens_used: u64,
     /// The seconds worked on it since it was set.
     pub seconds_used: u64,
+    /// The tokens and seconds spent on it before a harness that runs goals
+    /// of its own was given it back with nothing spent, which what the
+    /// harness tells it spent adds to, as its budget does.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub carried_tokens: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub carried_seconds: u64,
     /// The last check that found it not met. None before one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_check: Option<GoalCheck>,
@@ -254,6 +265,22 @@ impl Goal {
             updated_at: now,
             ..Self::default()
         })
+    }
+
+    /// What is left of its budget, None for none.
+    pub fn budget_left(&self) -> Option<u64> {
+        self.budget
+            .map(|budget| budget.saturating_sub(self.tokens_used))
+    }
+
+    /// It as an engine given it back with nothing spent on it has it: what
+    /// was spent is carried, so what the engine tells it spent adds to it.
+    pub fn carried(&self) -> Self {
+        Self {
+            carried_tokens: self.tokens_used,
+            carried_seconds: self.seconds_used,
+            ..self.clone()
+        }
     }
 
     /// Paused by the user at `now`. Says whether that changed it.
@@ -337,7 +364,8 @@ impl Goal {
     }
 
     /// Takes what the harness has of it: its objective, standing, budget
-    /// and what it spent. Paused, its standing is kept as it was.
+    /// and what it spent, after what was carried. Paused, its standing is
+    /// kept as it was.
     pub fn hear(&mut self, heard: &Heard) {
         if !heard.objective.trim().is_empty() {
             self.objective.clone_from(&heard.objective);
@@ -346,9 +374,11 @@ impl Goal {
         if !heard.paused {
             self.status = heard.status.clone();
         }
-        self.budget = heard.budget;
-        self.tokens_used = heard.tokens_used;
-        self.seconds_used = heard.seconds_used;
+        self.budget = heard
+            .budget
+            .map(|budget| budget.saturating_add(self.carried_tokens));
+        self.tokens_used = heard.tokens_used.saturating_add(self.carried_tokens);
+        self.seconds_used = heard.seconds_used.saturating_add(self.carried_seconds);
         self.set_at = heard.set_at;
         self.updated_at = heard.updated_at;
     }
@@ -390,6 +420,10 @@ pub enum Ask {
     Pause,
     /// Go on with it.
     Resume,
+    /// Put back a goal Chord keeps that the engine may no longer have, as
+    /// it is kept: with what was spent on it and only what is left of its
+    /// budget, never a fresh one.
+    Restore,
 }
 
 /// Who a goal request is about: the conversation, the harness it runs
@@ -566,8 +600,8 @@ pub fn engine_for<'a>(
 /// when the store then could not keep the goal.
 pub fn undoing(ask: Ask) -> Ask {
     match ask {
-        Ask::Set => Ask::Clear,
-        Ask::Clear => Ask::Set,
+        Ask::Set | Ask::Restore => Ask::Clear,
+        Ask::Clear => Ask::Restore,
         Ask::Pause => Ask::Resume,
         Ask::Resume => Ask::Pause,
     }
@@ -908,10 +942,12 @@ mod tests {
 
     #[test]
     fn each_request_has_one_that_takes_it_back() {
-        for ask in [Ask::Set, Ask::Clear, Ask::Pause, Ask::Resume] {
+        for ask in [Ask::Clear, Ask::Pause, Ask::Resume, Ask::Restore] {
             assert_ne!(undoing(ask), ask);
             assert_eq!(undoing(undoing(ask)), ask);
         }
+        // A set is taken back as a restore is: the goal goes.
+        assert_eq!(undoing(Ask::Set), Ask::Clear);
     }
 
     /// What a harness tells of its goal, set at `set_at`.
@@ -989,6 +1025,42 @@ mod tests {
             );
             assert_eq!(heard(Some(kept.clone()), None), Some(kept));
         }
+    }
+
+    #[test]
+    fn what_was_spent_on_a_goal_put_back_is_carried() {
+        let goal = Goal {
+            tokens_used: 900,
+            seconds_used: 60,
+            ..Goal::new("ship", Some(1000), GoalEngine::Native, 100).unwrap()
+        };
+        assert_eq!(goal.budget_left(), Some(100));
+        let mut put_back = goal.carried();
+        // The harness has it with nothing spent and what was left.
+        put_back.hear(&Heard {
+            budget: Some(100),
+            tokens_used: 30,
+            seconds_used: 5,
+            ..told("ship", 200)
+        });
+        assert_eq!((put_back.tokens_used, put_back.seconds_used), (930, 65));
+        assert_eq!(
+            (put_back.budget, put_back.budget_left()),
+            (Some(1000), Some(70))
+        );
+        assert_eq!(put_back.generation, goal.generation);
+        // Carried is kept with it, and read back.
+        let kept: Goal = serde_json::from_value(serde_json::to_value(&put_back).unwrap()).unwrap();
+        assert_eq!(kept, put_back);
+        // A goal with none carried writes no such field.
+        let fresh = serde_json::to_value(&goal).unwrap();
+        assert!(fresh.get("carriedTokens").is_none(), "{fresh}");
+        assert_eq!(
+            Goal::new("ship", None, GoalEngine::Native, 0)
+                .unwrap()
+                .budget_left(),
+            None
+        );
     }
 
     #[test]
