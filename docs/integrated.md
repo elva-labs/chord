@@ -272,18 +272,24 @@ from the project's up to the repository's root, which [the settings'
 Agents tab](reference/settings.md#agents) lists. It runs `agy models` to read
 the models and efforts it offers, which reaches no model and spends no quota.
 It never writes the sign-in, the rest of the settings, the Antigravity app's
-own folder, or a folder's `.agents`, which a team commits. It never runs `agy`
-under another home: that would move the home of every command the agent runs,
-so its git identity, SSH keys and `gh` login would change with it.
+own folder, or a folder's `.agents`, which a team commits. Under an account
+whose directory is a home of its own, all of this is in `.gemini` under that
+home instead, as [accounts](#accounts) says.
 
-### One login
+### Accounts
 
-All projects run on the one login of the user's own home, whatever account a
-project is on. Nothing but `HOME` moves `agy`'s folder, and a second sign-in
-is one keychain item under a fixed name, which a second sign-in may
-overwrite. [Accounts](reference/settings.md#agent-accounts) says what the settings
-show for it. The user signs in by running `agy` in a terminal; Chord never
-drives a sign-in, and a session that finds none says so as an error.
+Nothing but `HOME` moves `agy`'s folder. On macOS an account's directory for
+it is a home of its own: a conversation under the account runs `agy acp`
+with `HOME` set to it, reads its mode from the settings there, and lists
+its models, reads its limits and its past conversations under it. Its
+commands get the user's home back through a zsh startup folder of Chord's,
+as [accounts](reference/settings.md#agent-accounts) describes with what an
+account does and does not share. Elsewhere every project runs on the one
+login of the user's own home, whatever account it is on. The user signs in
+by running `agy`, or `HOME=<directory> agy` for an account, in a terminal;
+Chord never drives a sign-in. A conversation under an account whose home
+has no login is not started and says how to sign in, and a session that
+finds none otherwise says so as an error.
 
 ### Versions
 

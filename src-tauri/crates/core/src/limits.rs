@@ -389,9 +389,9 @@ impl Reader for CodexLimits {
 }
 
 /// Antigravity CLI's limits, from its answer to its own `/usage` command.
-/// No variable moves its folder, which is always under the home, so the
-/// read is run with the home that holds the account's directory, whatever
-/// home the environment names: it reads the login that directory keeps.
+/// Its folder is always under the home it runs under, so the read is run
+/// with the home that holds the account's directory, whatever home the
+/// environment names: it reads the login that directory keeps.
 pub struct AntigravityLimits;
 
 pub static ANTIGRAVITY_LIMITS: AntigravityLimits = AntigravityLimits;

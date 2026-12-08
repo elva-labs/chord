@@ -154,7 +154,7 @@ which has one entry for each mode described.
 | Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 | Minted by `agy`; Chord's hook hands it over with the first prompt |
 | Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          | Its SQLite index under its folder |
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
-| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | None; it runs on the login of the user's own home |
+| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | `HOME` on macOS, a home of its own; none elsewhere |
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
 | Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
@@ -521,11 +521,17 @@ a directory for either or both, and a session under it is started with the
 harness's variable set to the account's directory for that harness, so the
 harness logs in, reads its settings and files its transcript there. An
 account with no directory for the harness leaves the variable as it is, and
-the harness uses its own. Antigravity CLI has no such variable, so no account
-names a directory for it and every session of it runs on the login of the
-user's own home. The past sessions a project lists are read from
-the same directory. The core is given directories rather than names, so a
-session on a remote machine runs under directories on that machine.
+the harness uses its own. Antigravity CLI has no such variable; only the
+home moves its folder. So on macOS its variable is `HOME`, an account's
+directory for it is the home it runs under, and its folder is `.gemini`
+under that home, with the user's home given back to the commands its agent
+runs, as [accounts](reference/settings.md#agent-accounts) describes.
+Elsewhere no account names a directory for it and every session of it runs
+on the login of the user's own home. The past sessions a project lists are
+read from the same directory. The core is given directories rather than names, so a
+session on a remote machine runs under directories on that machine, and a
+core drops a directory for a harness that no variable moves there, as a
+window on macOS may send one for Antigravity CLI to a Linux machine.
 
 An account holds its directories by harness id, in the core, in the
 settings, on the way to and from the window and in the window, so a harness
@@ -779,8 +785,9 @@ does not print is let through.
 
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the
-Antigravity app, so Chord keeps its hooks and its server there, as
-[hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
+Antigravity app, so Chord keeps its hooks and its server there, and under
+each account's home that has been signed in or had a session started
+under it, as [hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
 a session Chord did not start, or one it draws as a conversation.
 
 What a terminal session does:
@@ -824,9 +831,8 @@ What a terminal session does:
 
 What it does not do:
 
-- It runs on the user's own login, whatever account the project is on: no
-  variable moves its folder, only the home does, and a moved home moves
-  every other login the agent's commands use with it.
+- Off macOS it runs on the user's own login, whatever account the project
+  is on: no variable moves its folder, only the home does.
 - No mode, usage per turn or subagent is read of it, its slash commands
   are not listed, and its row is not named from the terminal's title,
   which says its state.

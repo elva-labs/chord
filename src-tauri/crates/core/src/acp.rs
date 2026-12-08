@@ -222,7 +222,17 @@ pub struct Profile {
     /// it as a prompt of its own, which takes no words after it. None
     /// where Chord does not ask the agent to compact.
     pub compact: Option<&'static str>,
+    /// For an agent whose account is a home of its own, which it runs
+    /// under as [`crate::account_home`] says: whether that home, given with
+    /// the environment the agent starts with, can start a conversation, and
+    /// why not. The home is then also where the agent's settings are read,
+    /// its mode among them. None for an agent whose accounts are not homes.
+    pub account_home: Option<AccountHome>,
 }
+
+/// Whether an agent can start a conversation under the account's home
+/// given, with the environment it starts with, and why not.
+pub type AccountHome = fn(&Path, &HashMap<String, String>) -> Result<(), String>;
 
 /// Chord's tools as an agent reaches them through its own configuration,
 /// which the core reads to give a session the tool server or not.
@@ -310,6 +320,18 @@ impl Protocol for Acp {
             command.env(ROLE_VAR, ORCHESTRATOR_ROLE);
         }
         command.env(VIEW_VAR, CONVERSATION_VIEW);
+        // An account whose home is the user's own runs as the user's
+        // account, whose login may be in the keychain rather than the home.
+        let account = launch
+            .config_dir
+            .filter(|account| launch.home != Some(*account));
+        if let (Some(check), Some(account)) = (profile.account_home, account) {
+            let home = launch
+                .home
+                .ok_or("there is no home folder to run an account's session from")?;
+            check(account, launch.env)?;
+            command.envs(crate::account_home::vars(home, account, launch.env)?);
+        }
         Ok(Prepared {
             command,
             files: vec![],
@@ -626,9 +648,13 @@ impl AcpDriver {
         let given_tools = launch.tool_server.is_some();
         let startable = |mode: &&str| table(profile, mode).is_some_and(|mode| mode.startable);
         let named_mode = launch.mode.filter(startable).map(str::to_string);
+        let runs_under = launch
+            .config_dir
+            .filter(|_| profile.account_home.is_some())
+            .or(launch.home);
         let from_settings = profile
             .settings_mode
-            .zip(launch.home)
+            .zip(runs_under)
             .and_then(|(read, home)| read(home))
             .filter(startable)
             .map(str::to_string);

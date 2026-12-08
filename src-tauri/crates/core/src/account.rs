@@ -7,6 +7,11 @@
 //! record of past sessions, so the sessions an account has had are read from
 //! the same place the harness is pointed at.
 //!
+//! A harness that only the home moves (Antigravity CLI, `HOME`) is given a
+//! home of its own instead: the account's directory is that home, and the
+//! harness keeps its login, settings and records in its default directory
+//! under it, where they are read from as well.
+//!
 //! The window keeps the accounts, by name, in the settings of the machine
 //! it runs on, and gives the core directories rather than names: a session
 //! on a remote machine runs under directories on that machine, spelled with
@@ -111,7 +116,9 @@ pub(crate) fn launch_dir(home: &Path, env: &HashMap<String, String>, var: &str) 
 /// directory, else the one a process started with `env` runs with, as the
 /// harness's directory variable names it, else its default directory under
 /// the home. A harness that no variable moves is always in its default
-/// directory, whatever an account names for it.
+/// directory, whatever an account names for it. One that only the home
+/// moves is in its default directory under the home it runs under, as
+/// [`run_home`] says.
 pub fn harness_dir(
     harness: &Description,
     home: &Path,
@@ -121,11 +128,38 @@ pub fn harness_dir(
     if !harness.takes_account_dir() {
         return home.join(harness.default_dir.as_ref());
     }
+    if harness.moves_home() {
+        return run_home(harness, home, dir).join(harness.default_dir.as_ref());
+    }
     match dir.filter(|dir| !dir.trim().is_empty()) {
         Some(dir) => expand(home, dir),
         None => launch_dir(home, env, &harness.dir_var)
             .unwrap_or_else(|| home.join(harness.default_dir.as_ref())),
     }
+}
+
+/// The home a harness runs under: the account's directory, for a harness
+/// that only the home moves and an account that names one, else the user's
+/// home.
+pub fn run_home(harness: &Description, home: &Path, dir: Option<&str>) -> PathBuf {
+    match dir.filter(|dir| harness.moves_home() && !dir.trim().is_empty()) {
+        Some(dir) => expand(home, dir),
+        None => home.to_path_buf(),
+    }
+}
+
+/// The homes a harness runs under, its own first and then each account's
+/// that differs, each once. Only the user's home for a harness that the
+/// home does not move.
+pub fn run_homes(harness: &Description, home: &Path, accounts: &[Dirs]) -> Vec<PathBuf> {
+    let mut homes = vec![home.to_path_buf()];
+    for account in accounts {
+        let dir = run_home(harness, home, account.of(&harness.id));
+        if !homes.contains(&dir) {
+            homes.push(dir);
+        }
+    }
+    homes
 }
 
 /// A harness's directory for its own account and for each account given,
@@ -317,20 +351,72 @@ mod tests {
         assert_eq!(serde_json::from_value::<Dirs>(wire).unwrap(), account);
     }
 
-    /// Nothing but the home moves Antigravity CLI's folder, so an account
-    /// that names a directory for it, as a hand-edited file may, still has
-    /// it in its own, and so does an environment that sets a variable.
+    /// A harness no variable moves, as Antigravity CLI is off macOS: an
+    /// account that names a directory for it, as a hand-edited file may,
+    /// still has it in its own, and so does an environment that sets a
+    /// variable.
     #[test]
     fn a_harness_no_variable_moves_is_always_in_its_own_directory() {
         let home = Path::new("/home/ada");
-        let harness = &crate::antigravity::ANTIGRAVITY_HARNESS;
+        let harness = &Description {
+            dir_var: std::borrow::Cow::Borrowed(""),
+            ..crate::antigravity::ANTIGRAVITY_HARNESS
+        };
         assert!(!harness.takes_account_dir());
         assert!(CLAUDE_CODE_HARNESS.takes_account_dir() && CODEX_HARNESS.takes_account_dir());
         let env = HashMap::from([(String::new(), "/elsewhere".to_string())]);
         let own = home.join(".gemini");
         assert_eq!(harness_dir(harness, home, None, &env), own);
         assert_eq!(harness_dir(harness, home, Some("~/.agy-work"), &env), own);
+        assert_eq!(run_home(harness, home, Some("~/.agy-work")), home);
         let accounts = [Dirs::each(&[("antigravity", "~/.agy-work")])];
         assert_eq!(harness_dirs(harness, home, &accounts, &env), vec![own]);
+        assert_eq!(
+            run_homes(harness, home, &accounts),
+            vec![home.to_path_buf()]
+        );
+    }
+
+    /// A harness only the home moves, as Antigravity CLI is on macOS: an
+    /// account's directory is the home it runs under, and its folder is its
+    /// own under that home. With no account, or a blank directory, it is
+    /// under the user's home, whatever home the environment names.
+    #[test]
+    fn a_harness_only_the_home_moves_keeps_its_folder_under_the_account_s_home() {
+        let home = Path::new("/home/ada");
+        let harness = &Description {
+            dir_var: std::borrow::Cow::Borrowed("HOME"),
+            ..crate::antigravity::ANTIGRAVITY_HARNESS
+        };
+        assert!(harness.takes_account_dir() && harness.moves_home());
+        assert!(!CLAUDE_CODE_HARNESS.moves_home() && !CODEX_HARNESS.moves_home());
+        let env = HashMap::from([("HOME".to_string(), "/elsewhere".to_string())]);
+        assert_eq!(harness_dir(harness, home, None, &env), home.join(".gemini"));
+        assert_eq!(
+            harness_dir(harness, home, Some(" "), &env),
+            home.join(".gemini")
+        );
+        assert_eq!(
+            harness_dir(harness, home, Some("~/agy-work"), &env),
+            home.join("agy-work").join(".gemini")
+        );
+        assert_eq!(
+            run_home(harness, home, Some("~/agy-work")),
+            home.join("agy-work")
+        );
+        assert_eq!(run_home(harness, home, None), home);
+        let accounts = [
+            Dirs::each(&[("antigravity", "~/agy-work")]),
+            Dirs::each(&[("antigravity", "/home/ada/agy-work")]),
+            Dirs::each(&[("codex", "~/.codex-work")]),
+        ];
+        assert_eq!(
+            harness_dirs(harness, home, &accounts, &env),
+            vec![home.join(".gemini"), home.join("agy-work").join(".gemini")]
+        );
+        assert_eq!(
+            run_homes(harness, home, &accounts),
+            vec![home.to_path_buf(), home.join("agy-work")]
+        );
     }
 }

@@ -22,6 +22,7 @@ pub mod account_devices;
     not(target_env = "musl")
 ))]
 pub mod account_here;
+pub mod account_home;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
