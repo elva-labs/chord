@@ -85,6 +85,29 @@
     margin: 0;
   }
 
+  /* A heading is the bubble's own text in small steps of size and weight,
+     with no margin: blank lines typed are the gaps. */
+  .sent :global(h1),
+  .sent :global(h2),
+  .sent :global(h3),
+  .sent :global(h4),
+  .sent :global(h5),
+  .sent :global(h6) {
+    margin: 0;
+    font-size: 1em;
+    font-weight: 600;
+    line-height: inherit;
+  }
+
+  .sent :global(h1) {
+    font-size: 1.15em;
+    font-weight: 650;
+  }
+
+  .sent :global(h2) {
+    font-size: 1.08em;
+  }
+
   .sent :global(.gap) {
     height: 1lh;
   }

@@ -2139,6 +2139,9 @@ impl Stream {
                     prompt: text(&line["prompt"]),
                     background,
                     ambient: line["ambient"] == true || line["skip_transcript"] == true,
+                    role: None,
+                    nickname: None,
+                    thread: None,
                 });
             }
             Some("task_progress") => {
@@ -2151,6 +2154,8 @@ impl Stream {
                         .or_else(|| self.tasks.get(task).and_then(|known| known.call.clone())),
                     tool: text(&line["last_tool_name"]),
                     description: text(&line["description"]),
+                    role: None,
+                    nickname: None,
                 });
             }
             // What runs in the background, whole. It comes in no promised

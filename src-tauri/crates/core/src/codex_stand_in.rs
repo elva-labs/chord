@@ -4090,6 +4090,119 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     assert!(crate::codex::thread_missing(&c_home, &thread));
 }
 
+/// Codex's own subagents, end to end: a start names its subagent's thread,
+/// whose role came as the thread started, and its task runs under the
+/// call that started it. The subagent asks on its own thread and the
+/// session asks the user under that call; a wait says it ended, and the
+/// one never said to end goes with the turn, which leaves the session
+/// idle. A thread that is not its subagent's is still told no.
+#[test]
+fn codex_s_subagents_run_ask_and_go_with_the_turn() {
+    const CHILD: &str = "019a0000-0000-7000-8000-0000000000c1";
+    const OTHER: &str = "019a0000-0000-7000-8000-0000000000c2";
+    let collab = |method: &str, id: &str, tool: &str, states: &str| {
+        let threads: Vec<String> = [CHILD, OTHER]
+            .iter()
+            .filter(|thread| states.contains(*thread))
+            .map(|thread| format!("\"{thread}\""))
+            .collect();
+        item(
+            method,
+            "turn-1",
+            &format!(
+                r#"{{"type":"collabAgentToolCall","id":"{id}","tool":"{tool}","status":"completed","senderThreadId":"{THREAD}","receiverThreadIds":[{}],"prompt":"Map how invoices are exported today.","model":"gpt-a","reasoningEffort":"low","agentsStates":{states}}}"#,
+                threads.join(",")
+            ),
+        )
+    };
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        notify(
+            "thread/started",
+            &format!(r#"{{"thread":{{"id":"{CHILD}","parentThreadId":"{THREAD}","agentRole":"explorer","agentNickname":"Ada","turns":[]}}}}"#),
+        ),
+        collab(
+            "item/completed",
+            "sp",
+            "spawnAgent",
+            &format!(r#"{{"{CHILD}":{{"status":"pendingInit","message":null}},"{OTHER}":{{"status":"pendingInit","message":null}}}}"#),
+        ),
+        format!(
+            r#"say {{"id":7,"method":"item/commandExecution/requestApproval","params":{{"threadId":"{CHILD}","turnId":"child-turn","itemId":"c-child","command":"npm test -- export","cwd":"/w","startedAtMs":1}}}}"#
+        ),
+        r#"expect "id":7"#.into(),
+        r#"say {"id":8,"method":"item/commandExecution/requestApproval","params":{"threadId":"some-other-thread","turnId":"x","itemId":"c-x","command":"ls","cwd":"/w","startedAtMs":1}}"#.into(),
+        r#"expect "id":8"#.into(),
+        collab(
+            "item/completed",
+            "wa",
+            "wait",
+            &format!(r#"{{"{CHILD}":{{"status":"completed","message":"InvoiceTable.tsx builds it."}}}}"#),
+        ),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("subagents", &scenario);
+    h.until_type("ready");
+    h.send("Use subagents to look around first.");
+
+    let events = h.until(|e| e["type"] == "permissionAsked" && e["request"] == "7");
+    let started: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "taskStarted")
+        .collect();
+    assert_eq!(started.len(), 2, "{started:?}");
+    assert_eq!(started[0]["task"], CHILD);
+    assert_eq!(started[0]["call"], "sp");
+    assert_eq!(started[0]["kind"], "agent");
+    assert_eq!(started[0]["role"], "explorer");
+    assert_eq!(started[1]["task"], OTHER);
+    assert_eq!(started[1]["role"], Value::Null);
+    let asked = events.last().unwrap();
+    assert_eq!(
+        asked["parent"], "sp",
+        "asked under the call that started it"
+    );
+    assert_eq!(asked["call"], Value::Null);
+    h.until_state("asking");
+    answer(&h.sessions, &h.id, "7", Choice::Allow, None).unwrap();
+    h.until_answered(7);
+    assert_eq!(h.answers()[&7]["result"]["decision"], "accept");
+    h.until_answered(8);
+    assert_eq!(
+        h.answers()[&8]["result"]["decision"],
+        "decline",
+        "a thread that is not its subagent's is told no"
+    );
+
+    let events = h.until_type("turnEnded");
+    let finished: Vec<(String, String)> = events
+        .iter()
+        .filter(|e| e["type"] == "taskFinished")
+        .map(|e| {
+            (
+                e["task"].as_str().unwrap().to_string(),
+                e["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        finished,
+        [
+            (CHILD.to_string(), "completed".to_string()),
+            (OTHER.to_string(), "lost".to_string()),
+        ]
+    );
+    assert_eq!(
+        h.until_state("idle").last().map(String::as_str),
+        Some("idle"),
+        "no subagent keeps the session working past its turn"
+    );
+    h.stop();
+}
+
 /// A goal as Codex has it on the stand-in's thread: its tokens and
 /// seconds used, and when it was created and last updated.
 fn codex_goal(

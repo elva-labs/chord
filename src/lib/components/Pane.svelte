@@ -19,6 +19,8 @@
   interface Props {
     id: PaneId;
     title: string;
+    /** What the title's tooltip says, where it says more than the title. */
+    tip?: string;
     meta?: string;
     /** A glyph before the title that says what kind of thing it names. */
     mark?: Snippet;
@@ -36,7 +38,7 @@
     children: Snippet;
   }
 
-  let { id, title, meta, mark, head, bare = false, titleWidth = null, cellEnd, children }: Props = $props();
+  let { id, title, tip, meta, mark, head, bare = false, titleWidth = null, cellEnd, children }: Props = $props();
 
   let focused = $derived(layout.focus === id);
 
@@ -109,7 +111,7 @@
       {#if titleWidth !== null}
         <div class="cell" data-tauri-drag-region>
           {#if appMenu}{@render menuButton()}{/if}
-          <span class="title" data-tauri-drag-region {title}
+          <span class="title" data-tauri-drag-region title={tip ?? title}
             >{#if mark}<span class="mark" data-tauri-drag-region>{@render mark()}</span>{/if}{title}</span
           >
           {#if meta}<span class="meta" use:letters={meta} data-tauri-drag-region>{meta}</span>{/if}
@@ -118,7 +120,7 @@
         {#if head}<div class="head">{@render head()}</div>{/if}
       {:else}
         {#if appMenu}{@render menuButton()}{/if}
-        <span class="title" data-tauri-drag-region {title}
+        <span class="title" data-tauri-drag-region title={tip ?? title}
             >{#if mark}<span class="mark" data-tauri-drag-region>{@render mark()}</span>{/if}{title}</span
           >
         {#if head}<div class="head" use:keeps>{@render head()}</div>{/if}
