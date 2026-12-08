@@ -176,13 +176,26 @@ fn attribute(tokens: &[(Token, usize)], i: usize, into: &mut Attributes) -> usiz
     let inner: Vec<&Token> = tokens[begin..j].iter().map(|t| &t.0).collect();
     let word = |k: usize, w: &str| matches!(inner.get(k), Some(Token::Word(x)) if x == w);
     let mark = |k: usize, m: char| inner.get(k) == Some(&&Token::Mark(m));
-    // `cfg(test)`, or `cfg(all(test, ...))`, which compile only for tests.
+    // `cfg(test)`, or `cfg(all(..., test, ...))`, which compile only for
+    // tests.
     if word(1, "cfg") && mark(2, '(') {
         if word(3, "test") && mark(4, ')') {
             into.test = true;
         }
-        if word(3, "all") && mark(4, '(') && word(5, "test") {
-            into.test = true;
+        if word(3, "all") && mark(4, '(') {
+            // `test` as one of `all`'s own arguments, not inside another.
+            let mut depth = 0;
+            for (k, token) in inner.iter().enumerate().skip(5) {
+                match token {
+                    Token::Mark('(') => depth += 1,
+                    Token::Mark(')') if depth == 0 => break,
+                    Token::Mark(')') => depth -= 1,
+                    Token::Word(w) if depth == 0 && w == "test" && !mark(k + 1, '(') => {
+                        into.test = true;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     if word(1, "path") && mark(2, '=') {
@@ -221,11 +234,25 @@ fn item_end(tokens: &[(Token, usize)], i: usize) -> usize {
     j
 }
 
-/// A string literal in code that is compiled outside tests.
+/// A string literal, or a word in a path, in code that is compiled outside
+/// tests.
 struct Literal {
     file: PathBuf,
     line: usize,
     text: String,
+    /// A word in a path, such as `codex_harness` in `codex_harness::ID`,
+    /// rather than a string literal.
+    path: bool,
+}
+
+/// Whether the word at `i` is a step of a path: followed or preceded by
+/// `::`.
+fn in_path(tokens: &[(Token, usize)], i: usize) -> bool {
+    let colons = |a: usize, b: usize| {
+        tokens.get(a).map(|t| &t.0) == Some(&Token::Mark(':'))
+            && tokens.get(b).map(|t| &t.0) == Some(&Token::Mark(':'))
+    };
+    colons(i + 1, i + 2) || (i >= 2 && colons(i - 2, i - 1))
 }
 
 /// Walks the module tree from `file`, gathering every file reached and the
@@ -292,6 +319,13 @@ fn walk(
                 file: file.to_path_buf(),
                 line: tokens[i].1,
                 text: text.clone(),
+                path: false,
+            }),
+            Token::Word(word) if !in_test && in_path(&tokens, i) => literals.push(Literal {
+                file: file.to_path_buf(),
+                line: tokens[i].1,
+                text: word.clone(),
+                path: true,
             }),
             _ => {}
         }
@@ -314,9 +348,40 @@ fn sources(dir: &Path, into: &mut BTreeSet<PathBuf>) {
     }
 }
 
-/// The literals of a harness's id in code compiled outside tests and
-/// outside that harness's own modules, as `file:line id`.
-fn misplaced(src: &Path, ids: &[&str]) -> (Vec<String>, BTreeSet<PathBuf>) {
+/// The top-level module `file` is in, under `src`.
+fn module_of(src: &Path, file: &Path) -> String {
+    file.strip_prefix(src)
+        .unwrap()
+        .components()
+        .next()
+        .unwrap()
+        .as_os_str()
+        .to_string_lossy()
+        .trim_end_matches(".rs")
+        .to_string()
+}
+
+/// The harness whose own module `module` is: the first of `ids` whose first
+/// word the module's name begins with.
+fn owner<'a>(module: &str, ids: &[&'a str]) -> Option<&'a str> {
+    ids.iter()
+        .copied()
+        .find(|id| module.starts_with(id.split('-').next().unwrap()))
+}
+
+/// What the guard finds in the crate at `src`, for the harnesses `ids`.
+struct Found {
+    /// The literals of a harness's id in code compiled outside tests and
+    /// outside that harness's own modules, as `file:line id`.
+    literals: Vec<String>,
+    /// The paths into a harness's own modules from code compiled outside
+    /// tests and outside them, as `file:line module`.
+    paths: Vec<String>,
+    /// Every file the module tree reaches.
+    reached: BTreeSet<PathBuf>,
+}
+
+fn misplaced(src: &Path, ids: &[&str]) -> Found {
     let mut reached = BTreeSet::new();
     let mut literals = Vec::new();
     walk(&src.join("lib.rs"), src, false, &mut reached, &mut literals);
@@ -328,35 +393,59 @@ fn misplaced(src: &Path, ids: &[&str]) -> (Vec<String>, BTreeSet<PathBuf>) {
             walk(&binary, &children, false, &mut reached, &mut literals);
         }
     }
-    let found = literals
+    // The harnesses' own modules at the top of the tree, by name.
+    let owned: BTreeSet<String> = reached
         .iter()
-        .filter(|literal| ids.contains(&literal.text.as_str()))
-        .filter(|literal| {
-            let module = literal
-                .file
-                .strip_prefix(src)
-                .unwrap()
-                .components()
-                .next()
-                .unwrap()
-                .as_os_str()
-                .to_string_lossy()
-                .trim_end_matches(".rs")
-                .to_string();
-            let owner = literal.text.split('-').next().unwrap();
-            !module.starts_with(owner)
-        })
-        .map(|literal| {
-            format!(
-                "{}:{} {}",
-                literal.file.strip_prefix(src).unwrap().display(),
-                literal.line,
-                literal.text
-            )
-        })
+        .map(|file| module_of(src, file))
+        .filter(|module| owner(module, ids).is_some())
         .collect();
-    (found, reached)
+    let at = |literal: &Literal| {
+        format!(
+            "{}:{} {}",
+            literal.file.strip_prefix(src).unwrap().display(),
+            literal.line,
+            literal.text
+        )
+    };
+    let mut found = Found {
+        literals: Vec::new(),
+        paths: Vec::new(),
+        reached,
+    };
+    for literal in &literals {
+        let here = owner(&module_of(src, &literal.file), ids);
+        if literal.path {
+            if owned.contains(&literal.text) && owner(&literal.text, ids) != here {
+                found.paths.push(at(literal));
+            }
+        } else if ids.contains(&literal.text.as_str()) && here != Some(literal.text.as_str()) {
+            found.literals.push(at(literal));
+        }
+    }
+    found
 }
+
+/// The files outside a harness's own modules that still reach into them
+/// outside tests, and how many paths each has, until the code that does is
+/// moved into the harness or goes through the registry. A count here only
+/// falls.
+const REACHES_IN: &[(&str, usize)] = &[
+    // The adapters for Claude Code and Codex, until they move into their
+    // harnesses' modules.
+    ("adapter.rs", 18),
+    // The limit readers for each harness, which the limits module holds
+    // beside its shared reading.
+    ("limits.rs", 9),
+    // The earlier keys of an account's directories, read by harness.
+    ("settings.rs", 4),
+    // Claude Code's history and carry hold what the others' share: the
+    // quoting and keeping of a conversation's history, and reading a
+    // program's version.
+    ("antigravity_history.rs", 1),
+    ("codex_carry.rs", 1),
+    ("codex_rollout.rs", 1),
+    ("going_on.rs", 1),
+];
 
 fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
@@ -365,7 +454,7 @@ fn src() -> PathBuf {
 #[test]
 fn no_harness_id_is_written_out_outside_its_own_modules() {
     let registry = crate::adapter::Registry::default();
-    let (found, _) = misplaced(&src(), &registry.agent_ids());
+    let found = misplaced(&src(), &registry.agent_ids()).literals;
     assert!(
         found.is_empty(),
         "harness ids written out outside their harness's own modules; reach the harness through \
@@ -375,9 +464,32 @@ fn no_harness_id_is_written_out_outside_its_own_modules() {
 }
 
 #[test]
+fn only_the_files_listed_reach_into_a_harness_s_own_modules() {
+    use std::collections::BTreeMap;
+
+    let registry = crate::adapter::Registry::default();
+    let mut reaching: BTreeMap<String, usize> = BTreeMap::new();
+    for path in misplaced(&src(), &registry.agent_ids()).paths {
+        *reaching
+            .entry(path.split(':').next().unwrap().to_string())
+            .or_default() += 1;
+    }
+    let listed: BTreeMap<String, usize> = REACHES_IN
+        .iter()
+        .map(|(file, count)| (file.to_string(), *count))
+        .collect();
+    assert_eq!(
+        reaching, listed,
+        "the paths into a harness's own modules from shared code are not those REACHES_IN \
+         lists. Reach the harness through the registry and its description, or move the code \
+         into its modules; where one went, lower its count"
+    );
+}
+
+#[test]
 fn every_source_file_is_reached_through_the_module_tree() {
     let registry = crate::adapter::Registry::default();
-    let (_, reached) = misplaced(&src(), &registry.agent_ids());
+    let reached = misplaced(&src(), &registry.agent_ids()).reached;
     let mut all = BTreeSet::new();
     sources(&src(), &mut all);
     let unreached: Vec<_> = all.difference(&reached).collect();
@@ -388,7 +500,7 @@ fn every_source_file_is_reached_through_the_module_tree() {
 }
 
 #[test]
-fn a_literal_is_counted_in_shared_code_and_passed_over_in_tests_and_its_own_modules() {
+fn a_literal_or_path_is_counted_in_shared_code_and_passed_over_in_tests_and_its_own_modules() {
     let dir = crate::scratch::Scratch::new("harness-literals");
     let write = |path: &str, text: &str| {
         let path = dir.join(path);
@@ -416,19 +528,36 @@ fn a_literal_is_counted_in_shared_code_and_passed_over_in_tests_and_its_own_modu
             "#[cfg(test)]\n",
             "mod tests { const F: &str = \"grok-build\"; }\n",
             "mod inner { const G: &str = \"grok-build\"; }\n",
+            "#[cfg(all(unix, test))]\n",
+            "fn h() { let _ = (\"grok-build\", crate::grok_install::H); }\n",
+            "#[cfg(all(unix, not(test)))]\n",
+            "fn i() { let _ = \"grok-build\"; }\n",
+            "use crate::grok_install::H as J;\n",
+            "fn k(grok_install: u8) { let _ = (grok_install, super::grok_install::H); }\n",
         ),
     );
-    write("grok_install.rs", "const H: &str = \"grok-build\";\n");
-    write("shared_stand_in.rs", "const I: &str = \"grok-build\";\n");
-    let (found, reached) = misplaced(&dir, &["grok-build"]);
+    write(
+        "grok_install.rs",
+        "const H: &str = \"grok-build\";\nfn f() { crate::grok_install::H; }\n",
+    );
+    write(
+        "shared_stand_in.rs",
+        "const I: &str = \"grok-build\";\nfn f() { crate::grok_install::H; }\n",
+    );
+    let found = misplaced(&dir, &["grok-build"]);
     assert_eq!(
-        found,
+        found.literals,
         [
             "shared.rs:2 grok-build",
             "shared.rs:3 grok-build",
             "shared.rs:11 grok-build",
             "shared.rs:14 grok-build",
+            "shared.rs:18 grok-build",
         ]
     );
-    assert_eq!(reached.len(), 4);
+    assert_eq!(
+        found.paths,
+        ["shared.rs:19 grok_install", "shared.rs:20 grok_install"]
+    );
+    assert_eq!(found.reached.len(), 4);
 }
