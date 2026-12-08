@@ -416,7 +416,6 @@ mod pam {
     const PAM_SUCCESS: c_int = 0;
     const PAM_BUF_ERR: c_int = 5;
     const PAM_AUTH_ERR: c_int = 7;
-    const PAM_USER_UNKNOWN: c_int = 10;
     const PAM_MAXTRIES: c_int = 11;
     const PAM_CONV_ERR: c_int = 19;
     const PAM_PROMPT_ECHO_OFF: c_int = 1;
@@ -659,6 +658,7 @@ mod pam {
         use super::*;
 
         const PAM_PERM_DENIED: c_int = 6;
+        const PAM_USER_UNKNOWN: c_int = 10;
         const PAM_ACCT_EXPIRED: c_int = 13;
 
         fn message(style: c_int, text: &CStr) -> Message {
