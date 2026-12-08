@@ -66,7 +66,7 @@ Sessions already open move to the new way once they are at rest, with their conv
 
 ## Subagents on the rail
 
-A Claude Code session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
+A Claude Code or Codex session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. A Codex subagent's row opens its own conversation, read only, with Esc to go back. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
 
 ## Names
 

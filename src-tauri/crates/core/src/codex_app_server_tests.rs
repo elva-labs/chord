@@ -2678,9 +2678,42 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("item dynamicToolCall", "contentItems", &[]),
     ("item dynamicToolCall", "success", &[]),
     ("item dynamicToolCall", "status", &["failed"]),
-    ("item collabAgentToolCall", "tool", &[]),
+    (
+        "item collabAgentToolCall",
+        "tool",
+        &[
+            "spawnAgent",
+            "wait",
+            "sendInput",
+            "sendMessage",
+            "followupTask",
+            "interruptAgent",
+            "closeAgent",
+            "resumeAgent",
+            "listAgents",
+        ],
+    ),
     ("item collabAgentToolCall", "prompt", &[]),
     ("item collabAgentToolCall", "model", &[]),
+    ("item collabAgentToolCall", "reasoningEffort", &[]),
+    ("item collabAgentToolCall", "receiverThreadIds", &[]),
+    (
+        "item collabAgentToolCall",
+        "agentsStates.*.status",
+        &[
+            "pendingInit",
+            "running",
+            "completed",
+            "errored",
+            "interrupted",
+            "shutdown",
+            "notFound",
+        ],
+    ),
+    ("item collabAgentToolCall", "agentsStates.*.message", &[]),
+    ("notification thread/started", "thread.id", &[]),
+    ("notification thread/started", "thread.parentThreadId", &[]),
+    ("notification thread/started", "thread.agentRole", &[]),
     ("item webSearch", "query", &[]),
     ("item webSearch", "action", &[]),
     ("item imageView", "path", &[]),
@@ -3742,6 +3775,33 @@ fn a_codex_lead_s_subagent_is_turned_down_before_it_delegates() {
             "{tool}"
         );
     }
+    // One of its own subagents asks the user, as delegating is not taken
+    // for the lead's.
+    turn(&mut lead, M1);
+    read(
+        &mut lead,
+        spawn(
+            "item/completed",
+            "sp",
+            json!({"thread-sub": {"status": "running"}}),
+        ),
+    );
+    let reading = read(
+        &mut lead,
+        server_request(
+            3,
+            "mcpServer/elicitation/request",
+            json!({"threadId": "thread-sub", "serverName": "chord", "message": "Run it?",
+                   "_meta": {"codex_approval_kind": "mcp_tool_call",
+                             "tool_name": "start", "tool_params": {}}}),
+        ),
+    );
+    assert!(reading.writes.is_empty(), "{:?}", reading.writes);
+    assert!(
+        matches!(&reading.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "sp"),
+        "{:?}",
+        reading.events
+    );
 }
 
 #[test]
@@ -5744,4 +5804,1072 @@ fn the_modes_made_of_codex_flags_are_its_descriptor_s_in_the_same_order() {
             (other.approval, other.sandbox, stored.reviewer.as_ref())
         );
     }
+}
+
+/// A `spawnAgent` item as Codex sends it, naming the subagents it started
+/// with their states.
+fn spawn(method: &str, id: &str, states: Value) -> Value {
+    let threads: Vec<&String> = states
+        .as_object()
+        .map(|s| s.keys().collect())
+        .unwrap_or_default();
+    item(
+        method,
+        json!({"type": "collabAgentToolCall", "id": id, "tool": "spawnAgent",
+               "status": if method == "item/started" { "inProgress" } else { "completed" },
+               "senderThreadId": THREAD, "receiverThreadIds": threads,
+               "prompt": "Map how invoices are exported today.\nDo not change anything.",
+               "model": "gpt-a", "reasoningEffort": "low", "agentsStates": states}),
+    )
+}
+
+/// A call on subagents other than a start, giving their states.
+fn collab(id: &str, tool: &str, states: Value) -> Value {
+    let threads: Vec<&String> = states
+        .as_object()
+        .map(|s| s.keys().collect())
+        .unwrap_or_default();
+    item(
+        "item/completed",
+        json!({"type": "collabAgentToolCall", "id": id, "tool": tool, "status": "completed",
+               "senderThreadId": THREAD, "receiverThreadIds": threads, "prompt": null,
+               "model": null, "reasoningEffort": null, "agentsStates": states}),
+    )
+}
+
+/// A subagent's thread starting, with the role Codex gave it.
+fn child_started(thread: &str, role: &str) -> Value {
+    notification(
+        "thread/started",
+        json!({"thread": {"id": thread, "parentThreadId": THREAD, "agentRole": role,
+                          "agentNickname": "Ada", "turns": []}}),
+    )
+}
+
+fn tasks(out: &[Event]) -> Vec<&Event> {
+    out.iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::TaskStarted { .. } | Event::TaskProgress { .. } | Event::TaskFinished { .. }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn codex_s_subagents_are_tasks_of_the_call_that_started_them() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[
+            child_started("child-1", "explorer"),
+            spawn("item/started", "sp", json!({})),
+        ],
+    );
+    assert!(
+        matches!(&out[0], Event::ToolStarted { call, kind: ToolKind::Agent, name, .. } if call == "sp" && name == "spawnAgent"),
+        "{out:?}"
+    );
+    assert!(
+        matches!(&out[1], Event::ToolInput { input: Some(input), .. }
+            if input["prompt"].as_str().is_some_and(|p| p.starts_with("Map how")) && input["model"] == "gpt-a" && input["effort"] == "low"),
+        "{out:?}"
+    );
+    assert!(
+        tasks(&out).is_empty(),
+        "no subagent until its thread is named"
+    );
+
+    let out = events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "pendingInit", "message": null}}),
+        )],
+    );
+    assert!(matches!(&out[0], Event::ToolFinished { call, error: false, .. } if call == "sp"));
+    assert_eq!(
+        tasks(&out),
+        [&Event::TaskStarted {
+            task: "child-1".into(),
+            call: Some("sp".into()),
+            kind: TaskKind::Agent,
+            description: None,
+            prompt: Some("Map how invoices are exported today.\nDo not change anything.".into()),
+            background: true,
+            ambient: false,
+            role: Some("explorer".into()),
+            nickname: Some("Ada".into()),
+            thread: Some("child-1".into()),
+        }],
+        "its task is its thread, under the call, with the role and nickname its thread started with"
+    );
+
+    // Waiting on it is a step of its own, and says it ended.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"child-1": {"status": "completed", "message": "InvoiceTable.tsx builds it."}}),
+        )],
+    );
+    assert!(
+        matches!(&out[0], Event::ToolStarted { call, kind: ToolKind::Subagents, name, .. } if call == "wa" && name == "wait"),
+        "{out:?}"
+    );
+    assert!(
+        out.iter().any(
+            |event| matches!(event, Event::ToolInput { call, input: Some(input), .. }
+            if call == "wa" && input["act"] == "wait" && input["subagents"] == json!(["child-1"]))
+        ),
+        "the wait says its act and the subagents it waits on: {out:?}"
+    );
+    assert_eq!(
+        tasks(&out),
+        [&Event::TaskFinished {
+            task: "child-1".into(),
+            call: Some("sp".into()),
+            status: TaskStatus::Completed,
+            summary: Some("InvoiceTable.tsx builds it.".into()),
+            reports: false,
+        }]
+    );
+    // Told again, it has ended already.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "cl",
+            "closeAgent",
+            json!({"child-1": {"status": "shutdown", "message": null}}),
+        )],
+    );
+    assert!(tasks(&out).is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_subagent_s_state_ends_its_task_as_codex_gives_it() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"a": {"status": "running"}, "b": {"status": "running"}, "c": {"status": "running"}}),
+        )],
+    );
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"a": {"status": "errored", "message": "no network"},
+                   "b": {"status": "interrupted", "message": null},
+                   "c": {"status": "running", "message": null}}),
+        )],
+    );
+    let ended: Vec<(&str, TaskStatus)> = tasks(&out)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::TaskFinished { task, status, .. } => Some((task.as_str(), *status)),
+            _ => None,
+        })
+        .collect();
+    let mut ended = ended;
+    ended.sort_by_key(|(task, _)| *task);
+    assert_eq!(
+        ended,
+        [("a", TaskStatus::Failed), ("b", TaskStatus::Stopped)]
+    );
+
+    // Its own thread's turn ending ends one too.
+    let out = events(
+        &mut driver,
+        &[notification(
+            "turn/completed",
+            json!({"threadId": "c", "turn": {"id": "c-turn", "status": "completed", "items": [], "error": null}}),
+        )],
+    );
+    assert!(
+        matches!(tasks(&out).as_slice(), [Event::TaskFinished { task, status: TaskStatus::Completed, .. }] if task == "c"),
+        "{out:?}"
+    );
+    assert!(
+        !out.iter()
+            .any(|event| matches!(event, Event::TurnEnded { .. })),
+        "the subagent's turn is not the session's"
+    );
+}
+
+#[test]
+fn a_role_told_after_the_start_comes_as_the_task_s_progress() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "pendingInit"}}),
+            ),
+            child_started("child-1", "worker"),
+            // A thread that is not this session's subagent's is no task.
+            notification(
+                "thread/started",
+                json!({"thread": {"id": "stranger", "parentThreadId": "elsewhere", "agentRole": "worker"}}),
+            ),
+        ],
+    );
+    let told = tasks(&out);
+    assert!(
+        matches!(told[0], Event::TaskStarted { role: None, .. }),
+        "{told:?}"
+    );
+    assert_eq!(
+        told[1],
+        &Event::TaskProgress {
+            task: "child-1".into(),
+            call: Some("sp".into()),
+            tool: None,
+            description: None,
+            role: Some("worker".into()),
+            nickname: Some("Ada".into()),
+        }
+    );
+    assert_eq!(told.len(), 2);
+}
+
+#[test]
+fn the_subagents_go_with_the_turn_that_started_them() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"done": {"status": "running"}, "left": {"status": "running"}}),
+        )],
+    );
+    events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"done": {"status": "completed"}}),
+        )],
+    );
+    let out = events(&mut driver, &[completed("completed")]);
+    let at_end = out
+        .iter()
+        .position(|event| matches!(event, Event::TurnEnded { .. }))
+        .expect("the turn ends");
+    assert_eq!(
+        &out[..at_end],
+        [Event::TaskFinished {
+            task: "left".into(),
+            call: Some("sp".into()),
+            status: TaskStatus::Lost,
+            summary: None,
+            reports: false,
+        }],
+        "the one still out ends, with no word of how, before the turn does"
+    );
+}
+
+#[test]
+fn a_subagent_s_request_asks_under_the_call_that_started_it() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    let reading = read(
+        &mut driver,
+        server_request(
+            41,
+            "item/commandExecution/requestApproval",
+            json!({"threadId": "child-1", "turnId": "child-turn", "itemId": "c-child",
+                   "command": "npm test -- export", "availableDecisions": ["accept", "decline"]}),
+        ),
+    );
+    assert!(reading.writes.is_empty(), "it waits for the user");
+    assert!(
+        matches!(&reading.events[..], [Event::PermissionAsked { request, call: None, parent: Some(parent), .. }]
+            if request == "41" && parent == "sp"),
+        "{:?}",
+        reading.events
+    );
+    let line: Value =
+        serde_json::from_str(&driver.answer("41", Choice::Allow, None).unwrap()).unwrap();
+    assert_eq!(line["id"], 41);
+    assert_eq!(line["result"]["decision"], "accept");
+
+    // One left open when the session's turn ends is withdrawn with it.
+    read(
+        &mut driver,
+        server_request(
+            42,
+            "item/commandExecution/requestApproval",
+            json!({"threadId": "child-1", "turnId": "child-turn", "itemId": "c-child-2",
+                   "command": "npm test", "availableDecisions": ["accept", "decline"]}),
+        ),
+    );
+    let reading = read(&mut driver, completed("completed"));
+    assert!(
+        reading
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Withdrawn { request } if request == "42")),
+        "{:?}",
+        reading.events
+    );
+    assert!(written(&reading.writes)
+        .iter()
+        .any(|line| line["id"] == 42 && line["result"]["decision"] == "decline"));
+}
+
+/// The session's thread starting a turn of Codex's own, with no message.
+fn turn_started(id: &str) -> Value {
+    notification(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": id, "status": "inProgress", "items": []}}),
+    )
+}
+
+/// A request for a command from a subagent's thread.
+fn child_asks(id: i64, thread: &str, turn: Value) -> Value {
+    server_request(
+        id,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": thread, "turnId": turn, "itemId": format!("c-{id}"),
+               "command": "npm test", "availableDecisions": ["accept", "decline"]}),
+    )
+}
+
+#[test]
+fn a_subagent_of_a_turn_that_ended_is_refused_and_unheard_in_the_next() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    events(&mut driver, &[completed("completed")]);
+
+    // Between turns, and in a later one, it asks and is told no.
+    let between = read(&mut driver, child_asks(90, "child-1", json!("old-turn")));
+    assert!(between.events.is_empty(), "{:?}", between.events);
+    assert!(written(&between.writes)
+        .iter()
+        .any(|line| line["id"] == 90 && line["result"]["decision"] == "decline"));
+    read(&mut driver, turn_started("turn-2"));
+    let late = read(&mut driver, child_asks(91, "child-1", json!("old-turn")));
+    assert!(
+        !late
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PermissionAsked { .. })),
+        "late child request leaked: {:?}",
+        late.events
+    );
+    assert!(written(&late.writes)
+        .iter()
+        .any(|line| line["id"] == 91 && line["result"]["decision"] == "decline"));
+
+    // Its thread's word is not this turn's either.
+    let out = events(
+        &mut driver,
+        &[notification(
+            "turn/completed",
+            json!({"threadId": "child-1", "turn": {"id": "old-turn", "status": "failed", "items": [], "error": null}}),
+        )],
+    );
+    assert!(out.is_empty(), "{out:?}");
+}
+
+/// A session whose subagent `child-1` finished in turn 1, in turn 2.
+fn child_of_an_earlier_turn() -> AppServer {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    events(&mut driver, &[completed("completed")]);
+    read(&mut driver, turn_started("turn-2"));
+    driver
+}
+
+#[test]
+fn a_subagent_set_working_again_in_a_later_turn_asks_in_it() {
+    for tool in ["sendInput", "sendMessage", "followupTask", "resumeAgent"] {
+        let mut driver = child_of_an_earlier_turn();
+        events(
+            &mut driver,
+            &[collab("again", tool, json!({"child-1": {}}))],
+        );
+        let reading = read(&mut driver, child_asks(93, "child-1", json!(null)));
+        assert!(
+            reading
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::PermissionAsked { .. })),
+            "{tool}: {:?}",
+            reading.events
+        );
+        assert!(reading.writes.is_empty(), "{tool}");
+    }
+    // Waiting on it or stopping it does not.
+    for tool in ["wait", "closeAgent", "interruptAgent", "listAgents"] {
+        let mut driver = child_of_an_earlier_turn();
+        events(
+            &mut driver,
+            &[collab("again", tool, json!({"child-1": {}}))],
+        );
+        let reading = read(&mut driver, child_asks(94, "child-1", json!(null)));
+        assert!(reading.events.is_empty(), "{tool}: {:?}", reading.events);
+    }
+}
+
+/// The tasks a reading starts and ends, as (task, call, thread) for a
+/// start and (task, call, status) for an end.
+fn runs(out: &[Event]) -> Vec<String> {
+    out.iter()
+        .filter_map(|event| match event {
+            Event::TaskStarted {
+                task, call, thread, ..
+            } => Some(format!(
+                "start {task} {} {}",
+                call.as_deref().unwrap_or("-"),
+                thread.as_deref().unwrap_or("-")
+            )),
+            Event::TaskFinished {
+                task, call, status, ..
+            } => Some(format!(
+                "end {task} {} {status:?}",
+                call.as_deref().unwrap_or("-")
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_subagent_set_working_again_runs_again_as_a_task_of_its_own() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[
+            child_started("child-1", "explorer"),
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "completed", "message": "Found it."}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        ["start child-1 sp child-1", "end child-1 sp Completed"]
+    );
+
+    // Written to, it is at work again: a run of its own under that call,
+    // with what it was asked, as the same subagent.
+    let mut message = collab(
+        "msg",
+        "sendInput",
+        json!({"child-1": {"status": "running"}}),
+    );
+    message["params"]["item"]["prompt"] = json!("Now check the tests.");
+    let out = events(&mut driver, &[message]);
+    assert_eq!(runs(&out), ["start child-1#msg msg child-1"]);
+    assert!(
+        out.iter().any(|event| matches!(event, Event::TaskStarted { prompt: Some(prompt), role: Some(role), nickname: Some(_), .. }
+            if prompt == "Now check the tests." && role == "explorer")),
+        "{out:?}"
+    );
+    // Its requests come under that call while it runs.
+    let asked = read(
+        &mut driver,
+        child_asks(95, "child-1", json!("child-turn-2")),
+    );
+    assert!(
+        matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "msg"),
+        "{:?}",
+        asked.events
+    );
+    // Its own turn ending ends that run, and its turn starting again
+    // after a follow-up starts the next.
+    let out = events(
+        &mut driver,
+        &[
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-2", "status": "completed", "items": [], "error": null}}),
+            ),
+            collab("more", "followupTask", json!({"child-1": {}})),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-3", "status": "inProgress", "items": []}}),
+            ),
+            collab("wa", "wait", json!({"child-1": {"status": "running"}})),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "end child-1#msg msg Completed",
+            "start child-1#more more child-1"
+        ]
+    );
+    let out = events(&mut driver, &[completed("completed")]);
+    assert_eq!(runs(&out), ["end child-1#more more Lost"]);
+}
+
+#[test]
+fn a_subagent_of_an_earlier_turn_runs_again_under_the_later_turn_s_call() {
+    let mut driver = child_of_an_earlier_turn();
+    // Its own thread starting a turn before this turn sets it working is
+    // not this turn's.
+    let out = events(
+        &mut driver,
+        &[notification(
+            "turn/started",
+            json!({"threadId": "child-1", "turn": {"id": "child-turn-0", "status": "inProgress", "items": []}}),
+        )],
+    );
+    assert!(out.is_empty(), "{out:?}");
+    let out = events(
+        &mut driver,
+        &[
+            collab("again", "resumeAgent", json!({"child-1": {}})),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-2", "status": "inProgress", "items": []}}),
+            ),
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "errored", "message": "no network"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1#again again child-1",
+            "end child-1#again again Failed"
+        ]
+    );
+
+    // A call of a later turn that finds it at work with no call of that
+    // turn's having set it working takes its run.
+    events(&mut driver, &[completed("completed")]);
+    read(&mut driver, turn_started("turn-3"));
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa3",
+            "wait",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    assert_eq!(runs(&out), ["start child-1#wa3 wa3 child-1"]);
+}
+
+#[test]
+fn a_subagent_s_thread_crosses_the_wire_only_where_it_has_one() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    let started = out
+        .iter()
+        .find(|event| matches!(event, Event::TaskStarted { .. }))
+        .expect("a task");
+    assert_eq!(serde_json::to_value(started).unwrap()["thread"], "child-1");
+    let mut other = started.clone();
+    if let Event::TaskStarted { thread, .. } = &mut other {
+        *thread = None;
+    }
+    assert!(serde_json::to_value(&other)
+        .unwrap()
+        .get("thread")
+        .is_none());
+}
+
+/// A question from the chord server of a subagent's thread, with no turn
+/// of its named.
+fn child_elicits(id: i64, thread: &str) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": thread, "turnId": null, "serverName": "chord", "message": "Start another?",
+               "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "start", "tool_params": {}}}),
+    )
+}
+
+/// Whether a reading withdraws a request, and answers the agent for it.
+fn withdraws(reading: &Reading, id: i64) -> bool {
+    reading
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Withdrawn { request } if *request == id.to_string()))
+        && written(&reading.writes)
+            .iter()
+            .any(|line| line["id"] == id && line.get("result").is_some())
+}
+
+#[test]
+fn a_subagent_s_end_withdraws_what_it_asked_however_it_ends() {
+    let ending: [(&str, Value); 4] = [
+        (
+            "its turn, with no turn of the request's",
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn", "status": "interrupted", "items": [], "error": null}}),
+            ),
+        ),
+        (
+            "a wait",
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "errored", "message": "no network"}}),
+            ),
+        ),
+        (
+            "a close",
+            collab(
+                "cl",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+        ),
+        (
+            "an interrupt",
+            collab(
+                "in",
+                "interruptAgent",
+                json!({"child-1": {"status": "interrupted"}}),
+            ),
+        ),
+    ];
+    for (how, end) in ending {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        events(
+            &mut driver,
+            &[spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "running"}, "child-2": {"status": "running"}}),
+            )],
+        );
+        let asked = read(&mut driver, child_elicits(92, "child-1"));
+        assert!(
+            asked
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::PermissionAsked { .. })),
+            "{how}"
+        );
+        read(&mut driver, child_elicits(96, "child-2"));
+        let reading = read(&mut driver, end);
+        assert!(withdraws(&reading, 92), "{how}: {:?}", reading.events);
+        assert!(!withdraws(&reading, 96), "{how}: the other's stays");
+        let withdrawn = reading
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::Withdrawn { .. }));
+        let finished = reading
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::TaskFinished { .. }));
+        assert!(withdrawn < finished, "{how}: {:?}", reading.events);
+    }
+}
+
+#[test]
+fn two_runs_under_one_call_are_told_apart() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let child_turn = |method: &str, id: &str| {
+        notification(
+            method,
+            json!({"threadId": "child-1", "turn": {"id": id, "status": "completed", "items": [], "error": null}}),
+        )
+    };
+    let out = events(
+        &mut driver,
+        &[
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "completed"}}),
+            ),
+            collab("msg", "sendMessage", json!({"child-1": {}})),
+            child_turn("turn/started", "c2"),
+            child_turn("turn/completed", "c2"),
+            child_turn("turn/started", "c3"),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1 sp child-1",
+            "end child-1 sp Completed",
+            "start child-1#msg msg child-1",
+            "end child-1#msg msg Completed",
+            "start child-1#msg#3 msg child-1"
+        ]
+    );
+}
+
+#[test]
+fn each_call_codex_makes_on_its_subagents_is_a_subagents_step_with_its_act() {
+    let acts = [
+        ("wait", "wait"),
+        ("sendInput", "message"),
+        ("sendMessage", "message"),
+        ("followupTask", "followup"),
+        ("interruptAgent", "interrupt"),
+        ("closeAgent", "stop"),
+        ("resumeAgent", "resume"),
+        ("listAgents", "list"),
+    ];
+    for (tool, act) in acts {
+        let item = json!({"type": "collabAgentToolCall", "id": "c", "tool": tool, "status": "completed",
+                          "senderThreadId": THREAD, "receiverThreadIds": ["a", "b"], "prompt": "Go on.",
+                          "model": null, "reasoningEffort": null, "agentsStates": {}});
+        let (name, kind, input) = call_of(&item).expect(tool);
+        assert_eq!((name.as_str(), kind), (tool, ToolKind::Subagents));
+        assert_eq!(
+            input,
+            json!({"act": act, "subagents": ["a", "b"], "prompt": "Go on."}),
+            "{tool}"
+        );
+    }
+    // One Codex adds later is a step of its own, with what it asked.
+    let item = json!({"type": "collabAgentToolCall", "id": "c", "tool": "teleportAgent",
+                      "receiverThreadIds": ["a"], "prompt": "Hop."});
+    assert_eq!(
+        call_of(&item),
+        Some((
+            "teleportAgent".to_string(),
+            ToolKind::Other,
+            json!({"prompt": "Hop."})
+        ))
+    );
+}
+
+/// A driver that resumed the conversation `THREAD` through `thread/resume`,
+/// with none of its earlier turns played through it.
+fn resumed() -> AppServer {
+    let mut driver = launch_with(&HashMap::new(), |launch| {
+        launch.resume = true;
+        launch.session = Some(THREAD);
+    });
+    let (lines, _) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    assert!(lines.iter().any(|line| line["method"] == "thread/resume"));
+    driver
+}
+
+#[test]
+fn a_resumed_session_takes_up_a_subagent_of_its_conversation_set_working() {
+    for (tool, states) in [
+        ("resumeAgent", json!({"old-child": {"status": "running"}})),
+        ("sendInput", json!({"old-child": {}})),
+        ("followupTask", json!({"old-child": {}})),
+        ("wait", json!({"old-child": {"status": "running"}})),
+    ] {
+        let mut driver = resumed();
+        turn(&mut driver, M1);
+        let mut out = events(&mut driver, &[collab("again", tool, states)]);
+        out.extend(events(
+            &mut driver,
+            &[notification(
+                "turn/started",
+                json!({"threadId": "old-child", "turn": {"id": "oc-2", "status": "inProgress", "items": []}}),
+            )],
+        ));
+        assert_eq!(
+            runs(&out),
+            ["start old-child#again again old-child"],
+            "{tool}"
+        );
+        let asked = read(&mut driver, child_asks(201, "old-child", json!("oc-2")));
+        assert!(asked.writes.is_empty(), "{tool}: {:?}", asked.writes);
+        assert!(
+            matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "again"),
+            "{tool}: {:?}",
+            asked.events
+        );
+    }
+    // A thread no call of its names is still none of its own.
+    let mut driver = resumed();
+    turn(&mut driver, M1);
+    let reading = read(&mut driver, child_asks(202, "stranger", json!(null)));
+    assert!(reading.events.is_empty());
+}
+
+#[test]
+fn a_subagent_whose_run_ended_asks_only_once_set_working_again() {
+    let ended_by: [(&str, Value); 3] = [
+        (
+            "a close",
+            collab(
+                "close",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+        ),
+        (
+            "a wait",
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "completed", "message": "Done."}}),
+            ),
+        ),
+        (
+            "its turn",
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "ct", "status": "completed", "items": [], "error": null}}),
+            ),
+        ),
+    ];
+    for (how, end) in ended_by {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        events(
+            &mut driver,
+            &[
+                spawn(
+                    "item/completed",
+                    "sp",
+                    json!({"child-1": {"status": "running"}}),
+                ),
+                end,
+            ],
+        );
+        let late = read(&mut driver, child_elicits(203, "child-1"));
+        assert!(late.events.is_empty(), "{how}: {:?}", late.events);
+        assert!(
+            written(&late.writes)
+                .iter()
+                .any(|line| line["id"] == 203 && line.get("result").is_some()),
+            "{how}: declined"
+        );
+
+        // Given more to do, it may ask under that call.
+        let mut again = collab("more", "followupTask", json!({"child-1": {}}));
+        again["method"] = json!("item/started");
+        again["params"]["item"]["status"] = json!("inProgress");
+        events(&mut driver, &[again]);
+        let asked = read(&mut driver, child_elicits(204, "child-1"));
+        assert!(
+            matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "more"),
+            "{how}: {:?}",
+            asked.events
+        );
+    }
+    // Its own thread starting a turn again is new work too.
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "running"}}),
+            ),
+            collab(
+                "close",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "ct2", "status": "inProgress", "items": []}}),
+            ),
+        ],
+    );
+    let asked = read(&mut driver, child_elicits(205, "child-1"));
+    assert!(
+        matches!(&asked.events[..], [Event::PermissionAsked { .. }]),
+        "{:?}",
+        asked.events
+    );
+}
+
+#[test]
+fn a_follow_up_done_by_the_time_its_call_returns_is_a_run_that_ended() {
+    let start = |tool: &str| {
+        let mut began = collab("msg", tool, json!({"child-1": {}}));
+        began["method"] = json!("item/started");
+        began["params"]["item"]["status"] = json!("inProgress");
+        began
+    };
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    let out = events(
+        &mut driver,
+        &[
+            start("sendInput"),
+            collab(
+                "msg",
+                "sendInput",
+                json!({"child-1": {"status": "completed", "message": "Quick answer"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1#msg msg child-1",
+            "end child-1#msg msg Completed"
+        ]
+    );
+    assert!(out
+        .iter()
+        .any(|e| matches!(e, Event::TaskFinished { summary: Some(s), .. } if s == "Quick answer")));
+    // Told again, the call's run has ended already.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    assert!(runs(&out).is_empty(), "{out:?}");
+
+    // A call that failed gave it nothing to do, whatever state it gives.
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    let mut failed = collab(
+        "msg",
+        "followupTask",
+        json!({"child-1": {"status": "completed", "message": "Earlier answer"}}),
+    );
+    failed["params"]["item"]["status"] = json!("failed");
+    let out = events(&mut driver, &[start("followupTask"), failed]);
+    assert!(runs(&out).is_empty(), "{out:?}");
+    let late = read(&mut driver, child_elicits(206, "child-1"));
+    assert!(late.events.is_empty(), "{:?}", late.events);
+}
+
+#[test]
+fn work_given_to_a_busy_subagent_is_its_next_run_under_the_call_that_gave_it() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    let mut queued = collab(
+        "msg",
+        "sendMessage",
+        json!({"child-1": {"status": "running"}}),
+    );
+    queued["params"]["item"]["prompt"] = json!("After the scan, check the tests.");
+    assert!(runs(&events(&mut driver, &[queued])).is_empty());
+    let child_turn = |method: &str, id: &str, status: &str| {
+        notification(
+            method,
+            json!({"threadId": "child-1",
+                   "turn": {"id": id, "status": status, "items": [], "error": null}}),
+        )
+    };
+    // Its scan ends under the call that started it.
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/completed", "child-turn-1", "completed")],
+    );
+    assert_eq!(runs(&out), ["end child-1 sp Completed"]);
+    // The work it was given is yet to be taken up, so it may still ask.
+    let asked = read(&mut driver, child_elicits(207, "child-1"));
+    assert!(
+        asked
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PermissionAsked { .. })),
+        "{:?}",
+        asked.events
+    );
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/started", "child-turn-2", "inProgress")],
+    );
+    assert_eq!(runs(&out), ["start child-1#msg msg child-1"]);
+    assert!(out.iter().any(|e| matches!(e,
+        Event::TaskStarted { prompt: Some(p), .. } if p == "After the scan, check the tests.")));
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/completed", "child-turn-2", "completed")],
+    );
+    assert_eq!(runs(&out), ["end child-1#msg msg Completed"]);
+    // Nothing more was given, so a later state starts no run.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    assert!(runs(&out).is_empty(), "{out:?}");
 }

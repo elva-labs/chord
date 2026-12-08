@@ -117,6 +117,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         lists_models: false,
         default_model_only: false,
         knows_subagents: true,
+        subagent_threads: false,
         title_from_terminal: true,
         commands: true,
         compacts_when_asked: true,

@@ -2012,6 +2012,45 @@ test.describe("the user's own Markdown", () => {
     expect(copied).toEqual([SAID]);
   });
 
+  const HEADED = "# EG\n\n## And so on.\nA paragraph under the headings, with `code` in it.\n\n* one item\n* another item";
+  const SHOTS = process.env.CHORD_HEADING_SHOTS;
+  const lagoon = { dots: [{ hue: 192, chroma: 0.9 }], harmony: "free", strength: 0.6, grain: 0.25 };
+  const LOOKS = [
+    { name: "light", settings: { appearance: "light" } },
+    { name: "dark", settings: { appearance: "dark" } },
+    { name: "background", settings: { appearance: "dark", look: "modern", backgrounds: { teal: lagoon }, cards: { teal: 0.25 } } },
+  ];
+
+  for (const { name, settings } of LOOKS)
+    test(`draws a heading a step above the bubble's text and under no larger a margin, ${name}`, async ({ page }) => {
+      await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], ...settings } });
+      await page.goto("/");
+      await page.getByTestId("start-agent").click();
+      await startNew(page);
+      await agent(page, `f.send("${H}", crypto.randomUUID(), ${JSON.stringify(HEADED)}); f.turn("${H}", "Done.");`);
+      const mine = page.getByTestId("user-message");
+      const sent = mine.getByTestId("sent-markdown");
+      await expect(sent).toBeVisible();
+      const style = (locator: ReturnType<Page["locator"]>) =>
+        locator.evaluate((node) => {
+          const s = getComputedStyle(node);
+          return { size: parseFloat(s.fontSize), weight: parseInt(s.fontWeight), margin: parseFloat(s.marginTop) + parseFloat(s.marginBottom) };
+        });
+      const body = await style(sent.locator("p"));
+      const one = await style(sent.locator("h1"));
+      const two = await style(sent.locator("h2"));
+      expect(one.size).toBeGreaterThan(two.size);
+      expect(two.size).toBeGreaterThan(body.size);
+      expect(one.size).toBeLessThan(body.size * 1.25);
+      expect(one.weight).toBeGreaterThan(body.weight);
+      expect(one.margin).toBe(0);
+      expect(two.margin).toBe(0);
+      await expect(sent.locator("h1")).toHaveText("EG");
+      await expect(sent.locator("h2")).toHaveText("And so on.");
+      await expect(sent.locator("li")).toHaveCount(2);
+      if (SHOTS) await mine.screenshot({ path: `${SHOTS}/heading-${name}.png` });
+    });
+
   test("draws a message that is not Markdown as typed, and a waiting one as a placed one", async ({ page }) => {
     await openIntegrated(page);
     const prose = "Is 2 * 3 * 4 still 24 when snake_case_name < other_name?\n  Indented, kept.";
