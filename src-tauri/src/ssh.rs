@@ -555,19 +555,21 @@ pub fn run(target: &str, script: &str, stdin: Option<&[u8]>) -> Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Makes sure a host the user's own ssh reaches has the daemon, at the
-/// version of this app, putting it there over the connection if it does
-/// not, and has it move over an install made under the app's earlier name.
+/// Makes sure a host the user's own ssh reaches has the daemon, at this
+/// app's version or newer, putting this app's there over the connection
+/// when it is missing or older. A newer one stays, since another app may
+/// have put it there and the protocol range lets them talk. It has the
+/// daemon move over an install made under the app's earlier name.
 /// Says which build the machine needs when there is none to send.
 pub fn ensure_daemon(target: &str, resources: Option<&Path>) -> Result<(), String> {
+    // The version is put on a line of its own after a word, so a daemon
+    // that prints nothing still leaves `uname` on the second line.
     let probe = format!(
-        "if [ -x \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" ]; then \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" version; else echo missing; fi; uname -sm"
+        "if [ -x \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" ]; then echo \"version $(\"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" version 2>/dev/null | head -n 1)\"; else echo missing; fi; uname -sm"
     );
     let said = run(target, &probe, None)?;
-    let mut lines = said.lines();
-    let version = lines.next().unwrap_or("missing");
-    let uname = lines.next().unwrap_or("");
-    if version == env!("CARGO_PKG_VERSION") {
+    let (version, uname) = probed(&said);
+    if !chord_core::version::precedes(version, env!("CARGO_PKG_VERSION")) {
         return Ok(());
     }
     let build = daemon_target(uname)
@@ -577,11 +579,22 @@ pub fn ensure_daemon(target: &str, resources: Option<&Path>) -> Result<(), Strin
     })?;
     let bytes =
         std::fs::read(&source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
+    // Each writer has a file of its own to write, so two apps installing
+    // at once never move a mix of both into place.
     let install = format!(
-        "umask 077; mkdir -p \"$HOME/{DAEMON_DIR}\" && cat > \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}.new\" && chmod +x \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}.new\" && mv \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}.new\" \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" && \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" migrate >/dev/null"
+        "umask 077; new=\"$HOME/{DAEMON_DIR}/{DAEMON_NAME}.new.$$\"; mkdir -p \"$HOME/{DAEMON_DIR}\" && {{ cat > \"$new\" && chmod +x \"$new\" && mv \"$new\" \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" || {{ rm -f \"$new\"; false; }}; }} && \"$HOME/{DAEMON_DIR}/{DAEMON_NAME}\" migrate >/dev/null"
     );
     run(target, &install, Some(&bytes))?;
     Ok(())
+}
+
+/// The daemon's version and the machine's `uname -sm` from the probe's
+/// two lines: `version <what it printed>` or `missing`, then `uname`.
+fn probed(said: &str) -> (&str, &str) {
+    let mut lines = said.lines();
+    let first = lines.next().unwrap_or("missing");
+    let version = first.strip_prefix("version").map_or(first, str::trim);
+    (version, lines.next().unwrap_or("").trim())
 }
 
 #[cfg(test)]
@@ -589,6 +602,23 @@ mod tests {
     use super::*;
     use chord_core::scratch::Scratch;
     use std::cell::Cell;
+
+    #[test]
+    fn a_daemon_that_prints_no_version_is_replaced_and_uname_kept() {
+        assert_eq!(
+            probed("version 1.0.0\nLinux x86_64\n"),
+            ("1.0.0", "Linux x86_64")
+        );
+        assert_eq!(probed("version \nLinux x86_64\n"), ("", "Linux x86_64"));
+        assert_eq!(
+            probed("missing\nDarwin arm64\n"),
+            ("missing", "Darwin arm64")
+        );
+        assert!(chord_core::version::precedes(
+            probed("version \n").0,
+            "1.0.0"
+        ));
+    }
 
     // The check is a subprocess; thirty projects asking is one.
     #[test]

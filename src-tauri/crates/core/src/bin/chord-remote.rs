@@ -8,9 +8,10 @@
 //! bound for a pty. It ends when stdin does.
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chord_core::protocol::{dispatch, Message, Request};
+use chord_core::protocol::{agreed, dispatch, Message, Request};
 use chord_core::{Core, Output, Sink};
 use serde_json::Value;
 
@@ -50,6 +51,8 @@ fn serve(registry: chord_core::adapter::Registry) {
         eprintln!("session log: {error}");
     }
 
+    // The protocol this connection's hello agreed, 0 until one has.
+    let protocol = Arc::new(AtomicU32::new(0));
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -65,6 +68,7 @@ fn serve(registry: chord_core::adapter::Registry) {
         };
         let core = Arc::clone(&core);
         let out = Arc::clone(&out);
+        let protocol = Arc::clone(&protocol);
         std::thread::spawn(move || {
             let for_output = Arc::clone(&out);
             let make_output = move |id: &str| -> Output {
@@ -74,7 +78,11 @@ fn serve(registry: chord_core::adapter::Registry) {
                     true
                 })
             };
-            let answer = match dispatch(&core, &request.method, request.params, make_output) {
+            let answer = dispatch(&core, &request.method, request.params, make_output);
+            if let Some(picked) = agreed(&request.method, &answer) {
+                protocol.store(picked, Ordering::SeqCst);
+            }
+            let answer = match answer {
                 Ok(result) => Message::ok(request.id, result),
                 Err(error) => Message::err(request.id, error),
             };
