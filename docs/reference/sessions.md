@@ -1894,7 +1894,9 @@ goal goes to Chord's judge, and the session's chat goes on as ever.
 Claude Code checks the goal with a small model each time the agent would
 stop: a check that finds it not met says why and sends the agent on in
 the same turn, and its transcript records each check, with the checks,
-output tokens and time a met or impossible goal took. Chord keeps the goal
+output tokens and time a met or impossible goal took. A check not met is
+a goal line and never the words of a Stop hook that sent the agent on;
+another Stop hook that spoke in the same stop keeps its say. Chord keeps the goal
 by what the session says of it. Each line names which of the session's
 settings of the goal it is about, so a line about a setting since
 replaced, even one with the same objective, changes nothing. Claude

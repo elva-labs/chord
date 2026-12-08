@@ -123,6 +123,11 @@ fn replayed(version: &str, scenario: &str) -> Vec<(GoalSaid, Option<String>, Opt
             written(turn);
         }
         let reading = stream.read(&line.to_string());
+        // A goal's check is its goal line alone, never a Stop hook's say
+        // for the turn's end.
+        if line["isSynthetic"] == true && line.to_string().contains("Stop hook feedback") {
+            assert_eq!(stream.stop_said.hook, None, "{version} {scenario}");
+        }
         for event in reading.events {
             if let Event::Goal {
                 said: goal,
