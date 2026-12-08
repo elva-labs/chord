@@ -105,6 +105,7 @@ mod harness_conformance;
 mod harness_literals;
 pub mod home;
 pub mod hook;
+pub mod hub;
 pub mod installer;
 pub mod integrated;
 pub(crate) mod json_text;
