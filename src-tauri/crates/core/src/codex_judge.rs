@@ -7,8 +7,10 @@
 //! AGENTS.md or skills reach it, and it signs in as the account. The copy
 //! is taken under the lock Codex holds while it renews a login, and a
 //! renewal the run makes is given back to the account under that lock,
-//! unless the account renewed its own meanwhile. A login Codex keeps in
-//! the system keyring is not carried. Skills outside a Codex home are given no instructions
+//! unless the account renewed its own meanwhile. Only a login the
+//! account's settings keep in its login file is carried: one kept in the
+//! system keyring or any other store is not, nor is a login file left
+//! beside it. Skills outside a Codex home are given no instructions
 //! either. Codex's catalog entry for a model decides which tools the model
 //! is given, so the run is given a catalog of its own: the account's entry
 //! for the model with the judge's instructions as its base instructions,
@@ -272,16 +274,56 @@ const LOGIN: &str = "auth.json";
 /// The file of a Codex home that Codex locks while it writes the login.
 const LOGIN_LOCK: &str = "auth.lock";
 
+/// The file of a Codex home that holds its settings.
+const SETTINGS: &str = "config.toml";
+
 /// Whether the Codex home `account` keeps its login where the judge can
-/// carry it: in its login file. Where it says no, it says why.
+/// carry it: in its login file, the store its settings name, or the file
+/// where they name none. A login file beside a login kept anywhere else is
+/// not the account's login, and settings that cannot be read leave it
+/// unknown. Where it says no, it says why.
 fn carried(account: &Path) -> Result<(), String> {
-    if account.join(LOGIN).is_file() {
-        return Ok(());
+    let settings = account.join(SETTINGS);
+    let store = match std::fs::read_to_string(&settings) {
+        Ok(text) => {
+            let unknown = |why: String| {
+                format!(
+                    "where Codex keeps the sign-in of {} is not known, so it is not carried to the judge: {why}",
+                    account.display()
+                )
+            };
+            let config = text
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|e| unknown(format!("{} could not be read: {e}", settings.display())))?;
+            match config.get("cli_auth_credentials_store") {
+                None => None,
+                Some(item) => Some(item.as_str().map(str::to_string).ok_or_else(|| {
+                    unknown(format!(
+                        "cli_auth_credentials_store in {} is not a name",
+                        settings.display()
+                    ))
+                })?),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "where Codex keeps the sign-in is not known, so it is not carried to the judge: {} could not be read: {e}",
+                settings.display()
+            ))
+        }
+    };
+    match store.as_deref() {
+        None | Some("file") if account.join(LOGIN).is_file() => Ok(()),
+        None | Some("file") => Err(format!(
+            "Codex keeps no sign-in in {}",
+            account.join(LOGIN).display()
+        )),
+        Some(store) => Err(format!(
+            "Codex keeps the sign-in of {} in its {store} store, which is not carried to the judge",
+            account.display()
+        )),
     }
-    Err(format!(
-        "Codex keeps no sign-in in {}: one kept in the system keyring is not carried to the judge",
-        account.join(LOGIN).display()
-    ))
 }
 
 /// Codex's lock on the login of the Codex home `account`, held till it is
@@ -786,30 +828,72 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"tokens\":2}");
     }
 
-    /// An account whose login Codex keeps in the system keyring has no
-    /// login file to carry: Codex does not judge as it, and says why.
+    /// An account whose settings keep its login in the system keyring, or
+    /// any store but the login file, is not judged as by Codex, and Codex
+    /// says why: also where a login file is left beside it, which is not
+    /// the account's login. Its login file is never copied.
     #[test]
     fn a_login_kept_in_the_keyring_is_not_carried() {
         let dir = crate::scratch::Scratch::new("codex-judge-keyring");
         let account = dir.path().join("account");
         std::fs::create_dir_all(&account).unwrap();
-        std::fs::write(
-            account.join("config.toml"),
-            "cli_auth_credentials_store = \"keyring\"\n",
-        )
-        .unwrap();
         let vars = HashMap::new();
-        let why = CODEX_JUDGE
-            .usable(dir.path(), Some(&account), &vars)
-            .unwrap_err();
-        assert!(why.contains("keyring"), "{why}");
-        assert!(judge_home(&dir.path().join("run"), &account).is_err());
-        assert!(!dir.path().join("run").exists());
-        std::fs::write(account.join(LOGIN), "{}").unwrap();
-        assert_eq!(
-            CODEX_JUDGE.usable(dir.path(), Some(&account), &vars),
-            Ok(())
-        );
+        for (settings, says) in [
+            ("cli_auth_credentials_store = \"keyring\"\n", "keyring"),
+            ("cli_auth_credentials_store = \"auto\"\n", "auto"),
+            ("cli_auth_credentials_store = \"ephemeral\"\n", "ephemeral"),
+            ("cli_auth_credentials_store = 3\n", "not known"),
+            ("cli_auth_credentials_store = \"keyring\n", "not known"),
+        ] {
+            std::fs::write(account.join(SETTINGS), settings).unwrap();
+            for stale in [false, true] {
+                if stale {
+                    std::fs::write(account.join(LOGIN), "{\"older\":1}").unwrap();
+                } else {
+                    let _ = std::fs::remove_file(account.join(LOGIN));
+                }
+                let why = CODEX_JUDGE
+                    .usable(dir.path(), Some(&account), &vars)
+                    .unwrap_err();
+                assert!(why.contains(says), "{settings} {stale}: {why}");
+                let run = dir.path().join("run");
+                assert!(judge_home(&run, &account).is_err());
+                assert!(!run.exists(), "{settings} {stale}");
+            }
+        }
+    }
+
+    /// An account whose settings keep its login in the login file, by name
+    /// or by naming no store, is judged as by Codex once that file is there.
+    #[test]
+    fn a_login_kept_in_the_login_file_is_carried() {
+        let dir = crate::scratch::Scratch::new("codex-judge-file-store");
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        let vars = HashMap::new();
+        for settings in [
+            None,
+            Some("model = \"m\"\n"),
+            Some("cli_auth_credentials_store = \"file\"\n"),
+        ] {
+            let _ = std::fs::remove_file(account.join(LOGIN));
+            match settings {
+                Some(text) => std::fs::write(account.join(SETTINGS), text).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(account.join(SETTINGS));
+                }
+            }
+            let why = CODEX_JUDGE
+                .usable(dir.path(), Some(&account), &vars)
+                .unwrap_err();
+            assert!(why.contains("no sign-in"), "{settings:?}: {why}");
+            std::fs::write(account.join(LOGIN), "{}").unwrap();
+            assert_eq!(
+                CODEX_JUDGE.usable(dir.path(), Some(&account), &vars),
+                Ok(()),
+                "{settings:?}"
+            );
+        }
     }
 
     /// The installed Codex, where there is one, is shown the prompt the

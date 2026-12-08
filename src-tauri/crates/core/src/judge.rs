@@ -544,7 +544,7 @@ mod tests {
 
     /// A harness whose runner cannot run as the account is passed over,
     /// and where none is left the reason is said: a Codex account whose
-    /// login is kept in the keyring.
+    /// login is kept in the keyring, with or without a login file beside it.
     #[cfg(unix)]
     #[test]
     fn a_runner_that_cannot_run_as_the_account_is_passed_over() {
@@ -575,7 +575,20 @@ mod tests {
             .unwrap();
         assert!(why.contains("keyring"), "{why}");
 
+        // A login file left beside the keyring's login is not the
+        // account's: Codex is still passed over.
         std::fs::write(account.join("auth.json"), "{}").unwrap();
+        let why = choose(&registry, &vars, &as_codex, dir.path(), &signed_in)
+            .err()
+            .unwrap();
+        assert!(why.contains("keyring"), "{why}");
+
+        // Kept in the login file, it is the account's login.
+        std::fs::write(
+            account.join("config.toml"),
+            "cli_auth_credentials_store = \"file\"\n",
+        )
+        .unwrap();
         let chosen = choose(&registry, &vars, &as_codex, dir.path(), &signed_in).unwrap();
         assert_eq!(chosen.harness.id(), "codex");
     }

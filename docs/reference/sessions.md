@@ -1959,9 +1959,12 @@ holds while it renews a sign-in, and a sign-in the judge renews is
 written back to the account under that lock once the run ends, unless
 the account renewed its own meanwhile. No link is made, so an account
 with no right to make links, as an ordinary Windows account, judges the
-same. A sign-in Codex keeps in the system keyring is not carried: Codex
-does not judge as that account, and where no other harness can, the
-goal's last check says why. It runs with a catalog of Chord's for its
+same. Only a sign-in the account's Codex settings keep in `auth.json`,
+by `cli_auth_credentials_store = "file"` or by naming no store, is
+carried. One kept in the system keyring or any other store is not, nor
+is an `auth.json` left beside it, and Chord never reads the keyring:
+Codex does not judge as that account, and where no other harness can,
+the goal's last check says why. It runs with a catalog of Chord's for its
 model that gives it no shell, code mode, patch, web search or agents of
 its own; every feature that runs something is off, and its sandbox reads
 only. With Codex 0.174, the request it sends offers the model no tool.
