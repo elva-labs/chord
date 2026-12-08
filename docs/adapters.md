@@ -201,6 +201,8 @@ capability, with what the window does with it:
 | `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
 | `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
 | `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
+| `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
+| `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
 A capability that names a part is true exactly when the harness has the
 part, and one that needs a part is never true without it. The
@@ -213,8 +215,8 @@ from that hide when empty, so no capability decides them.
 A session whose harness the window has no description of is taken at the
 safe side of each: no id of its own, turns from the hooks, nothing offered
 that it might not have, no title claimed as the user's, sending now said to
-interrupt, and no mode known of its terminal, so a start from it is asked
-about.
+interrupt, no mode known of its terminal, so a start from it is asked
+about, and no goal or budget offered.
 
 ## Models, efforts and profiles
 

@@ -84,6 +84,10 @@ Each session keeps short notes of its conversation through the app: a brief of w
 
 A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. Resume whole, in the row's menu, reads it all again instead, and with notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
 
+## Goals
+
+A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. See [goals](reference/sessions.md#goals).
+
 ## Dropping files
 
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).

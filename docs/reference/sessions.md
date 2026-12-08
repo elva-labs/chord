@@ -1853,6 +1853,50 @@ which happens when its transcript is deleted, by the user or by the
 harness's own clean-up. Closing a row, or Chord putting a finished
 one away, keeps them.
 
+## Goals
+
+A conversation can have a goal: an objective it works towards until it is
+met. Chord keeps it in the session store with the conversation, so it
+survives a resume and a restart of Chord, and the core alone changes it.
+The window sets, clears, pauses and resumes a goal by asking the core of
+the conversation's project, local or remote, and hears each change as a
+goal changed or a goal cleared, carrying the remote machine's name where
+the goal is kept there.
+
+A goal keeps its objective, at most 4000 characters, where its work stands
+(active, met, stuck, stopped, budget spent, or waiting for a usage limit),
+whether the user set it or the harness did in its own terminal, who runs
+it, a budget of tokens where the harness keeps one, the tokens and time
+spent on it, the last check that found it not met with why and when, the
+tries in a row it has had, and whether it is paused. Each time a goal is
+set it is a new setting of it, with nothing spent, no tries and no check,
+even with the same objective.
+
+Who runs a goal is the harness's to say in its
+[description](../adapters.md#what-a-harness-can-do): its own goals, as
+Codex and Claude Code have, or Chord's judge, as for Antigravity CLI. A
+harness's own goals can send one session's goal to Chord's judge where
+that session cannot run them, and the goal keeps the engine that runs it,
+which its later requests go to. In this version each engine records the
+requests it is given and does no goal work: no check is made and no turn
+is started for a goal.
+
+A try is each time the goal was found not met and work went on. A check
+alone counts none, nor does one whose work was then refused, and a paused
+goal's check starts nothing. After five tries in a row the goal stops,
+until Resume or a message from the user. Pause lets the running turn
+finish and starts no more turns for the goal until Resume, which also
+counts the tries afresh and takes up a stopped goal again. There is no way
+to mark a goal met by hand.
+
+Requests for one conversation's goal are carried out one at a time, in
+order, and each names the setting of the goal it was made for, so a pause
+or clear never lands on a goal set again meanwhile, from this window or
+another. A request the store then cannot keep is taken back from the
+engine that carried it out. A goal kept by a later version of Chord keeps
+what this version does not know of it, and one run by an engine this
+version does not know can be cleared but not paused or resumed.
+
 ## Usage log
 
 Chord keeps a log of what each session spends, for tuning the
