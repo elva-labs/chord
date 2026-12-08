@@ -11,6 +11,7 @@
     minutes,
     openGoalForm,
     pauseGoal,
+    budgetRefusal,
     readBudget,
     resumeGoal,
     setGoal,
@@ -98,6 +99,9 @@
   /** The budget written in the form, null for none, undefined where it is
       not a number of tokens. */
   let budget = $derived(budgeted ? readBudget(budgetDraft) : null);
+  /** Why the form refuses the budget, null while it takes it or a number
+      is still being written. */
+  let budgetRefused = $derived(budgeted ? budgetRefusal(budgetDraft) : null);
   /** How far the goal's budget is spent, where it has one. */
   let share = $derived(goal === null ? null : budgetShare(goal));
 
@@ -271,16 +275,15 @@
             id="goal-budget-{sessionKey}"
             bind:this={budgetField}
             bind:value={budgetDraft}
-            inputmode="numeric"
             autocomplete="off"
             spellcheck="false"
             placeholder="No limit"
-            aria-invalid={budget === undefined}
+            aria-invalid={budgetRefused !== null}
             aria-describedby="goal-budget-hint-{sessionKey}"
             data-testid="goal-budget"
           />
-          <span id="goal-budget-hint-{sessionKey}" class="hint" class:bad={budget === undefined} data-testid="goal-budget-hint"
-            >{budget === undefined ? "Write a number of tokens, such as 200k." : `${harnessProfile(harness).product} stops when it is spent.`}</span
+          <span id="goal-budget-hint-{sessionKey}" class="hint" class:bad={budgetRefused !== null} data-testid="goal-budget-hint"
+            >{budgetRefused ?? `${harnessProfile(harness).product} stops when it is spent.`}</span
           >
         </div>
       {/if}
@@ -394,6 +397,8 @@
           <button type="button" class="btn" disabled={busy || target === null} onclick={edit} data-testid="goal-edit">Edit</button>
           {#if canResume}
             <button type="button" class="btn" disabled={busy} onclick={() => void resume()} data-testid="goal-resume">Resume</button>
+          {:else if canRaise}
+            <button type="button" class="btn" disabled={busy} onclick={raise} data-testid="goal-raise">Raise budget</button>
           {:else if canPause}
             <button type="button" class="btn" disabled={busy} onclick={() => void pause()} data-testid="goal-pause">Pause</button>
           {/if}

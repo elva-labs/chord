@@ -238,26 +238,52 @@ export function budgetShare(goal: SessionGoal): number | null {
 }
 
 /** A budget as the form writes it, which reads back as the same number:
-    in thousands or millions where it is a whole number of them. */
+    in millions with one decimal, or thousands, where it is exactly that. */
 export function budgetWritten(budget: number | undefined): string {
   if (budget === undefined) return "";
-  if (budget % 1_000_000 === 0) return `${budget / 1_000_000}M`;
+  if (budget >= 1_000_000 && budget % 100_000 === 0) return `${budget / 1_000_000}M`;
   if (budget % 1000 === 0) return `${budget / 1000}k`;
   return String(budget);
 }
 
+/** The smallest budget the form takes: less is spent before a turn ends. */
+export const BUDGET_FLOOR = 1000;
+
+type BudgetRead = { budget: number | null } | { refused: string | null };
+
+/** Reads the budget written in the form. A number may end in k or M for
+    thousands or millions, and may group its digits with spaces or
+    underscores, or with commas in groups of three. A decimal is written
+    with a point; a comma anywhere else is refused, never guessed at. The
+    refusal is null while what is written is a number not yet finished. */
+function budgetRead(text: string): BudgetRead {
+  const written = text.trim().replace(/[_\s]/g, "");
+  if (written === "") return { budget: null };
+  const match = /^(\d{1,3}(?:,\d{3})+|\d+)(\.\d*)?([kKmM])?$/.exec(written);
+  if (match === null) {
+    if (/^\d+,\d{1,2}[kKmM]?$/.test(written)) return { refused: "Write a decimal with a point, such as 1.5M." };
+    return { refused: "Write a number of tokens, such as 200k." };
+  }
+  if (match[2] === "." && match[3] === undefined) return { refused: null };
+  const scale = match[3] === undefined ? 1 : match[3].toLowerCase() === "k" ? 1000 : 1_000_000;
+  const budget = Math.round(Number(match[1].replace(/,/g, "") + (match[2] ?? "")) * scale);
+  if (!Number.isSafeInteger(budget)) return { refused: "Write a number of tokens, such as 200k." };
+  if (budget < BUDGET_FLOOR) return { refused: "A budget is at least 1k tokens." };
+  return { budget };
+}
+
 /** The budget written in the form: null for none, the tokens it allows, or
-    undefined where what is written is not a number of tokens. A number may
-    end in k or M for thousands or millions, and may group its digits with
-    commas, spaces or underscores. */
+    undefined where what is written is not a budget the form takes. */
 export function readBudget(text: string): number | null | undefined {
-  const written = text.trim().replace(/[,_\s]/g, "");
-  if (written === "") return null;
-  const match = /^(\d+(?:\.\d+)?)([kKmM])?$/.exec(written);
-  if (match === null) return undefined;
-  const scale = match[2] === undefined ? 1 : match[2].toLowerCase() === "k" ? 1000 : 1_000_000;
-  const budget = Math.round(Number(match[1]) * scale);
-  return Number.isSafeInteger(budget) && budget > 0 ? budget : undefined;
+  const read = budgetRead(text);
+  return "budget" in read ? read.budget : undefined;
+}
+
+/** Why the form refuses the budget written in it, or null where it takes
+    it or the number is still being written. */
+export function budgetRefusal(text: string): string | null {
+  const read = budgetRead(text);
+  return "refused" in read ? read.refused : null;
 }
 
 /** Who checks a goal, in the small text under it opened: Chord where its

@@ -529,6 +529,12 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await budget.fill("lots");
   await expect(shown(page, "goal-budget-hint")).toHaveText("Write a number of tokens, such as 200k.");
   await expect(shown(page, "goal-set")).toBeDisabled();
+  await budget.fill("1,5M");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("Write a decimal with a point, such as 1.5M.");
+  await expect(shown(page, "goal-set")).toBeDisabled();
+  // A number still being written is not refused yet.
+  await budget.fill("1.");
+  await expect(shown(page, "goal-budget-hint")).not.toHaveClass(/bad/);
   await budget.fill("200k");
   await page.keyboard.press("Enter");
   await expect(shown(page, "goal-line")).toBeVisible();
@@ -555,6 +561,13 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await expect(shown(page, "goal-used")).toHaveCount(0);
   await shown(page, "goal-toggle").click();
 
+  // `/goal` with new words keeps the goal's budget in the form.
+  await shown(page, "composer-input").fill("/goal Also cover the totals row");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toHaveValue("Also cover the totals row");
+  await expect(shown(page, "goal-budget")).toHaveValue("200k");
+  await shown(page, "goal-cancel").click();
+
   // Spent, the line says so in the warm colour with the total, and Raise
   // budget opens the form filled, the keyboard in the budget.
   await engine(page, { status: "budgetSpent", tokensUsed: 200_000, secondsUsed: 47 * 60 });
@@ -563,6 +576,11 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await expect(shown(page, "goal-meter")).toHaveCount(0);
   await expect(shown(page, "goal-line-clear")).toHaveCount(0);
   await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Budget spent · 200k tokens, 47 min/);
+  // Opened, Raise budget stands in place of Pause.
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-raise")).toBeVisible();
+  await expect(shown(page, "goal-pause")).toHaveCount(0);
+  await shown(page, "goal-toggle").click();
   await shown(page, "goal-line-raise").click();
   await expect(shown(page, "goal-objective")).toHaveValue(OBJECTIVE);
   await expect(shown(page, "goal-budget")).toHaveValue("200k");

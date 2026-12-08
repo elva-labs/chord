@@ -1908,11 +1908,14 @@ conversation has none, and from `/goal`, which the slash menu lists for
 every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, a token budget where the
 harness keeps one for a goal, the words of who will check it, Cancel and
-Set goal. The budget is empty for no limit, and takes a number of tokens,
-which may end in k or M for thousands or millions; anything else is
-refused in the form until it is changed. `/goal` with words after it opens the
-form with them written, alone it opens the form for the goal there is,
-filled, and `/goal clear` clears the goal there is, or opens the form
+Set goal. The budget is empty for no limit, and takes a number of tokens
+of at least 1k, which may end in k or M for thousands or millions, group
+its digits with spaces, underscores or commas in threes, and write a
+decimal with a point; a decimal comma such as 1,5M is refused with a hint
+to write 1.5M, and anything else is refused in the form until it is
+changed. `/goal` with words after it opens the form with them written
+and the budget of the goal there is, alone it opens the form for the goal
+there is, filled, and `/goal clear` clears the goal there is, or opens the form
 empty where there is none. None of these goes to the agent as a message,
 and an image or file attached stays for the next one. The objective's
 field grows with what is written, up to a cap. Enter sets the goal,
@@ -1950,7 +1953,7 @@ what was spent, or for a goal with a budget a meter of it and the time
 spent; the last check that found it not met, with why and when,
 until the goal is met; the tries in a row of five since the user's last
 message; who set it and when; and Edit, which opens the form filled, Pause
-or Resume, and Clear goal. Pause and Resume are offered only for a goal an
+or Resume, or Raise budget where the budget is spent, and Clear goal. Pause and Resume are offered only for a goal an
 engine this version knows runs. A long objective scrolls in the opened
 line, which is at most four tenths of the window's height, so its actions
 and the composer stay in reach. Escape closes the opened line and leaves

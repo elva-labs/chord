@@ -108,11 +108,12 @@
     });
   });
 
-  /** The goal form, opened from the composer's plus or `/goal`: with
-      nothing written, filled with the goal there is. */
+  /** The goal form, opened from the composer's plus or `/goal`: filled
+      with the goal there is where nothing is written, and keeping its
+      budget either way. */
   function goalForm(draft: string) {
-    if (draft === "" && goal !== null) openGoalForm(session.key, goal.objective, goal.budget);
-    else openGoalForm(session.key, draft);
+    if (goal === null) openGoalForm(session.key, draft);
+    else openGoalForm(session.key, draft === "" ? goal.objective : draft, goal.budget);
   }
 
   let goalLine = $state<GoalLine | null>(null);
