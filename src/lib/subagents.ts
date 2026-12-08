@@ -29,8 +29,12 @@ export interface Subagent {
       call's input says. */
   about: string | null;
   /** Its kind as the agent named it, Explore, Plan or general, cut; null
-      until the call's input says. */
+      until the call's input or its run says. */
   kind: string | null;
+  /** The id of its run, which for a harness whose subagents are
+      conversations of their own is that conversation's; null until it
+      starts. */
+  thread: string | null;
   state: SubagentState;
   /** When it came to the state it is in. */
   at: number;
@@ -62,12 +66,22 @@ function firstLine(text: string | null): string | null {
   return text.split("\n").find((line) => line.trim() !== "")?.trim() ?? null;
 }
 
-/** What a call asked its subagent to do, and the subagent's kind. */
+/** What a call asked its subagent to do, whole: its description, else the
+    first line of its prompt. */
+export function aboutOf(call: ToolCall): string | null {
+  const input = callInput(call);
+  return field(input, "description") ?? firstLine(field(input, "prompt"));
+}
+
+/** What a call asked its subagent to do, and the subagent's kind: as the
+    call's input names it, else as its run does. The kind the agent runs
+    a subagent as when none is asked for reads `general`. */
 export function asked(call: ToolCall): { about: string | null; kind: string | null } {
   const input = callInput(call);
-  const about = field(input, "description") ?? firstLine(field(input, "prompt"));
-  const type = field(input, "subagent_type");
-  const kind = type === "general-purpose" ? "general" : type;
+  const about = aboutOf(call);
+  const type =
+    field(input, "subagent_type") ?? runsOf(call).find((run) => run.role !== null && run.role.trim() !== "")?.role ?? null;
+  const kind = type === "general-purpose" || type === "default" ? "general" : type;
   return {
     about: about === null ? null : cut(about.trim(), ABOUT_MOST),
     kind: kind === null ? null : cut(kind.trim(), KIND_MOST),
@@ -128,16 +142,17 @@ export function subagentsOf(conversation: Conversation): Subagent[] {
     const runs = runsOf(call);
     const { about, kind } = asked(call);
     const began = call.at;
+    const thread = runs[0]?.task ?? null;
     const askedAt = asking.get(call.call);
     if (askedAt !== undefined) {
-      out.push({ call: call.call, about, kind, state: "asking", at: askedAt, began });
+      out.push({ call: call.call, about, kind, thread, state: "asking", at: askedAt, began });
       continue;
     }
     // A call that has yet to hand back what its subagent said runs on,
     // and so does a subagent in the background after its call returned.
     const running = runs.find((run) => run.status === "running");
     if (running !== undefined || !call.done) {
-      out.push({ call: call.call, about, kind, state: "running", at: running?.at ?? call.at, began });
+      out.push({ call: call.call, about, kind, thread, state: "running", at: running?.at ?? call.at, began });
       continue;
     }
     const finished = Math.max(call.until, ...runs.map((run) => run.until));
@@ -149,7 +164,7 @@ export function subagentsOf(conversation: Conversation): Subagent[] {
         : runs.length === 0 && call.error
           ? "failed"
           : "done";
-    out.push({ call: call.call, about, kind, state, at: finished, began });
+    out.push({ call: call.call, about, kind, thread, state, at: finished, began });
   }
   return out.sort((a, b) => a.began - b.began);
 }

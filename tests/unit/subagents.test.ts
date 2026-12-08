@@ -70,7 +70,7 @@ describe("subagentsOf", () => {
     at(2000);
     play(...agentCall("c1", { description: "Read the per-project scan", subagent_type: "Explore", prompt: "Read it" }));
     expect(subagentsOf(conversation)).toEqual([
-      { call: "c1", about: "Read the per-project scan", kind: "Explore", state: "running", at: 2000, began: 2000 },
+      { call: "c1", about: "Read the per-project scan", kind: "Explore", thread: null, state: "running", at: 2000, began: 2000 },
     ]);
   });
 
@@ -125,7 +125,7 @@ describe("subagentsOf", () => {
     expect(subagentsOf(conversation).map((one) => one.state)).toEqual(["running"]);
     at(3000);
     play(taskEnded("t1", "c1"));
-    expect(subagentsOf(conversation)).toEqual([{ call: "c1", about: "slow", kind: "Explore", state: "done", at: 3000, began: 1000 }]);
+    expect(subagentsOf(conversation)).toEqual([{ call: "c1", about: "slow", kind: "Explore", thread: "t1", state: "done", at: 3000, began: 1000 }]);
     at(4000);
     play(turn());
     expect(subagentsOf(conversation).map((one) => one.state)).toEqual(["done"]);
@@ -316,6 +316,7 @@ describe("the words for subagents", () => {
     call: `c${Math.random()}`,
     about: "Read the scan",
     kind,
+    thread: null,
     state,
     at: 0,
     began: 0,
@@ -338,5 +339,49 @@ describe("the words for subagents", () => {
   it("says the row whole for a screen reader", () => {
     expect(subagentSaid(one("asking"))).toBe("Subagent for Read the scan, Explore, asking for a permission");
     expect(subagentSaid({ ...one("running", null), about: null })).toBe("A subagent, running");
+  });
+});
+
+describe("subagents that are conversations of their own", () => {
+  /** A start as a harness gives it whose subagents are threads: the call
+      returns at once, and its subagent runs as a task under it, with the
+      role told apart from the call. */
+  const spawned = (call: string, thread: string, role: string | null): IntegratedEventBody[] => [
+    ...agentCall(call, { prompt: "Map how invoices are exported today.\nDo not change anything.", model: "gpt-a" }),
+    finished(call),
+    { ...task(thread, call, true), role } as IntegratedEventBody,
+  ];
+
+  it("names its thread, takes its kind from its run and reads the default kind as general", () => {
+    const { conversation, at, play } = driven();
+    play(state("working"), turn());
+    at(2000);
+    play(...spawned("sp1", "child-1", "explorer"), ...spawned("sp2", "child-2", "default"));
+    expect(subagentsOf(conversation)).toEqual([
+      { call: "sp1", about: "Map how invoices are exported today.", kind: "explorer", thread: "child-1", state: "running", at: 2000, began: 2000 },
+      { call: "sp2", about: "Map how invoices are exported today.", kind: "general", thread: "child-2", state: "running", at: 2000, began: 2000 },
+    ]);
+  });
+
+  it("takes a role told once it runs", () => {
+    const { conversation, play } = driven();
+    play(state("working"), turn(), ...spawned("sp1", "child-1", null));
+    expect(subagentsOf(conversation)[0].kind).toBeNull();
+    play({ type: "taskProgress", task: "child-1", call: "sp1", tool: null, description: null, role: "worker" });
+    expect(subagentsOf(conversation)[0].kind).toBe("worker");
+  });
+
+  it("shows each as it ends, greyed while the turn goes on, and none once the turn is over", () => {
+    const { conversation, at, play } = driven();
+    play(state("working"), turn(), ...spawned("sp1", "a", "explorer"), ...spawned("sp2", "b", "worker"));
+    at(3000);
+    play(taskEnded("a", "sp1", "completed"), taskEnded("b", "sp2", "failed"));
+    expect(subagentsOf(conversation).map((one) => [one.thread, one.state])).toEqual([
+      ["a", "done"],
+      ["b", "failed"],
+    ]);
+    at(4000);
+    play(ended(), state("idle"));
+    expect(subagentsOf(conversation)).toEqual([]);
   });
 });

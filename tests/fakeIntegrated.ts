@@ -385,6 +385,11 @@ export interface FakeIntegrated {
       background?: boolean;
       ambient?: boolean;
       description?: string;
+      /** Its id, for a subagent whose id is its own conversation's. */
+      task?: string;
+      /** Its kind as the agent names it apart from the call. */
+      role?: string | null;
+      prompt?: string | null;
     },
   ): string;
   /** A task ended. It reports in a turn of its own when `reports` says
@@ -520,6 +525,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     listsModels: false,
     defaultModelOnly: false,
     knowsSubagents: true,
+    subagentThreads: false,
     titleFromTerminal: true,
     commands: true,
     compactsWhenAsked: true,
@@ -552,7 +558,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     hasProfiles: true,
     listsModels: true,
     defaultModelOnly: true,
-    knowsSubagents: false,
+    knowsSubagents: true,
+    subagentThreads: true,
     titleFromTerminal: false,
     commands: false,
     compactsWhenAsked: true,
@@ -591,6 +598,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     listsModels: true,
     defaultModelOnly: false,
     knowsSubagents: false,
+    subagentThreads: false,
     titleFromTerminal: false,
     commands: true,
     compactsWhenAsked: true,
@@ -1704,16 +1712,18 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     },
 
     task(id, call, taskOptions = {}) {
-      const task = `task-${++tasks}`;
+      tasks += 1;
+      const task = taskOptions.task ?? `task-${tasks}`;
       fake.emit(id, {
         type: "taskStarted",
         task,
         call,
         kind: taskOptions.kind ?? "agent",
         description: taskOptions.description ?? null,
-        prompt: null,
+        prompt: taskOptions.prompt ?? null,
         background: taskOptions.background ?? true,
         ambient: taskOptions.ambient ?? false,
+        role: taskOptions.role ?? null,
       });
       return task;
     },

@@ -3,6 +3,7 @@
   import { openFolds, toggle } from "$lib/folds";
   import {
     answered,
+    callInput,
     foldKey,
     glyph,
     longCommand,
@@ -15,6 +16,8 @@
   } from "$lib/thread";
   import { markedCall } from "$lib/callShown.svelte";
   import { askingCalls } from "$lib/stepAsking";
+  import { threadOpener } from "$lib/subagentThread.svelte";
+  import { asked } from "$lib/subagents";
   import Copy from "./Copy.svelte";
   import FileChange from "./FileChange.svelte";
   import Icon from "./Icon.svelte";
@@ -48,6 +51,32 @@
   );
 
   const asking = askingCalls();
+  const openThread = threadOpener();
+
+  /** The run of the subagent the call started, for a call that started one. */
+  let run = $derived(
+    part.kind === "tool" && part.tool === "agent"
+      ? (part.tasks.find((task) => task.kind === "agent" && !task.ambient) ?? null)
+      : null,
+  );
+  /** What a subagent with a conversation of its own was given, as its
+      step shows it opened: what it was asked, its kind and its model. */
+  function subagentGiven(call: ToolCall): { name: string; value: string }[] {
+    const input = callInput(call) as Record<string, unknown> | null;
+    const text = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? value : null);
+    const prompt = text(input?.prompt) ?? text(run?.prompt);
+    const kind = asked(call).kind;
+    const model = text(input?.model);
+    const effort = text(input?.effort);
+    const out: { name: string; value: string }[] = [];
+    if (prompt !== null) out.push({ name: "asked", value: prompt });
+    if (kind !== null) out.push({ name: "role", value: kind });
+    if (model !== null) out.push({ name: "model", value: effort === null ? model : `${model} · ${effort}` });
+    return out;
+  }
+
+  /** The subagent's own conversation, where it has one to open. */
+  let thread = $derived(openThread !== null && run !== null ? run.task : null);
 
   let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet" } | null => {
     if (part.kind !== "tool") return null;
@@ -59,7 +88,10 @@
         tone: part.answer.choice === "deny" || part.answer.choice === "cancel" ? "bad" : "quiet",
       };
     if (part.withdrawn && part.answer === null) return { text: "permission withdrawn", tone: "quiet" };
-    if (!part.done) return { text: "running", tone: "run" };
+    // A subagent that runs on after the call that started it returned
+    // says how it stands, not how the call did.
+    if (!part.done || run?.status === "running") return { text: "running", tone: "run" };
+    if (run?.status === "failed") return { text: "failed", tone: "bad" };
     if (part.error) return { text: "failed", tone: "bad" };
     const took = part.until - part.at;
     return took >= 1000 ? { text: span(took), tone: "quiet" } : null;
@@ -105,10 +137,19 @@
         {#if part.kind === "tool" && part.inputTruncated}<span class="cut-mark" data-testid="step-cut">cut short</span>{/if}
       </span>
     </button>
-    {#if command !== null || status !== null}
+    {#if command !== null || status !== null || thread !== null}
       <!-- The status at the row's end, and the Copy drawn over the end of
            the title just before it, so at rest the title has the row. -->
       <span class="end">
+        {#if thread !== null}
+          <button
+            class="open-thread"
+            tabindex="-1"
+            data-thread-item
+            onclick={() => part.kind === "tool" && thread !== null && openThread?.(part.call, thread)}
+            data-testid="step-open-thread">Open<Icon name="open" size={11} /></button
+          >
+        {/if}
         {#if command !== null}
           <Copy label="Copy command" text={() => command ?? ""} host="command" place="overlay" testid="copy-command" />
         {/if}
@@ -125,7 +166,25 @@
         <div class="thinking"><Markdown text={part.text} /></div>
       {:else}
         {#if part.tool === "agent"}
-          {#if tasks.length > 0}
+          {#if thread !== null}
+            {@const given = subagentGiven(part)}
+            {#if given.length > 0}
+              <dl class="block fields" data-testid="step-subagent">
+                {#each given as field (field.name)}
+                  <dt data-find-skip>{field.name}</dt>
+                  <dd><Plain text={field.value} /></dd>
+                {/each}
+              </dl>
+            {/if}
+            <button
+              class="link thread-link"
+              tabindex="-1"
+              data-thread-item
+              onclick={() => thread !== null && openThread?.(part.call, thread)}
+              data-testid="step-thread-link"><Icon name="agent" size={12} />Open its thread</button
+            >
+          {/if}
+          {#if tasks.length > 0 && thread === null}
             <ul class="tasks" data-find-skip>
               {#each tasks as task (task.task)}
                 <li class={task.status}>
@@ -321,6 +380,52 @@
     font-family: var(--mono);
     font-size: var(--conv-fine);
     color: var(--ink);
+  }
+
+  /* The way to a subagent's own conversation, at the row's end while the
+     pointer or the keyboard is on the row. */
+  .open-thread {
+    pointer-events: auto;
+    display: none;
+    align-items: center;
+    gap: 3px;
+    margin-left: 6px;
+    padding: 0 5px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    font: inherit;
+    font-size: var(--conv-fine);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .head:hover .open-thread,
+  .head:focus-within .open-thread,
+  .open-thread:focus-visible {
+    display: inline-flex;
+  }
+
+  .open-thread:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .thread-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 6px 0 2px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: var(--conv-small);
+    color: var(--accent);
+    cursor: pointer;
+  }
+
+  .thread-link:hover {
+    text-decoration: underline;
   }
 
   .status {

@@ -68,6 +68,9 @@ export interface HarnessCaps {
   defaultModelOnly: boolean;
   /** Its conversations say what their subagents are doing. */
   knowsSubagents: boolean;
+  /** Its subagents are conversations of their own, each read from its
+      records as any of its conversations is, under the id its task carries. */
+  subagentThreads: boolean;
   /** It names a terminal session in the terminal's title, so a title in its
       records is one the user gave. */
   titleFromTerminal: boolean;
@@ -913,6 +916,9 @@ export type IntegratedEventBody =
       prompt: string | null;
       background: boolean;
       ambient: boolean;
+      /** A subagent's kind as its agent names it, where it says it apart
+          from the call that started it. */
+      role?: string | null;
     }
   | {
       type: "taskProgress";
@@ -920,6 +926,8 @@ export type IntegratedEventBody =
       call: string | null;
       tool: string | null;
       description: string | null;
+      /** Its kind, where the agent has only now said it. */
+      role?: string | null;
     }
   /** `lost`: ended without a word of how, by the time the agent's turn or
       its work as a whole was over. `reports`: the agent reports it in a

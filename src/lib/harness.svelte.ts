@@ -111,6 +111,7 @@ const UNDESCRIBED: HarnessCaps = {
   listsModels: false,
   defaultModelOnly: false,
   knowsSubagents: false,
+  subagentThreads: false,
   titleFromTerminal: false,
   commands: false,
   compactsWhenAsked: false,

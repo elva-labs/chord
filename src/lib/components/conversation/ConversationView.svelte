@@ -44,6 +44,7 @@
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { answerable, dockedFor } from "$lib/docked.svelte";
   import { markCall, shownCall, takeCall } from "$lib/callShown.svelte";
+  import { openSubagentThread, provideThreadOpener } from "$lib/subagentThread.svelte";
   import { foldKey, locate } from "$lib/thread";
   import type { Message } from "$lib/conversation.svelte";
   import Composer from "./Composer.svelte";
@@ -84,6 +85,14 @@
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
+
+  // The steps that started a subagent with a conversation of its own lead
+  // to it.
+  provideThreadOpener(
+    capsOf(untrack(() => session.agent)).subagentThreads
+      ? (call, opened) => openSubagentThread({ key: session.key, call, thread: opened })
+      : null,
+  );
   /** The find bar stands over the thread. */
   let finding = $state(false);
   /** What waits in the dock: the session's own requests and those of the

@@ -21,6 +21,7 @@ export const NO_CAPS: HarnessCaps = {
   listsModels: false,
   defaultModelOnly: false,
   knowsSubagents: false,
+  subagentThreads: false,
   titleFromTerminal: false,
   commands: false,
   compactsWhenAsked: false,
