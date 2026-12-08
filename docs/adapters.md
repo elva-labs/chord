@@ -202,7 +202,7 @@ capability, with what the window does with it:
 | `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
 | `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
 | `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
-| `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
+| `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` the user types in an Antigravity CLI session goes to `agy` as a message and is not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
 A capability that names a part is true exactly when the harness has the
@@ -478,6 +478,9 @@ The conformance checks run every registered harness through the contract:
   `goesOnFromNotes`, `turnModels` and `turnUsage` need records; `filesBack`
   needs `goesBack`; `restartsOnGoingBack` needs `goesBack` or
   `goesOnAfterLimit`; and `terminalEffort` needs an effort to give.
+  `goals` is `native` exactly when it has goals of its own, and any goal
+  needs a conversation; `goalBudget` needs goals of its own; and it judges
+  goals exactly when its description names small models to judge on.
 - Its start and its resume build a command, on Linux and macOS. The
   program is found by its binary on the PATH and run in the project, the
   session is named to Chord's tools, a resume names the session, a model
@@ -487,7 +490,10 @@ The conformance checks run every registered harness through the contract:
 - Its conversation, where it has one, opens and ends a turn, started and
   resumed, against a stand-in on Linux and macOS: it comes up under the id
   it was given, ends its turn done, ends cleanly, is not held once it ended
-  and tells of no error.
+  and tells of no error. Where Chord's judge runs its goals, it is ready
+  under its conversation's id, its turn's end says the session's activity,
+  and the text the turn ended with is told whole, which is what the judge
+  reads and what a goal line is sent after.
 
 In the core, one test fails when a harness's id is written out as a string
 in code compiled outside tests and outside that harness's modules. A second

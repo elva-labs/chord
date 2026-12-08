@@ -2016,6 +2016,23 @@ Chord takes no other shape, no other field and no longer reason.
 A judge that cannot run, or answers in another shape, keeps why as the
 goal's last check and sends nothing.
 
+An Antigravity CLI goal is Chord's, judged as above, and Chord's lines
+go to `agy` as prompts in the conversation, as a message of the user's
+does, so `agy` and its transcript take them for the user's. `agy`
+answers a prompt it refuses, as for its quota, with an error, which drops
+the line with no turn: a continue line's try stays counted, and the goal
+waits for the next turn that ends done, which the user's next message
+starts.
+A turn that fails is not judged. `agy` does not say which refusal was
+its usage limit, so its goal is never shown waiting for the limit.
+
+A `/goal` the user types in an Antigravity CLI session is a message like
+any other: it goes to `agy`, which runs a goal of its own on it for as
+long as its model finds it not done. Chord does not keep, show, pause or
+clear that goal, and judges nothing for it. A goal Chord keeps for the
+conversation goes on beside it, and the message counts its tries afresh,
+as any message of the user's does.
+
 A goal Chord's judge runs that is set, or resumed, while its session is
 idle and waits on nothing is started with a line of Chord's giving the
 objective, sent in one step with the goal as a continue line is, while

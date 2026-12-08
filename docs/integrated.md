@@ -210,6 +210,11 @@ session's own back as configuration options once it has opened, and the
 session is ready only after that. A start that names no mode stays in the
 mode `agy` opened on. A message sent while a turn runs steers that turn.
 
+The conversation's goal is Chord's: Chord's judge checks each turn, and
+its lines go to `agy` as prompts, as the user's messages do. A `/goal` the
+user types goes to `agy` as it is, which runs a goal of its own that Chord
+does not keep. See [goals](reference/sessions.md#goals).
+
 The environment is the one a terminal session gets. Chord adds the session's
 token, the role where the session directs others, and a view that says the
 session is drawn as a conversation, which is how Chord's hooks, installed
