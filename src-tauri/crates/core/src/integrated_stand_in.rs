@@ -433,11 +433,14 @@ fn a_text_turn_streams_and_ends_and_the_session_stops_cleanly() {
 
     let message = h.send("say hello");
     let events = h.until_type("turnEnded");
+    // The session says what its transcript holds of the goal as it is
+    // ready: none, for a conversation it began.
     assert_eq!(
         kinds(&events),
         [
             "ready",
             "state",
+            "goal",
             "message",
             "state",
             "turnStarted",
@@ -451,16 +454,16 @@ fn a_text_turn_streams_and_ends_and_the_session_stops_cleanly() {
     assert_eq!(states(&events), ["idle", "working"]);
     // The message as it was sent, for any window to draw.
     assert_eq!(
-        events[2],
+        events[3],
         json!({"id": h.id, "type": "message", "message": message, "state": "sent",
                "error": null, "text": "say hello", "images": []})
     );
-    assert_eq!(events[4]["messages"], json!([message]));
-    assert_eq!(events[5]["model"], "claude-haiku");
-    assert_eq!(events[8]["text"], "hello");
-    assert_eq!(events[8]["done"], true);
-    assert_eq!(events[6]["block"], events[8]["block"]);
-    let ended = &events[9];
+    assert_eq!(events[5]["messages"], json!([message]));
+    assert_eq!(events[6]["model"], "claude-haiku");
+    assert_eq!(events[9]["text"], "hello");
+    assert_eq!(events[9]["done"], true);
+    assert_eq!(events[7]["block"], events[9]["block"]);
+    let ended = &events[10];
     assert_eq!(ended["outcome"], "done");
     assert_eq!(ended["totalCostUsd"], 0.01);
     assert_eq!(ended["usage"]["outputTokens"], 4);
