@@ -1053,9 +1053,10 @@ impl Core {
     /// the setting of the goal the request was for, the request is taken
     /// back from its engine. Where another Chord set the goal again or
     /// cleared it, what the request left in its engine is cleared and the
-    /// goal kept, if any, is set in the engine that runs it. `before`, the
-    /// goal as the request read it, stands in where the store cannot be
-    /// read.
+    /// goal kept, if any, is put back in the engine that runs it, and kept
+    /// as that engine took it, with what was spent on it carried, before
+    /// the lock is let go. `before`, the goal as the request read it,
+    /// stands in where the store cannot be read.
     fn goal_reconciled(
         adapter: &dyn adapter::Harness,
         target: &crate::goals::Target,
@@ -1098,9 +1099,11 @@ impl Core {
             }
             (failed, restored)
         };
-        let (failed, restored) = store
+        let (failed, kept) = store
             .hold_goal(target.conversation, reconcile)
-            .unwrap_or_else(|_| reconcile(before.cloned()));
+            .unwrap_or_else(|_| (reconcile(before.cloned()).0, Ok(())));
+        #[cfg(test)]
+        tests::LOCK_LET_GO.with(|then| then.take().map(|then| then()));
         let mut error = error;
         if !failed.is_empty() {
             error = format!(
@@ -1108,18 +1111,8 @@ impl Core {
                 failed.join("; ")
             );
         }
-        // The goal put back is kept as its engine took it, with what was
-        // spent on it carried, while it is still the setting kept.
-        if let Some(restored) = restored {
-            let kept = store.edit_goal(target.conversation, |kept| {
-                Ok(match kept {
-                    Some(kept) if kept.generation == restored.generation => Some(restored.clone()),
-                    kept => kept,
-                })
-            });
-            if let Err(unkept) = kept {
-                error = format!("{error}; the goal put back was not kept: {unkept}");
-            }
+        if let Err(unkept) = kept {
+            error = format!("{error}; the goal put back was not kept: {unkept}");
         }
         error
     }
@@ -4189,6 +4182,12 @@ fn size(cols: u16, rows: u16) -> PtySize {
 mod tests {
     use super::*;
     use crate::events::testing::Recorder;
+
+    std::thread_local! {
+        /// Run once where a goal reconciled lets go of the store's lock.
+        pub(super) static LOCK_LET_GO: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
     use crate::scratch::Scratch;
     use std::collections::HashMap;
 
@@ -9030,6 +9029,115 @@ mod tests {
                 (Ask::Restore, newer.generation),
             ]
         );
+    }
+
+    #[test]
+    fn a_goal_put_back_is_kept_before_another_chord_changes_it() {
+        use crate::goals::{Ask, Goal, Heard, Refusal};
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Then {
+            Pause,
+            Resume,
+            Spend,
+        }
+        for then in [Then::Pause, Then::Resume, Then::Spend] {
+            let (home, core, engine) = goaled_core("api-goal-restore-race");
+            // Another Chord on the same store, with the same engine.
+            let mut registry = adapter::Registry::default();
+            registry
+                .register(Arc::new(Goaled(Arc::clone(&engine))))
+                .unwrap();
+            let other = Arc::new(Core::at_home_with_registry(
+                Arc::new(Recorder::default()),
+                Some(home.to_path_buf()),
+                registry,
+            ));
+            let first = core.goal_set("c1", "goaled", None, "first", None).unwrap();
+            if then == Then::Resume {
+                core.goal_pause("c1", "goaled", None, &first.generation)
+                    .unwrap();
+            }
+            let store = Arc::clone(core.session_store().unwrap());
+            let first = store
+                .edit_goal("c1", |kept| {
+                    Ok(kept.map(|kept| Goal {
+                        tokens_used: 900,
+                        ..kept
+                    }))
+                })
+                .unwrap()
+                .unwrap();
+            // The engine holds the goal it was last given. A clear is not
+            // heard from, and the goal is then given back with what was
+            // spent carried.
+            let held = Arc::new(Mutex::new(Some(first.clone())));
+            {
+                let held = Arc::clone(&held);
+                engine.on_ask(Arc::new(move |ask, goal| {
+                    let taken = match ask {
+                        Ask::Clear => return Err(Refusal::unsettled("no answer")),
+                        Ask::Restore => goal.carried(),
+                        _ => goal.clone(),
+                    };
+                    *held.lock().unwrap() = Some(taken.clone());
+                    Ok(taken)
+                }));
+            }
+            // The other Chord changes the goal as soon as the lock is let go.
+            let changes = {
+                let (other, first) = (Arc::clone(&other), first.clone());
+                move || match then {
+                    Then::Pause => {
+                        other
+                            .goal_pause("c1", "goaled", None, &first.generation)
+                            .unwrap();
+                    }
+                    Then::Resume => {
+                        other
+                            .goal_resume("c1", "goaled", None, &first.generation)
+                            .unwrap();
+                    }
+                    Then::Spend => {
+                        let spent = Heard {
+                            objective: first.objective.clone(),
+                            status: first.status.clone(),
+                            paused: false,
+                            budget: None,
+                            tokens_used: 50,
+                            seconds_used: 0,
+                            set_at: first.set_at,
+                            updated_at: first.updated_at + 1,
+                        };
+                        other
+                            .session_store()
+                            .unwrap()
+                            .edit_goal("c1", |kept| Ok(crate::goals::heard(kept, Some(&spent))))
+                            .unwrap();
+                    }
+                }
+            };
+            LOCK_LET_GO.with(|then| then.set(Some(Box::new(changes))));
+            assert_eq!(
+                core.goal_clear("c1", "goaled", None, &first.generation)
+                    .unwrap_err(),
+                "no answer",
+                "{then:?}"
+            );
+            assert!(LOCK_LET_GO.with(|then| then.take()).is_none());
+            // The other Chord's change follows the goal put back, in the
+            // store as in the engine, and what was spent before is carried.
+            let kept = store.goal("c1").unwrap().unwrap();
+            assert_eq!(kept.generation, first.generation, "{then:?}");
+            assert_eq!(kept.carried_tokens, 900, "{then:?}");
+            match then {
+                Then::Pause => assert!(kept.paused),
+                Then::Resume => assert!(!kept.paused),
+                Then::Spend => assert_eq!(kept.tokens_used, 950),
+            }
+            if then != Then::Spend {
+                assert_eq!(held.lock().unwrap().clone(), Some(kept), "{then:?}");
+            }
+        }
     }
 
     #[test]
