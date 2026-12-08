@@ -190,7 +190,8 @@ capability, with what the window does with it:
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
 | `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |
 | `terminalEffort` | Its terminal takes a reasoning effort on its command line. | Lets an effort chosen for a session reach a terminal start and resume. | no | no | yes |
-| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no | no |
+| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | yes | no |
+| `subagentThreads` | Its subagents are conversations of their own, each read from its records as any of its conversations is, under the id its task carries. | Opens a subagent's row as its own conversation, read only over its session's, where another harness's row opens its session at the call that started it. | no | yes | no |
 | `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no | no |
 | `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no | yes |
 | `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
@@ -473,8 +474,10 @@ The conformance checks run every registered harness through the contract:
   needs an installer. `mintsOwnId` is the opposite of the harness taking
   an id. `reportsMode` needs `heard`; `acp`, `goesBack`,
   `goesOnAfterLimit`, `commands`, `compactsWhenAsked`,
-  `messageClosesQuestions` and `knowsSubagents` need a conversation;
-  `goesOnFromNotes`, `turnModels` and `turnUsage` need records; `filesBack`
+  `messageClosesQuestions`, `knowsSubagents` and `subagentThreads` need a
+  conversation;
+  `goesOnFromNotes`, `turnModels` and `turnUsage` need records;
+  `subagentThreads` needs `knowsSubagents` and records; `filesBack`
   needs `goesBack`; `restartsOnGoingBack` needs `goesBack` or
   `goesOnAfterLimit`; and `terminalEffort` needs an effort to give.
 - Its start and its resume build a command, on Linux and macOS. The

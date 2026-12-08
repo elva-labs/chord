@@ -2355,6 +2355,9 @@ impl Stream {
                     prompt: text(&line["prompt"]),
                     background,
                     ambient: line["ambient"] == true || line["skip_transcript"] == true,
+                    role: None,
+                    nickname: None,
+                    thread: None,
                 });
             }
             Some("task_progress") => {
@@ -2367,6 +2370,8 @@ impl Stream {
                         .or_else(|| self.tasks.get(task).and_then(|known| known.call.clone())),
                     tool: text(&line["last_tool_name"]),
                     description: text(&line["description"]),
+                    role: None,
+                    nickname: None,
                 });
             }
             // What runs in the background, whole. It comes in no promised
@@ -3460,6 +3465,9 @@ impl Driver for Stream {
             // the session is started again from an entry of the transcript.
             Control::Revert { .. } => {
                 return Err("Claude Code goes back by starting again".into());
+            }
+            Control::Goal { .. } => {
+                return Err("Claude Code takes no goal request in its stream".into());
             }
         };
         Ok(Sending::Request { line, key })

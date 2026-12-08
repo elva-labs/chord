@@ -2629,22 +2629,13 @@ fn goal_session(name: &str, scenario: &str) -> (Scratch, Arc<crate::api::Core>, 
     ));
     core.session_store_hand_over(crate::session_store::SessionData::default())
         .unwrap();
-    let desk = core.goal_desk().unwrap();
     let conversation = format!("session-{name}");
     let h = start_tapped(
         name,
         scenario,
         core.integrated_sessions(),
         true,
-        |sink| {
-            crate::goal_watch::tap(
-                sink,
-                desk,
-                crate::adapter::test_registry().clone(),
-                crate::claude_harness::ID,
-                Some(conversation),
-            )
-        },
+        |sink| core.goal_tap(sink, crate::claude_harness::ID, Some(conversation)),
         |_| {},
     );
     (home, core, h)
@@ -2904,7 +2895,8 @@ fn a_claude_code_without_the_goal_command_has_chord_s_judge_run_the_goal() {
         conversation: &h.session,
         harness: crate::claude_harness::ID,
         session: Some(&h.id),
-        sessions: Some(&h.sessions),
+        sessions: &h.sessions,
+        lanes: &crate::goals::Lanes::default(),
     };
     use crate::goals::Engine;
     assert_eq!(

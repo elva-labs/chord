@@ -66,7 +66,7 @@ Sessions already open move to the new way once they are at rest, with their conv
 
 ## Subagents on the rail
 
-A Claude Code session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
+A Claude Code or Codex session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. A Codex subagent's row opens its own conversation, read only, with Esc to go back. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
 
 ## Names
 
@@ -86,7 +86,7 @@ A Claude Code, Codex or Antigravity CLI conversation that is large and has gone 
 
 ## Goals
 
-A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. See [goals](reference/sessions.md#goals).
+A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. See [goals](reference/sessions.md#goals).
 
 ## Dropping files
 

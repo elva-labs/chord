@@ -30,7 +30,7 @@ use serde_json::Value;
 
 use std::sync::Mutex;
 
-use crate::goals::{Ask, Engine, Goal, GoalEngine, GoalSaid, Held, Sent, Target};
+use crate::goals::{Ask, Engine, Goal, GoalEngine, GoalSaid, Held, Refusal, Sent, Target};
 
 /// The command that sets, clears and shows a session's goal.
 pub const COMMAND: &str = "/goal";
@@ -413,7 +413,7 @@ impl Goals {
             return Ok(None);
         };
         if crate::integrated::offers(sessions, session, "goal") == Some(false) {
-            if matches!(ask, Ask::Set | Ask::Resume) {
+            if matches!(ask, Ask::Set | Ask::Resume | Ask::Restore) {
                 return Err("this version of Claude Code has no /goal command".to_string());
             }
             return Ok(None);
@@ -461,14 +461,17 @@ impl Engine for Goals {
         })
     }
 
-    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
+    /// A restore sets the goal again, as a set does: what was spent on it
+    /// is the goal's own, which Chord counts, not Claude Code.
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
         match ask {
-            Ask::Set | Ask::Resume => {
+            Ask::Set | Ask::Resume | Ask::Restore => {
                 if clears(&goal.objective) {
                     return Err(format!(
                         "Claude Code takes \u{201c}{}\u{201d} as clearing its goal",
                         goal.objective
-                    ));
+                    )
+                    .into());
                 }
                 if goal.goes_on() {
                     let at = crate::goals::asked_at();

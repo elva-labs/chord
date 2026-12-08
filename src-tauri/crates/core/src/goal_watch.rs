@@ -37,6 +37,10 @@
 //!   turn's output tokens and time count towards the goal whose setting
 //!   ran the turn, before that.
 //! - A message of the user's counts the tries afresh.
+//! - What a harness that keeps its own goal reports of it, as Codex does
+//!   with [`crate::integrated::Event::GoalReport`], is kept as the goal,
+//!   in the order of the harness's reports and answers, and goes no
+//!   further: the window hears of the goal kept.
 //! - A goal the harness would not take goes to Chord's judge, which runs it
 //!   from then on, as does one a session whose harness has no goals of its
 //!   own starts with.
@@ -174,13 +178,23 @@ struct Tap {
 
 impl Sink for Tap {
     fn emit(&self, event: &str, payload: Value) {
-        if event == crate::integrated::INTEGRATED_EVENT && heeded(&payload) {
+        if event != crate::integrated::INTEGRATED_EVENT || !heeded(&payload) {
+            self.sink.emit(event, payload);
+            return;
+        }
+        let sends = |payload: Value| {
             let _ = self
                 .heard
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .send(payload.clone());
+                .send(payload);
+        };
+        // The window hears of the goal kept, not of the agent's report.
+        if payload["type"] == "goalReport" {
+            sends(payload);
+            return;
         }
+        sends(payload.clone());
         self.sink.emit(event, payload);
     }
 }
@@ -189,7 +203,7 @@ impl Sink for Tap {
 /// and thinking, only each whole block, not the pieces it streams in.
 fn heeded(payload: &Value) -> bool {
     match payload["type"].as_str() {
-        Some("ready" | "goal" | "turnEnded" | "message" | "toolStarted") => true,
+        Some("ready" | "goal" | "goalReport" | "turnEnded" | "message" | "toolStarted") => true,
         Some("text" | "thinking") => payload["done"] == true,
         _ => false,
     }
@@ -249,6 +263,7 @@ impl Watch {
                     self.goal_said(said, command, payload["setting"].as_u64());
                 }
             }
+            Some("goalReport") => self.reported(payload),
             Some("text" | "thinking" | "toolStarted") if main => self.went_on(),
             Some("turnEnded") => {
                 self.pending = None;
@@ -271,6 +286,29 @@ impl Watch {
         }
     }
 
+    /// The agent reported what it has of its own goal, as its `order`th
+    /// report or answer: kept with the goal of the conversation it names,
+    /// unless what Chord took of the goal since was told after it. A store
+    /// that cannot keep it leaves the goal as it was, to be told again on
+    /// the agent's next change or resume.
+    fn reported(&self, payload: &Value) {
+        let Some(conversation) = payload["conversation"].as_str().filter(|c| !c.is_empty()) else {
+            return;
+        };
+        let (Ok(heard), Some(order)) = (
+            serde_json::from_value::<Option<crate::goals::Heard>>(payload["goal"].clone()),
+            payload["order"].as_u64(),
+        ) else {
+            return;
+        };
+        let store = &self.desk.store;
+        let _ = self.desk.lanes.hear(conversation, order, || {
+            store.edit_goal(conversation, |kept| {
+                Ok(crate::goals::heard(kept, heard.as_ref()))
+            })
+        });
+    }
+
     /// Runs `work` in the conversation's lane, with the conversation, the
     /// harness and the target, and says what failed where something did.
     fn run(
@@ -287,7 +325,8 @@ impl Watch {
             conversation,
             harness: &self.harness,
             session: self.live.as_deref(),
-            sessions: Some(&self.desk.sessions),
+            sessions: &self.desk.sessions,
+            lanes: &self.desk.lanes,
         };
         let done = self
             .desk
@@ -405,7 +444,9 @@ impl Watch {
             }
             None => {
                 let goal = harness_goal(objective, Some(GoalEngine::Chord), None)?;
-                judge().ask(target, Ask::Set, &goal)?;
+                judge()
+                    .ask(target, Ask::Set, &goal)
+                    .map_err(|refusal| refusal.reason)?;
                 let kept = replaced(&desk, conversation, target, &goal);
                 if kept.is_err() {
                     let _ = judge().ask(target, Ask::Clear, &goal);
@@ -585,7 +626,7 @@ impl Watch {
         };
         let desk = self.desk.clone();
         self.run(|conversation, harness, target| {
-            if matches!(sent.ask, Ask::Set | Ask::Resume) {
+            if matches!(sent.ask, Ask::Set | Ask::Resume | Ask::Restore) {
                 let mut followed = false;
                 desk.change(conversation, &sent.generation, |goal| {
                     if let Some(native) = goal.native.as_mut() {
@@ -655,7 +696,9 @@ impl Watch {
                             ..Goal::default()
                         };
                         if let Some(engine) = engine_for(harness, &goal.engine) {
-                            engine.ask(target, Ask::Clear, &goal)?;
+                            engine
+                                .ask(target, Ask::Clear, &goal)
+                                .map_err(|refusal| refusal.reason)?;
                         }
                     }
                     return Ok(());
@@ -849,7 +892,9 @@ fn asked(
     kept: &Goal,
 ) -> Result<(), String> {
     let engine = engine_for(harness, &kept.engine).ok_or("no engine runs this goal")?;
-    let taken = engine.ask(target, Ask::Set, kept)?;
+    let taken = engine
+        .ask(target, Ask::Set, kept)
+        .map_err(|refusal| refusal.reason)?;
     desk.change(conversation, &kept.generation, |goal| {
         goal.native = taken.native;
     })?;
@@ -920,7 +965,9 @@ fn replaced(desk: &Desk, conversation: &str, target: &Target, goal: &Goal) -> Re
     if let Some(before) = desk.store.goal(conversation)? {
         if before.engine.known() == Some(GoalEngine::Chord) && before.generation != goal.generation
         {
-            judge().ask(target, Ask::Clear, &before)?;
+            judge()
+                .ask(target, Ask::Clear, &before)
+                .map_err(|refusal| refusal.reason)?;
         }
     }
     desk.store
@@ -945,7 +992,9 @@ fn judged(desk: &Desk, conversation: &str, target: &Target, kept: &Goal) -> Resu
         updated_at: crate::api::now_secs(),
         ..kept.clone()
     };
-    judge().ask(target, Ask::Set, &handed)?;
+    judge()
+        .ask(target, Ask::Set, &handed)
+        .map_err(|refusal| refusal.reason)?;
     let stored = desk.store.edit_goal(conversation, |now| match now {
         Some(now) if now.generation == kept.generation => Ok(Some(handed.clone())),
         now => Ok(now),

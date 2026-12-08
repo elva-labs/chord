@@ -460,8 +460,8 @@ see [orchestrator](../orchestrator.md#when-it-is-idle).
 
 ## Subagents on the rail
 
-An in-Chord Claude Code session's subagents hang under its row while they
-run, one line each and a little smaller than a session's, on a rail from
+An in-Chord Claude Code or Codex session's subagents hang under its row
+while they run, one line each and a little smaller than a session's, on a rail from
 the session's dot: a dot for its state, the agent's glyph, what it was
 asked to do, its kind while it runs (Explore, Plan, general) or else
 `asking` in the accent, `done`, `stopped` or `failed`, and how long since
@@ -520,8 +520,42 @@ cross.
 A session in a terminal shows no subagent rows. Its hooks could say when a
 subagent starts and stops, but not what it was asked or which call started
 it without hooks on the agent's own tool besides, so the window does not
-guess. Codex runs its sub-agents as conversations of their own, which the
-window does not follow, so a Codex session shows none either.
+guess.
+
+### Codex's subagents
+
+Codex runs each of its subagents as a conversation of its own. A row's
+kind is the role Codex gave it, such as `explorer`, where the call did not
+name one, and the nickname Codex gave it is in the tooltip of its thread's
+title. Codex's other calls on its subagents are steps that say what they
+do: waiting on them, writing to them, giving them a follow-up task,
+interrupting, stopping or resuming them, or listing them. A call that
+writes to a finished subagent, gives it a follow-up or resumes it sets it
+working again, and each such run of work is a row under the call that set
+it working. Codex's rows leave when the turn ends, since a subagent works
+for the turn that started or woke it; one still at work then ends with no
+word of how.
+
+A subagent's request docks in the session, as a Claude Code subagent's
+does, and is withdrawn when the subagent ends. Only a subagent working for
+the turn that runs may ask; a request from any other is declined.
+
+A click on a Codex row, Enter on it, or Open on the call's step opens the
+subagent's conversation in the agent pane over the session's, read only:
+what it was asked, then its work and its answer. It takes no message, as
+Codex directs its subagents and you write to the session that started
+them. A line in the composer's place, and Back to the session in the
+header, lead back, and so does Esc from anywhere in the pane but a field
+or an overlay that holds the keyboard. The session's own conversation
+stays out of reach while one is open, and the conversation closes when
+another session or project comes on screen. It is read when it opens and
+again every 4 seconds while the subagent runs, and once more as it stops,
+one read at a time: a read that falls due while another is out is
+dropped. Each read starts a Codex app-server, as reading any Codex history
+does, so a subagent left running costs one every 4 seconds while its
+conversation is open.
+
+A subagent's thread is not listed among a project's past sessions.
 
 ## Accounts
 
@@ -1877,9 +1911,10 @@ Who runs a goal is the harness's to say in its
 Codex and Claude Code have, or Chord's judge, as for Antigravity CLI. A
 harness's own goals can send one session's goal to Chord's judge where
 that session cannot run them, and the goal keeps the engine that runs it,
-which its later requests go to. In this version Codex's goals and Chord's
-judge record the requests they are given and do no goal work: no check is
-made and no turn is started for a goal they run.
+which its later requests go to. Codex runs its goals itself, and Claude
+Code through its own `/goal` command, as below. In this version Chord's
+judge records the requests it is given and does no goal work: no check is
+made and no turn is started for a goal it runs.
 
 Claude Code runs a goal through its own `/goal` command, which Chord sends
 the session as a message: `/goal <objective>` to set it, which starts a
@@ -1957,6 +1992,38 @@ The `/goal` messages, Claude Code's answers to them and the goal's
 checks are not drawn as messages of the user's or the agent's, in the
 session or in its history: the core tells them as the goal's own lines.
 
+A Codex goal is Codex's own goal for the conversation's thread. It is
+set, cleared, paused and resumed only in a session running in Chord, and
+each request goes to the thread through that session. Setting a goal
+clears any the thread had first, so a goal set again starts with nothing
+spent, and an active goal sets Codex to work on it at once. The budget of
+tokens is Codex's, and Codex decides by itself when the goal is met, when
+it is stuck, when its budget is spent and when a usage limit holds it.
+Chord keeps each change Codex tells, with the tokens and time Codex says
+it spent, and the window hears of it as a goal changed. Pause and Resume
+are Codex's own paused and active: a paused goal gets no more work from
+Codex. Codex goes on with an active goal by itself, turn after turn, and
+in this version Chord counts none of those turns as tries, so the cap of
+five tries in a row below does not stop a Codex goal: Pause, its budget and
+Codex's own judgement do. A goal Chord stopped is paused in Codex too. Codex
+gives no reason when it finds a goal not met, so a Codex goal has no last
+check.
+
+When a Codex conversation is resumed in Chord, Chord reads the thread's
+goal, and in a running session it hears each change Codex tells. A goal
+with another objective than the one Chord keeps, or one set again since,
+was set or changed in Codex's own terminal: it takes the kept goal's place
+as a fresh setting, with what Codex spent on it and none of Chord's tries,
+shows as set by the harness, and a request made for the goal before it is
+refused. A pause or resume Codex carries out on a goal changed in its
+terminal meanwhile is refused, and the goal Codex answered with is kept
+as such a fresh setting. Where another Chord set the goal again or cleared
+it meanwhile, Codex is instead left with the goal the store keeps. A goal Chord kept that the thread no longer has is cleared, and
+Chord's own goal takes what Codex spent on it meanwhile. Codex's news of the goal is taken in the order Codex told it:
+what it told before the answer to one of Chord's requests is passed over,
+and what it told after, such as the goal met or changed in the terminal a
+moment later, is kept once that answer is.
+
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused
 goal's check starts nothing. After five tries in a row the goal stops,
@@ -1968,16 +2035,23 @@ also counts the tries afresh. There is no way to mark a goal met by hand.
 Requests for one conversation's goal are carried out one at a time, in
 order. A request that names a session is refused, with nothing sent,
 where that session is not here, is not ready, or runs another harness or
-another conversation than the request names. A clear, pause or resume
-names the setting of the goal the window saw, and one made for a goal
-since set again, from this window or another, is refused before any
-engine is asked. A request the store then cannot keep leaves the engines
-with the goal the store keeps: the request is taken back, or, where
-another Chord on the same store set the goal again or cleared it
-meanwhile, the engine is given that goal or none. A goal kept by a later
-version of Chord keeps what this version does not know of it, and one run
-by an engine this version does not know can be cleared but not paused or
-resumed.
+another conversation than the request names. A clear, pause or resume names the setting of the goal the window
+saw, and one made for a goal since set again, from this window or
+another, is refused before any engine is asked. A request the store then
+cannot keep, and one an engine may have carried out in part or whole
+though it failed, as a Codex set refused after the clear before it, a
+set, pause or resume Codex took but answered with no goal it names, or a
+request Codex never answered, leaves the engines with the goal the store
+keeps: the request is taken back, or, where another Chord on the same store set the
+goal again or cleared it meanwhile, the engine is given that goal or
+none. A goal given back keeps what was spent on it: Codex starts a goal it
+is given with nothing spent, so it gets only what is left of the budget,
+and what it spends after adds to what was spent before. It is kept as
+its engine took it before another Chord on the same store can change it.
+A goal whose
+budget is spent is not given back, and the request says so. A goal kept by a later version of Chord keeps
+what this version does not know of it, and one run by an engine this
+version does not know can be cleared but not paused or resumed.
 
 ## Usage log
 
