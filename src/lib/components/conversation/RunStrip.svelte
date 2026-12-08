@@ -791,7 +791,7 @@
     max-width: 740px;
     margin: 0 auto 6px;
     border-radius: calc(var(--radius) + 5px);
-    background: var(--clear-surface);
+    background: var(--field-bg);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
     font-family: var(--chrome);
   }

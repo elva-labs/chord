@@ -701,7 +701,8 @@ for (const look of ["modern", "terminal"])
       });
     const agent = "section[data-pane='agent']";
     const card = await paint(page.locator(look === "modern" ? `${agent} > .body` : agent));
-    expect(await paint(page.getByTestId("gate-line"))).toBe("rgba(0, 0, 0, 0) none scroll");
+    // The line is filled with a translucent tint, so the card shows through it.
+    expect(await paint(page.getByTestId("gate-line"))).toMatch(/^rgba\(.*, 0\.\d+\) none scroll$/);
     await page.getByTestId("gate-line-toggle").click();
     await page.getByTestId("gate-waive").click();
     expect(await paint(page.getByTestId("gate-waive-ask"))).toBe(card);
