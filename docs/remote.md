@@ -32,8 +32,10 @@ ones. Nothing the hub sends waits on a client: each has a queue drained by a
 thread of its own. A client with 4 MB waiting is sent no more of a pty's
 bytes until it has drained, and then the rest from the ring, so a terminal
 that prints faster than the link carries skips ahead rather than slowing
-down. One that falls 16 MB behind on events and answers is cut off, so a
-client that stops reading never holds up an agent. The daemon has one
+down. When a pty ends, a client still behind on it is sent, ahead of the
+end, as much of the last of its output as leaves no more than 8 MB
+waiting. One that falls 16 MB behind on events and answers is cut off, so
+a client that stops reading never holds up an agent. The daemon has one
 client, its stdout.
 
 **The connection** is the near end: the process that carries the lines,
