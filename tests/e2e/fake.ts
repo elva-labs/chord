@@ -858,18 +858,38 @@ export async function installFakeCore(
           return { found: true as const, unreadable: true as const, data: emptySessions() };
         }
       };
-      type FakeGoal = Record<string, unknown> & { paused: boolean; status: string; tries: number };
+      type FakeGoal = Record<string, unknown> & {
+        objective: string;
+        generation: string;
+        paused: boolean;
+        status: string;
+        tries: number;
+      };
       type GoalTarget = { project: string; conversation: string; harness: string; session?: string | null };
       const goalsOf = (project: string): Record<string, FakeGoal> =>
         (readSessionStore(project).data as { goals?: Record<string, FakeGoal> }).goals ?? {};
+      /** The harness a goal request names, checked as the core checks it
+          before any engine is asked. */
+      const goalHarness = (target: GoalTarget) => {
+        if (target.conversation === "") throw new Error("a goal belongs to a conversation, and none was named");
+        const harness = integrated().harnesses().find((h) => h.id === target.harness);
+        if (!harness) throw new Error(`no harness is called ${target.harness}`);
+        if (harness.caps.goals === null) throw new Error(`${harness.product} sessions take no goal`);
+        if (target.session != null && !integrated().holds(target.session)) {
+          throw new Error(`no session ${target.session} runs here`);
+        }
+        return harness;
+      };
       /** Carries out a goal request as the core does: records it, then keeps
-          what `change` makes of the goal, None to clear it, and tells the
-          window of a change. */
+          what `change` makes of the goal, None to clear it, tells the window
+          of a change, and answers with the goal kept. `change` answers the
+          goal it was given for a request that changes nothing. */
       const keepGoal = (
         target: GoalTarget,
         ask: "set" | "clear" | "pause" | "resume",
         change: (goal: FakeGoal) => FakeGoal | null,
       ) => {
+        goalHarness(target);
         const res = readSessionStore(target.project);
         if (res.unreadable || !res.found) throw new Error("the session store is not there to keep a goal in");
         const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
@@ -883,15 +903,17 @@ export async function installFakeCore(
           __goalChanged?: (event: unknown) => void;
           __goalCleared?: (event: unknown) => void;
         };
+        const asked = next ?? kept;
         (w.__goalAsks ??= []).push({
           conversation: target.conversation,
           harness: target.harness,
           session: target.session ?? null,
           ask,
-          objective: (next ?? kept).objective,
+          objective: asked.objective,
+          generation: asked.generation,
         });
         if (next === null) delete goals[target.conversation];
-        else goals[target.conversation] = { ...next, updatedAt: Math.floor(Date.now() / 1000) };
+        else goals[target.conversation] = next;
         data.goals = goals;
         data.revision = (data.revision ?? 0) + 1;
         localStorage.setItem(sessionKeyFor(target.project), JSON.stringify(data));
@@ -902,7 +924,7 @@ export async function installFakeCore(
           conversation: target.conversation,
         };
         if (next === null) w.__goalCleared?.(told);
-        else w.__goalChanged?.({ ...told, goal: goals[target.conversation] });
+        else w.__goalChanged?.({ ...told, goal: next });
         return next;
       };
       const emitSessionStore = (project: string, data: ReturnType<typeof emptySessions>) => {
@@ -3843,22 +3865,19 @@ export async function installFakeCore(
         // Goals are kept in the fake store as the core keeps them, and each
         // request is recorded in `__goalAsks`, as the core's stub engine
         // records it, for a test to read.
-        goalSet: async (
-          target: { project: string; conversation: string; harness: string; session?: string | null },
-          objective: string,
-          budget?: number | null,
-        ) => {
-          const harness = integrated().harnesses().find((h) => h.id === target.harness);
-          if (!harness) throw new Error(`no harness is called ${target.harness}`);
-          if (harness.caps.goals === null) throw new Error(`${harness.product} sessions take no goal`);
+        goalSet: async (target: GoalTarget, objective: string, budget?: number | null) => {
+          const harness = goalHarness(target);
           if (budget != null && !harness.caps.goalBudget) {
             throw new Error(`${harness.product} keeps no budget for a goal`);
           }
           const trimmed = objective.trim();
           if (trimmed === "") throw new Error("a goal needs an objective");
+          if ([...trimmed].length > 4000) throw new Error("a goal's objective is at most 4000 characters");
+          if (budget === 0) throw new Error("a goal's budget is more than no tokens");
           const now = Math.floor(Date.now() / 1000);
           const goal = {
             objective: trimmed,
+            generation: crypto.randomUUID(),
             status: "active",
             origin: "user",
             engine: harness.caps.goals,
@@ -3872,15 +3891,20 @@ export async function installFakeCore(
           };
           return keepGoal(target, "set", () => goal);
         },
-        goalClear: async (target: { project: string; conversation: string; harness: string; session?: string | null }) => {
+        goalClear: async (target: GoalTarget) => {
+          goalHarness(target);
+          const res = readSessionStore(target.project);
+          if (res.unreadable || !res.found) throw new Error("the session store is not there to keep a goal in");
           const kept = goalsOf(target.project)[target.conversation];
           if (kept === undefined) return false;
           keepGoal(target, "clear", () => null);
           return true;
         },
-        goalPause: async (target: { project: string; conversation: string; harness: string; session?: string | null }) =>
-          keepGoal(target, "pause", (goal) => (goal.paused ? goal : { ...goal, paused: true })),
-        goalResume: async (target: { project: string; conversation: string; harness: string; session?: string | null }) =>
+        goalPause: async (target: GoalTarget) =>
+          keepGoal(target, "pause", (goal) =>
+            goal.paused ? goal : { ...goal, paused: true, updatedAt: Math.floor(Date.now() / 1000) },
+          ),
+        goalResume: async (target: GoalTarget) =>
           keepGoal(target, "resume", (goal) =>
             !goal.paused && goal.status !== "stopped" && goal.tries === 0
               ? goal
@@ -3889,6 +3913,7 @@ export async function installFakeCore(
                   paused: false,
                   tries: 0,
                   status: goal.status === "stopped" ? "active" : goal.status,
+                  updatedAt: Math.floor(Date.now() / 1000),
                 },
           ),
         onGoalChanged: async (handler: (event: unknown) => void) => {

@@ -3145,12 +3145,17 @@ export type GoalEngine = "native" | "chord";
     harness's own budget spent; `waitsForLimit` is held by a usage limit. */
 export type GoalStatus = "active" | "met" | "stuck" | "stopped" | "budgetSpent" | "waitsForLimit";
 
-/** A session's goal as the core keeps it. */
+/** A session's goal as the core keeps it. A status, origin or engine a
+    later version of Chord wrote comes as it was written. */
 export interface SessionGoal {
   objective: string;
+  /** Which setting of the goal this is, fresh each time it is set. */
+  generation: string;
   status: GoalStatus;
   /** Set by the user through Chord, or in the harness's own terminal. */
   origin: "user" | "harness";
+  /** Who runs it for this session, which can be Chord's judge where the
+      harness's own goals are off for it. */
   engine: GoalEngine;
   /** The tokens it may spend, where the harness keeps a budget. */
   budget?: number;

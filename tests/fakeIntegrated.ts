@@ -217,6 +217,8 @@ export interface FakeIntegrated {
     settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean },
   ): IntegratedRunsOn;
   snapshot(id: string): IntegratedSnapshot;
+  /** Whether a session is here, as the core's integrated sessions hold it. */
+  holds(id: string): boolean;
   /** What the agent wrote down of a conversation, as the core reads it
       back: the messages it took, its turns with the model each ran on,
       and what it said and did in whole, each with when; nothing of what
@@ -1249,6 +1251,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (settings.readsOnly !== undefined && settings.readsOnly !== session.readsOnly)
         fake.emit(id, { type: "readsOnly", on: settings.readsOnly });
       return { ...session.settings, readsOnly: session.readsOnly };
+    },
+
+    holds(id) {
+      return sessions.has(id);
     },
 
     snapshot(id) {
