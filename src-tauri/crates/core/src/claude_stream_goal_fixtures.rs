@@ -262,6 +262,17 @@ fn a_session_whose_hooks_are_off_refuses_the_goal() {
     }
 }
 
+/// The id of the message that carried the first command of a scenario,
+/// as its stdout reports the command's lifecycle.
+fn first_command(version: &str, scenario: &str) -> String {
+    fixture(version, scenario, "stdout")
+        .iter()
+        .find(|line| line["type"] == "command_lifecycle")
+        .and_then(|line| line["command_uuid"].as_str())
+        .unwrap_or_else(|| panic!("{version}-{scenario}: no command_lifecycle"))
+        .to_string()
+}
+
 #[test]
 fn the_transcript_holds_each_scenario_s_last_setting_and_its_end() {
     let held = |version: &str, scenario: &str| -> Option<Held> {
@@ -305,5 +316,14 @@ fn the_transcript_holds_each_scenario_s_last_setting_and_its_end() {
             Some(GoalSaid::Cleared { .. })
         ));
         assert_eq!(held(version, "hooks-off"), None);
+        // Each setting is known by the message that carried its command.
+        for scenario in ["met", "notmet-met", "clear"] {
+            let by = held(version, scenario).and_then(|held| held.by);
+            assert_eq!(
+                by,
+                Some(first_command(version, scenario)),
+                "{version}-{scenario}"
+            );
+        }
     }
 }

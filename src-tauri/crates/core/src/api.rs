@@ -10011,15 +10011,45 @@ mod tests {
                 (None, true, resumed),
                 "rounds: {rounds}"
             );
+            let last = engine.next_message();
             claude.answer(&engine);
             let mut hear = watched(&core, "c1");
-            hear(holds_as(held("A", resumed + 1, None, None), claude.setting));
+            hear(holds_as(
+                made_by(held("A", resumed + 1, None, None), &last),
+                claude.setting,
+            ));
             let kept = kept_goal(&core, "c1").unwrap();
             assert_eq!(kept.generation, a.generation, "rounds: {rounds}");
             assert_ne!(kept.origin.known(), Some(GoalOrigin::Harness));
             assert!(kept.goes_on());
             assert_eq!(kept.native.unwrap().setting, Some(claude.setting));
         }
+        // Only the set's answer is heard before Chord restarts, with the
+        // pause's clear and the resume's set not yet carried out: the
+        // setting the transcript holds, made by the set, is still Chord's.
+        let (_home, core, engine) = goaled_core("api-goal-watch-older-answer-restart");
+        let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        let a = core.goal_set("c1", "goaled", None, "A", None).unwrap();
+        core.goal_pause("c1", "goaled", None, &a.generation)
+            .unwrap();
+        core.goal_resume("c1", "goaled", None, &a.generation)
+            .unwrap();
+        let resumed = asked_at(&core, "c1");
+        let first = engine.next_message();
+        hear(claude.answer(&engine));
+        engine.outbox.lock().unwrap().clear();
+        let mut hear = watched(&core, "c1");
+        hear(holds_as(
+            made_by(held("A", resumed + 1, None, None), &first),
+            claude.setting,
+        ));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(kept.generation, a.generation);
+        assert_ne!(kept.origin.known(), Some(GoalOrigin::Harness));
+        assert!(kept.goes_on());
+        assert_eq!(kept.native.unwrap().setting, Some(claude.setting));
+        assert!(engine.waiting().is_empty());
         // Heard live, the last answer is the setting kept.
         let (_home, core, engine) = goaled_core("api-goal-watch-older-answer-live");
         let mut hear = watched(&core, "c1");
@@ -10180,6 +10210,44 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_goal_s_set_carried_out_first_gives_way_to_its_replacement() {
+        // A's set waits behind a running turn; B is set in its place, A
+        // first cleared or not. The harness carries out A's set, and the
+        // session ends before B's, A's set heard live or not. The next
+        // session starts holding A: B is kept and asked for again.
+        for (cleared_first, heard) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("cleared first: {cleared_first}, heard: {heard}");
+            let (_home, core, engine) = goaled_core("api-goal-watch-replaced-set");
+            let mut hear = watched(&core, "c1");
+            let mut claude = Claude::default();
+            let a = core.goal_set("c1", "goaled", None, "A", None).unwrap();
+            if cleared_first {
+                assert!(core
+                    .goal_clear("c1", "goaled", None, &a.generation)
+                    .unwrap());
+            }
+            let b = core.goal_set("c1", "goaled", None, "B", None).unwrap();
+            let first = engine.next_message();
+            let set = claude.answer(&engine);
+            if heard {
+                hear(set);
+            }
+            engine.outbox.lock().unwrap().clear();
+            let at = crate::integrated::now_millis() + 1_000;
+            let mut hear = watched(&core, "c1");
+            hear(holds_as(made_by(held("A", at, None, None), &first), 1));
+            let kept = kept_goal(&core, "c1").unwrap();
+            assert_eq!(
+                (kept.objective.as_str(), kept.generation.as_str()),
+                ("B", b.generation.as_str()),
+                "{case}"
+            );
+            assert!(kept.goes_on(), "{case}");
+            assert_eq!(engine.waiting(), [Some("B".to_string())], "{case}");
+        }
+    }
+
+    #[test]
     fn an_older_set_or_resume_dropped_leaves_a_later_resume_standing() {
         // A is set, paused and resumed, once or twice, before any answer;
         // then the session drops the first set, or the first resume's set.
@@ -10209,7 +10277,7 @@ mod tests {
             assert!(kept.goes_on(), "older resume: {older_resume}");
             let link = kept.native.unwrap();
             assert_eq!((link.asked, link.at), (true, resumed));
-            assert!(!link.waiting.contains(&dropped.0));
+            assert!(!link.requests.contains(&dropped.0));
             assert_eq!(engine.waiting(), waiting, "no clear follows the drop");
             // The rest carried out in order: the harness runs A, and the
             // later resume's setting is the one kept.
@@ -10223,7 +10291,7 @@ mod tests {
                 (Some(claude.setting), false),
                 "older resume: {older_resume}"
             );
-            assert!(link.waiting.is_empty());
+            assert!(link.requests.is_empty());
         }
         // The latest request dropped still pauses the goal.
         let (_home, core, engine) = goaled_core("api-goal-watch-latest-dropped");

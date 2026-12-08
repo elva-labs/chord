@@ -206,21 +206,30 @@ pub struct NativeSetting {
     /// The output tokens and seconds the goal had spent as it began.
     pub tokens_before: u64,
     pub seconds_before: u64,
-    /// The messages that carried the goal's requests for a setting which
-    /// the harness has neither answered nor dropped, the last
-    /// [`NativeSetting::WAITING`] of them: a setting the harness's record
-    /// says one of them made is the goal's.
+    /// The messages that carried the goal's requests for a setting since
+    /// the harness last answered its latest, apart from any it dropped: a
+    /// setting the harness's record says one of them made is the goal's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub waiting: Vec<String>,
+    pub requests: Vec<String>,
+    /// The messages that carried requests of the goals this one replaced
+    /// which had no answer as it did: a setting one of them made is older
+    /// than this goal's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<String>,
 }
 
 impl NativeSetting {
-    /// How many unanswered requests it keeps.
-    pub const WAITING: usize = 16;
+    /// The harness dropped the request `message` carried: it made no
+    /// setting.
+    pub fn dropped(&mut self, message: &str) {
+        self.requests.retain(|request| request != message);
+        self.replaced.retain(|request| request != message);
+    }
 
-    /// The harness answered or dropped the request `message` carried.
-    pub fn settled(&mut self, message: &str) {
-        self.waiting.retain(|waiting| waiting != message);
+    /// Every message whose command made a setting of this goal's or of one
+    /// it replaced, as far as it is known.
+    pub fn messages(&self) -> impl Iterator<Item = &String> {
+        self.requests.iter().chain(&self.replaced)
     }
 }
 
@@ -367,23 +376,48 @@ impl Goal {
     /// spent so far, once the harness answers. `message` is the one that
     /// carried the command to a session, none where it went to none.
     pub fn asked_natively(&mut self, message: Option<String>, at: u64) {
-        let mut waiting = self
+        let (mut requests, replaced) = self
             .native
             .take()
-            .map(|native| native.waiting)
+            .map(|native| (native.requests, native.replaced))
             .unwrap_or_default();
         let asked = message.is_some();
-        waiting.extend(message);
-        let over = waiting.len().saturating_sub(NativeSetting::WAITING);
-        waiting.drain(..over);
+        requests.extend(message);
         self.native = Some(NativeSetting {
             setting: None,
             asked,
             at,
             tokens_before: self.tokens_used,
             seconds_before: self.seconds_used,
-            waiting,
+            requests,
+            replaced,
         });
+    }
+
+    /// Set in place of `before`, another setting of the goal: the commands
+    /// of `before`'s that had no answer may still make a setting of its,
+    /// which is then older than this one's.
+    pub fn replacing(&mut self, before: &Goal) {
+        if let Some(old) = before.native.as_ref() {
+            self.carry(old.messages());
+        }
+    }
+
+    /// Set after `gone` went: the commands of its that had no answer as it
+    /// went may still make a setting of its, older than this one's.
+    pub fn replacing_gone(&mut self, gone: &GoalGone) {
+        self.carry(gone.asked.iter());
+    }
+
+    fn carry<'a>(&mut self, messages: impl Iterator<Item = &'a String>) {
+        let Some(native) = self.native.as_mut() else {
+            return;
+        };
+        for message in messages {
+            if !native.replaced.contains(message) {
+                native.replaced.push(message.clone());
+            }
+        }
     }
 
     /// Whether a goal turn may start for it now: active and not paused.

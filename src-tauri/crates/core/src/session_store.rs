@@ -1105,7 +1105,9 @@ impl SessionStore {
     /// cross-process lock: `edit` is given the goal kept, if any, and
     /// answers with the one to keep, None to clear it, or an error that
     /// leaves the store as it was. A change is written and told to the
-    /// window; the answer is the goal kept after it.
+    /// window; the answer is the goal kept after it. A goal kept in place
+    /// of another, or after one went, keeps the messages of that one's
+    /// commands that had no answer, as [`Goal::replacing`] says.
     pub fn edit_goal(
         &self,
         id: &str,
@@ -1133,7 +1135,18 @@ impl SessionStore {
             }
         };
         let kept = data.goals.get(id).cloned();
-        let next = edit(kept.clone())?;
+        let mut next = edit(kept.clone())?;
+        if let Some(goal) = next.as_mut() {
+            match &kept {
+                Some(before) if before.generation != goal.generation => goal.replacing(before),
+                Some(_) => {}
+                None => {
+                    if let Some(gone) = data.gone_goals.get(id) {
+                        goal.replacing_gone(gone);
+                    }
+                }
+            }
+        }
         if let Some(goal) = &next {
             if goal.objective.is_empty() {
                 return Err("a goal needs an objective".into());
@@ -1156,7 +1169,7 @@ impl SessionStore {
                         asked: gone
                             .native
                             .as_ref()
-                            .map(|native| native.waiting.clone())
+                            .map(|native| native.messages().cloned().collect())
                             .unwrap_or_default(),
                         generation: gone.generation,
                         objective: gone.objective,
