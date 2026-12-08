@@ -648,11 +648,11 @@ impl Inner {
         let spawned = std::thread::Builder::new()
             .name("account-snapshots".into())
             .spawn(move || {
-                let _worker = WorkerGuard {
-                    inner: &inner,
-                    generation,
-                };
                 let run = || {
+                    let _worker = WorkerGuard {
+                        inner: &inner,
+                        generation,
+                    };
                     inner.execute_snapshot_jobs(
                         (&engine, generation),
                         runner.as_ref(),
@@ -778,41 +778,56 @@ impl Inner {
 
         let flush_done = Arc::new(AtomicBool::new(jobs.is_empty()));
         if !jobs.is_empty() {
+            // The uploads this flush reserved; the others it waits on belong
+            // to the worker already uploading them.
+            let reserved: Vec<PathBuf> = jobs.iter().map(|job| job.checkout.clone()).collect();
             let inner = Arc::clone(self);
             let done_flag = Arc::clone(&flush_done);
-            let spawned = std::thread::Builder::new()
-                .name("account-snapshots-flush".into())
-                .spawn(move || {
-                    let mut any_stamped = false;
-                    for job in jobs {
-                        let mut guard =
-                            UploadLockGuard::new(&inner, generation, job.checkout.clone());
-                        let outcome = run_one_job(&engine, &job, limits, &*inner.time);
-                        if matches!(
-                            outcome,
-                            JobDone::Cleared { stamped: true, .. }
-                                | JobDone::Uploaded { stamped: true, .. }
-                                | JobDone::TooLarge { stamped: true, .. }
-                                | JobDone::HeldBack { stamped: true, .. }
-                        ) {
-                            any_stamped = true;
+            #[cfg(test)]
+            let refused = REFUSE_FLUSH_SPAWN
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&(Arc::as_ptr(&engine) as usize));
+            #[cfg(not(test))]
+            let refused = false;
+            let builder = std::thread::Builder::new().name("account-snapshots-flush".into());
+            let spawned = if refused {
+                Err(std::io::Error::other("refused for the test"))
+            } else {
+                builder
+                    .spawn(move || {
+                        let mut any_stamped = false;
+                        for job in jobs {
+                            let mut guard =
+                                UploadLockGuard::new(&inner, generation, job.checkout.clone());
+                            let outcome = run_one_job(&engine, &job, limits, &*inner.time);
+                            if matches!(
+                                outcome,
+                                JobDone::Cleared { stamped: true, .. }
+                                    | JobDone::Uploaded { stamped: true, .. }
+                                    | JobDone::TooLarge { stamped: true, .. }
+                                    | JobDone::HeldBack { stamped: true, .. }
+                            ) {
+                                any_stamped = true;
+                            }
+                            inner.apply_job_done(generation, &job.checkout, outcome);
+                            guard.disarm();
+                            inner.poke();
                         }
-                        inner.apply_job_done(generation, &job.checkout, outcome);
-                        guard.disarm();
+                        if any_stamped {
+                            let _ = engine.flush(inner.time.now(), true);
+                        }
+                        done_flag.store(true, Ordering::Release);
                         inner.poke();
-                    }
-                    if any_stamped {
-                        let _ = engine.flush(inner.time.now(), true);
-                    }
-                    done_flag.store(true, Ordering::Release);
-                    inner.poke();
-                });
+                    })
+                    .map(|_| ())
+            };
             if spawned.is_err() {
                 let mut slot = self.slot();
                 if slot.generation != generation {
                     return false;
                 }
-                for path in &wait_checkouts {
+                for path in &reserved {
                     if let Some(entry) = slot.snapshots.checkouts.get_mut(path) {
                         entry.uploading = false;
                     }
@@ -1551,14 +1566,20 @@ impl Time for At {
 }
 
 /// What a test does around a periodic snapshot worker's run, from after it
-/// was admitted to when the run ends, by the engine it runs for. The hook
-/// is handed the run and calls it.
+/// was admitted to when the run ends and its hold on the scheduler is let
+/// go, by the engine it runs for. The hook is handed the run and calls it.
 #[cfg(test)]
 pub(super) type AroundExecute = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
 #[cfg(test)]
 pub(super) static AROUND_EXECUTE: std::sync::Mutex<BTreeMap<usize, AroundExecute>> =
     std::sync::Mutex::new(BTreeMap::new());
+
+/// Engines whose snapshot flush workers fail to start, as when the system
+/// refuses a thread.
+#[cfg(test)]
+pub(super) static REFUSE_FLUSH_SPAWN: std::sync::Mutex<std::collections::BTreeSet<usize>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 #[cfg(test)]
 fn around_execute(engine: &Arc<Engine>, run: impl FnOnce()) {

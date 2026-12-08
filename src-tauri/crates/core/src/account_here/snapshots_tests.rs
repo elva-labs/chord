@@ -2830,7 +2830,8 @@ impl Drop for SendOnDrop {
 }
 
 /// Holds the next periodic worker for `engine` once it is admitted, until
-/// `release` sends; `ended` hears when its run is over, a panic included.
+/// `release` sends; `ended` hears when its run is over and its hold on the
+/// scheduler let go, a panic included.
 struct HeldRun {
     reached: std::sync::mpsc::Receiver<()>,
     release: std::sync::mpsc::Sender<()>,
@@ -3004,4 +3005,53 @@ fn an_upload_that_ends_after_a_generation_change_leaves_the_newer_reservation() 
 #[test]
 fn an_upload_that_panics_after_a_generation_change_leaves_the_newer_reservation() {
     a_generation_change_during_an_upload("upload-panics-across-generations", true);
+}
+
+#[test]
+fn a_flush_that_fails_to_start_frees_only_the_uploads_it_reserved() {
+    let w = SnapWorld::new("flush-refused");
+    snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (busy, fresh) = {
+        let mut slot = w.here.inner().slot();
+        let (busy, entry) = slot.snapshots.checkouts.iter_mut().next().unwrap();
+        // Another worker is uploading this checkout.
+        entry.uploading = true;
+        let mut other = entry.clone();
+        let busy = busy.clone();
+        // A second checkout the flush takes on itself.
+        other.uploading = false;
+        other.ran_since_snapshot = true;
+        other.permanent_skip = false;
+        other.retry_after = None;
+        let fresh = w.repo.join("other-checkout");
+        slot.snapshots.checkouts.insert(fresh.clone(), other);
+        (busy, fresh)
+    };
+    super::REFUSE_FLUSH_SPAWN
+        .lock()
+        .unwrap()
+        .insert(Arc::as_ptr(&engine) as usize);
+
+    let flushed = w
+        .here
+        .inner()
+        .flush_snapshots_within(Duration::from_secs(1), true, false);
+    super::REFUSE_FLUSH_SPAWN
+        .lock()
+        .unwrap()
+        .remove(&(Arc::as_ptr(&engine) as usize));
+    assert!(!flushed);
+    let slot = w.here.inner().slot();
+    assert!(
+        slot.snapshots.checkouts[&busy].uploading,
+        "the other worker's upload was freed"
+    );
+    assert!(
+        !slot.snapshots.checkouts[&fresh].uploading,
+        "the flush kept its own reservation"
+    );
+    drop(slot);
+    drop(held);
 }
