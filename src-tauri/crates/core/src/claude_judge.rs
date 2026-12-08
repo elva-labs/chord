@@ -235,19 +235,20 @@ mod tests {
     #[test]
     fn a_stand_in_that_never_reads_its_input_is_given_up_on_and_ended() {
         let dir = crate::scratch::Scratch::new("claude-judge-stuck");
-        let pids = dir.path().join("pids");
-        let vars = stand_in(
-            &dir,
-            &format!("sleep 60 &\necho $$ $! > '{}'\nwait\n", pids.display()),
-        );
+        // A sleep no other process runs, so what is left of it is found
+        // by its arguments, whether or not the stand-in started it before
+        // the deadline.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_nanos();
+        let sleep = format!("sleep 60.{nanos:09}");
+        let vars = stand_in(&dir, &format!("{sleep} &\nwait\n"));
         // Characters of three bytes, past any pipe's buffer.
         let prompt = "€".repeat(200_000);
         let started = std::time::Instant::now();
-        // Long enough for the stand-in to start and say what it started on
-        // a loaded machine, and far short of its sleep, which a write held
-        // past the deadline would wait out.
         let answer = CLAUDE_CODE_JUDGE.answer(
-            &ctx(&vars, dir.path(), std::time::Duration::from_secs(5)),
+            &ctx(&vars, dir.path(), std::time::Duration::from_millis(800)),
             "the policy",
             &prompt,
             crate::judge::SCHEMA,
@@ -256,18 +257,24 @@ mod tests {
             answer,
             Err("Claude Code did not take the question in time".into())
         );
+        // Far short of the sleep, which a write held past the deadline
+        // would wait out.
         assert!(started.elapsed() < std::time::Duration::from_secs(20));
-        let pids: Vec<i32> = std::fs::read_to_string(&pids)
-            .unwrap()
-            .split_whitespace()
-            .map(|pid| pid.parse().unwrap())
-            .collect();
-        assert_eq!(pids.len(), 2);
-        let gone = |pid: i32| unsafe { libc::kill(pid, 0) } != 0;
+        let running = |pattern: &str| {
+            std::process::Command::new("pgrep")
+                .args(["-f", pattern])
+                .output()
+                .is_ok_and(|out| !out.stdout.is_empty())
+        };
+        let left = || running(&sleep) || running(&dir.path().to_string_lossy());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !pids.iter().all(|pid| gone(*pid)) && std::time::Instant::now() < until {
+        while left() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        assert!(pids.iter().all(|pid| gone(*pid)), "{pids:?} still run");
+        assert!(!running(&sleep), "the stand-in's sleep still runs");
+        assert!(
+            !running(&dir.path().to_string_lossy()),
+            "the stand-in still runs"
+        );
     }
 }
