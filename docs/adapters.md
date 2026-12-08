@@ -6,24 +6,103 @@ Code, Codex CLI and Antigravity CLI. Each can also run as a
 conversation drawn by the window: Claude Code in print mode with JSON
 lines, Codex through its app-server, Antigravity CLI over the Agent Client
 Protocol. What Antigravity CLI does in a terminal is set out in [its own
-section](#antigravity-cli-in-a-terminal). The differences between them sit
-behind one seam; everything above it sees a session with a harness id, a
-project, and an id to resume by. An agent, in Chord, is a role a session
-takes on rather than the program it runs in; the
-[settings](reference/settings.md#agents) keep them.
+section](#antigravity-cli-in-a-terminal). Everything above the harnesses
+sees a session with a harness id, a project, and an id to resume by. An
+agent, in Chord, is a role a session takes on rather than the program it
+runs in; the [settings](reference/settings.md#agents) keep them.
 
-Each harness is described by the core as plain data: its id, its name as a
-product and its short name, its binary, the variable that names its
-configuration directory and that directory's default under the home, and
-what it can do. The harnesses a workflow or an agent may name, the start and
-settings tools' choices and the setup checks are built from these
-descriptions, and in the window so are the order harnesses are offered in and
-the names they go by. A description also gives the words the window uses
-of a harness's profiles, what one is called and the file it is kept in,
-and says whether the start tool's `agent` argument takes the harness's id
-for the harness, as that argument did before `harness` existed. The window
-asks the core for them before it draws anything. The app and a remote
-machine's core run the same version, so the list is that machine's too.
+This page describes the contract a harness keeps, for someone adding a
+built-in one, and then what the three built-in harnesses do within it. A
+harness described by a manifest alone, with no code of its own, is planned
+and does not exist yet.
+
+## The contract
+
+A harness is one type that implements the `Harness` trait. The trait asks
+for four things and gives every other method a default:
+
+- `describe`, the harness's [description](#the-description), plain data;
+- `detect`, which finds its binary on the login shell's PATH;
+- `launch`, which builds the command that starts a fresh terminal session;
+- `resume`, which builds the command that resumes one by id.
+
+Everything else a harness offers is an optional part: a second trait the
+harness hands out when it has the part and answers with nothing when it
+has not. The window never asks whether a part exists. It reads the
+matching [capability](#what-a-harness-can-do) in the description, and the
+[conformance checks](#how-the-contract-is-held) hold the two to each other.
+
+| Part | What it does | Capability that says it | Without it |
+| --- | --- | --- | --- |
+| Conversation protocol | Starts and speaks to the harness as a session in Chord | `integrated` | The harness runs in a terminal only. |
+| [Records](#past-sessions-and-history) | Reads the harness's own record of its sessions | none; the capabilities that need records say it | No past sessions, no titles from records, no history. A conversation is taken up whole, is never held at a point and cannot go back. |
+| [Models](#models-efforts-and-profiles) | Lists its models at run time | `listsModels` | Only the models its description names are offered. |
+| [Profiles](#models-efforts-and-profiles) | Lists the named profiles of its configuration | `hasProfiles` | A new session is not asked which profile. |
+| Installed agents | Reads the agents installed for the harness | none | None are listed for it. |
+| [Installer](#hooks-and-the-tool-server) | Installs Chord's hooks and tool server into its configuration | `heard` | Its turns in a terminal are not heard to end, so no session starts it and no workflow names it. |
+| [Limits](#limits-and-what-a-start-gives-one-harness) | Reads an account's usage limits | none | No limits are read or kept for it. |
+| [Carry](#carrying-a-conversation) | Takes a conversation out and places it on another machine | `carries` | Its conversations cannot continue on another machine. |
+
+Four more methods let a harness take part in a start. `start` makes what a
+start gives this harness alone, `terminal_start` adds to it once a terminal
+session's tool server is known, `trust_start` takes a folder's trust into
+it, and `watch_terminal` follows a terminal session from the core. A harness
+with nothing to give leaves each at its default, and its session starts on
+what every harness shares. `names_server_vars` says whether the harness
+passes its tool server only the variables the server's entry names. Of the
+others, `version` has a default that asks the binary within the setup
+check's deadline, `signed_in` answers that the harness's credentials are not
+known unless it says, and `describe_at` gives the description as it stands
+under a home, which only the modes may differ in.
+
+### The registry
+
+The core owns a registry, built once at startup, which holds the harnesses
+in the order they are offered: Claude Code, Codex, then Antigravity CLI,
+then any registered after them. It refuses a second harness with the id of
+one it holds. Everything that needs the harnesses asks it: the
+descriptions, the ids a workflow or the start tool may name, the harnesses
+whose turns Chord hears, the ones that can run as a session in Chord, and
+the adapter for an id. Nothing outside a harness's own code picks one by
+its name. The app and a remote machine's core run the same version, so the
+list a window gets is that machine's.
+
+### The description
+
+A description is plain data that the core sends to the window whole, and
+the window decides by it and never by a harness's id. It holds:
+
+- the harness's id, its name as a product and its short name;
+- its binary, the variable that names its configuration directory and that
+  directory's default under the home; an empty variable means none moves
+  it, and no account names a directory for the harness;
+- how it is set up: the install command for the platform where there is
+  one, the link to its guide, and the oldest version Chord's conversations
+  need;
+- how it signs in: the command a user runs in a terminal, the arguments that
+  sign in through the browser and the ones that tell whether it is signed
+  in, whether sign-ins for different accounts may overlap, and the words the
+  window shows when a usage read fails for want of a sign-in or an account
+  has no plan limits. Words may name `{product}` and `{binary}`. What a
+  description leaves out is filled in, as the setup command from the
+  binary;
+- its [capabilities](#what-a-harness-can-do);
+- its models, in menu order with their capability tiers, its fixed effort
+  choices from least to most, whether a conversation's model list includes
+  every model's efforts, and the prefix a reported model name carries before
+  the model family;
+- the words the window uses of its profiles: what one is called, the file it
+  is kept in with `{name}` for the profile's name, and the file a session
+  with no profile runs on;
+- whether the start tool's `agent` argument, which otherwise names a role,
+  takes the harness's id for the harness;
+- its permission modes.
+
+The harnesses a workflow or an agent may name, the start and settings
+tools' choices and the setup checks are built from these descriptions, and
+in the window so are the order harnesses are offered in and the names they
+go by. The window asks the core for them before it draws anything.
+### Permission modes
 
 A description also lists the harness's permission modes, in the order its
 menus offer them. Each has its id, its name, a line on what it allows where
@@ -50,6 +129,8 @@ which has one entry for each mode described.
 | Auto               | 4        | Auto review | 4        | Auto            | 4        |
 | Bypass permissions | 5        | Full access | 5        |                 |          |
 
+## The three harnesses side by side
+
 |               | Claude Code                                                        | Codex CLI                                                | Antigravity CLI |
 | ------------- | ------------------------------------------------------------------ | -------------------------------------------------------- | --- |
 | Binary        | `claude`, on the login shell's PATH                                | `codex`, likewise                                        | `agy`, likewise |
@@ -73,24 +154,41 @@ capability, with what the window does with it:
 
 | Capability | What it means | What the window does with it | Claude Code | Codex | Antigravity CLI |
 | --- | --- | --- | --- | --- | --- |
+| `integrated` | It can run as a session in Chord, in messages. | Offers it as a session in Chord. | yes | yes | yes |
+| `acp` | It speaks the Agent Client Protocol. | Nothing; the core's driver for it follows the protocol. | no | no | yes |
+| `heard` | Chord installs what lets it hear a terminal session's turns end and lets the session reach Chord's tools. | Lets another session start it and a workflow name it, since the starter waits on its turns and is answered through those tools; says why where it cannot. | yes | yes | yes, not on Windows |
 | `mintsOwnId` | It mints a new session's id itself. | Takes a terminal session's tool calls at its token's word until the id is learned, and carries what was started from its folder over to it once it is. The core asks no id of it. | no | yes | yes |
 | `turnSource` | Where a terminal session's turns are heard from: the hooks, or a log of its own the core reads. | With the hooks, a session at rest is idle only once they are heard, its output marks activity, and quitting one whose hooks are not heard may stay. With a log, output counts only after a permission request, and a turn the log said was cut stays cut. | hooks | log | hooks |
 | `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no | no |
+| `goesBack` | A conversation can go back to before a message of the user's. | Offers going back, and treats a conversation that cannot as one nothing can go back in. | yes | yes | no |
 | `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no | no |
 | `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no | no |
 | `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no | no |
 | `goesOnFromNotes` | Its records judge whether a conversation that rested cold and large goes on from its notes. | Asks, before the next message, whether the conversation goes on from its notes in a fresh one; one whose records cannot judge is always taken up whole. | yes | yes | yes |
+| `compactsWhenAsked` | Chord can ask a conversation to compact, with what the summary should keep. | Sends the compact command as that request. Another harness's compact command goes to it as the command it lists. | yes | yes | yes |
+| `compactsAtFigure` | A run compacts at the context figure Chord gives it and keeps its cache for as long as Chord says. | Gives it the figure and the cache lifetime, and tells a conversation to wrap up its turn at the figure where going on from notes is on. | yes | no | no |
+| `coldAfterMinutes`, `startedColdAfterMinutes` | The minutes at rest after which a conversation's prompt cache is taken to have lapsed, and the same for a conversation another session started. Empty where it is never taken to have. | Judges a conversation cold by them. | 58 and 4 | 58, none | none, none |
+| `messageClosesQuestions` | A message sent while a conversation waits on a question of its own settles the question and is read in that turn. | Sends the message as the answer. | yes | yes | no |
+| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no | yes |
 | `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes | no |
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
 | `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |
+| `terminalEffort` | Its terminal takes a reasoning effort on its command line. | Lets an effort chosen for a session reach a terminal start and resume. | no | no | yes |
 | `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no | no |
 | `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no | no |
-| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no | yes |
 | `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no | yes |
 | `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
 | `turnUsage` | Its records give a terminal turn's tokens and context. | Asks the core to read them into the usage log at each turn's end. | yes | yes | no |
 | `forgetsInstructions` | Resumed afresh, it lets go of the instructions it was first given. | Tells the user where a resumed session keeps the instructions of its start. | yes | no | no |
 | `keepsSubagentTools` | Resumed, it keeps its own subagent tools as its session started with them, since the settings that take them away are given as it starts. | Says so beside the instructions a resumed session keeps. | no | yes | no |
+| `drawsTurnBullets` | Its terminal draws a bullet before each thing a turn says or does. | Tells a turn's output from housekeeping by it. | yes | no | no |
+| `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
+| `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
+| `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
+
+A capability that names a part is true exactly when the harness has the
+part, and one that needs a part is never true without it. The
+[conformance checks](#how-the-contract-is-held) list them.
 
 A harness's installed agents are read per harness in the core, each naming
 the harness it was read for, and shown in groups by the place they were read
@@ -101,14 +199,6 @@ safe side of each: no id of its own, turns from the hooks, nothing offered
 that it might not have, no title claimed as the user's, sending now said to
 interrupt, and no mode known of its terminal, so a start from it is asked
 about.
-
-A few details stay with the one harness they belong to: the Ctrl-C that
-quits Claude Code's terminal, its compaction figure and the bullet that
-marks its turns, a message answering its questions, and that Codex asks
-before a session starts another in each of its modes but full access.
-Models and named profiles are optional parts of the harness contract. The
-window asks for them by harness id on the project's machine. Codex offers
-profiles; Claude Code and Antigravity CLI offer none.
 
 ## Models, efforts and profiles
 
@@ -132,6 +222,7 @@ tiers. With the built-in order, the workflow's orchestrator runs Fable,
 work runs Sonnet and review runs Opus. A team model named `default` goes
 to the start tool as no model when the harness says it uses its own
 default.
+
 
 ## Past sessions and history
 
@@ -169,6 +260,7 @@ project's, then Codex's roles, then Antigravity CLI's. The call that asks
 for them gives the account's directories by harness id; a harness the
 account names none for reads its own.
 
+
 ## Hooks and the tool server
 
 What Chord installs into a harness's own configuration is written the same
@@ -202,6 +294,7 @@ nothing installed for it: its turns in a terminal are not heard to end, a
 session of it that needs the tool server has the server named on its
 command line wherever there is one, nothing is removed, trusted or renamed
 for it, and no event is read as its own in the session log.
+
 
 ## Limits and what a start gives one harness
 
@@ -239,6 +332,117 @@ the start before the account's directory is made and before any file of the
 session's own is written, and a terminal session's files are written once
 its tool server is known. A harness whose adapter makes nothing of its own
 is given nothing, and starts on what every harness shares.
+
+
+## Carrying a conversation
+
+A harness that carries conversations hands out a carry part. It builds an
+opaque handle from a local conversation's id and its folder, reports the
+harness's installed version, and says whether a conversation written by one
+version can be placed on a machine running another: yes, yes with a warning,
+or no with a reason. It takes a conversation out as the files that make it
+up under the account's directory, each saying whether it grows by appending
+or is replaced, with a consistent snapshot where a file is a live database.
+It places a carried conversation in its own folders on another machine, and
+undoes a placement that was not resumed.
+
+The shared flow handles bounded reads, compression, encryption, retrying and
+storage, and keeps a receipt of a placement before any file of the harness
+is touched. It never chooses a file layout by the harness's name. A
+placement validates the conversation's id, which is untrusted, and accepts
+only the paths that taking the conversation out could have produced. It
+writes only inside the harness's folders for the target account and follows
+no symbolic link there. It refuses a version that cannot read the
+conversation, and any local content the carried copy lacks, and it runs
+none of the harness's hooks.
+
+Claude Code exports its main JSONL transcript and the folder beside it for
+the same conversation id, including subagents and tool results. Symbolic
+links below the account root are refused. Codex exports the thread's newest
+rollout and every rollout its history reaches, and never its databases,
+since it rebuilds its index of a thread from the rollout. Antigravity CLI
+does not carry conversations.
+
+## Adding a built-in harness
+
+1. Write the description: the names, the binary, the configuration
+   directory, the setup and sign-in, the models and efforts, the profile
+   words, the permission modes and the capabilities. Start the capabilities
+   from the set that says the harness can do nothing and turn on each one
+   that is true. Every mode has a standing on the scale the modes table
+   above shows, and exactly one is the mode a session begins in.
+2. Implement `Harness`: `describe`, `detect`, `launch` and `resume`. A start
+   and a resume put the session's id, the model, the mode, the token that
+   names the session to Chord's tools and the first prompt on the command
+   line in the harness's own spelling, and refuse a mode the description
+   does not offer. A harness that mints its own id says so with
+   `mintsOwnId` and is not given one.
+3. Hand out the parts the harness has, and set the capability that names
+   each. A harness whose turns are heard needs an installer. One that can
+   run as a session in Chord needs a conversation protocol, and the
+   conformance checks need a stand-in to play its conversation: one that
+   speaks the Agent Client Protocol is played by the shared stand-in under
+   its program's name, and any other needs one of its own.
+4. Keep the code in modules whose names begin with the first word of the
+   harness's id, so a harness with the id `grok-build` keeps its code in
+   modules that begin with `grok`. The checks below count what reaches into
+   such modules from outside, and the harness's id is written out nowhere
+   else.
+5. Add it to the registry's built-in list, after the others, since the list
+   is the order harnesses are offered in. The list names the harness's
+   module, which is one path into it from shared code, so the count the core
+   guard lists for the file that holds the list rises by one. The window
+   takes the harness from its description and needs no change.
+
+## How the contract is held
+
+Three kinds of check keep a harness to the contract, and each reads the
+registry, so a harness added to it is held with no test written for it.
+
+The conformance checks run every registered harness through the contract:
+
+- Its description holds together. The id is lowercase words joined by
+  dashes and no two harnesses share one, the words are not empty, the modes
+  have unique ids, and exactly one is the mode a session begins in and is
+  one that is started in and kept. No standing is past the scale, a kept
+  mode edits and still asks somewhere, and a mode kept as another is kept as
+  one that is kept. The models and efforts are unique and the tiers
+  ascend. A harness that takes only its own default names no other model.
+  A started conversation's cache never outlasts any other's. Under a home
+  the description differs from the plain one in its modes alone.
+- Its capabilities say the parts it has. `integrated` is whether it has a
+  conversation protocol, `listsModels` whether it has models, `hasProfiles`
+  whether it has profiles, `carries` whether it has carry, and `heard`
+  needs an installer. `mintsOwnId` is the opposite of the harness taking
+  an id. `reportsMode` needs `heard`; `acp`, `goesBack`,
+  `goesOnAfterLimit`, `commands`, `compactsWhenAsked`,
+  `messageClosesQuestions` and `knowsSubagents` need a conversation;
+  `goesOnFromNotes`, `turnModels` and `turnUsage` need records; `filesBack`
+  needs `goesBack`; `restartsOnGoingBack` needs `goesBack` or
+  `goesOnAfterLimit`; and `terminalEffort` needs an effort to give.
+- Its start and its resume build a command, on Linux and macOS. The
+  program is found by its binary on the PATH and run in the project, the
+  session is named to Chord's tools, a resume names the session, a model
+  goes on the command line, each mode gives a command of its own that
+  differs from another mode that stands differently, and a mode the
+  description does not offer is refused.
+- Its conversation, where it has one, opens and ends a turn, started and
+  resumed, against a stand-in on Linux and macOS: it comes up under the id
+  it was given, ends its turn done, ends cleanly, is not held once it ended
+  and tells of no error.
+
+In the core, a guard fails the build when a harness's id is written out as a
+string in code compiled outside tests and outside that harness's modules, or
+when a file outside them reaches into a harness's modules by path beyond the
+counts it lists, which only fall. A third check fails when a source file is
+not reached through the module tree, so no file escapes the other two.
+
+In the window, a guard fails when a harness's id is written out in the
+window's scripts or markup. Its list of allowed places is empty. The window
+gets harness ids, names, words, models, efforts, modes and capabilities from
+the descriptions, and its tests run it against a harness it has no built-in
+knowledge of. The ids the guard looks for are those of the built-in
+harnesses.
 
 ## Accounts
 
@@ -629,18 +833,3 @@ need no network. What `agy` says and takes beyond the schema is held to a
 capture of what the oldest version [Chord's conversations
 need](integrated.md#versions) said. A newer `agy` is checked by [a run a
 maintainer makes](testing.md#after-an-antigravity-cli-upgrade).
-
-## Carrying a conversation
-
-A harness may provide a carrying interface. It creates an opaque handle
-from a local conversation and its folder, reports its version, and lists
-only that conversation's files under an account root. Each file says
-whether it grows by appending or is replaced. The shared uploader handles
-bounded reads, compression, encryption, retrying and storage. It never
-chooses a file layout by the harness's name.
-
-Claude Code exports its main JSONL transcript and the folder beside it
-for the same conversation id, including subagents and tool results.
-Symbolic links below the account root are refused. Codex and Antigravity
-CLI do not export conversations. Placing a conversation on another
-machine is unavailable.
