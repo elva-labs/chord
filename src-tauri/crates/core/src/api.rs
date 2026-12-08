@@ -6816,6 +6816,7 @@ mod tests {
         model_prefix: std::borrow::Cow::Borrowed(""),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
     static FIXED: Fixed = Fixed;
 

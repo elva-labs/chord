@@ -99,6 +99,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     model_prefix: Cow::Borrowed("claude-"),
     profiles: ProfileWords::NONE,
     agent_alias: true,
+    goal_check: Cow::Borrowed("{product} checks at each stop"),
     caps: Caps {
         resumable: true,
         titles: true,

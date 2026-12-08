@@ -75,6 +75,7 @@ export function madeUp(
     modelPrefix: "",
     profiles: { noun: "", file: "", base: "" },
     agentAlias: false,
+    goalCheck: "",
     modes: [],
     ...more,
   };

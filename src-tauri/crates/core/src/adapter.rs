@@ -253,6 +253,10 @@ pub struct Description {
     /// that argument did before the `harness` argument existed. Any other
     /// value of `agent` names a role.
     pub agent_alias: bool,
+    /// How its own goals are checked, as the window says it under a goal it
+    /// runs, with `{product}` for its name. Empty for a harness that runs
+    /// no goals of its own.
+    pub goal_check: Cow<'static, str>,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
@@ -1986,6 +1990,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     model_prefix: Cow::Borrowed(""),
     profiles: ProfileWords::NONE,
     agent_alias: false,
+    goal_check: Cow::Borrowed(""),
     caps: Caps {
         resumable: true,
         acp: true,

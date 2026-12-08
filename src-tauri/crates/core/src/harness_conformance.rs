@@ -229,6 +229,10 @@ fn parts(registry: &Registry) -> Vec<String> {
             "has a goal budget with no goals of its own to keep it",
         );
         check(
+            native_goals != description.goal_check.trim().is_empty(),
+            "says how its goals are checked other than exactly when it runs its own",
+        );
+        check(
             !caps.heard || harness.installer().is_some(),
             "is heard with no installer to hear it by",
         );

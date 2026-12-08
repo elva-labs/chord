@@ -110,6 +110,9 @@ the window decides by it and never by a harness's id. It holds:
   with no profile runs on;
 - whether the start tool's `agent` argument, which otherwise names a role,
   takes the harness's id for the harness;
+- the words the window says under a goal its own goals run, of how they are
+  checked, such as "{product} checks at each stop", empty for a harness
+  that runs no goals of its own;
 - its permission modes.
 
 The harnesses a workflow or an agent may name, the start and settings
