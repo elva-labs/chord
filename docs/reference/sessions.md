@@ -1909,10 +1909,14 @@ every such harness in place of any `/goal` of the harness's own. Either
 opens a form above the composer: the objective, the words of who will
 check it, Cancel and Set goal. `/goal` with words after it opens the
 form with them written, alone it opens the form for the goal there is,
-filled, and `/goal clear` clears the goal there is. None of these goes to
-the agent as a message. Enter sets the goal, Shift+Enter starts a new
-line, and Escape puts the form away. A request the core refuses says why
-in the form, or under the line.
+filled, and `/goal clear` clears the goal there is, or opens the form
+empty where there is none. None of these goes to the agent as a message,
+and an image or file attached stays for the next one. The objective's
+field grows with what is written, up to a cap. Enter sets the goal,
+Shift+Enter starts a new line, and Escape puts the form away. Once the
+form closes the keyboard is back in the composer, or on Edit where the
+form was opened from the opened line and it is still open. A request the
+core refuses says why in the form, or under the line.
 
 Set, the goal is one line above the composer, where a team's run strip
 is. Closed, it says the objective cut to the line and the tokens and time
@@ -1937,7 +1941,10 @@ what was spent; the last check that found it not met, with why and when,
 until the goal is met; the tries in a row of five since the user's last
 message; who set it and when; and Edit, which opens the form filled, Pause
 or Resume, and Clear goal. Pause and Resume are offered only for a goal an
-engine this version knows runs.
+engine this version knows runs. A long objective scrolls in the opened
+line, which is at most four tenths of the window's height, so its actions
+and the composer stay in reach. Escape closes the opened line and leaves
+the keyboard on it; it does not stop the turn.
 
 The thread marks each change of the goal the window sees happen: Goal set,
 Goal paused (with "this turn finishes, then no more" while a turn runs),
@@ -1954,7 +1961,9 @@ how it got there.
 A row whose goal is met says Goal met, in green, on its second line in
 place of the agent's note until the session is read. One whose goal
 stopped, stuck or spent its budget says Goal stopped, Goal stuck or Goal
-budget spent, in the warm colour. An active or paused goal adds nothing
+budget spent, in the warm colour. A note shows once for each change: once
+the session is read, later turns bring back the agent's note until the
+goal changes again. An active or paused goal adds nothing
 to the row.
 
 ## Usage log

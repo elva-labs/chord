@@ -434,26 +434,34 @@
     description: "Set a goal it keeps working on across turns",
     hint: "<objective>",
     skill: false,
-    builtin: true,
-    source: null,
+    builtin: false,
+    source: "Chord",
   };
-  let commands = $derived.by(() => {
-    const listed = conversation.ready?.commands ?? [];
-    return goal === null ? listed : [GOAL_COMMAND, ...listed.filter((command) => command.name !== "goal")];
-  });
-  let word = $derived(slash && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
-  let groups = $derived(word === null || conversation.ready === null ? [] : slashGroups(commands, word.query));
+  /** The agent's own commands, once it lists them. */
+  let listed = $derived(slash ? (conversation.ready?.commands ?? []) : []);
+  let commands = $derived(
+    goal === null ? listed : [GOAL_COMMAND, ...listed.filter((command) => command.name !== "goal")],
+  );
+  /** A slash opens the menu: the agent lists commands, or Chord's `/goal`
+      is offered. */
+  let menus = $derived(slash || goal !== null);
+  let word = $derived(menus && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
+  let groups = $derived(
+    word === null || (slash && conversation.ready === null) ? [] : slashGroups(commands, word.query),
+  );
   let matches = $derived(groups.flatMap((group) => group.matches));
   /** What the menu shows, when it is open: the agent's list, a word that
-      nothing matches, or the agent not ready to list anything yet. */
+      nothing matches, or the agent not ready to list anything yet. An agent
+      that lists no commands shows the menu only for a word `/goal` matches,
+      and a slash is text otherwise. */
   let slashMenu = $derived<"list" | "none" | "starting" | null>(
     word === null
       ? null
-      : conversation.ready === null
+      : slash && conversation.ready === null
         ? "starting"
         : matches.length > 0
           ? "list"
-          : commands.length > 0
+          : listed.length > 0
             ? "none"
             : null,
   );
@@ -461,7 +469,7 @@
     word !== null && marked.query === word.query ? Math.min(marked.index, Math.max(0, matches.length - 1)) : 0,
   );
   /** The argument hint after a command just put in the field. */
-  let ghost = $derived(slash && slashMenu === null ? waitingHint(link.draft, commands) : null);
+  let ghost = $derived(menus && slashMenu === null ? waitingHint(link.draft, commands) : null);
   /** A message that begins with a slash waits for the agent's list, so
       nothing it would take as a command goes as text before it can. */
   let unlisted = $derived(slash && conversation.ready === null && link.draft.startsWith("/"));
@@ -815,11 +823,15 @@
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
     if (shell !== null) return runLine(shell);
-    const goalAsked = goal !== null && link.images.length === 0 ? /^\/goal(?:\s+([\s\S]*))?$/.exec(link.draft.trim()) : null;
+    // `/goal` is Chord's: it never goes to the agent, and what is attached
+    // stays for the next message.
+    const goalAsked = goal !== null ? /^\/goal(?:\s+([\s\S]*))?$/.exec(link.draft.trim()) : null;
     if (goalAsked !== null && goal !== null) {
       const rest = (goalAsked[1] ?? "").trim();
-      if (goal.has && rest === "clear") goal.clear();
-      else goal.open(rest);
+      if (rest === "clear") {
+        if (goal.has) goal.clear();
+        else goal.open("");
+      } else goal.open(rest);
       link.draft = "";
       void tick().then(grow);
       return false;
@@ -1683,7 +1695,7 @@
           ? "Reply to the lead"
           : `Message ${agent}`}
       aria-label="Message to {agent}"
-      aria-autocomplete={slash || root !== null ? "list" : undefined}
+      aria-autocomplete={menus || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null
         ? backId
         : slashMenu === "list"

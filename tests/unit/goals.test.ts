@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
 import type { GoalChanged, GoalCleared, SessionGoal } from "$lib/core";
+import type { GoalChecks } from "$lib/goals.svelte";
 
 let changed: ((event: GoalChanged) => void) | null = null;
 let cleared: ((event: GoalCleared) => void) | null = null;
@@ -102,7 +103,7 @@ describe("the goal's lines in the thread", () => {
     expect(kinds()).toEqual(["set", "checks:3", "paused"]);
     const [, checks, paused] = goals.goalLinesOf(PROJECT, "c1");
     expect(checks).toMatchObject({ after: "e3", turn: 7, met: false });
-    expect(goals.checksSaid(checks as goals.GoalChecks)).toEqual({ count: "3 goal checks", verdict: "not yet", then: null });
+    expect(goals.checksSaid(checks as GoalChecks)).toEqual({ count: "3 goal checks", verdict: "not yet", then: null });
     expect(paused).toMatchObject({ detail: "this turn finishes, then no more", after: "e3" });
     stop();
   });
@@ -112,7 +113,7 @@ describe("the goal's lines in the thread", () => {
     goals.takeStoredGoals(null, { c1: goal({ engine: "chord" }) });
     changed!({ conversation: "c1", goal: goal({ engine: "chord", lastCheck: { reason: "no tests", at: 5 }, tries: 2 }) });
     const [first] = goals.goalLinesOf(PROJECT, "c1");
-    expect(goals.checksSaid(first as goals.GoalChecks)).toEqual({
+    expect(goals.checksSaid(first as GoalChecks)).toEqual({
       count: "Goal check",
       verdict: "not yet",
       then: "asked to go on, 2 of 5",
@@ -120,7 +121,7 @@ describe("the goal's lines in the thread", () => {
     changed!({ conversation: "c1", goal: goal({ engine: "chord", status: "met", tokensUsed: 182_000, secondsUsed: 38 * 60, tries: 2 }) });
     const [checks, met] = goals.goalLinesOf(PROJECT, "c1");
     expect(checks).toMatchObject({ met: true });
-    expect((checks as goals.GoalChecks).checks).toHaveLength(2);
+    expect((checks as GoalChecks).checks).toHaveLength(2);
     expect(met).toMatchObject({ line: "met", detail: "182k tokens, 38 min" });
   });
 

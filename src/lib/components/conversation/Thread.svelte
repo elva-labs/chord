@@ -2335,20 +2335,14 @@
 
   .chk ol {
     list-style: none;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 3px 10px;
     margin: 0 0 2px 8px;
     padding: 2px 0 2px 10px;
     border-left: 1px solid var(--rule);
     font-size: var(--conv-small);
     color: var(--ink-2);
-  }
-
-  .chk ol {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 10px;
   }
 
   .chk li {

@@ -40,14 +40,20 @@
     handle: string | null;
     goal: SessionGoal | null;
     conversation: Conversation;
+    /** The keyboard back to the composer, where the form was opened. */
+    onBack?: () => void;
   }
 
-  let { sessionKey, project, id, harness, handle, goal, conversation }: Props = $props();
+  let { sessionKey, project, id, harness, handle, goal, conversation, onBack = () => {} }: Props = $props();
 
   let open = $state(false);
   let refused = $state<string | null>(null);
   let busy = $state(false);
   let field = $state<HTMLTextAreaElement | null>(null);
+  let box = $state<HTMLDivElement | null>(null);
+  /** The form was opened from the opened line's Edit, which takes the
+      keyboard back when the form closes and the line is still open. */
+  let fromEdit = false;
 
   let form = $derived(goalForms.get(sessionKey) ?? null);
   let running = $derived(conversation.current !== null);
@@ -67,6 +73,7 @@
     if (form === null) return;
     draft = form.draft;
     void tick().then(() => {
+      fit();
       field?.focus();
       field?.setSelectionRange(draft.length, draft.length);
     });
@@ -122,6 +129,24 @@
     busy = false;
   }
 
+  /** The form's field grows with what is written in it, up to its cap. */
+  function fit() {
+    if (field === null) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 2}px`;
+  }
+
+  /** The keyboard, once the form closes or the line goes: to Edit when the
+      line is still open after an edit, else to the composer. */
+  async function back() {
+    const toEdit = fromEdit;
+    fromEdit = false;
+    await tick();
+    const edit = toEdit && open ? box?.querySelector<HTMLButtonElement>("[data-testid='goal-edit']") : null;
+    if (edit) edit.focus();
+    else onBack();
+  }
+
   const pause = () => target && goal && act(() => pauseGoal(target!, goal!.generation));
   const resume = () => target && goal && act(() => resumeGoal(target!, goal!.generation));
   const clear = () =>
@@ -129,17 +154,29 @@
     goal &&
     act(async () => {
       const why = await clearGoal(target!, goal!.generation);
-      if (why === null) open = false;
+      if (why === null) {
+        open = false;
+        void back();
+      }
       return why;
     });
 
+  /** `/goal clear` from the composer: clears the goal there is, saying
+      under the line why when the core refuses. */
+  export function clearAsked() {
+    void clear();
+  }
+
   function edit() {
-    if (goal !== null) openGoalForm(sessionKey, goal.objective);
+    if (goal === null) return;
+    fromEdit = true;
+    openGoalForm(sessionKey, goal.objective);
   }
 
   function cancel() {
     closeGoalForm(sessionKey);
     refused = null;
+    void back();
   }
 
   async function submit() {
@@ -153,7 +190,18 @@
     if (why === null) {
       closeGoalForm(sessionKey);
       open = false;
+      void back();
     }
+  }
+
+  /** Escape closes the opened line and gives the keyboard to its toggle;
+      it does not stop the turn. */
+  function lineKeys(event: KeyboardEvent) {
+    if (event.key !== "Escape" || !open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    open = false;
+    box?.querySelector<HTMLButtonElement>("[data-testid='goal-toggle']")?.focus();
   }
 
   function formKeys(event: KeyboardEvent) {
@@ -179,6 +227,7 @@
       <textarea
         bind:this={field}
         bind:value={draft}
+        oninput={fit}
         rows="2"
         maxlength="4000"
         placeholder="What should it keep working on until it is done?"
@@ -201,7 +250,18 @@
     </div>
   </div>
 {:else if goal !== null && stands !== null}
-  <div class="gbox" class:open class:wbox={warm} data-testid="goal-line" data-state={stands.kind}>
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div
+    bind:this={box}
+    class="gbox"
+    class:open
+    class:wbox={warm}
+    role="group"
+    aria-label="Goal"
+    onkeydown={lineKeys}
+    data-testid="goal-line"
+    data-state={stands.kind}
+  >
     <div class="gbar">
       <button
         type="button"
@@ -240,24 +300,26 @@
     </div>
     {#if open}
       <div class="gbody" data-testid="goal-body">
-        <div class="obj"><Plain text={goal.objective} /></div>
-        <p class="by" data-testid="goal-who">{checks}</p>
-        <dl class="facts">
-          <dt>Used</dt>
-          <dd data-testid="goal-used">{spent(goal)}</dd>
-          {#if goal.lastCheck !== undefined && goal.status !== "met"}
-            <dt>Last check</dt>
-            <dd class="flow" data-testid="goal-last-check">
-              <span class="nt">Not yet</span><span class="rs"><Plain text={goal.lastCheck.reason} /></span><span class="tm"
-                >{clock(goal.lastCheck.at * 1000)}</span
-              >
-            </dd>
-          {/if}
-          <dt>Turns</dt>
-          <dd data-testid="goal-turns">{goal.tries} of {GOAL_TRIES} since your last message</dd>
-          <dt>Set</dt>
-          <dd data-testid="goal-set-by">{setSaid(goal, harness)}</dd>
-        </dl>
+        <div class="gscroll" data-testid="goal-body-scroll">
+          <div class="obj"><Plain text={goal.objective} /></div>
+          <p class="by" data-testid="goal-who">{checks}</p>
+          <dl class="facts">
+            <dt>Used</dt>
+            <dd data-testid="goal-used">{spent(goal)}</dd>
+            {#if goal.lastCheck !== undefined && goal.status !== "met"}
+              <dt>Last check</dt>
+              <dd class="flow" data-testid="goal-last-check">
+                <span class="nt">Not yet</span><span class="rs"><Plain text={goal.lastCheck.reason} /></span><span class="tm"
+                  >{clock(goal.lastCheck.at * 1000)}</span
+                >
+              </dd>
+            {/if}
+            <dt>Turns</dt>
+            <dd data-testid="goal-turns">{goal.tries} of {GOAL_TRIES} since your last message</dd>
+            <dt>Set</dt>
+            <dd data-testid="goal-set-by">{setSaid(goal, harness)}</dd>
+          </dl>
+        </div>
         {#if refused !== null}<p class="refused" role="alert" data-testid="goal-refused"><Plain text={refused} /></p>{/if}
         <div class="ways">
           <button type="button" class="btn" disabled={busy || target === null} onclick={edit} data-testid="goal-edit">Edit</button>
@@ -468,6 +530,16 @@
     padding: 10px 14px 12px 34px;
   }
 
+  /* Above the actions, so a long objective scrolls and Edit, Pause and
+     Clear goal stay in reach. */
+  .gscroll {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 40vh;
+    overflow-y: auto;
+  }
+
   .obj {
     font-size: var(--conv-small);
     line-height: 1.5;
@@ -543,6 +615,7 @@
 
   textarea {
     min-height: 52px;
+    max-height: 40vh;
     padding: 7px 9px;
     border: 0;
     border-radius: var(--radius);

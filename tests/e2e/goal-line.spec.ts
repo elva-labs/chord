@@ -315,3 +315,147 @@ test("a goal met while its session is not on screen says so on its row until it 
   await row.click();
   await expect(page.getByTestId("session-goal-note")).toHaveCount(0);
 });
+
+test("a long objective scrolls in the opened line, which keeps its actions and the composer in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await open(page);
+  await shown(page, "more-chip").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  const long = Array.from({ length: 80 }, (_, i) => `Step ${i + 1}: check the export of the invoices page once more.`)
+    .join(" ")
+    .slice(0, 4000);
+  await shown(page, "goal-objective").fill(long);
+  // The field grows with the objective, up to its cap.
+  const grown = await shown(page, "goal-objective").boundingBox();
+  expect(grown!.height).toBeGreaterThan(60);
+  expect(grown!.height).toBeLessThanOrEqual(640 * 0.4 + 1);
+  await page.keyboard.press("Enter");
+  await shown(page, "goal-toggle").click();
+
+  const scroll = shown(page, "goal-body-scroll");
+  const box = await scroll.boundingBox();
+  expect(box!.height).toBeLessThanOrEqual(640 * 0.4 + 1);
+  expect(await scroll.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  for (const testid of ["goal-edit", "goal-pause", "goal-clear", "goal-toggle", "composer-input"])
+    await expect(shown(page, testid)).toBeInViewport({ ratio: 1 });
+});
+
+test("the keyboard goes back to the composer as the form closes, and Escape closes the opened line", async ({ page }) => {
+  await open(page);
+  const field = shown(page, "composer-input");
+
+  // Escape in the form, then Enter on a set goal.
+  await field.fill("/goal ");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(field).toBeFocused();
+  await field.fill("/goal Ship the CSV export");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toBeVisible();
+  await expect(field).toBeFocused();
+
+  // Escape on the opened line closes it, gives the toggle the keyboard, and
+  // leaves the running turn alone.
+  await field.fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}");`);
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-pause").focus();
+  await page.keyboard.press("Escape");
+  await expect(shown(page, "goal-body")).toHaveCount(0);
+  await expect(shown(page, "goal-toggle")).toBeFocused();
+  const interrupts = await page.evaluate(() =>
+    (window as unknown as { __integrated: { calls: { method: string }[] } }).__integrated.calls.filter(
+      (call) => call.method === "interrupt",
+    ),
+  );
+  expect(interrupts).toEqual([]);
+  await agent(page, `f.endTurn("${H}");`);
+
+  // Cancel after Edit gives the keyboard back to Edit on the line still open.
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-edit").click();
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await shown(page, "goal-cancel").click();
+  await expect(shown(page, "goal-edit")).toBeFocused();
+
+  // Clear on the closed line takes it away, and the keyboard to the composer.
+  await shown(page, "goal-toggle").click();
+  await engine(page, { status: "met" });
+  await shown(page, "goal-line-clear").click();
+  await expect(shown(page, "goal-line")).toHaveCount(0);
+  await expect(field).toBeFocused();
+
+  // `/goal clear` with no goal opens the form empty.
+  await field.fill("/goal clear");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toHaveValue("");
+});
+
+test("a refused /goal clear says why under the line", async ({ page }) => {
+  await open(page);
+  await setThroughPlus(page, OBJECTIVE);
+  // The goal is set again where the window does not hear of it.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      let data;
+      try {
+        data = JSON.parse(localStorage.getItem(key) ?? "null");
+      } catch {
+        continue;
+      }
+      if (data === null || typeof data !== "object" || data.goals === undefined) continue;
+      for (const goal of Object.values(data.goals) as { generation: string }[]) goal.generation = "elsewhere";
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  });
+  const field = shown(page, "composer-input");
+  await field.click();
+  await field.fill("/goal clear");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-refused")).toHaveText(/set again/);
+  await expect(shown(page, "goal-line")).toBeVisible();
+  expect(await sends(page)).toEqual([]);
+});
+
+test("a row says its goal met once: later turns bring back the agent's note until the goal changes", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["claude-code"],
+    integrable: ["claude-code"],
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  const goalRow = await page.locator(".session.on[data-row]").getAttribute("data-row");
+  await agent(page, `f.startTurn("${H}");`);
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await engine(page, { status: "met" });
+  await agent(page, `f.turn("${H}", "All 12 export tests pass.");`);
+
+  const note = page.getByTestId("session-goal-note");
+  await expect(note).toHaveText("Goal met");
+  const row = page.locator(`[data-row="${goalRow}"] > [data-testid="session-row"]`);
+  const other = page.locator(`[data-row^="session:"]:not([data-row="${goalRow}"]) > [data-testid="session-row"]`).first();
+  await row.click();
+  await expect(note).toHaveCount(0);
+
+  // Another turn while the session is away: the agent's note, not the goal's.
+  await shown(page, "composer-input").fill("Now rename the button.");
+  await page.keyboard.press("Enter");
+  await other.click();
+  await agent(page, `f.turn("${H}", "Renamed it to Export CSV.");`);
+  await expect(row.locator(".unread").first()).toBeVisible();
+  await expect(note).toHaveCount(0);
+
+  // A change of the goal says so again.
+  await engine(page, { status: "stopped", tries: 5 });
+  await expect(note).toHaveText("Goal stopped");
+});

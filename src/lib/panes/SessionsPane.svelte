@@ -163,7 +163,7 @@
   import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
-  import { goalNote, goalOf } from "$lib/goals.svelte";
+  import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -1253,6 +1253,13 @@
   let gathered = new Map<string, { name: string; about: (string | null)[] }>();
   let gathering: ReturnType<typeof setTimeout> | null = null;
 
+  // The session on screen has shown where its goal stands, so its row's
+  // note waits for the next change.
+  $effect(() => {
+    const session = sessions.all.find((one) => one.key === sessions.active);
+    if (session !== undefined) sawGoal(session.key, goalOf(session.project, session.id));
+  });
+
   $effect(() => {
     for (const session of sessions.all)
       for (const one of liveSubagents(session)) {
@@ -2075,8 +2082,9 @@
   <!-- It went on on another machine: a quiet dot and label, that machine
        as a dashed tag, and how its work here stands. -->
   {@const moved = movedAwayOf(session.token)}
-  <!-- Its goal met, or stopped short of it, until the session is read. -->
-  {@const goalSaid = session.unread ? goalNote(goalOf(session.project, session.id)) : null}
+  <!-- Its goal met, or stopped short of it, until the session is read,
+       once for each change. -->
+  {@const goalSaid = rowGoalNote(session.key, goalOf(session.project, session.id), session.unread)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"

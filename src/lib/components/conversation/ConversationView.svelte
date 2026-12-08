@@ -52,7 +52,7 @@
   import LimitNotice from "./LimitNotice.svelte";
   import RunStrip from "./RunStrip.svelte";
   import GoalLine from "./GoalLine.svelte";
-  import { anchorGoal, clearGoal, goalKey, goalLinesOf, goalOf, openGoalForm, type GoalAnchor } from "$lib/goals.svelte";
+  import { anchorGoal, goalKey, goalLinesOf, goalOf, openGoalForm, type GoalAnchor } from "$lib/goals.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
@@ -113,13 +113,17 @@
     openGoalForm(session.key, draft === "" && goal !== null ? goal.objective : draft);
   }
 
-  /** `/goal clear`: clears the goal there is. */
+  let goalLine = $state<GoalLine | null>(null);
+
+  /** `/goal clear`: clears the goal there is, through its line, which says
+      why when the core refuses. */
   function goalCleared() {
-    if (goal === null || session.id === null) return;
-    void clearGoal(
-      { project: session.project, conversation: session.id, harness: session.agent, session: link.handle },
-      goal.generation,
-    );
+    goalLine?.clearAsked();
+  }
+
+  /** The keyboard back to the composer, once the goal form closes. */
+  function toComposer() {
+    view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
   }
 
   let dock = $state<Dock | null>(null);
@@ -647,6 +651,7 @@
         {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
         {#if goals}
           <GoalLine
+            bind:this={goalLine}
             sessionKey={session.key}
             project={session.project}
             id={session.id}
@@ -654,6 +659,7 @@
             handle={link.handle}
             {goal}
             {conversation}
+            onBack={toComposer}
           />
         {/if}
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
@@ -671,7 +677,7 @@
           {nowHint}
           answers={docked.some(answerable)}
           defaultModel={session.model === null}
-          slash={caps.commands || goals}
+          slash={caps.commands}
           root={sessionRoot(session)}
           dir={session.cwd ?? folder}
           project={projectLabel(session.project)}

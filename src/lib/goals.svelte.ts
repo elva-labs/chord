@@ -1,6 +1,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import { core, type GoalTarget, type HarnessId, type SessionGoal } from "$lib/core";
 import { harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
+import { hostOf } from "$lib/remote.svelte";
 import { clock, tokens } from "$lib/thread";
 
 /**
@@ -20,14 +21,6 @@ import { clock, tokens } from "$lib/thread";
 /** The goal turns in a row without a message from the user after which the
     core stops a goal, until Resume. */
 export const GOAL_TRIES = 5;
-
-/** The machine a project runs on, null for this one. */
-function hostOf(project: string): string | null {
-  if (!project.startsWith("ssh://")) return null;
-  const rest = project.slice("ssh://".length);
-  const end = rest.search(/[/#]/);
-  return end === -1 ? rest : rest.slice(0, end);
-}
 
 /** A conversation's goal by its machine and its id. */
 export function goalKey(host: string | null, conversation: string): string {
@@ -265,6 +258,26 @@ export function goalNote(goal: SessionGoal | null): { text: string; tone: "ok" |
     default:
       return null;
   }
+}
+
+/** For each session, the goal's setting and status last seen with the
+    session on screen: its row's note shows once for each change. */
+const noteSeen = new SvelteMap<string, string>();
+const noteMark = (goal: SessionGoal) => `${goal.generation}\n${goal.status}`;
+
+/** The note on a session's row for its goal: while the session is unread,
+    once for each change the user has not yet seen. */
+export function rowGoalNote(sessionKey: string, goal: SessionGoal | null, unread: boolean) {
+  const note = goalNote(goal);
+  if (note === null || goal === null || !unread) return null;
+  return noteSeen.get(sessionKey) === noteMark(goal) ? null : note;
+}
+
+/** The session on screen shows where its goal stands. */
+export function sawGoal(sessionKey: string, goal: SessionGoal | null) {
+  if (goal === null || goalNote(goal) === null) return;
+  const mark = noteMark(goal);
+  if (noteSeen.get(sessionKey) !== mark) noteSeen.set(sessionKey, mark);
 }
 
 /** When a goal was set, and by whom, as its opened line says it. */
