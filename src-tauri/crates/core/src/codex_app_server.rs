@@ -619,8 +619,9 @@ struct Asked {
     /// The id the answer goes back under, as the server gave it.
     id: Value,
     turn: Option<String>,
-    /// Asked by one of Codex's subagents of the session's thread.
-    child: bool,
+    /// The thread of the subagent of the session's thread that asked it,
+    /// for one a subagent asked.
+    child: Option<String>,
     asking: Asking,
 }
 
@@ -2642,7 +2643,7 @@ impl AppServer {
         // agent is not left holding it, and withdrawn, its subagents' too.
         let ended = text(&turn["id"]);
         self.withdraw(
-            |asked| asked.child || asked.turn.is_none() || asked.turn == ended,
+            |asked| asked.child.is_some() || asked.turn.is_none() || asked.turn == ended,
             out,
         );
         // Its subagents go with the turn: one Codex has not said ended
@@ -3009,7 +3010,8 @@ impl AppServer {
         });
     }
 
-    /// Ends a subagent's task, once.
+    /// Ends a subagent's run, once, and withdraws what it left asking,
+    /// whichever of its turns asked it.
     fn end_child(
         &mut self,
         thread: &str,
@@ -3017,6 +3019,7 @@ impl AppServer {
         summary: Option<String>,
         out: &mut Reading,
     ) {
+        self.withdraw(|asked| asked.child.as_deref() == Some(thread), out);
         let Some(child) = self.children.get_mut(thread).filter(|child| child.open) else {
             return;
         };
@@ -3103,8 +3106,6 @@ impl AppServer {
             Some("interrupted") => TaskStatus::Stopped,
             _ => TaskStatus::Failed,
         };
-        let ended = text(&turn["id"]);
-        self.withdraw(|asked| asked.child && asked.turn == ended, out);
         self.end_child(&thread, status, text(&turn["error"]["message"]), out);
     }
 
@@ -3511,6 +3512,7 @@ impl AppServer {
     ) {
         let key = request_key(id);
         let call = text(&params["itemId"]).filter(|_| child.is_none());
+        let by = child.as_ref().and_then(|_| text(&params["threadId"]));
         let turn = text(&params["turnId"]);
         let open_input = call
             .as_ref()
@@ -3617,7 +3619,7 @@ impl AppServer {
                     Asked {
                         id: id.clone(),
                         turn,
-                        child: child.is_some(),
+                        child: by.clone(),
                         asking: Asking::Question { ids, options },
                     },
                 );
@@ -3683,7 +3685,7 @@ impl AppServer {
                 let asked = Asked {
                     id: id.clone(),
                     turn,
-                    child: child.is_some(),
+                    child: by.clone(),
                     asking: Asking::Mcp {
                         server: server.clone(),
                         tool: tool.clone(),
@@ -3732,7 +3734,7 @@ impl AppServer {
         let asked = Asked {
             id: id.clone(),
             turn,
-            child: child.is_some(),
+            child: by.clone(),
             asking,
         };
         out.events.push(Event::PermissionAsked {

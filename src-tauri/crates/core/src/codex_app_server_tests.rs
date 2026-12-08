@@ -6409,3 +6409,95 @@ fn a_subagent_s_thread_crosses_the_wire_only_where_it_has_one() {
         .get("thread")
         .is_none());
 }
+
+/// A question from the chord server of a subagent's thread, with no turn
+/// of its named.
+fn child_elicits(id: i64, thread: &str) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": thread, "turnId": null, "serverName": "chord", "message": "Start another?",
+               "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "start", "tool_params": {}}}),
+    )
+}
+
+/// Whether a reading withdraws a request, and answers the agent for it.
+fn withdraws(reading: &Reading, id: i64) -> bool {
+    reading
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Withdrawn { request } if *request == id.to_string()))
+        && written(&reading.writes)
+            .iter()
+            .any(|line| line["id"] == id && line.get("result").is_some())
+}
+
+#[test]
+fn a_subagent_s_end_withdraws_what_it_asked_however_it_ends() {
+    let ending: [(&str, Value); 4] = [
+        (
+            "its turn, with no turn of the request's",
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn", "status": "interrupted", "items": [], "error": null}}),
+            ),
+        ),
+        (
+            "a wait",
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "errored", "message": "no network"}}),
+            ),
+        ),
+        (
+            "a close",
+            collab(
+                "cl",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+        ),
+        (
+            "an interrupt",
+            collab(
+                "in",
+                "interruptAgent",
+                json!({"child-1": {"status": "interrupted"}}),
+            ),
+        ),
+    ];
+    for (how, end) in ending {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        events(
+            &mut driver,
+            &[spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "running"}, "child-2": {"status": "running"}}),
+            )],
+        );
+        let asked = read(&mut driver, child_elicits(92, "child-1"));
+        assert!(
+            asked
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::PermissionAsked { .. })),
+            "{how}"
+        );
+        read(&mut driver, child_elicits(96, "child-2"));
+        let reading = read(&mut driver, end);
+        assert!(withdraws(&reading, 92), "{how}: {:?}", reading.events);
+        assert!(!withdraws(&reading, 96), "{how}: the other's stays");
+        let withdrawn = reading
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::Withdrawn { .. }));
+        let finished = reading
+            .events
+            .iter()
+            .position(|e| matches!(e, Event::TaskFinished { .. }));
+        assert!(withdrawn < finished, "{how}: {:?}", reading.events);
+    }
+}
