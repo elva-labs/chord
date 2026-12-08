@@ -13,11 +13,13 @@
     openGoalForm,
     pauseGoal,
     budgetRefusal,
+    raisedBudget,
     readBudget,
     resumeGoal,
     setGoal,
     setSaid,
     spent,
+    spentWritten,
     whoChecks,
     whoWillCheck,
   } from "$lib/goals.svelte";
@@ -101,9 +103,7 @@
   let budgeted = $derived(capsOf(harness).goalBudget);
   /** The form is on the goal there is, with its objective as it was: what
       it sets is that goal's budget, the goal going on with what was spent. */
-  let sameGoal = $derived(
-    budgeted && goal !== null && (goal.engine === "native" || goal.engine === "chord") && draft.trim() === goal.objective,
-  );
+  let sameGoal = $derived(budgeted && goal !== null && goal.engine === "native" && draft.trim() === goal.objective);
   /** What the budget written must be more than. */
   let spentSoFar = $derived(sameGoal && goal !== null ? goal.tokensUsed : 0);
   /** The budget written in the form, null for none, undefined where it is
@@ -112,16 +112,17 @@
   /** Why the form refuses the budget, null while it takes it or a number
       is still being written. */
   let budgetRefused = $derived(budgeted ? budgetRefusal(budgetDraft, spentSoFar) : null);
-  /** Set changes the budget of the goal there is rather than setting one:
-      the budget written differs from its own, or the form was opened to
-      raise it. */
-  let amends = $derived(sameGoal && goal !== null && (form?.toBudget === true || budget !== (goal.budget ?? null)));
+  /** The form holds the goal there is as it stands, so Set changes nothing. */
+  let unchanged = $derived(sameGoal && goal !== null && budget === (goal.budget ?? null));
+  /** Set changes the budget of the goal there is rather than setting one. */
+  let amends = $derived(sameGoal && !unchanged);
   /** What the form says under the budget it takes. */
-  let budgetHint = $derived(
-    amends && spentSoFar > 0
-      ? `In all, with ${tokens(spentSoFar)} spent so far.`
-      : `${harnessProfile(harness).product} stops when it is spent.`,
-  );
+  let budgetHint = $derived.by(() => {
+    const product = harnessProfile(harness).product;
+    if (amends && budget === null) return `No limit: ${product} goes on until the goal is done.`;
+    if (amends && spentSoFar > 0) return `In all, with ${spentWritten(spentSoFar)} spent so far.`;
+    return `${product} stops when it is spent.`;
+  });
   /** How far the goal's budget is spent, where it has one. */
   let share = $derived(goal === null ? null : budgetShare(goal));
 
@@ -221,10 +222,11 @@
     openGoalForm(sessionKey, goal.objective, goal.budget);
   }
 
-  /** Opens the form on the goal with the keyboard in its budget. */
+  /** Opens the form on the goal with the keyboard in its budget, which
+      holds a budget the form takes, written over as soon as one is typed. */
   function raise() {
     if (goal === null) return;
-    openGoalForm(sessionKey, goal.objective, goal.budget, true);
+    openGoalForm(sessionKey, goal.objective, raisedBudget(goal), true);
   }
 
   function cancel() {
@@ -237,6 +239,12 @@
     if (form === null || target === null || busy) return;
     const objective = draft.trim();
     if (objective === "" || budget === undefined) return;
+    if (unchanged) {
+      closeGoalForm(sessionKey);
+      refused = null;
+      void back();
+      return;
+    }
     busy = true;
     const why = amends && goal !== null ? await budgetGoal(target, goal.generation, budget) : await setGoal(target, objective, budget);
     busy = false;

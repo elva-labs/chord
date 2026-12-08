@@ -583,18 +583,25 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await shown(page, "goal-toggle").click();
   await shown(page, "goal-line-raise").click();
   await expect(shown(page, "goal-objective")).toHaveValue(OBJECTIVE);
-  await expect(shown(page, "goal-budget")).toHaveValue("200k");
+  // The budget is the goal's total: the form offers twice the one it had,
+  // which it takes, and what is typed writes over it.
+  await expect(shown(page, "goal-budget")).toHaveValue("400k");
   await expect(shown(page, "goal-budget")).toBeFocused();
-  // The budget is the goal's total, so the one it had, all spent, is
-  // refused, and Enter sends nothing.
+  await expect(shown(page, "goal-budget-hint")).toHaveText("In all, with 200k spent so far.");
+  await expect(shown(page, "goal-budget-hint")).not.toHaveClass(/bad/);
+  await expect(shown(page, "goal-set")).toHaveText("Set budget");
+  await expect(shown(page, "goal-set")).toBeEnabled();
+  // A budget at or below what was spent is refused, and Enter sends nothing.
+  await page.keyboard.type("150k");
+  await expect(shown(page, "goal-budget")).toHaveValue("150k");
   await expect(shown(page, "goal-budget-hint")).toHaveText("More than the 200k spent so far.");
   await expect(shown(page, "goal-budget-hint")).toHaveClass(/bad/);
-  await expect(shown(page, "goal-set")).toHaveText("Set budget");
   await expect(shown(page, "goal-set")).toBeDisabled();
   await page.keyboard.press("Enter");
   await expect(shown(page, "goal-form")).toBeVisible();
-  await page.keyboard.type("150k");
-  await expect(shown(page, "goal-budget-hint")).toHaveText("More than the 200k spent so far.");
+  // An empty budget lifts the limit, and the hint says so.
+  await shown(page, "goal-budget").fill("");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("No limit: Codex goes on until the goal is done.");
   await shown(page, "goal-budget").fill("400k");
   await expect(shown(page, "goal-budget-hint")).toHaveText("In all, with 200k spent so far.");
   await expect(shown(page, "goal-budget-hint")).not.toHaveClass(/bad/);
@@ -614,10 +621,25 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal set" })).toHaveCount(1);
   await expect(shown(page, "composer-input")).toBeFocused();
 
-  // Edit with the objective as it was changes the budget alone too.
+  // Edit with nothing changed changes nothing, even after a budget was
+  // written and taken back.
   await shown(page, "goal-toggle").click();
   await shown(page, "goal-edit").click();
   await expect(shown(page, "goal-set")).toHaveText("Set goal");
+  await shown(page, "goal-budget").fill("300k");
+  await expect(shown(page, "goal-set")).toHaveText("Set budget");
+  await shown(page, "goal-budget").fill("400k");
+  await expect(shown(page, "goal-set")).toHaveText("Set goal");
+  await shown(page, "goal-set").click();
+  await expect(shown(page, "goal-form")).toHaveCount(0);
+  expect((await asks(page)).map(({ ask }) => ask)).toEqual(["set", "budget"]);
+  await expect(shown(page, "goal-spent")).toHaveText("200k of 400k");
+  await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal set" })).toHaveCount(1);
+  // Like Cancel, it leaves the line open with the keyboard on Edit.
+  await expect(shown(page, "goal-edit")).toBeFocused();
+
+  // Edit with the objective as it was changes the budget alone too.
+  await shown(page, "goal-edit").click();
   await shown(page, "goal-budget").fill("300k");
   await expect(shown(page, "goal-set")).toHaveText("Set budget");
   await shown(page, "goal-set").click();

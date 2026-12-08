@@ -265,6 +265,21 @@ export function budgetWritten(budget: number | undefined): string {
   return String(budget);
 }
 
+/** Tokens spent, as the form says what a budget must be more than: as the
+    composer says them where that is exact, else every token of them, so
+    that a figure written above what is said is never refused. */
+export function spentWritten(spent: number): string {
+  const said = tokens(spent);
+  return readBudget(said) === spent ? said : spent.toLocaleString("en-US");
+}
+
+/** The budget Raise budget offers for `goal`: twice its total, or twice
+    what was spent where that is more, in whole thousands. */
+export function raisedBudget(goal: SessionGoal): number {
+  const from = Math.max(goal.budget ?? 0, goal.tokensUsed, BUDGET_FLOOR);
+  return Math.ceil((from * 2) / 1000) * 1000;
+}
+
 /** The smallest budget the form takes: less is spent before a turn ends. */
 export const BUDGET_FLOOR = 1000;
 
@@ -290,7 +305,7 @@ function budgetRead(text: string, spent = 0): BudgetRead {
   const budget = Math.round(Number(match[1].replace(/,/g, "") + (match[2] ?? "")) * scale);
   if (!Number.isSafeInteger(budget)) return { refused: "Write a number of tokens, such as 200k." };
   if (budget < BUDGET_FLOOR) return { refused: "A budget is at least 1k tokens." };
-  if (spent > 0 && budget <= spent) return { refused: `More than the ${tokens(spent)} spent so far.` };
+  if (spent > 0 && budget <= spent) return { refused: `More than the ${spentWritten(spent)} spent so far.` };
   return { budget };
 }
 

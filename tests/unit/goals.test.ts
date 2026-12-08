@@ -196,6 +196,15 @@ describe("what the window says of a goal", () => {
     expect(goals.readBudget("200k", 200_000)).toBeUndefined();
     expect(goals.budgetRefusal("150k", 200_000)).toBe("More than the 200k spent so far.");
     expect(goals.readBudget("", 200_000)).toBeNull();
+    // What was spent is said exactly where the rounded figure would hide it,
+    // so a figure above what is said is never refused.
+    expect(goals.spentWritten(200_000)).toBe("200k");
+    expect(goals.spentWritten(200_400)).toBe("200,400");
+    expect(goals.budgetRefusal("200.2k", 200_400)).toBe("More than the 200,400 spent so far.");
+    expect(goals.readBudget("200.5k", 200_400)).toBe(200_500);
+    // Raise budget offers twice the total, or twice what was spent past it.
+    expect(goals.raisedBudget(goal({ budget: 200_000, tokensUsed: 200_000 }))).toBe(400_000);
+    expect(goals.raisedBudget(goal({ budget: 200_000, tokensUsed: 200_400 }))).toBe(401_000);
     for (const budget of [200_000, 3_000_000, 12_345, 1_500_000]) expect(goals.readBudget(goals.budgetWritten(budget))).toBe(budget);
     expect(goals.budgetWritten(1_500_000)).toBe("1.5M");
     expect(goals.budgetWritten(1_250_000)).toBe("1250k");
