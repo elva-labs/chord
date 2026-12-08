@@ -1063,6 +1063,7 @@ impl Reader {
             total_cost_usd: None,
             duration_ms: turn.duration,
             usage: None,
+            activity: None,
         });
     }
 

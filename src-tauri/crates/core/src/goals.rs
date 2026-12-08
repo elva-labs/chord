@@ -211,8 +211,14 @@ pub struct Goal {
     /// The tries in a row since the user last wrote, each a time it was
     /// found not met and work went on.
     pub tries: u32,
-    /// The user paused it: the running turn finishes and no more goal
-    /// turns start until Resume.
+    /// Which count of tries in a row [`Goal::tries`] is: fresh each time
+    /// the count begins again, so a try owed to an earlier count is never
+    /// laid over a later one that reached the same number. Empty for one
+    /// kept before goals had it.
+    pub streak: String,
+    /// Paused, by the user or by Chord for a goal line whose fate is not
+    /// known ([`UNKNOWN_LINE`], given as [`Goal::last_check`]): the running
+    /// turn finishes and no more goal turns start until Resume.
     pub paused: bool,
     /// The harness's own setting that runs it, for a goal the harness's
     /// own goals run.
@@ -329,6 +335,7 @@ impl Goal {
         Ok(Self {
             objective: objective.to_string(),
             generation: uuid::Uuid::new_v4().to_string(),
+            streak: uuid::Uuid::new_v4().to_string(),
             engine: engine.into(),
             budget,
             set_at: now,
@@ -363,6 +370,26 @@ impl Goal {
         true
     }
 
+    /// Paused by Chord at `now` for a goal line that was about to go when
+    /// a Chord stopped, whether the session took it not known, with
+    /// [`UNKNOWN_LINE`] as its last check so the window says why. Says
+    /// whether that changed it.
+    pub fn pause_for_unknown_line(&mut self, now: u64) -> bool {
+        let told = self
+            .last_check
+            .as_ref()
+            .is_some_and(|check| check.reason == UNKNOWN_LINE);
+        if self.paused && told {
+            return false;
+        }
+        self.paused = true;
+        if !told {
+            self.last_check = Some(GoalCheck::new(UNKNOWN_LINE, now));
+        }
+        self.updated_at = now;
+        true
+    }
+
     /// Resumed by the user at `now`: no longer paused, its tries counted
     /// afresh, and one that stopped after its tries active again. Says
     /// whether that changed it.
@@ -372,7 +399,7 @@ impl Goal {
             return false;
         }
         self.paused = false;
-        self.tries = 0;
+        self.count_afresh();
         if stopped {
             self.status = GoalStatus::Active;
         }
@@ -412,7 +439,13 @@ impl Goal {
 
     /// The user wrote to the session: its tries are counted afresh.
     pub fn user_wrote(&mut self) {
+        self.count_afresh();
+    }
+
+    /// Its tries counted from none, as a fresh [`Goal::streak`].
+    fn count_afresh(&mut self) {
         self.tries = 0;
+        self.streak = uuid::Uuid::new_v4().to_string();
     }
 
     /// [`Goal::next_try`] for a goal its harness still runs, as one paused
@@ -872,7 +905,9 @@ impl Engine for Stub {
 }
 
 /// Chord's judge, which runs the goals of a harness with none of its own,
-/// and of a session whose harness's own goals are off: a stub.
+/// and of a session whose harness's own goals are off. It takes every
+/// request as given: the checks after each turn, and the lines that send a
+/// session on, are [`crate::goal_loop`]'s.
 pub static JUDGE: Stub = Stub::new(GoalEngine::Chord);
 
 /// Chord's judge.
@@ -914,6 +949,87 @@ pub fn undoing(ask: Ask) -> Ask {
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     heard: Mutex<HashMap<String, u64>>,
+}
+
+/// The try of a goal line, kept by the session store beside the goals
+/// under its lock: reserved before the line goes, marked as gone once the
+/// session took it, and dropped once the goal's new count of tries is
+/// written. It holds the goal's setting, its count of tries, and its tries
+/// before and after the line. Every write of the goal, by any Chord on the
+/// store and after a restart, counts a try that went first. A reservation
+/// found there was left by a Chord that stopped or failed between keeping
+/// it and hearing back from the session: whether the line went is not
+/// known, so it counts nothing and the goal is paused until Resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owed {
+    pub generation: String,
+    #[serde(default)]
+    pub streak: String,
+    pub before: u32,
+    pub after: u32,
+    /// The session took the line. False while it is only reserved.
+    #[serde(default)]
+    pub went: bool,
+}
+
+/// Why a goal is paused for a reservation left beside it.
+pub const UNKNOWN_LINE: &str =
+    "a goal line was about to go and whether the session took it is not known";
+
+impl Owed {
+    /// The reservation of a line on `goal`, which goes from `goal` to
+    /// `after`.
+    pub fn of(goal: &Goal, after: &Goal) -> Self {
+        Self {
+            generation: goal.generation.clone(),
+            streak: goal.streak.clone(),
+            before: goal.tries,
+            after: after.tries,
+            went: false,
+        }
+    }
+
+    /// The same try, the session having taken its line.
+    pub fn gone(&self) -> Self {
+        Self {
+            went: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it belongs on `goal` as it stands: the same setting and the
+    /// same count of tries, still where the line left it. A count begun
+    /// afresh since, or one that counted it already, is not.
+    pub fn belongs(&self, goal: &Goal) -> bool {
+        goal.generation == self.generation
+            && goal.streak == self.streak
+            && goal.tries == self.before
+    }
+
+    /// Applies it to `goal`, read under the store's lock where no line is
+    /// on its way, at `now`: a try whose line went is counted, and a
+    /// reservation that belongs there pauses it for [`UNKNOWN_LINE`].
+    /// Says whether it changed `goal`.
+    pub fn apply(&self, goal: &mut Goal, now: u64) -> bool {
+        if self.went {
+            self.settle(goal)
+        } else if self.belongs(goal) {
+            goal.pause_for_unknown_line(now)
+        } else {
+            false
+        }
+    }
+
+    /// Counts the try on `goal` where its line went and it belongs there.
+    /// Says whether it changed `goal`.
+    pub fn settle(&self, goal: &mut Goal) -> bool {
+        let counts = self.went && self.belongs(goal);
+        if counts {
+            goal.tries = self.after;
+        }
+        counts
+    }
 }
 
 impl Lanes {
@@ -1078,6 +1194,45 @@ mod tests {
         assert_eq!(goal.tries, 1);
     }
 
+    /// Each count of tries has a streak of its own, so a try owed to one
+    /// count lands on that count only.
+    #[test]
+    fn a_try_owed_to_one_count_of_tries_lands_on_that_count_only() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        assert!(!goal.streak.is_empty());
+        let before = goal.clone();
+        let mut after = goal.clone();
+        after.went_on(1);
+        let reserved = Owed::of(&before, &after);
+        let owed = reserved.gone();
+
+        // Only reserved, the line may not have gone: nothing is counted.
+        let mut held = before.clone();
+        assert!(reserved.belongs(&held));
+        assert!(!reserved.settle(&mut held));
+        assert_eq!(held.tries, 0);
+
+        // Counted afresh by the user, then by Resume, and back at the same
+        // number: the owed try is not laid over it.
+        for afresh in [Goal::user_wrote as fn(&mut Goal), |goal| {
+            goal.resume(2);
+        }] {
+            let streak = goal.streak.clone();
+            goal.tries = 1;
+            afresh(&mut goal);
+            assert_ne!(goal.streak, streak);
+            assert!(!owed.settle(&mut goal));
+            assert_eq!(goal.tries, 0);
+        }
+
+        // On the count it belongs to, it is counted once.
+        let mut same = before.clone();
+        assert!(owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+        assert!(!owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+    }
+
     #[test]
     fn pause_keeps_the_goal_and_resume_goes_on_with_it() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
@@ -1170,6 +1325,7 @@ mod tests {
     fn a_goal_is_written_in_the_window_s_words() {
         let goal = Goal {
             generation: "g1".into(),
+            streak: "s1".into(),
             last_check: Some(GoalCheck::new("tests fail", 4)),
             status: GoalStatus::BudgetSpent,
             ..Goal::new("ship", Some(10), GoalEngine::Native, 1).unwrap()
@@ -1187,6 +1343,7 @@ mod tests {
                 "secondsUsed": 0,
                 "lastCheck": { "reason": "tests fail", "at": 4 },
                 "tries": 0,
+                "streak": "s1",
                 "paused": false,
                 "setAt": 1,
                 "updatedAt": 1,

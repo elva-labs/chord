@@ -22,6 +22,9 @@ use crate::pty::Sessions;
 use crate::watch::Watchers;
 use crate::{activity, env, git, hook, project, pty, shell, transcripts, watch};
 
+#[path = "api_goal_seat.rs"]
+mod goal_seat;
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectReport {
@@ -131,6 +134,11 @@ pub struct Core {
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
     goal_lanes: Arc<crate::goals::Lanes>,
+    /// Chord's goal loop, which hears the integrated sessions' turns.
+    goal_loop: Arc<crate::goal_loop::GoalLoop>,
+    /// What judges in a test in place of a harness's judge.
+    #[cfg(all(test, unix))]
+    judging: goal_seat::Judging,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -210,6 +218,10 @@ struct Run {
     mode: Option<String>,
     effort: Option<String>,
     config_dir: Option<String>,
+    /// The whole account the session runs under, as the window said it:
+    /// each harness's directory, none for a harness's own. None where it
+    /// was not said.
+    account: Option<crate::account::Dirs>,
     /// The Codex profile the session runs under, by name.
     profile: Option<String>,
     instructions: Option<String>,
@@ -502,17 +514,35 @@ impl Core {
                 let _ = tree_watcher.set(account.tree_watcher());
                 account
             });
+        let integrated = Arc::new(crate::integrated::Sessions::default());
+        let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
+        let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        #[cfg(all(test, unix))]
+        let judging = goal_seat::Judging::default();
+        let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
+            store: session_store.clone(),
+            lanes: Arc::clone(&goal_lanes),
+            integrated: Arc::clone(&integrated),
+            runs: Arc::clone(&runs),
+            registry: registry.clone(),
+            home: home.clone(),
+            #[cfg(all(test, unix))]
+            judging: Arc::clone(&judging),
+        }));
         Self {
             registry,
             sessions: Arc::new(Sessions::default()),
-            integrated: Arc::new(crate::integrated::Sessions::default()),
+            integrated,
             processes: crate::processes::Processes::default(),
             watchers: Arc::new(Watchers::default()),
             sink,
             plugins,
             settings,
             session_store,
-            goal_lanes: Arc::default(),
+            goal_lanes,
+            goal_loop,
+            #[cfg(all(test, unix))]
+            judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -520,7 +550,7 @@ impl Core {
             account,
             deadlines: Arc::default(),
             limits: Arc::new(crate::limits::Limits::new(home.as_deref())),
-            runs: Arc::default(),
+            runs,
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
             passes: Arc::default(),
@@ -756,7 +786,7 @@ impl Core {
         let wanted = caps.goals.unwrap_or_default();
         crate::goals::Goal::new(objective, budget, wanted, 0)?;
         let store = self.goal_store()?;
-        self.goal_lanes.run(conversation, || {
+        let kept = self.goal_lanes.run(conversation, || {
             let first = crate::goals::engine_for(adapter, &wanted.into())
                 .ok_or("no engine runs this goal")?;
             let runs = match first.admit(&target)? {
@@ -820,7 +850,9 @@ impl Core {
                 Ok(None) => Err("the goal was not kept".to_string()),
                 Err(error) => Err(reconciled(Some(&taken), error)),
             }
-        })
+        })?;
+        self.goal_started(session, conversation, &kept);
+        Ok(kept)
     }
 
     /// Clears the goal of `conversation`, the setting of it `generation`
@@ -902,14 +934,28 @@ impl Core {
         session: Option<&str>,
         generation: &str,
     ) -> Result<crate::goals::Goal, String> {
-        self.goal_turn(
+        let before = self.goal_store()?.goal(conversation)?;
+        let kept = self.goal_turn(
             conversation,
             harness,
             session,
             generation,
             crate::goals::Ask::Resume,
             |goal, now| goal.resume(now),
-        )
+        )?;
+        if before.as_ref() != Some(&kept) {
+            self.goal_started(session, conversation, &kept);
+        }
+        Ok(kept)
+    }
+
+    /// Starts the work of a goal Chord's judge runs, just set or resumed,
+    /// on the integrated session running its conversation, where that
+    /// session is idle and waits on nothing.
+    fn goal_started(&self, session: Option<&str>, conversation: &str, goal: &crate::goals::Goal) {
+        if let Some(session) = session {
+            self.goal_loop.start(session, conversation, goal);
+        }
     }
 
     /// Makes `change` to the goal of `conversation` that an engine reports
@@ -926,6 +972,46 @@ impl Core {
         change: impl FnOnce(&mut crate::goals::Goal),
     ) -> Result<Option<crate::goals::Goal>, String> {
         self.goal_desk()?.report(conversation, generation, change)
+    }
+
+    /// Has `judge` judge every goal Chord's judge runs, for a test.
+    #[cfg(all(test, unix))]
+    pub(crate) fn judge_with(
+        &self,
+        judge: impl Fn(&crate::judge::Turn) -> Result<crate::judge::Answer, String>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        *self.judging.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(judge));
+    }
+
+    /// What a request `ask` about `done`, the goal of `conversation` that
+    /// the store kept before it, makes of the engine and the store once it
+    /// failed with `error`, as [`Core::goal_reconciled`] does for a goal
+    /// request, for a test. Answers with the error as the request would.
+    #[cfg(all(test, unix))]
+    pub(crate) fn goal_reconcile(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+        ask: crate::goals::Ask,
+        done: &crate::goals::Goal,
+        error: &str,
+    ) -> Result<String, String> {
+        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let store = self.goal_store()?;
+        let engine =
+            crate::goals::engine_for(adapter, &done.engine).ok_or("no engine runs this goal")?;
+        let undo = GoalUndo {
+            engine,
+            ask,
+            done: Some(done),
+        };
+        Ok(self.goal_lanes.run(conversation, || {
+            Self::goal_reconciled(adapter, &target, store, Some(done), undo, error.to_string())
+        }))
     }
 
     /// The integrated sessions it runs, for a test that starts one itself.
@@ -955,7 +1041,8 @@ impl Core {
     /// The harness a goal request names and who it is about, checked
     /// before any engine is asked: a conversation is named, the harness is
     /// one whose sessions take a goal, and a session named is an
-    /// integrated session here.
+    /// integrated session here that runs that conversation on that
+    /// harness.
     fn goal_target<'a>(
         &'a self,
         conversation: &'a str,
@@ -1098,6 +1185,9 @@ impl Core {
             }
             (failed, restored)
         };
+        // Where the store cannot be held, as where a try owed to the goal
+        // cannot be written, the engine is left with the goal as the
+        // request read it, without the store's lock.
         let (failed, kept) = store
             .hold_goal(target.conversation, reconcile)
             .unwrap_or_else(|_| (reconcile(before.cloned()).0, Ok(())));
@@ -1151,7 +1241,8 @@ impl Core {
     /// `generation` names, by `change`: the engine is told of the goal as
     /// it will be, and the store keeps what the engine took, while it is
     /// still the same setting of the goal. A goal the change leaves as it
-    /// was is not told of.
+    /// was is not told of. A try owed to the goal is counted first, and
+    /// while it cannot be, the request is refused.
     fn goal_turn(
         &self,
         conversation: &str,
@@ -1165,6 +1256,9 @@ impl Core {
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
         self.goal_lanes.run(conversation, || {
+            // A try owed to the goal is counted before Resume counts them
+            // afresh, never after.
+            store.settle_goal(conversation)?;
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();
@@ -1214,6 +1308,29 @@ impl Core {
                 Err(error) => Err(reconciled(error)),
             }
         })
+    }
+
+    /// `sink` for an integrated session of `harness`, with `conversation`
+    /// its conversation as far as known at its start, as every goal is
+    /// kept through: the watch of [`Core::goal_tap`] where the harness
+    /// runs goals of its own, and Chord's goal loop, which hears each turn
+    /// of every session, around it.
+    pub(crate) fn goals_tap(
+        &self,
+        sink: Arc<dyn Sink>,
+        harness: &str,
+        conversation: Option<String>,
+    ) -> Arc<dyn Sink> {
+        let native = self
+            .registry
+            .adapter_for(harness)
+            .is_some_and(|adapter| adapter.goals().is_some());
+        let sink = if native {
+            self.goal_tap(sink, harness, conversation)
+        } else {
+            sink
+        };
+        self.goal_loop.tap(sink)
     }
 
     /// `sink` for an integrated session of `harness`, a harness that runs
@@ -1833,6 +1950,7 @@ impl Core {
         last_chosen: LastChosen,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
+        account: Option<crate::account::Dirs>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
@@ -1845,6 +1963,7 @@ impl Core {
             mode: mode.map(str::to_string),
             effort: effort.map(str::to_string),
             config_dir: config_dir.map(str::to_string),
+            account,
             profile: profile.map(str::to_string),
             instructions: instructions.map(str::to_string),
             start_only,
@@ -2109,10 +2228,7 @@ impl Core {
             Some(dir) => self.limits.tap(Arc::clone(&self.sink), agent, dir),
             None => Arc::clone(&self.sink),
         };
-        let sink = match adapter.goals() {
-            Some(_) => self.goal_tap(sink, agent, session.clone()),
-            None => sink,
-        };
+        let sink = self.goals_tap(sink, agent, session.clone());
         let kept = Run {
             session: session.clone(),
             compaction: Some(compaction),
@@ -4314,10 +4430,25 @@ pub(crate) mod tests {
     }
 
     fn core_at_with_registry(home: &Path, registry: adapter::Registry) -> Core {
+        let integrated = Arc::new(crate::integrated::Sessions::default());
+        let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
+        let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        #[cfg(all(test, unix))]
+        let judging = goal_seat::Judging::default();
+        let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
+            store: None,
+            lanes: Arc::clone(&goal_lanes),
+            integrated: Arc::clone(&integrated),
+            runs: Arc::clone(&runs),
+            registry: registry.clone(),
+            home: Some(home.to_path_buf()),
+            #[cfg(unix)]
+            judging: Arc::clone(&judging),
+        }));
         Core {
             registry,
             sessions: Arc::new(Sessions::default()),
-            integrated: Arc::new(crate::integrated::Sessions::default()),
+            integrated,
             processes: crate::processes::Processes::default(),
             watchers: Arc::new(Watchers::default()),
             sink: Arc::new(Recorder::default()),
@@ -4325,7 +4456,10 @@ pub(crate) mod tests {
             plugins: None,
             settings: None,
             session_store: None,
-            goal_lanes: Arc::default(),
+            goal_lanes,
+            goal_loop,
+            #[cfg(all(test, unix))]
+            judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -4333,7 +4467,7 @@ pub(crate) mod tests {
             account: None,
             deadlines: Arc::default(),
             limits: Arc::new(crate::limits::Limits::new(Some(home))),
-            runs: Arc::default(),
+            runs,
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
             passes: Arc::default(),
@@ -5131,6 +5265,7 @@ pub(crate) mod tests {
                 Default::default(),
                 None,
                 None,
+                None,
             )
             .err()
             .unwrap();
@@ -5311,6 +5446,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
@@ -5708,6 +5844,7 @@ pub(crate) mod tests {
                     Default::default(),
                     None,
                     None,
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -5759,6 +5896,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
@@ -5829,6 +5967,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: Some(team.into()),
             again: true,
@@ -5942,6 +6081,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: team.map(str::to_string),
             again: false,
@@ -6166,6 +6306,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: Some(team.into()),
             joining: None,
@@ -6320,6 +6461,7 @@ pub(crate) mod tests {
                 Default::default(),
                 None,
                 None,
+                None,
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -6367,6 +6509,7 @@ pub(crate) mod tests {
                 false,
                 Default::default(),
                 joining,
+                None,
                 None,
             )
             .err()
@@ -6958,6 +7101,7 @@ pub(crate) mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
     };
@@ -7308,6 +7452,7 @@ pub(crate) mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
@@ -10772,6 +10917,7 @@ pub(crate) mod tests {
             effort: None,
             config_dir: None,
             profile: None,
+            account: None,
             instructions: None,
             start_only: false,
             afresh: false,

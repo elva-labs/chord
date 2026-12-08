@@ -370,6 +370,7 @@ impl Reader {
             total_cost_usd: None,
             duration_ms: None,
             usage: None,
+            activity: None,
         });
     }
 
