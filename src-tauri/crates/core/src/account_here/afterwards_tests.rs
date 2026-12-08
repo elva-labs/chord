@@ -434,6 +434,21 @@ impl Moved {
         git(&self.repo, &["rev-parse", &format!("refs/heads/{name}")])
     }
 
+    /// Saves the move as Chord left it when it stopped at `stage`, and has
+    /// it read again as after a restart. The watch thread reads the file
+    /// under the slot lock, so it is written under that lock too, and no
+    /// read sees it half written.
+    fn stopped_at(&self, stage: &str) {
+        let inner = self.here.inner();
+        let path = inner.moved_path();
+        let mut slot = inner.slot();
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"done\"", &format!("\"{stage}\""));
+        fs::write(&path, text).unwrap();
+        slot.moves.read = false;
+    }
+
     fn kept_in_record(&self) -> Vec<String> {
         let engine = self.engine();
         let work_id = engine.work_id(&self.repo.to_string_lossy()).unwrap();
@@ -1002,12 +1017,7 @@ fn a_move_is_acted_on_once_and_a_restart_mid_laying_offers_taking() {
     assert!(git(&moved.repo, &["branch", "--list", "chord/kept/*"]).is_empty());
 
     // Chord stopped while laying: it is not laid again by itself.
-    let path = moved.here.inner().moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"laying\"");
-    fs::write(&path, text).unwrap();
-    moved.here.inner().slot().moves.read = false;
+    moved.stopped_at("laying");
     until("the stop read", || {
         moved.tick();
         moved
@@ -1043,12 +1053,7 @@ fn a_restart_mid_laying_finds_the_branch_laying_kept() {
     let name =
         crate::continue_work::kept_name(Some("main"), &inner.machine_name(), inner.time.now());
     git(&moved.repo, &["branch", &name]);
-    let path = inner.moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"laying\"");
-    fs::write(&path, text).unwrap();
-    inner.slot().moves.read = false;
+    moved.stopped_at("laying");
     until("the kept branch found", || {
         moved.tick();
         moved.view().is_some_and(|view| view.kept.is_some())
@@ -1070,12 +1075,7 @@ fn a_restart_after_keeping_makes_no_second_branch() {
     let kept = first.kept.clone().expect("kept");
 
     // Chord stopped after the branch was made and saved, still keeping.
-    let path = moved.here.inner().moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"keeping\"");
-    fs::write(&path, text).unwrap();
-    moved.here.inner().slot().moves.read = false;
+    moved.stopped_at("keeping");
     until("acted on again", || {
         moved.tick();
         moved.view().is_some_and(|view| view.stage == Stage::Done)
