@@ -12,9 +12,7 @@ agent, in Chord, is a role a session takes on rather than the program it
 runs in; the [settings](reference/settings.md#agents) keep them.
 
 This page describes the contract a harness keeps, for someone adding a
-built-in one, and then what the three built-in harnesses do within it. A
-harness described by a manifest alone, with no code of its own, is planned
-and does not exist yet.
+built-in one, and then what the three built-in harnesses do within it.
 
 ## The contract
 
@@ -42,6 +40,22 @@ matching [capability](#what-a-harness-can-do) in the description, and the
 | [Installer](#hooks-and-the-tool-server) | Installs Chord's hooks and tool server into its configuration | `heard` | Its turns in a terminal are not heard to end, so no session starts it and no workflow names it. |
 | [Limits](#limits-and-what-a-start-gives-one-harness) | Reads an account's usage limits | none | No limits are read or kept for it. |
 | [Carry](#carrying-a-conversation) | Takes a conversation out and places it on another machine | `carries` | Its conversations cannot continue on another machine. |
+
+A conversation protocol gives the harness's name as the window is told it,
+the process to start with its arguments, environment and directory, and a
+fresh driver that reads and writes the harness's lines for one session. It
+also says whether the harness holds a folder as trusted, and records that the
+user trusts one, in the way the harness's own question would; these two have
+no defaults, and are not what `trust_start` does for a terminal start. A
+protocol may also give the mode a conversation resumed with none named starts
+in, and say whether trust in one folder reaches another. Where the harness
+reaches Chord's tool server only through its own configuration, so that a
+start cannot give it the server, the protocol says why a session that
+follows a workflow is not started where the configuration does not name it.
+Where the harness does not keep a team run's holds as a conversation, it
+says why a session of it is not started in a run. Left at their defaults,
+these starts are allowed. [Sessions in Chord](integrated.md) describes the
+conversation itself.
 
 Four more methods let a harness take part in a start. `start` makes what a
 start gives this harness alone, `terminal_start` adds to it once a terminal
@@ -154,6 +168,8 @@ capability, with what the window does with it:
 
 | Capability | What it means | What the window does with it | Claude Code | Codex | Antigravity CLI |
 | --- | --- | --- | --- | --- | --- |
+| `resumable` | Its sessions can be reopened by id. | Nothing; no part of the window or the core reads it. | yes | yes | yes |
+| `titles` | Its sessions carry a human-readable title. | Nothing; no part of the window or the core reads it. | yes | yes | yes |
 | `integrated` | It can run as a session in Chord, in messages. | Offers it as a session in Chord. | yes | yes | yes |
 | `acp` | It speaks the Agent Client Protocol. | Nothing; the core's driver for it follows the protocol. | no | no | yes |
 | `heard` | Chord installs what lets it hear a terminal session's turns end and lets the session reach Chord's tools. | Lets another session start it and a workflow name it, since the starter waits on its turns and is answered through those tools; says why where it cannot. | yes | yes | yes, not on Windows |
@@ -343,18 +359,43 @@ version can be placed on a machine running another: yes, yes with a warning,
 or no with a reason. It takes a conversation out as the files that make it
 up under the account's directory, each saying whether it grows by appending
 or is replaced, with a consistent snapshot where a file is a live database.
-It places a carried conversation in its own folders on another machine, and
-undoes a placement that was not resumed.
+It places a carried conversation in its own folders on another machine,
+and undoes a placement that was not resumed.
 
 The shared flow handles bounded reads, compression, encryption, retrying and
-storage, and keeps a receipt of a placement before any file of the harness
-is touched. It never chooses a file layout by the harness's name. A
-placement validates the conversation's id, which is untrusted, and accepts
-only the paths that taking the conversation out could have produced. It
-writes only inside the harness's folders for the target account and follows
-no symbolic link there. It refuses a version that cannot read the
-conversation, and any local content the carried copy lacks, and it runs
-none of the harness's hooks.
+storage, and never chooses a file layout by the harness's name. A placement
+keeps these promises:
+
+- It validates the conversation's id, which is untrusted and reaches both
+  paths and the resume command line, and accepts only the paths that taking
+  that conversation out could have produced. It refuses the whole payload,
+  before writing anything, on any other path or on two paths that differ only
+  in case.
+- It writes only inside the harness's folders for the target account, and
+  follows no symbolic link below that root.
+- It refuses a version that cannot read the conversation, writing nothing.
+- It rewrites the path fields it knows from the origin's to the target's,
+  and makes the harness able to find and resume the conversation, as by
+  updating its index.
+- It calls the receipt callback the shared flow gives it before it changes
+  any harness file or index outside its own staging, so a crash or quit
+  midway can be undone on the next start. It stages its writes, so an error
+  leaves no partial file, and commits the primary file or index entry last.
+- It handles a conversation already here explicitly. One that is older, as
+  when a continued session comes back to its home machine, is extended or
+  replaced in a way undoing can reverse. One that is identical places
+  nothing, or for a harness whose files only grow is refused as an equal or
+  newer copy being here. One that holds anything the carried copy lacks is
+  refused and left untouched.
+- It runs none of the harness's hooks or other side-effecting commands.
+
+Undoing a placement that was not resumed also covers one a crash interrupted
+after its receipt was kept. It removes the files and index rows the
+placement made and restores any older files it replaced or extended. It
+leaves every other conversation alone, and a conversation that has grown
+since the placement, saying what it left. Undoing twice is safe. The shared
+flow does not undo a conversation once it has resumed, and discards the
+receipt then.
 
 Claude Code exports its main JSONL transcript and the folder beside it for
 the same conversation id, including subagents and tool results. Symbolic
@@ -372,11 +413,22 @@ does not carry conversations.
    that is true. Every mode has a standing on the scale the modes table
    above shows, and exactly one is the mode a session begins in.
 2. Implement `Harness`: `describe`, `detect`, `launch` and `resume`. A start
-   and a resume put the session's id, the model, the mode, the token that
-   names the session to Chord's tools and the first prompt on the command
-   line in the harness's own spelling, and refuse a mode the description
-   does not offer. A harness that mints its own id says so with
-   `mintsOwnId` and is not given one.
+   and a resume put the session's id, the model, the effort where the
+   terminal takes one, the mode and the first prompt on the command line in
+   the harness's own spelling, and refuse a mode the description does not
+   offer. The session's token goes in the process's environment as
+   `CHORD_SESSION`, with `CHORD_ROLE` for the session that follows a
+   workflow and `CHORD_WAKE` where Chord hears its turns end, since the tool
+   server the harness starts reads them from there. The captured
+   environment and the account's directory reach the command too. A harness
+   that mints its own id says so with `mintsOwnId` and is not given one.
+   It then also needs `watch_terminal`, which learns the id once the
+   harness has made it, from its records or from a file a hook writes, and
+   reports it to the window; without it a terminal session never has an id
+   and cannot be resumed. A session in Chord is told its id when the
+   conversation opens, and needs no such watch. See [ids that the harness
+   mints](#ids-that-the-harness-mints). The conformance checks do not
+   exercise this watch.
 3. Hand out the parts the harness has, and set the capability that names
    each. A harness whose turns are heard needs an installer. One that can
    run as a session in Chord needs a conversation protocol, and the
@@ -388,7 +440,9 @@ does not carry conversations.
    modules that begin with `grok`. The checks below count what reaches into
    such modules from outside, and the harness's id is written out nowhere
    else.
-5. Add it to the registry's built-in list, after the others, since the list
+5. Add its id to the pattern the window's guard looks for, since the guard
+   names the built-in ids and does not read the registry.
+6. Add it to the registry's built-in list, after the others, since the list
    is the order harnesses are offered in. The list names the harness's
    module, which is one path into it from shared code, so the count the core
    guard lists for the file that holds the list rises by one. The window
@@ -396,8 +450,9 @@ does not carry conversations.
 
 ## How the contract is held
 
-Three kinds of check keep a harness to the contract, and each reads the
-registry, so a harness added to it is held with no test written for it.
+Three kinds of check keep a harness to the contract. The conformance checks
+and the core guards read the registry, so a harness added to it is held by
+them with no test written for it. The window guard names the built-in ids.
 
 The conformance checks run every registered harness through the contract:
 
@@ -431,18 +486,19 @@ The conformance checks run every registered harness through the contract:
   it was given, ends its turn done, ends cleanly, is not held once it ended
   and tells of no error.
 
-In the core, a guard fails the build when a harness's id is written out as a
-string in code compiled outside tests and outside that harness's modules, or
-when a file outside them reaches into a harness's modules by path beyond the
-counts it lists, which only fall. A third check fails when a source file is
+In the core, one test fails when a harness's id is written out as a string
+in code compiled outside tests and outside that harness's modules. A second
+fails when the count of paths into a harness's modules from each file
+outside them differs from the count recorded for that file, so a removal
+lowers the recorded count; a new harness's registration raises the one for
+the file that holds the registry's list. A third fails when a source file is
 not reached through the module tree, so no file escapes the other two.
 
-In the window, a guard fails when a harness's id is written out in the
-window's scripts or markup. Its list of allowed places is empty. The window
-gets harness ids, names, words, models, efforts, modes and capabilities from
-the descriptions, and its tests run it against a harness it has no built-in
-knowledge of. The ids the guard looks for are those of the built-in
-harnesses.
+In the window, a test fails when one of the built-in harnesses' ids is
+written out in the window's scripts or markup. Its list of allowed places is
+empty. The window gets harness ids, names, words, models, efforts, modes and
+capabilities from the descriptions, and its tests run it against a harness
+it has no built-in knowledge of.
 
 ## Accounts
 
