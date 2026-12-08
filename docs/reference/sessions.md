@@ -1877,9 +1877,31 @@ Who runs a goal is the harness's to say in its
 Codex and Claude Code have, or Chord's judge, as for Antigravity CLI. A
 harness's own goals can send one session's goal to Chord's judge where
 that session cannot run them, and the goal keeps the engine that runs it,
-which its later requests go to. In this version each engine records the
-requests it is given and does no goal work: no check is made and no turn
-is started for a goal.
+which its later requests go to. In this version Codex's goals and Chord's
+judge record the requests they are given and do no goal work: no check is
+made and no turn is started for a goal they run.
+
+Claude Code runs a goal through its own `/goal` command, which Chord sends
+the session as a message: `/goal <objective>` to set it, which starts a
+turn, and `/goal clear` to clear it. Pause clears it in the session once
+the running turn ends and Chord keeps it; Resume sets it there again. A
+goal set while the conversation has no session running is set once its
+session starts. Claude Code checks the goal with a small model each time
+the agent would stop: a check that finds it not met says why and sends
+the agent on, and its transcript records each check, with the tokens and
+time a met goal took. Chord keeps the goal by what the session says of
+it: each check not met, a met or impossible goal, a goal typed in the
+session or cleared there, and, as a session starts, the last its
+transcript records, so a resume, a restart of Chord or a change made in
+Claude Code's own terminal is taken up. After the fifth try Chord stops
+the turn and clears the goal in the session, before Claude Code's own
+limit on its hook is reached. Where Claude Code will not take a goal, as
+in a folder that is not trusted or where hooks are off for the user, the
+goal goes to Chord's judge, which runs it from then on.
+
+The `/goal` messages, Claude Code's answers to them and the goal's
+checks are not drawn as messages of the user's or the agent's, in the
+session or in its history: the core tells them as the goal's own lines.
 
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused
