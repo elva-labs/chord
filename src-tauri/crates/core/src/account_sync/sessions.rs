@@ -42,14 +42,17 @@ use crate::work_state::{WorkState, NAMED_MOST};
 /// said was running still reads as running there, in seconds.
 pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
 
-/// How long a work snapshot stream stays in the account after the `work`
-/// record stops naming it, in milliseconds. The machine a session moved
-/// away from lays back the stream the other machine took, once it sees the
-/// move. It reads the feed at least every [`FEED_EVERY_MS`], and a read that
-/// fails is tried again within [`MOST_BACKOFF_MS`], so the move is seen
-/// within the sum even when one read fails. Snapshots of one checkout are
-/// at least a minute apart, so a checkout holds at most ten superseded
-/// streams at once.
+/// The least time a work snapshot stream stays in the account after the
+/// `work` record stops naming it, in milliseconds, counted from when the
+/// record naming its replacement is published. The machine a session moved
+/// away from lays back the stream the other machine took once it sees the
+/// move. Unasked, it reads the feed every [`FEED_EVERY_MS`], and a failed
+/// read is tried again within [`MOST_BACKOFF_MS`] unless the account asks
+/// for a longer wait, so the move is usually seen within the sum. Deleting
+/// also waits for a feed read begun after this time to have its moves acted
+/// on, and for no move to be under way, so a stream can stay longer. The
+/// journal has no cap on how many streams it holds; the account's storage
+/// limit and retention bound their bytes.
 pub const SUPERSEDED_KEPT_MS: u64 = FEED_EVERY_MS + MOST_BACKOFF_MS;
 
 /// The most characters of a session's title that are written and read.
