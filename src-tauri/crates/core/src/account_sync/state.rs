@@ -338,11 +338,13 @@ impl State {
         self.pending_delete_streams.remove(id)
     }
 
-    /// Whether `id` may be deleted at `now` as far as its grace goes.
-    pub fn stream_deletable(&self, id: &Id, now: u64) -> bool {
+    /// Whether `id` may be deleted at `now` as far as its grace goes: once
+    /// its not-before time has passed and a feed read that began at or
+    /// after it, at `fed`, had its moves acted on.
+    pub fn stream_deletable(&self, id: &Id, now: u64, fed: Option<u64>) -> bool {
         self.stream_delete_not_before
             .get(id)
-            .is_none_or(|at| now >= *at)
+            .is_none_or(|at| now >= *at && fed.is_some_and(|fed| fed >= *at))
     }
 
     /// Whether a `work` record that is not being deleted names `id` as its

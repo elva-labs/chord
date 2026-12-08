@@ -17,9 +17,13 @@
 //! none, the stream it named before is journaled in the persisted
 //! pending-delete list with a not-before time
 //! [`SUPERSEDED_KEPT_MS`](crate::account_sync::sessions::SUPERSEDED_KEPT_MS) ahead,
-//! since another machine that continued a session may still fetch it. The
-//! pending-delete pass deletes each stream once its time has come and no
-//! move of a checkout is being acted on, never one a `work` record names.
+//! counted from when the new record is published, since another machine
+//! that continued a session may still fetch it. The pending-delete pass
+//! deletes such a stream once its time has come and a feed read begun after
+//! it has had its moves acted on, never while a move or taking the newer
+//! work is reserved (the two exclude each other through the fetch and the
+//! delete), and never one a `work` record names. Aborted streams wait for
+//! none of this.
 //! Failed deletes (of superseded or aborted streams) stay in the list,
 //! retried with the same exponential backoff ladder (`1, 2, 4, 8, 15`
 //! minutes with jitter). Permanent skips (not a git checkout, project
@@ -41,7 +45,7 @@ use super::streams::{
 use super::{AccountHere, Inner};
 use crate::account_api::{self, Api};
 use crate::account_crypto::wire::{AccountSettings, EvictTranscripts, Id};
-use crate::account_sync::Engine;
+use crate::account_sync::{Engine, Time};
 use crate::work_snapshot::{
     self, BuildError, BuiltSnapshot, SnapshotKey, SnapshotLimits, SnapshotOutcome, WorkSnapshot,
 };
@@ -173,6 +177,10 @@ pub(super) struct Snapshots {
     pub delete_retry_after: Option<u64>,
     /// Consecutive failures while draining persisted pending stream deletes.
     pub delete_failures: u32,
+    /// A worker is deleting pending streams. Reserved under the slot lock
+    /// and exclusive with acting on moves and taking the newer work, so no
+    /// stream is deleted while one of them may fetch it.
+    pub deleting: bool,
 }
 
 /// One resolved checkout handed to the snapshot uploader.
@@ -222,6 +230,19 @@ pub(super) enum JobDone {
     Permanent {
         at: u64,
     },
+}
+
+/// Ends the reservation for deleting pending streams when the deletes end,
+/// a panic included, and wakes the moves waiting for it.
+struct DeletingGuard<'a>(&'a Inner);
+
+impl Drop for DeletingGuard<'_> {
+    fn drop(&mut self) {
+        let held = std::mem::take(&mut self.0.slot().snapshots.deleting);
+        if held {
+            self.0.poke();
+        }
+    }
 }
 
 /// Clears `uploading` on a checkout and wakes waiters if a worker panics.
@@ -496,7 +517,7 @@ impl Inner {
     /// background thread.
     pub(super) fn run_snapshots_if_due(self: &Arc<Self>) {
         let now = self.time.now();
-        let engine = {
+        let (engine, fed) = {
             let slot = self.slot();
             if slot.snapshots.working {
                 return;
@@ -504,9 +525,9 @@ impl Inner {
             let Some(engine) = slot.engine.clone() else {
                 return;
             };
-            engine
+            (engine, super::afterwards::moves_taken_in(&slot))
         };
-        let Ok(mut tasks) = engine.stream_tasks(now) else {
+        let Ok(mut tasks) = engine.stream_tasks(now, fed) else {
             return;
         };
         if !tasks.sessions_on {
@@ -523,9 +544,7 @@ impl Inner {
             {
                 return;
             }
-            // Superseded streams wait while a move is acted on, since the
-            // move may lay back the stream the other machine took.
-            if !moving.is_empty() {
+            if super::afterwards::deleting_waits(&slot) {
                 tasks.pending_deletes.clear();
             }
             slot.snapshots.delete_retry_after = tasks.delete_retry.0;
@@ -558,6 +577,7 @@ impl Inner {
                 return;
             }
             slot.snapshots.working = true;
+            slot.snapshots.deleting = !tasks.pending_deletes.is_empty();
             (
                 slot.runner.clone(),
                 slot.snapshots.limits,
@@ -575,7 +595,7 @@ impl Inner {
                     runner.as_ref(),
                     limits,
                     since_jobs,
-                    tasks.pending_deletes,
+                    (tasks.pending_deletes, fed),
                     snap_jobs,
                 );
                 inner.slot().snapshots.working = false;
@@ -584,6 +604,7 @@ impl Inner {
         if spawned.is_err() {
             let mut slot = self.slot();
             slot.snapshots.working = false;
+            slot.snapshots.deleting = false;
             for entry in slot.snapshots.checkouts.values_mut() {
                 entry.uploading = false;
             }
@@ -689,8 +710,7 @@ impl Inner {
                     let mut any_stamped = false;
                     for job in jobs {
                         let mut guard = UploadLockGuard::new(&inner, job.checkout.clone());
-                        let now = inner.time.now();
-                        let outcome = run_one_job(&engine, &job, limits, now);
+                        let outcome = run_one_job(&engine, &job, limits, &*inner.time);
                         if matches!(
                             outcome,
                             JobDone::Cleared { stamped: true, .. }
@@ -902,9 +922,10 @@ impl Inner {
         runner: Option<&Arc<crate::account_sync::Runner>>,
         limits: SnapshotLimits,
         since_jobs: Vec<(PathBuf, String, u64)>,
-        pending_deletes: Vec<Id>,
+        (pending_deletes, fed): (Vec<Id>, Option<u64>),
         snap_jobs: Vec<SnapJob>,
     ) {
+        let deleting = DeletingGuard(self);
         let mut stamped = false;
         let mut uploaded_any = false;
 
@@ -930,7 +951,7 @@ impl Inner {
             let mut attempted = false;
             let mut first_err: Option<account_api::Error> = None;
             for id in pending_deletes {
-                let Ok(Some(_lease)) = engine.claim_pending_stream_delete(id, now) else {
+                let Ok(Some(_lease)) = engine.claim_pending_stream_delete(id, now, fed) else {
                     continue;
                 };
                 attempted = true;
@@ -963,11 +984,12 @@ impl Inner {
             }
         }
 
+        drop(deleting);
+
         // 4. Build and upload each due checkout snapshot.
         for job in snap_jobs {
             let mut guard = UploadLockGuard::new(self, job.checkout.clone());
-            let now = self.time.now();
-            let outcome = run_one_job(engine, &job, limits, now);
+            let outcome = run_one_job(engine, &job, limits, &*self.time);
             match &outcome {
                 JobDone::Cleared { stamped: s, .. } => {
                     stamped |= *s;
@@ -1157,13 +1179,16 @@ fn schedule_delete_backoff(snapshots: &mut Snapshots, err: Option<account_api::E
 }
 
 /// Builds and uploads (or clears / marks too-large / held-back) one checkout's
-/// snapshot.
+/// snapshot. The snapshot is dated when it is taken, and the `work` record
+/// stamped when it is published, which starts the grace of the stream it
+/// replaces.
 pub(super) fn run_one_job(
     engine: &Engine,
     job: &SnapJob,
     limits: SnapshotLimits,
-    now: u64,
+    time: &dyn Time,
 ) -> JobDone {
+    let now = time.now();
     if !engine.project_syncs(&job.project_id).unwrap_or(false) {
         return JobDone::Permanent { at: now };
     }
@@ -1187,7 +1212,7 @@ pub(super) fn run_one_job(
                 job.worktree.as_deref(),
                 None,
                 true,
-                now,
+                time.now(),
             ) {
                 Ok(stamped) => JobDone::Cleared { at: now, stamped },
                 Err(_) => JobDone::Transient {
@@ -1216,7 +1241,7 @@ pub(super) fn run_one_job(
                 job.worktree.as_deref(),
                 Some(&snap),
                 true,
-                now,
+                time.now(),
             ) {
                 Ok(stamped) => JobDone::HeldBack {
                     at: now,
@@ -1250,7 +1275,7 @@ pub(super) fn run_one_job(
                 job.worktree.as_deref(),
                 Some(&snap),
                 true,
-                now,
+                time.now(),
             ) {
                 Ok(stamped) => JobDone::TooLarge {
                     at: now,
@@ -1263,7 +1288,7 @@ pub(super) fn run_one_job(
                 },
             }
         }
-        SnapshotOutcome::Ready(ready) => upload_ready(engine, job, ready, now),
+        SnapshotOutcome::Ready(ready) => upload_ready(engine, job, ready, now, time),
     }
 }
 
@@ -1291,7 +1316,13 @@ fn error_to_job_done(err: account_api::Error, now: u64, pending_delete: Option<I
     }
 }
 
-fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) -> JobDone {
+fn upload_ready(
+    engine: &Engine,
+    job: &SnapJob,
+    ready: BuiltSnapshot,
+    now: u64,
+    time: &dyn Time,
+) -> JobDone {
     let Ok(epoch_keys) = engine.epoch_keys() else {
         return JobDone::Transient {
             at: now,
@@ -1338,7 +1369,7 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
                 job.worktree.as_deref(),
                 Some(&snap),
                 true,
-                now,
+                time.now(),
             ) {
                 Ok(true) => true,
                 Ok(false) => return JobDone::Permanent { at: now },
@@ -1412,6 +1443,17 @@ pub(super) fn finish_with_snapshots(
         None => true,
     };
     snaps_ok && store_ok
+}
+
+/// A clock that always reads one time, for running a job at a set time.
+#[cfg(test)]
+pub(super) struct At(pub(super) u64);
+
+#[cfg(test)]
+impl Time for At {
+    fn now(&self) -> u64 {
+        self.0
+    }
 }
 
 #[cfg(test)]

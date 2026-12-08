@@ -754,6 +754,7 @@ impl Slot {
     fn set_engine(&mut self, engine: Option<Arc<Engine>>) {
         self.engine = engine;
         self.conversations_working = false;
+        self.moves.engine_changed();
     }
 }
 

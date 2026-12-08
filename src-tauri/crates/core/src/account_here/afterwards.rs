@@ -107,6 +107,17 @@ pub(super) struct Moves {
     /// The checkouts that worker acts on, or the newer work is taken
     /// into. Set and cleared with `working`.
     acting: BTreeSet<PathBuf>,
+    /// When the latest feed read whose moves were all acted on or set
+    /// aside began, by the runner's clock. None until one has been, since
+    /// the engine last changed.
+    taken_in: Option<u64>,
+}
+
+impl Moves {
+    /// Forgets what was taken in from the feed of an engine no longer used.
+    pub(super) fn engine_changed(&mut self) {
+        self.taken_in = None;
+    }
 }
 
 /// Clears `working` and `acting` when the work it guards ends, a panic
@@ -277,9 +288,10 @@ impl Inner {
     /// thread of its own.
     pub(super) fn act_on_moves_if_due(self: &Arc<Self>) {
         let now = self.time.now();
-        let engine = {
+        let (engine, feed) = {
             let mut slot = self.moves();
             if slot.moves.working
+                || slot.snapshots.deleting
                 || slot
                     .moves
                     .checked_at
@@ -291,7 +303,10 @@ impl Inner {
             let Some(engine) = slot.engine.clone() else {
                 return;
             };
-            engine
+            // Read before the mirror, so the moves read below hold every
+            // record that feed read brought.
+            let feed = slot.runner.as_ref().and_then(|runner| runner.last_synced());
+            (engine, feed)
         };
         let Ok(away) = engine.moved_away() else {
             return;
@@ -299,6 +314,12 @@ impl Inner {
         let home = engine.homed_here().unwrap_or_default();
         let (todo, rows, stopped) = {
             let mut slot = self.moves();
+            // Deleting superseded streams and acting on moves exclude each
+            // other; this look is made again once deleting ends.
+            if slot.snapshots.deleting {
+                slot.moves.checked_at = None;
+                return;
+            }
             let rows = slot.held.rows.clone();
             let before = slot.moves.entries.clone();
             let entries = &mut slot.moves.entries;
@@ -360,6 +381,9 @@ impl Inner {
             if !todo.is_empty() || !stopped.is_empty() {
                 slot.moves.working = true;
             }
+            if todo.is_empty() {
+                took_in(&mut slot, &engine, feed);
+            }
             (todo, rows, stopped)
         };
         if todo.is_empty() && stopped.is_empty() {
@@ -405,6 +429,7 @@ impl Inner {
             .collect();
         let todo: Vec<MovedAway> = {
             let mut slot = self.slot();
+            let found = checkouts.len();
             let todo: Vec<(MovedAway, PathBuf)> = checkouts
                 .into_iter()
                 .filter(|(_, checkout)| {
@@ -418,6 +443,9 @@ impl Inner {
             slot.moves
                 .acting
                 .extend(todo.iter().map(|(_, checkout)| checkout.clone()));
+            if todo.len() == found {
+                took_in(&mut slot, &engine, feed);
+            }
             todo.into_iter().map(|(one, _)| one).collect()
         };
         if todo.is_empty() {
@@ -603,6 +631,11 @@ impl Inner {
             {
                 return Err(
                     "A snapshot of this checkout is being taken. Try again shortly.".into(),
+                );
+            }
+            if slot.snapshots.deleting {
+                return Err(
+                    "Chord is clearing old copies from the account. Try again shortly.".into(),
                 );
             }
             let entry = slot
@@ -862,6 +895,34 @@ pub(super) fn snapshot_waits(
             .iter()
             .filter(|row| under_way(slot, &row.token))
             .any(|row| moving.get(&row.token).is_none_or(|at| at == checkout))
+}
+
+/// Notes that every move the feed read begun at `feed` showed was acted
+/// on or set aside, unless the engine changed meanwhile.
+fn took_in(slot: &mut Slot, engine: &Arc<Engine>, feed: Option<u64>) {
+    let same = slot
+        .engine
+        .as_ref()
+        .is_some_and(|held| Arc::ptr_eq(held, engine));
+    if let Some(feed) = feed.filter(|_| same) {
+        slot.moves.taken_in = Some(slot.moves.taken_in.map_or(feed, |at| at.max(feed)));
+    }
+}
+
+/// When the latest feed read began whose moves were all acted on or set
+/// aside. A superseded work snapshot stream is deleted only after one that
+/// began at or after its not-before time, so that a move of a session that
+/// took it is seen before it goes.
+pub(super) fn moves_taken_in(slot: &Slot) -> Option<u64> {
+    slot.moves.taken_in
+}
+
+/// Whether deleting superseded streams waits for moves: while a move or
+/// taking the newer work is reserved, and while the move of a session the
+/// window holds is not done, its turn here included. Any of them may lay
+/// back the stream the other machine took.
+pub(super) fn deleting_waits(slot: &Slot) -> bool {
+    slot.moves.working || slot.held.rows.iter().any(|row| under_way(slot, &row.token))
 }
 
 fn fresh(to: &str, at: u64) -> Move {

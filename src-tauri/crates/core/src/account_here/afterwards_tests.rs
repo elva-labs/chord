@@ -13,7 +13,7 @@ use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{self, EpochKeys};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::AccountKeys;
-use crate::account_here::snapshots::{run_one_job, JobDone, SnapJob};
+use crate::account_here::snapshots::{run_one_job, At, JobDone, SnapJob};
 use crate::account_here::AccountHere;
 use crate::account_store::keychain::MemoryKeychain;
 use crate::account_store::AccountStore;
@@ -244,6 +244,14 @@ impl Moved {
     /// of its checkout, and `b` continues it, taking that snapshot.
     /// Answers the snapshot's key.
     fn continue_there(&self) -> SnapshotKey {
+        let (key, snap) = self.publish_here();
+        self.claim_there(&key, &snap);
+        key
+    }
+
+    /// This machine writes the session as its own, with a work snapshot
+    /// of its checkout. Answers the snapshot's key and the snapshot.
+    fn publish_here(&self) -> (SnapshotKey, crate::work_snapshot::WorkSnapshot) {
         let engine = self.engine();
         let work_id = engine.work_id(&self.repo.to_string_lossy()).unwrap();
         engine
@@ -278,14 +286,17 @@ impl Moved {
             last_key: None,
         };
         let JobDone::Uploaded { key, .. } =
-            run_one_job(&engine, &job, SnapshotLimits::default(), T0 + 300)
+            run_one_job(&engine, &job, SnapshotLimits::default(), &At(T0 + 300))
         else {
             panic!("the snapshot did not upload");
         };
         engine.flush(T0 + 400, true).unwrap();
         let (snap, _) = engine.work_snapshot_state(&work_id).unwrap();
-        let snap = snap.unwrap();
+        (key, snap.unwrap())
+    }
 
+    /// `b` continues the session, taking the snapshot `snap` of `key`.
+    fn claim_there(&self, key: &SnapshotKey, snap: &crate::work_snapshot::WorkSnapshot) {
         self.b.pull(T0 + 500).unwrap();
         let took = Took {
             head: key.head.clone(),
@@ -301,7 +312,6 @@ impl Moved {
                 .unwrap(),
             crate::account_sync::moving::Claim::Claimed
         );
-        key
     }
 
     /// `b`, the session's new home, changes a file in a clone of the
@@ -350,7 +360,7 @@ impl Moved {
             last_key: None,
         };
         let JobDone::Uploaded { .. } =
-            run_one_job(&self.b, &job, SnapshotLimits::default(), T0 + 1_300)
+            run_one_job(&self.b, &job, SnapshotLimits::default(), &At(T0 + 1_300))
         else {
             panic!("the snapshot there did not upload");
         };
@@ -849,20 +859,11 @@ fn a_snapshot_of_the_checkout_waits_until_the_move_is_acted_on() {
     });
 }
 
-/// This machine writes the session with a snapshot that `b` takes, then a
-/// turn here ends and its snapshot replaces the stream `b` took before this
-/// machine sees the move. Answers the key `b` took and that stream.
-fn snapshot_before_the_move(moved: &Moved) -> (SnapshotKey, String) {
-    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
-    let key = moved.continue_there();
+/// A turn here ends and its snapshot, published at `T0 + 1_500`, replaces
+/// the stream this checkout's work record names. Answers the new stream.
+fn replace_here(moved: &Moved, key: &SnapshotKey) -> crate::account_crypto::wire::Id {
     let engine = moved.engine();
     let work_id = engine.work_id(&moved.repo.to_string_lossy()).unwrap();
-    let took = engine
-        .work_snapshot_state(&work_id)
-        .unwrap()
-        .0
-        .and_then(|snap| snap.stream)
-        .expect("a snapshot stream");
     fs::write(moved.repo.join("turn.txt"), "what the turn did\n").unwrap();
     let job = SnapJob {
         checkout: moved.repo.clone(),
@@ -872,10 +873,22 @@ fn snapshot_before_the_move(moved: &Moved) -> (SnapshotKey, String) {
         last_key: Some(key.clone()),
     };
     let JobDone::Uploaded { stream, .. } =
-        run_one_job(&engine, &job, SnapshotLimits::default(), T0 + 1_500)
+        run_one_job(&engine, &job, SnapshotLimits::default(), &At(T0 + 1_500))
     else {
         panic!("the snapshot did not upload");
     };
+    stream
+}
+
+/// This machine writes the session with a snapshot that `b` takes, then a
+/// turn here ends and its snapshot replaces the stream `b` took before this
+/// machine sees the move. Answers the key `b` took and that stream.
+fn snapshot_before_the_move(moved: &Moved) -> (SnapshotKey, String) {
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    let (key, snap) = moved.publish_here();
+    moved.claim_there(&key, &snap);
+    let took = snap.stream.expect("a snapshot stream");
+    let stream = replace_here(moved, &key);
     assert_ne!(stream.to_string(), took);
     (key, took)
 }
@@ -894,7 +907,7 @@ fn a_snapshot_taken_before_the_move_is_seen_lays_back_the_work_taken() {
     let took_id: crate::account_crypto::wire::Id = took.parse().unwrap();
     let now = moved.clock.now();
     assert!(!engine
-        .stream_tasks(now)
+        .stream_tasks(now, Some(now))
         .unwrap()
         .pending_deletes
         .contains(&took_id));
@@ -1138,4 +1151,164 @@ fn this_machine_no_longer_writes_a_session_that_went_on_elsewhere() {
     assert!(moved.b.moved_away().unwrap().is_empty());
     let carried = engine.carrying(TOKEN).unwrap().unwrap();
     assert_eq!(carried.home, id(3));
+}
+
+/// When the stream a snapshot published at `T0 + 1_500` replaced may go.
+const REPLACED_DUE: u64 = T0 + 1_500 + crate::account_sync::sessions::SUPERSEDED_KEPT_MS;
+
+fn live(moved: &Moved, stream: &str) -> bool {
+    let id: crate::account_crypto::wire::Id = stream.parse().unwrap();
+    moved
+        ._server
+        .state()
+        .transcripts
+        .get(&id)
+        .is_some_and(|t| t.removed_at.is_none())
+}
+
+/// Has this machine's runner read the feed and its moves look take that
+/// read in, once a read begun at or after `since` is in.
+fn feed_taken_in(moved: &Moved, since: u64) {
+    let runner = moved.here.inner().slot().runner.clone().expect("a runner");
+    runner.focused(moved.clock.now());
+    until("the feed read", || {
+        runner.last_synced().is_some_and(|at| at >= since)
+    });
+    moved.tick();
+    until("the moves took the feed in", || {
+        super::moves_taken_in(&moved.here.inner().slot()).is_some_and(|at| at >= since)
+    });
+}
+
+/// Runs the snapshot scheduler once and waits for its worker to end.
+fn cleanup(moved: &Moved) {
+    let idle = || !moved.here.inner().slot().snapshots.working;
+    until("snapshot worker idle", idle);
+    moved.here.run_snapshots_now();
+    until("snapshot worker idle", idle);
+}
+
+#[test]
+fn a_wake_past_the_grace_keeps_the_stream_taken_until_the_move_is_seen() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let moved = Moved::new("wake-past-grace");
+    fs::write(moved.repo.join("README.md"), "hello, staged\n").unwrap();
+    git(&moved.repo, &["add", "README.md"]);
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    let (key, snap) = moved.publish_here();
+    // This machine's feed reads from here on wait at the gate, so none
+    // brings the move before the test lets it.
+    let here = tokens(2).access().to_string();
+    let gate = Gate::on(&moved._server, move |request| {
+        request.method == Method::Get
+            && request.path().starts_with("/v1/changes")
+            && request
+                .header("authorization")
+                .is_some_and(|auth| auth.contains(here.as_str()))
+    });
+    moved.claim_there(&key, &snap);
+    let took = snap.stream.clone().expect("a snapshot stream");
+    replace_here(&moved, &key);
+
+    // This machine sleeps past the grace. On waking it reads the feed,
+    // which does not answer before cleanup runs.
+    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    let runner = moved.here.inner().slot().runner.clone().unwrap();
+    runner.focused(moved.clock.now());
+    gate.reached();
+    cleanup(&moved);
+    assert!(live(&moved, &took), "deleted before the move was seen");
+    assert!(moved.view().is_none());
+
+    gate.release();
+    moved
+        .clock
+        .0
+        .fetch_add(crate::account_sync::run::FOCUS_EVERY_MS, Ordering::SeqCst);
+    runner.focused(moved.clock.now());
+    let view = moved.done();
+    assert!(view.laid && !view.offer, "{view:?}");
+    assert_eq!(
+        git(&moved.repo, &["rev-parse", "HEAD"]),
+        key.head.clone().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert_eq!(
+        git(&moved.repo, &["diff", "--cached", "--name-only"]),
+        "README.md"
+    );
+    assert!(!moved.repo.join("turn.txt").exists());
+
+    // Once the move is done, the stream it laid from goes.
+    until("the taken stream deleted", || {
+        moved.tick();
+        !live(&moved, &took)
+    });
+}
+
+#[test]
+fn a_move_seen_while_cleanup_deletes_waits_for_the_delete() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let moved = Moved::new("cleanup-first");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    let (key, snap) = moved.publish_here();
+    let took = snap.stream.clone().expect("a snapshot stream");
+    replace_here(&moved, &key);
+    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    feed_taken_in(&moved, REPLACED_DUE);
+
+    // Cleanup has taken up the stream and its delete is under way.
+    let path = format!("/v1/transcripts/{took}");
+    let gate = Gate::on(&moved._server, move |request| {
+        request.method == Method::Delete && request.path() == path
+    });
+    moved.here.run_snapshots_now();
+    gate.reached();
+
+    // `b` continues the session from that stream, and this machine sees
+    // the move while the delete runs: it is not acted on.
+    moved.claim_there(&key, &snap);
+    moved.engine().pull(moved.clock.now()).unwrap();
+    for _ in 0..20 {
+        moved.tick();
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(moved.view().is_none(), "{:?}", moved.view());
+        assert!(!moved.here.inner().slot().moves.working);
+    }
+
+    gate.release();
+    until("the stream deleted", || !live(&moved, &took));
+    let view = moved.done();
+    assert!(view.laid, "{view:?}");
+    assert_eq!(
+        git(&moved.repo, &["rev-parse", "HEAD"]),
+        key.head.clone().unwrap()
+    );
+}
+
+#[test]
+fn cleanup_waits_for_a_move_reserved_before_its_stage_is_saved() {
+    let moved = Moved::new("reserved-move");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    let (key, snap) = moved.publish_here();
+    let took = snap.stream.clone().expect("a snapshot stream");
+    replace_here(&moved, &key);
+    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    feed_taken_in(&moved, REPLACED_DUE);
+
+    // A move is reserved and its worker has not saved a stage yet.
+    moved.here.inner().slot().moves.working = true;
+    cleanup(&moved);
+    assert!(live(&moved, &took));
+
+    moved.here.inner().slot().moves.working = false;
+    cleanup(&moved);
+    until("the stream deleted", || !live(&moved, &took));
 }
