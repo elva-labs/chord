@@ -50,6 +50,7 @@
       "sendNow": "interrupts",
       "turnUsage": true,
       "forgetsInstructions": true,
+      "keepsSubagentTools": false,
       "drawsTurnBullets": true,
       "terminalEffort": false,
       "quitPresses": 5,
@@ -155,7 +156,13 @@
       "max"
     ],
     "modelListComplete": false,
-    "modelPrefix": "claude-"
+    "modelPrefix": "claude-",
+    "profiles": {
+      "noun": "",
+      "file": "",
+      "base": ""
+    },
+    "agentAlias": true
   },
   {
     "id": "codex",
@@ -207,6 +214,7 @@
       "sendNow": "steers",
       "turnUsage": true,
       "forgetsInstructions": false,
+      "keepsSubagentTools": true,
       "drawsTurnBullets": false,
       "terminalEffort": false,
       "quitPresses": 0,
@@ -280,7 +288,13 @@
       "xhigh"
     ],
     "modelListComplete": true,
-    "modelPrefix": ""
+    "modelPrefix": "",
+    "profiles": {
+      "noun": "Codex profile",
+      "file": "{name}.config.toml",
+      "base": "config.toml"
+    },
+    "agentAlias": true
   },
   {
     "id": "antigravity",
@@ -327,6 +341,7 @@
       "sendNow": "steers",
       "turnUsage": false,
       "forgetsInstructions": false,
+      "keepsSubagentTools": false,
       "drawsTurnBullets": false,
       "terminalEffort": true,
       "quitPresses": 0,
@@ -389,6 +404,12 @@
     "models": [],
     "efforts": [],
     "modelListComplete": false,
-    "modelPrefix": ""
+    "modelPrefix": "",
+    "profiles": {
+      "noun": "",
+      "file": "",
+      "base": ""
+    },
+    "agentAlias": false
   }
 ]

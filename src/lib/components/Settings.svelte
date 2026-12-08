@@ -80,7 +80,7 @@
   import { hookedProjects, workspace, projectLabel } from "$lib/workspace.svelte";
   import { PAST_SESSIONS, sessions, setPastSessions } from "$lib/sessions.svelte";
   import { canIntegrate, kindFor, setKind } from "$lib/sessionKind.svelte";
-  import { harnessLabel, harnessTag, listedInSettings } from "$lib/harness.svelte";
+  import { HARNESSES, capsOf, harnessLabel, harnessTag, listedInSettings } from "$lib/harness.svelte";
   import { INACTIVE_AFTER, projects, setInactiveAfter } from "$lib/projects.svelte";
   import {
     INTERFACE_FONTS,
@@ -448,7 +448,13 @@
     if (accountOverridden > 0) accountOverridesOpen = true;
   });
 
-  /** The rows that say where Claude Code sessions compact. */
+  /** The harness told where its sessions compact, named over the rows
+      that say where: the first that compacts at a figure it is given, or
+      null where none does, when the rows are not shown. */
+  let compactor = $derived(HARNESSES.find((id) => capsOf(id).compactsAtFigure) ?? null);
+  let compactorName = $derived(compactor === null ? "" : harnessLabel(compactor));
+
+  /** The rows that say where that harness's sessions compact. */
   const COMPACT_ROWS = [
     { which: "own", label: "Compact my sessions at", hint: "The sessions you start yourself.", unset: "Default" },
     {
@@ -462,7 +468,7 @@
   const compactProblems = $state<Record<"own" | "started", string | null>>({ own: null, started: null });
 
   /** A choice as the field shows it: a figure with separators between its
-      thousands, None for Claude Code's own limit, and empty where none
+      thousands, None for the harness's own limit, and empty where none
       was made, which the placeholder then shows. */
   function shownTokens(choice: CompactChoice): string {
     if (choice === null) return "";
@@ -470,7 +476,7 @@
   }
 
   /** Sets where a kind of session compacts from what its field holds:
-      empty for the default, none for Claude Code's own limit, or a whole
+      empty for the default, none for the harness's own limit, or a whole
       number in range, with or without separators between its thousands.
       A figure refused puts the field back to the choice kept, under the
       row's refusal. */
@@ -486,7 +492,7 @@
             : NaN;
     if (typeof choice === "number" && !fitsCompactAt(choice)) {
       compactProblems[which] =
-        `${field.value.trim()} is not taken: a whole number of tokens from ${FEWEST_COMPACT_AT.toLocaleString("en")} to ${MOST_COMPACT_AT.toLocaleString("en")}, none for Claude Code's own limit, or empty for the default.`;
+        `${field.value.trim()} is not taken: a whole number of tokens from ${FEWEST_COMPACT_AT.toLocaleString("en")} to ${MOST_COMPACT_AT.toLocaleString("en")}, none for ${compactorName}'s own limit, or empty for the default.`;
       field.value = shownTokens(compactAt[which]);
       return;
     }
@@ -1120,8 +1126,9 @@
                 </div>
               </div>
 
+              {#if compactor !== null}
               <div class="s-grp">
-                <div class="s-head"><h3 class="s-title">Claude Code context</h3></div>
+                <div class="s-head"><h3 class="s-title">{compactorName} context</h3></div>
                 <UnreadEntries field={["ownCompactAt", "startedCompactAt"]} />
                 <div class="s-card">
                   {#each COMPACT_ROWS as row (row.which)}
@@ -1153,12 +1160,13 @@
                   {/each}
                 </div>
                 <p class="s-after">
-                  Every turn reads the whole context, so a smaller one costs less. Empty is the default: Claude Code's own
-                  limit for your sessions, {STARTED_COMPACT_AT.toLocaleString("en")} for started ones. None leaves it to Claude
-                  Code. A session takes the figure when it starts or is resumed, and a running conversation with its next
-                  message once it rests.
+                  Every turn reads the whole context, so a smaller one costs less. Empty is the default: {compactorName}'s
+                  own limit for your sessions, {STARTED_COMPACT_AT.toLocaleString("en")} for started ones. None leaves it to
+                  {compactorName}. A session takes the figure when it starts or is resumed, and a running conversation with its
+                  next message once it rests.
                 </p>
               </div>
+              {/if}
 
               <div class="s-grp">
                 <div class="s-head"><h3 class="s-title">Past sessions</h3></div>

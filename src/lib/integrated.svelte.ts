@@ -1893,7 +1893,7 @@ function newFigure(key: string): { said: string } | null {
       : wanted === null
         ? "compact where its own limit says"
         : `compact at ${figure(wanted)}`;
-  return { said: `Claude Code started again on this conversation to ${how}, as the settings now say.` };
+  return { said: `${harnessLabel(session.agent)} started again on this conversation to ${how}, as the settings now say.` };
 }
 
 /**

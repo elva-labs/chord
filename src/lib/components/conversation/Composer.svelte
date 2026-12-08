@@ -43,7 +43,7 @@
   import { asksFirst } from "$lib/lastChosen.svelte";
   import type { HarnessId, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
-  import { capsOf, harnessLabel } from "$lib/harness.svelte";
+  import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
     allNamed,
     backCostOf,
@@ -1151,11 +1151,12 @@
     if (profile === null || profileModel === null) return listed;
     const current = conversation.settings.model;
     const standing = current === null || (offeredModel(conversation, current)?.value ?? current) === profileModel;
+    const agent = byKey(sessionKey)?.agent ?? "";
     return [
       {
         value: PROFILE_DEFAULT,
-        name: "Codex default",
-        about: `${modelName(conversation, profileModel) ?? profileModel}, as ${profile}.config.toml sets it`,
+        name: `${harnessLabel(agent)} default`,
+        about: `${modelName(conversation, profileModel) ?? profileModel}, as ${profileFile(agent, profile)} sets it`,
         on: standing,
       },
       ...listed.map((choice, at) => ({ ...choice, on: standing ? false : choice.on, rule: at === 0 })),

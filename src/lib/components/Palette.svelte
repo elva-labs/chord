@@ -7,6 +7,7 @@
   import {
     ALONE,
     AS_WHICH,
+    askedProfilesHeading,
     askingChat,
     chipOf,
     closePalette,
@@ -15,7 +16,6 @@
     paletteItems,
     pickable,
     pickItem,
-    PROFILES,
     projectOfSteps,
     setQuery,
     startingId,
@@ -228,7 +228,7 @@
               : asking === "account"
                 ? "Under which account"
                 : asking === "profile"
-                  ? PROFILES
+                  ? askedProfilesHeading()
                   : asking === "as"
                     ? AS_WHICH
                     : "How should it run",

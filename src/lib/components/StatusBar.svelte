@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import { accountLabel, dirFor, hasAccounts, ownDir } from "$lib/accounts.svelte";
-  import { harnessLabel } from "$lib/harness.svelte";
+  import { harnessLabel, profileFile, profileNoun } from "$lib/harness.svelte";
   import { profileOf, profilesKnown, readProfiles } from "$lib/codexProfiles.svelte";
   import { core } from "$lib/core";
   import { flash } from "$lib/flash.svelte";
@@ -32,7 +32,7 @@
   /**
    * The window's foot. At the left the branch the session on screen works
    * on, or for a chat that it is one; at its right the account it runs under, once there is more than one,
-   * and the Codex profile where it runs under one, with that account's
+   * and the profile it runs under where it runs under one, with that account's
    * allowance, the share used of each limit window the agent reported,
    * then how many sessions wait for you, and at its very end the Chord
    * account's mark, in a build that shows the account, which opens its
@@ -428,7 +428,7 @@
       {#if profile !== null}
         <span
           class="who"
-          title={`Codex profile ${profile}.config.toml${leftOutWords === "" ? "" : `\n${leftOutWords}`}`}
+          title={`${profileNoun(session.agent)} ${profileFile(session.agent, profile)}${leftOutWords === "" ? "" : `\n${leftOutWords}`}`}
           data-testid="profile-readout"><span class="pre">{"profile: "}</span><span class="name">{profile}</span></span
         >
       {/if}

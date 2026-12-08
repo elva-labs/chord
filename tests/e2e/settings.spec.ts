@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, SETTINGS_FILE, installFakeCore, startNew } from "./fake";
 
 const MOD = "ControlOrMeta";
@@ -758,6 +758,50 @@ test("compacts started sessions at 300,000 and the user's own at the agent's def
   await page.getByTestId("settings-tab-sessions").click();
   await expect(page.getByTestId("compact-at-own")).toHaveValue("400,000");
   await expect(page.getByTestId("compact-at-started")).toHaveValue("None");
+});
+
+test.describe("the context group", () => {
+  /** Has the core describe its harnesses as `change` makes them, from the
+      next load on. */
+  async function describedAs(page: Page, change: string) {
+    await page.addInitScript(`(() => {
+      const core = window.__CHORD_CORE__;
+      const given = core.harnesses;
+      core.harnesses = async (...args) => {
+        const harnesses = await given(...args);
+        return (${change})(harnesses);
+      };
+    })()`);
+    await page.reload();
+    await expect(page.locator(AGENT)).toBeVisible();
+    await page.keyboard.press(`${MOD}+,`);
+    await page.getByTestId("settings-tab-sessions").click();
+  }
+
+  test("is named for the harness that compacts at a figure", async ({ page }) => {
+    await describedAs(
+      page,
+      `(harnesses) => [
+        { ...harnesses[0], id: "tern", product: "Tern CLI", name: "Tern" },
+        ...harnesses.map((harness) => ({ ...harness, caps: { ...harness.caps, compactsAtFigure: false } })),
+      ]`,
+    );
+    await expect(page.getByRole("heading", { name: "Tern CLI context" })).toBeVisible();
+    const own = page.getByTestId("compact-at-own");
+    await own.fill("50000");
+    await own.press("Enter");
+    await expect(page.getByTestId("compact-at-own-problem")).toContainText("none for Tern CLI's own limit");
+  });
+
+  test("is left out where no harness compacts at a figure", async ({ page }) => {
+    await describedAs(
+      page,
+      `(harnesses) => harnesses.map((harness) => ({ ...harness, caps: { ...harness.caps, compactsAtFigure: false } }))`,
+    );
+    await expect(page.getByTestId("ask-start-every")).toBeVisible();
+    await expect(page.getByTestId("compact-at-own")).toHaveCount(0);
+    await expect(page.getByTestId("compact-at-started")).toHaveCount(0);
+  });
 });
 
 test.describe("a change the settings file refuses", () => {

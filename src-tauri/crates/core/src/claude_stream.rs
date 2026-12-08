@@ -888,6 +888,26 @@ const SOURCES: &[&str] = &["project", "user", "claude.ai sync"];
 /// not a letter, a digit, an underscore or a dash made an underscore.
 const MCP_PREFIX: &str = "mcp__";
 
+/// What the Claude apps put before the name of a connector they add to an
+/// account's MCP servers, which says nothing to a person.
+const CONNECTOR_PREFIX: &str = "claude_ai_";
+
+/// A tool's name as the window is given it: an MCP server's tool as
+/// `mcp__<server>__<tool>`, the form Chord gives such a call of any
+/// harness, with a connector's server named without the prefix the Claude
+/// apps give it. Any other name is Claude Code's own.
+pub(crate) fn shown_tool(name: &str) -> String {
+    match name.strip_prefix(MCP_PREFIX) {
+        Some(rest) => match rest.strip_prefix(CONNECTOR_PREFIX) {
+            Some(bare) if bare.contains("__") && !bare.starts_with("__") => {
+                format!("{MCP_PREFIX}{bare}")
+            }
+            _ => name.to_string(),
+        },
+        None => name.to_string(),
+    }
+}
+
 /// What Claude Code lists after an MCP server's prompt, whose listed name
 /// is the server's and the prompt's joined by a colon.
 const MCP_SUFFIX: &str = " (MCP)";
@@ -1734,7 +1754,7 @@ impl Stream {
         out.events.push(Event::ToolStarted {
             call: call.to_string(),
             parent: parent.clone(),
-            name: name.to_string(),
+            name: shown_tool(name),
             kind: tool_kind(name),
         });
     }
@@ -2638,11 +2658,13 @@ impl Stream {
                 .cloned()
                 .unwrap_or_default(),
         };
+        let shown = shown_tool(&tool);
         out.events.push(Event::PermissionAsked {
             request: id.to_string(),
             call,
             parent,
-            tool,
+            requested: (shown != tool).then_some(tool),
+            tool: shown,
             input: asked.input.clone(),
             truncated: false,
             description: text(&request["description"])
@@ -5655,6 +5677,56 @@ mod tests {
             );
         }
         assert_eq!(decided(&mut lead, "mcp__chord__gates"), "");
+    }
+
+    #[test]
+    fn a_connector_s_tools_are_named_without_the_claude_apps_prefix() {
+        for (name, shown) in [
+            (
+                "mcp__claude_ai_Linear__list_issues",
+                "mcp__Linear__list_issues",
+            ),
+            ("mcp__github__create_issue", "mcp__github__create_issue"),
+            ("mcp__claude_ai___x", "mcp__claude_ai___x"),
+            ("mcp__claude_ai_Linear", "mcp__claude_ai_Linear"),
+            ("claude_ai_Linear", "claude_ai_Linear"),
+            ("Bash", "Bash"),
+        ] {
+            assert_eq!(shown_tool(name), shown, "{name}");
+        }
+        let mut stream = stream();
+        let out = events(
+            &mut stream,
+            &[json!({"type":"assistant","message":{"id":"m1","content":[
+                {"type":"tool_use","id":"t1","name":"mcp__claude_ai_Linear__list_issues","input":{}}]}})],
+        );
+        assert!(
+            out.iter().any(|event| matches!(event, Event::ToolStarted { name, kind: ToolKind::Mcp, .. } if name == "mcp__Linear__list_issues")),
+            "{out:?}"
+        );
+        let asked = stream.read(
+            &json!({
+                "type": "control_request",
+                "request_id": "r1",
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "mcp__claude_ai_Linear__list_issues",
+                    "input": {},
+                    "tool_use_id": "t1",
+                },
+            })
+            .to_string(),
+        );
+        assert!(
+            matches!(
+                &asked.events[..],
+                [Event::PermissionAsked { tool, requested: Some(requested), .. }]
+                    if tool == "mcp__Linear__list_issues"
+                        && requested == "mcp__claude_ai_Linear__list_issues"
+            ),
+            "{:?}",
+            asked.events
+        );
     }
 
     #[test]

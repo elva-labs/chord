@@ -361,6 +361,8 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    profiles: crate::adapter::ProfileWords::NONE,
+    agent_alias: false,
     caps: Caps {
         mints_own_id: true,
         resumable: true,

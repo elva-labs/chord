@@ -94,7 +94,7 @@
   import { chatLine, chatOf, chatStarted, childrenOf, conducting, isAsking, ownFor, parentOf, stateWord } from "$lib/orchestrator.svelte";
   import { chats, footEntries, isChat, isChatsFolder, olderCount } from "$lib/chats.svelte";
   import ChatsFoot from "$lib/components/ChatsFoot.svelte";
-  import { BRINGS_BACK, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
+  import { bringsBack, heldNow, holdWords, listed, reopenEnds } from "$lib/sessionMoves.svelte";
   import { folderShown, folderToRead, startsIn } from "$lib/orchestratorFolder.svelte";
   import {
     placeTextOf,
@@ -800,7 +800,7 @@
             ]
           : []),
         ...(ends.length > 0 ? [`Reopening ends ${listed(ends)}.`] : []),
-        ...(reopenAsk.held ? [BRINGS_BACK] : []),
+        ...(reopenAsk.held ? [bringsBack(session.agent)] : []),
       ].join(" "),
     };
   });

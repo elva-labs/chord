@@ -347,6 +347,7 @@ async function withInstalled(page: Page) {
     (window as unknown as { __installedAgents: unknown[] }).__installedAgents = [
       {
         source: "project",
+        harness: "claude-code",
         name: "pr-checker",
         description: "Checks a pull request.",
         model: null,
@@ -357,6 +358,7 @@ async function withInstalled(page: Page) {
       },
       {
         source: "project",
+        harness: "claude-code",
         name: "Pull request reviewer for the payments service and its many migrations",
         description: "Reviews the payments service.",
         model: null,

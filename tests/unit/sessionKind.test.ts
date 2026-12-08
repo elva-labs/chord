@@ -391,6 +391,21 @@ describe("a session under a workflow", () => {
     );
   });
 
+  it("resumed on a harness whose description says it keeps its subagent tools, says so of them too", async () => {
+    followed();
+    const tools = describeMadeUp("tool-keeper", { keepsSubagentTools: true });
+    sessions.workflows["tools-changed"] = {
+      workflow: defaultWorkflow(),
+      told: "1. Direct the work as it was.",
+      project: PROJECT,
+    };
+    const changed = create(PROJECT, "tools-changed", tools);
+    expect(await toldAtStart(changed.key)).toMatchObject({ afresh: true });
+    expect(byKey(changed.key)!.keptFromStart).toBe(
+      'tool-keeper CLI goes on with the instructions and the subagent tools this session began with, not those of "Build and review" as it is now. Start a new session for those.',
+    );
+  });
+
   it("makes the other way from New session the other kind, alone", () => {
     workspace.open.push({ path: PROJECT, name: "demo", repository: PROJECT, isGit: true });
     expect(newSessionKind(PROJECT)).toBe("terminal");

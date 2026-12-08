@@ -107,6 +107,10 @@ pub struct Caps {
     /// Resumed afresh, it lets go of the instructions its conversation was
     /// first given.
     pub forgets_instructions: bool,
+    /// Resumed, it keeps its own subagent tools as its session started
+    /// with them, since the settings that take them away under a workflow
+    /// are given as it starts.
+    pub keeps_subagent_tools: bool,
     /// Its terminal draws a bullet before each thing a turn says or does,
     /// which tells a turn's output from housekeeping.
     pub draws_turn_bullets: bool,
@@ -165,6 +169,7 @@ impl Caps {
         send_now: SendNow::Interrupts,
         turn_usage: false,
         forgets_instructions: false,
+        keeps_subagent_tools: false,
         draws_turn_bullets: false,
         terminal_effort: false,
         quit_presses: 0,
@@ -230,8 +235,36 @@ pub struct Description {
     pub model_list_complete: bool,
     /// The prefix preceding a model family in a reported model name.
     pub model_prefix: Cow<'static, str>,
+    /// What the window calls its profiles, for a harness that has them.
+    pub profiles: ProfileWords,
+    /// The start tool's `agent` argument takes its id for the harness, as
+    /// that argument did before the `harness` argument existed. Any other
+    /// value of `agent` names a role.
+    pub agent_alias: bool,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
+}
+
+/// What the window calls a harness's profiles and their files. Empty for a
+/// harness with no profiles.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileWords {
+    /// What one profile is called, such as Codex profile.
+    pub noun: Cow<'static, str>,
+    /// The file a profile is kept in, with `{name}` for the profile's name.
+    pub file: Cow<'static, str>,
+    /// The file a session with no profile runs on.
+    pub base: Cow<'static, str>,
+}
+
+impl ProfileWords {
+    /// The words of a harness with no profiles.
+    pub const NONE: Self = Self {
+        noun: Cow::Borrowed(""),
+        file: Cow::Borrowed(""),
+        base: Cow::Borrowed(""),
+    };
 }
 
 /// How a harness is installed and the oldest version its conversations need.
@@ -1644,6 +1677,8 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     ]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed("claude-"),
+    profiles: ProfileWords::NONE,
+    agent_alias: true,
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1671,6 +1706,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         send_now: SendNow::Interrupts,
         turn_usage: true,
         forgets_instructions: true,
+        keeps_subagent_tools: false,
         draws_turn_bullets: true,
         terminal_effort: false,
         quit_presses: 5,
@@ -1931,6 +1967,12 @@ pub const CODEX_HARNESS: Description = Description {
     ]),
     model_list_complete: true,
     model_prefix: Cow::Borrowed(""),
+    profiles: ProfileWords {
+        noun: Cow::Borrowed("Codex profile"),
+        file: Cow::Borrowed("{name}.config.toml"),
+        base: Cow::Borrowed("config.toml"),
+    },
+    agent_alias: true,
     caps: Caps {
         resumable: true,
         titles: true,
@@ -1958,6 +2000,7 @@ pub const CODEX_HARNESS: Description = Description {
         send_now: SendNow::Steers,
         turn_usage: true,
         forgets_instructions: false,
+        keeps_subagent_tools: true,
         draws_turn_bullets: false,
         terminal_effort: false,
         quit_presses: 0,
@@ -2174,6 +2217,8 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    profiles: ProfileWords::NONE,
+    agent_alias: false,
     caps: Caps {
         resumable: true,
         acp: true,
@@ -2401,6 +2446,29 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
     use serde_json::json;
+
+    #[test]
+    fn a_harness_names_its_profiles_exactly_when_it_has_them() {
+        for description in Registry::default().harnesses() {
+            let words = &description.profiles;
+            assert_eq!(
+                description.caps.has_profiles,
+                !words.noun.is_empty(),
+                "{}",
+                description.id
+            );
+            if description.caps.has_profiles {
+                assert!(words.file.contains("{name}"), "{}", description.id);
+                assert!(!words.base.is_empty(), "{}", description.id);
+            } else {
+                assert!(
+                    words.file.is_empty() && words.base.is_empty(),
+                    "{}",
+                    description.id
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_registry_owns_runtime_data_and_borrows_a_part_without_leaking_it() {

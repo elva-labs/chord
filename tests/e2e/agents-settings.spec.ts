@@ -66,6 +66,7 @@ test("changes a shipped agent in place and resets it, and reads an installed one
     (window as unknown as { __installedAgents: unknown[] }).__installedAgents = [
       {
         source: "project",
+        harness: "claude-code",
         name: "release-notes",
         description: "Writes the release notes.",
         model: null,
@@ -117,6 +118,7 @@ test("keeps the keyboard in the page as it changes, so Escape still closes Setti
     (window as unknown as { __installedAgents: unknown[] }).__installedAgents = [
       {
         source: "project",
+        harness: "claude-code",
         name: "release-notes",
         description: "Writes the release notes.",
         model: null,

@@ -120,6 +120,7 @@ const UNDESCRIBED: HarnessCaps = {
   sendNow: "interrupts",
   turnUsage: false,
   forgetsInstructions: false,
+  keepsSubagentTools: false,
   drawsTurnBullets: false,
   terminalEffort: false,
   quitPresses: 0,
@@ -168,6 +169,25 @@ export function harnessLabel(id: HarnessId): string {
 /** A harness's short name, such as Claude, beside a model. */
 export function harnessName(id: HarnessId): string {
   return described.get(id)?.name ?? id;
+}
+
+/** What one of a harness's profiles is called, such as Codex profile:
+    "profile" for a harness that does not say. */
+export function profileNoun(id: HarnessId): string {
+  return described.get(id)?.profiles.noun || "profile";
+}
+
+/** The file a harness keeps its profile `name` in, or the name alone for
+    a harness that does not say. */
+export function profileFile(id: HarnessId, name: string): string {
+  const file = described.get(id)?.profiles.file ?? "";
+  return file === "" ? name : file.replaceAll("{name}", name);
+}
+
+/** The file a session of a harness with no profile runs on, or empty for
+    a harness that does not say. */
+export function profileBase(id: HarnessId): string {
+  return described.get(id)?.profiles.base ?? "";
 }
 
 /** The short form for a tag beside a row. */

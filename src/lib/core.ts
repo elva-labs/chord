@@ -96,6 +96,10 @@ export interface HarnessCaps {
   /** Resumed afresh, it lets go of the instructions its conversation was
       first given. */
   forgetsInstructions: boolean;
+  /** Resumed, it keeps its own subagent tools as its session started with
+      them, since the settings that take them away under a workflow are
+      given as it starts. */
+  keepsSubagentTools: boolean;
   /** Its terminal draws a bullet before each thing a turn says or does,
       which tells a turn's output from housekeeping. */
   drawsTurnBullets: boolean;
@@ -154,6 +158,14 @@ export interface HarnessDescriptor {
   efforts: string[];
   modelListComplete: boolean;
   modelPrefix: string;
+  /** What the window calls its profiles: one profile (`noun`), the file
+      one is kept in with `{name}` for its name (`file`), and the file a
+      session with no profile runs on (`base`). Empty for a harness with no
+      profiles. */
+  profiles: { noun: string; file: string; base: string };
+  /** The start tool's `agent` argument takes its id for the harness, as
+      that argument did before `harness` existed. */
+  agentAlias: boolean;
 }
 
 /** A permission mode of a harness, as the core describes it. */
@@ -853,6 +865,9 @@ export type IntegratedEventBody =
       call: string | null;
       parent: string | null;
       tool: string;
+      /** The tool's name as the agent made it, where `tool` shows it
+          shorter. */
+      requested?: string;
       input: unknown;
       truncated: boolean;
       description: string | null;
@@ -1932,12 +1947,13 @@ export interface OwnAgent {
 }
 
 /** An agent the user installed for a harness, read where the harness keeps
-    it and never written: Claude Code's under the account (`claude`) or in
-    the project (`project`), one of Codex's roles (`codex`), or Antigravity
-    CLI's, in the project or its own folder (`antigravity`). `text` is what
-    a session is told, and `path` the file it came from. */
+    it and never written. `harness` is the harness it was read for, and
+    `source` the place it was read from as the core names it, `project`
+    for the place the list calls the project's own. `text` is what a
+    session is told, and `path` the file it came from. */
 export interface InstalledAgent {
-  source: "claude" | "project" | "codex" | "antigravity";
+  source: string;
+  harness: HarnessId;
   name: string;
   description: string;
   model: string | null;
@@ -3322,8 +3338,7 @@ export interface Core {
   integratedHistory(options: IntegratedHistoryOptions): Promise<IntegratedHistory | null>;
   /** The agents installed for each harness, harness by harness, read on
       the project's machine under the harness's directory for the account,
-      or its own: Claude Code's own, then the project's, then Codex's
-      roles. */
+      or its own, harness by harness in the order they are offered. */
   installedAgents(project: string, account: AccountDirs): Promise<InstalledAgent[]>;
   /** Models and profiles read on the project's machine for the harness. */
   harnessModels(agent: HarnessId, project: string, configDir?: string): Promise<HarnessModels>;

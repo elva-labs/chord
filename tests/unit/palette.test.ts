@@ -14,6 +14,7 @@ import {
   beginNew,
   defaultsAskAs,
   defaultsFor,
+  askedProfilesHeading,
   nextStep,
   openCommands,
   openGoTo,
@@ -1477,8 +1478,12 @@ describe("a Codex session's profile", () => {
     expect(nextStep([project, { kind: "account", account: "Work" }, { kind: "agent", agent: "codex" }])).toBeNull();
   });
 
-  it("names a profile's models and defaults from the harness that has profiles, not codex alone", async () => {
-    const custom = describeMadeUp("profiled", { hasProfiles: true, listsModels: true });
+  it("names a profile's models, defaults and files from the harness that has profiles, not codex alone", async () => {
+    const custom = describeMadeUp(
+      "profiled",
+      { hasProfiles: true, listsModels: true },
+      { profiles: { noun: "Profiled set", file: "sets/{name}.toml", base: "main.toml" } },
+    );
     harnesses.installed = [custom];
     listed.profiles = [fast];
     heardCatalog(custom, null, null, [
@@ -1493,9 +1498,11 @@ describe("a Codex session's profile", () => {
       choose("Change");
       expect(nextStep(palette.steps)).toBe("profile");
       expect(ends()).toEqual([
-        ["No profile", "config.toml", "Custom Big · high"],
-        ["fast", "fast.config.toml", "Terra · low"],
+        ["No profile", "main.toml", "Custom Big · high"],
+        ["fast", "sets/fast.toml", "Terra · low"],
       ]);
+      expect(askedProfilesHeading()).toBe("With which Profiled set");
+      expect(paletteItems().every((item) => item.group === "With which Profiled set")).toBe(true);
     } finally {
       resetCatalogs();
       resetLastChosen();

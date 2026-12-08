@@ -101,11 +101,19 @@ pub fn list(home: &Path) -> Vec<Profile> {
 /// The settings of the profile `name` in the Codex home `home`, each a
 /// `key=value` for `-c`, in the file's order. An error where the home
 /// holds no profile of that name, or its file cannot be read as TOML.
+/// The first is `there is no` and the description's profile noun, which
+/// the window reads to offer going on without the profile.
 pub fn settings(home: &Path, name: &str) -> Result<Vec<String>, String> {
     let found = names(home)
         .into_iter()
         .find(|found| found == name)
-        .ok_or_else(|| format!("there is no Codex profile {name:?} in {}", home.display()))?;
+        .ok_or_else(|| {
+            format!(
+                "there is no {} {name:?} in {}",
+                crate::adapter::CODEX_HARNESS.profiles.noun,
+                home.display()
+            )
+        })?;
     read(home, &found).map(|sorted| sorted.given)
 }
 

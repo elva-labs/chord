@@ -2155,6 +2155,7 @@ impl AcpDriver {
             call: call_id.filter(|_| !foreign),
             parent: None,
             tool,
+            requested: None,
             input,
             truncated: false,
             description,
