@@ -172,6 +172,11 @@ pub struct Goal {
     /// The tries in a row since the user last wrote, each a time it was
     /// found not met and work went on.
     pub tries: u32,
+    /// Which count of tries in a row [`Goal::tries`] is: fresh each time
+    /// the count begins again, so a try owed to an earlier count is never
+    /// laid over a later one that reached the same number. Empty for one
+    /// kept before goals had it.
+    pub streak: String,
     /// The user paused it: the running turn finishes and no more goal
     /// turns start until Resume.
     pub paused: bool,
@@ -222,6 +227,7 @@ impl Goal {
         Ok(Self {
             objective: objective.to_string(),
             generation: uuid::Uuid::new_v4().to_string(),
+            streak: uuid::Uuid::new_v4().to_string(),
             engine: engine.into(),
             budget,
             set_at: now,
@@ -249,7 +255,7 @@ impl Goal {
             return false;
         }
         self.paused = false;
-        self.tries = 0;
+        self.count_afresh();
         if stopped {
             self.status = GoalStatus::Active;
         }
@@ -289,7 +295,13 @@ impl Goal {
 
     /// The user wrote to the session: its tries are counted afresh.
     pub fn user_wrote(&mut self) {
+        self.count_afresh();
+    }
+
+    /// Its tries counted from none, as a fresh [`Goal::streak`].
+    fn count_afresh(&mut self) {
         self.tries = 0;
+        self.streak = uuid::Uuid::new_v4().to_string();
     }
 
     /// Whether a goal turn may start for it now: active and not paused.
@@ -460,59 +472,50 @@ pub fn undoing(ask: Ask) -> Ask {
 #[derive(Default)]
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// The try owed to each conversation's goal for a line that went and
-    /// could not be counted.
-    owed: Mutex<HashMap<String, Owed>>,
 }
 
-/// A try counted for a goal line that went and could not be written: the
-/// goal's setting, and its tries before and after the line. No goal line
-/// goes for the conversation while one is owed, and the next write of
-/// its goal counts it first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The try of a goal line, kept by the session store beside the goals
+/// before the line goes, for when the goal's new count of tries cannot be
+/// written after it: the goal's setting, its count of tries, and its tries
+/// before and after the line. Every write of the goal, by any Chord on
+/// the store and after a restart, counts it first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Owed {
     pub generation: String,
+    #[serde(default)]
+    pub streak: String,
     pub before: u32,
     pub after: u32,
 }
 
 impl Owed {
-    /// Counts the try on `goal` where it is still the same setting and its
-    /// tries are still as they were before the line: a count begun afresh
-    /// since, by the user, is left as it is.
-    pub fn settle(&self, goal: &mut Goal) {
-        if goal.generation == self.generation && goal.tries == self.before {
+    /// The try a line counts on `goal`, which went from `goal` to `after`.
+    pub fn of(goal: &Goal, after: &Goal) -> Self {
+        Self {
+            generation: goal.generation.clone(),
+            streak: goal.streak.clone(),
+            before: goal.tries,
+            after: after.tries,
+        }
+    }
+
+    /// Counts the try on `goal` where it is still the same setting and the
+    /// same count of tries, and that count is still where the line left
+    /// it: a count begun afresh since, or one that counted it already, is
+    /// left as it is. Says whether it changed `goal`.
+    pub fn settle(&self, goal: &mut Goal) -> bool {
+        let same = goal.generation == self.generation
+            && goal.streak == self.streak
+            && goal.tries == self.before;
+        if same {
             goal.tries = self.after;
         }
+        same
     }
 }
 
 impl Lanes {
-    /// Keeps `owed` for `conversation` till it is written.
-    pub fn owe(&self, conversation: &str, owed: Owed) {
-        self.owed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(conversation.to_string(), owed);
-    }
-
-    /// The try owed to `conversation`'s goal, if any.
-    pub fn owed(&self, conversation: &str) -> Option<Owed> {
-        self.owed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(conversation)
-            .cloned()
-    }
-
-    /// `owed` was written for `conversation`.
-    pub fn paid(&self, conversation: &str, owed: &Owed) {
-        let mut all = self.owed.lock().unwrap_or_else(|p| p.into_inner());
-        if all.get(conversation) == Some(owed) {
-            all.remove(conversation);
-        }
-    }
-
     /// Runs `work` once nothing else runs for `conversation`.
     pub fn run<R>(&self, conversation: &str, work: impl FnOnce() -> R) -> R {
         let lane = {
@@ -649,6 +652,38 @@ mod tests {
         assert_eq!(goal.tries, 1);
     }
 
+    /// Each count of tries has a streak of its own, so a try owed to one
+    /// count lands on that count only.
+    #[test]
+    fn a_try_owed_to_one_count_of_tries_lands_on_that_count_only() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        assert!(!goal.streak.is_empty());
+        let before = goal.clone();
+        let mut after = goal.clone();
+        after.went_on(1);
+        let owed = Owed::of(&before, &after);
+
+        // Counted afresh by the user, then by Resume, and back at the same
+        // number: the owed try is not laid over it.
+        for afresh in [Goal::user_wrote as fn(&mut Goal), |goal| {
+            goal.resume(2);
+        }] {
+            let streak = goal.streak.clone();
+            goal.tries = 1;
+            afresh(&mut goal);
+            assert_ne!(goal.streak, streak);
+            assert!(!owed.settle(&mut goal));
+            assert_eq!(goal.tries, 0);
+        }
+
+        // On the count it belongs to, it is counted once.
+        let mut same = before.clone();
+        assert!(owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+        assert!(!owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+    }
+
     #[test]
     fn pause_keeps_the_goal_and_resume_goes_on_with_it() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
@@ -741,6 +776,7 @@ mod tests {
     fn a_goal_is_written_in_the_window_s_words() {
         let goal = Goal {
             generation: "g1".into(),
+            streak: "s1".into(),
             last_check: Some(GoalCheck::new("tests fail", 4)),
             status: GoalStatus::BudgetSpent,
             ..Goal::new("ship", Some(10), GoalEngine::Native, 1).unwrap()
@@ -758,6 +794,7 @@ mod tests {
                 "secondsUsed": 0,
                 "lastCheck": { "reason": "tests fail", "at": 4 },
                 "tries": 0,
+                "streak": "s1",
                 "paused": false,
                 "setAt": 1,
                 "updatedAt": 1,

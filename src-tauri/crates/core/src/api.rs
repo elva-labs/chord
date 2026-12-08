@@ -1119,7 +1119,7 @@ impl Core {
         self.goal_lanes.run(conversation, || {
             // A try owed to the goal is counted before Resume counts them
             // afresh, never after.
-            goal_seat::settled(store, &self.goal_lanes, conversation)?;
+            store.settle_goal(conversation)?;
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();

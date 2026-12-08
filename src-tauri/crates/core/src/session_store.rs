@@ -29,6 +29,10 @@
 //! window does not write it, and every change to it is the core's own,
 //! made through [`SessionStore::edit_goal`], which tells the window of it
 //! as [`crate::goals::GOAL_CHANGED`] or [`crate::goals::GOAL_CLEARED`].
+//! The try of a goal line is kept in `sessions.json.owed` before the line
+//! goes, and stays there while the goal's new count of tries cannot be
+//! written: every write of that goal, by any core on the store and after
+//! a restart, counts it first, and refuses while it cannot.
 //!
 //! Forward compatibility follows the release rules: every field defaults on
 //! read (a file without `versions`, `tokenVersions` or `tombstones` reads as
@@ -45,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{Goal, GoalChanged, GoalCleared, GOAL_CHANGED, GOAL_CLEARED};
+use crate::goals::{Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -696,6 +700,40 @@ fn read_file(path: &Path) -> Found {
     }
 }
 
+/// The tries owed to goals, by conversation, kept beside the store at
+/// `resolved`.
+type Owing = BTreeMap<String, Owed>;
+
+fn owed_path(resolved: &Path) -> Result<PathBuf, String> {
+    sidecar_path(resolved, "owed")
+}
+
+/// The tries owed to goals beside the store at `resolved`. Read under the
+/// store's lock.
+fn read_owed(resolved: &Path) -> Result<Owing, String> {
+    let path = owed_path(resolved)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("could not parse {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Owing::new()),
+        Err(e) => Err(format!("could not read {}: {e}", path.display())),
+    }
+}
+
+/// Keeps `owed` beside the store at `resolved`, under the store's lock.
+fn write_owed(resolved: &Path, owed: &Owing) -> Result<(), String> {
+    let path = owed_path(resolved)?;
+    if owed.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("could not remove {}: {e}", path.display())),
+        };
+    }
+    let text = serde_json::to_string_pretty(owed).map_err(|e| e.to_string())?;
+    write_atomic_resolved(&path, &text)
+}
+
 fn render(data: &SessionData) -> Result<String, String> {
     let text = serde_json::to_string_pretty(data)
         .map_err(|e| format!("could not format session store: {e}"))?;
@@ -1059,15 +1097,28 @@ impl SessionStore {
         })
     }
 
-    /// The goal kept for conversation `id`, if any.
+    /// The goal kept for conversation `id`, if any, with a try owed to it
+    /// counted.
     pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
-        Ok(self.get()?.data.goals.get(id).cloned())
+        let mut goal = self.get()?.data.goals.get(id).cloned();
+        if let Some(goal) = goal.as_mut() {
+            if let Some(owed) = read_owed(&resolve_path(&self.path))?.get(id) {
+                owed.settle(goal);
+            }
+        }
+        Ok(goal)
+    }
+
+    /// Writes the try owed to the goal of conversation `id`, if one is.
+    /// Where it cannot be written, says why.
+    pub fn settle_goal(&self, id: &str) -> Result<(), String> {
+        self.edit_goal(id, Ok).map(|_| ())
     }
 
     /// Answers what `hold` makes of the goal kept for conversation `id`,
     /// read under the cross-process lock, which is held until `hold`
     /// returns, so that no other Chord on the store changes the goal
-    /// meanwhile. Nothing is written.
+    /// meanwhile, with a try owed to it counted. Nothing is written.
     pub fn hold_goal<R>(
         &self,
         id: &str,
@@ -1080,7 +1131,15 @@ impl SessionStore {
         let target = resolve_path(&self.path);
         let _file_lock = lock_resolved(&target)?;
         match read_file(&target) {
-            Found::Whole(data) => Ok(hold(data.goals.get(id).cloned())),
+            Found::Whole(data) => {
+                let mut goal = data.goals.get(id).cloned();
+                if let Some(goal) = goal.as_mut() {
+                    if let Some(owed) = read_owed(&target)?.get(id) {
+                        owed.settle(goal);
+                    }
+                }
+                Ok(hold(goal))
+            }
             Found::Missing => {
                 Err("the session store has not been initialized yet; hand over first".into())
             }
@@ -1091,12 +1150,30 @@ impl SessionStore {
     /// Changes the goal of conversation `id` on a fresh read under the
     /// cross-process lock: `edit` is given the goal kept, if any, and
     /// answers with the one to keep, None to clear it, or an error that
-    /// leaves the store as it was. A change is written and told to the
-    /// window; the answer is the goal kept after it.
+    /// leaves the store as it was. A try owed to the goal is written
+    /// first, and while it cannot be, nothing is changed and the answer
+    /// says why. A change is written and told to the window; the answer is
+    /// the goal kept after it.
     pub fn edit_goal(
         &self,
         id: &str,
         edit: impl FnOnce(Option<Goal>) -> Result<Option<Goal>, String>,
+    ) -> Result<Option<Goal>, String> {
+        self.edit_goal_owing(id, |kept, _| edit(kept))
+    }
+
+    /// As [`SessionStore::edit_goal`], with `edit` also given `owe`, which
+    /// keeps the try of a goal line beside the goals, or with None drops
+    /// it again, and fails where it cannot. Kept, the try stands for the
+    /// change `edit` answers with until that is written: where it cannot
+    /// be, or `edit` fails, the try stays owed to the goal.
+    pub fn edit_goal_owing(
+        &self,
+        id: &str,
+        edit: impl FnOnce(
+            Option<Goal>,
+            &mut dyn FnMut(Option<&Owed>) -> Result<(), String>,
+        ) -> Result<Option<Goal>, String>,
     ) -> Result<Option<Goal>, String> {
         if id.is_empty() {
             return Err("a goal belongs to a conversation, and none was named".into());
@@ -1119,8 +1196,30 @@ impl SessionStore {
                 return Err(reason);
             }
         };
+        let mut owed = read_owed(&target)?;
+        if let Some(debt) = owed.remove(id) {
+            if data.goals.get_mut(id).is_some_and(|goal| debt.settle(goal)) {
+                data.revision = data.revision.saturating_add(1);
+                write_atomic_resolved(&target, &render(&data)?).map_err(|error| {
+                    format!("a goal line went whose try is not counted yet: {error}")
+                })?;
+                self.told(&data, id, data.goals.get(id));
+            }
+            if let Err(error) = write_owed(&target, &owed) {
+                // Kept, it counts nothing more: the goal's tries are past it.
+                eprintln!("chord: {error}");
+            }
+        }
         let kept = data.goals.get(id).cloned();
-        let next = edit(kept.clone())?;
+        let mut owing = false;
+        let next = edit(kept.clone(), &mut |debt| {
+            match debt {
+                Some(debt) => owed.insert(id.to_string(), debt.clone()),
+                None => owed.remove(id),
+            };
+            owing = debt.is_some();
+            write_owed(&target, &owed)
+        })?;
         if let Some(goal) = &next {
             if goal.objective.is_empty() {
                 return Err("a goal needs an objective".into());
@@ -1135,8 +1234,22 @@ impl SessionStore {
         };
         data.revision = data.revision.saturating_add(1);
         write_atomic_resolved(&target, &render(&data)?)?;
-        self.announce(&data);
-        match &next {
+        self.told(&data, id, next.as_ref());
+        if owing {
+            owed.remove(id);
+            if let Err(error) = write_owed(&target, &owed) {
+                // Kept, it counts nothing more: the goal's tries are past it.
+                eprintln!("chord: {error}");
+            }
+        }
+        Ok(next)
+    }
+
+    /// Tells the window of the store as `data` has it, and of the goal of
+    /// conversation `id` there, `goal`.
+    fn told(&self, data: &SessionData, id: &str, goal: Option<&Goal>) {
+        self.announce(data);
+        match goal {
             Some(goal) => events::emit(
                 &self.sink,
                 GOAL_CHANGED,
@@ -1155,7 +1268,6 @@ impl SessionStore {
                 },
             ),
         }
-        Ok(next)
     }
 
     fn announce(&self, data: &SessionData) {
@@ -2198,6 +2310,7 @@ mod tests {
     fn goal(objective: &str) -> Goal {
         Goal {
             generation: format!("g-{objective}"),
+            streak: format!("s-{objective}"),
             ..Goal::new(objective, None, crate::goals::GoalEngine::Chord, 10).unwrap()
         }
     }

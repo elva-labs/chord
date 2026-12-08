@@ -1983,12 +1983,17 @@ Chord takes no other shape, no other field and no longer reason.
   is idle and waits on nothing, and the turn judged is still the last,
   this last checked by the session in the step it takes the line in. The
   try is counted in that step, so a line refused counts none and the
-  goal never passes five. Where the line went and the try could not be
-  written, the try is owed: no goal line goes for the conversation while
-  it is, and the goal's next write, a turn's report, a message of the
-  user's, a pause or a resume, counts it first. A try owed is not laid
-  over tries another Chord counted afresh since. A goal that has had its
-  five tries stops.
+  goal never passes five. Before the line goes its try is kept beside
+  the store, in `sessions.json.owed`, and a line whose try cannot be
+  kept does not go. Where the line went and the goal's new count could
+  not be written, the try stays there, owed: the goal's next write, by
+  any Chord on the store and after a restart, a turn's report, a line, a
+  message of the user's, a pause or a resume, counts it first, and while
+  it cannot, nothing is changed and no goal line goes. Each count of
+  tries in a row is a streak of its own, begun afresh by a message of the
+  user's and by Resume, and a try owed to one streak is never laid over
+  another, even one at the same number. A goal that has had its five
+  tries stops.
 
 A judge that cannot run, or answers in another shape, keeps why as the
 goal's last check and sends nothing.
