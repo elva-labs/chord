@@ -1099,8 +1099,9 @@ impl Engine {
             .map_err(|e| state::Error::Io(e.to_string()).into())
     }
 
-    /// Superseded or aborted streams available for deletion. Locked stripes
-    /// wait until their uploads have ended, including in another process.
+    /// Superseded or aborted streams waiting for deletion, those in their
+    /// grace period among them. Locked stripes wait until their uploads have
+    /// ended, including in another process.
     pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
         self.available_delete_streams(self.folder.peek()?.pending_delete_streams)
     }
@@ -1120,11 +1121,15 @@ impl Engine {
     }
 
     /// Claims cleanup ownership before checking the live journal. A candidate
-    /// read before an uploader adopted its stream cannot authorize deletion.
+    /// read before an uploader adopted its stream cannot authorize deletion,
+    /// nor can one still in its grace period, by `now` and `fed` as
+    /// [`State::stream_deletable`] reads them. A stream a `work` record names
+    /// is taken out of the journal instead.
     pub(crate) fn claim_pending_stream_delete(
         &self,
         id: Id,
         now: u64,
+        fed: Option<u64>,
     ) -> Result<Option<StreamLease>, Error> {
         let file = self.stream_lock(id)?;
         if file.try_lock().is_err() {
@@ -1133,7 +1138,15 @@ impl Engine {
         let state = self.folder.peek()?;
         if !state.pending_delete_streams.contains(&id)
             || state.stream_delete_retry.0.is_some_and(|at| now < at)
+            || !state.stream_deletable(&id, now, fed)
         {
+            return Ok(None);
+        }
+        if state.work_names_stream(&id) {
+            let mut locked = self.folder.lock()?;
+            if locked.state.work_names_stream(&id) && locked.state.keep_stream(&id) {
+                locked.save()?;
+            }
             return Ok(None);
         }
         Ok(Some(StreamLease { _file: file }))
@@ -1147,6 +1160,15 @@ impl Engine {
         failed_retry: Option<(Option<u64>, u32)>,
     ) -> Result<(Option<u64>, u32), Error> {
         let mut locked = self.folder.lock()?;
+        let state = &mut locked.state;
+        let held = state.stream_delete_not_before.len();
+        let pending = &state.pending_delete_streams;
+        state
+            .stream_delete_not_before
+            .retain(|id, _| pending.contains(id));
+        if state.stream_delete_not_before.len() != held {
+            locked.save()?;
+        }
         if locked.state.stream_delete_retry == expected {
             let next = if locked.state.pending_delete_streams.is_empty() {
                 (None, 0)
@@ -1177,7 +1199,9 @@ impl Engine {
     }
 
     /// Reads the scheduler state once, without the window's state lock.
-    pub fn stream_tasks(&self, now: u64) -> Result<StreamTasks, Error> {
+    /// `fed` is when the latest feed read began whose moves were acted on,
+    /// which superseded streams wait for as well as their time.
+    pub fn stream_tasks(&self, now: u64, fed: Option<u64>) -> Result<StreamTasks, Error> {
         let state = self.folder.peek()?;
         let sessions_on = switched_on(&state, kinds::Part::Sessions);
         let mut pending = state.pending_delete_streams.clone();
@@ -1196,6 +1220,7 @@ impl Engine {
         }
         let pending_deletes =
             if sessions_on && state.stream_delete_retry.0.is_none_or(|at| now >= at) {
+                pending.retain(|id| state.stream_deletable(id, now, fed));
                 self.available_delete_streams(pending)?
             } else {
                 Vec::new()
@@ -1238,7 +1263,7 @@ impl Engine {
         let mut locked = self.folder.lock()?;
         let mut changed = false;
         for id in ids {
-            changed |= locked.state.pending_delete_streams.remove(id);
+            changed |= locked.state.keep_stream(id);
         }
         if changed {
             locked.save()?;

@@ -15,7 +15,7 @@ use crate::account_crypto::key::AccountKey;
 use crate::account_crypto::keyring::{self, EpochKeys};
 use crate::account_crypto::rotation::ChainEnd;
 use crate::account_crypto::wire::AccountKeys;
-use crate::account_here::snapshots::{run_one_job, JobDone, SnapJob};
+use crate::account_here::snapshots::{run_one_job, At, JobDone, SnapJob};
 use crate::account_here::AccountHere;
 use crate::account_store::keychain::MemoryKeychain;
 use crate::account_store::AccountStore;
@@ -648,10 +648,9 @@ impl Two {
                 work_id,
                 worktree: None,
                 last_key: None,
-                stream: None,
             };
             assert!(matches!(
-                run_one_job(&self.a, &job, SnapshotLimits::default(), T0 + 300),
+                run_one_job(&self.a, &job, SnapshotLimits::default(), &At(T0 + 300)),
                 JobDone::Uploaded { .. }
             ));
         }

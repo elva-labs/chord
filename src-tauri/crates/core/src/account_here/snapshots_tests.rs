@@ -211,15 +211,22 @@ impl SnapWorld {
     /// Launches a fresh `AccountHere` on the same persisted `sync.json` folder
     /// and fake server, simulating a full process restart.
     fn restart(&self) -> AccountHere {
+        let here = self.restart_unsettled();
+        until("restarted sync running", || {
+            matches!(here.overview().sync, crate::account_here::SyncView::Running)
+        });
+        here
+    }
+
+    /// Launches the fresh `AccountHere` of [`Self::restart`] without waiting
+    /// for its first sync pass.
+    fn restart_unsettled(&self) -> AccountHere {
         let store = AccountStore::new(self.keychain.clone(), &self._home);
         let sink = Arc::new(Recorder::default());
         let settings = Arc::new(settings::Store::new(&self._home, sink.clone()));
         let here = AccountHere::with_time(&self._home, settings, None, sink, self.clock.clone());
         here.connect(store, self.fake.clone(), BASE).unwrap();
         here.launch();
-        until("restarted sync running", || {
-            matches!(here.overview().sync, crate::account_here::SyncView::Running)
-        });
         here
     }
 
@@ -404,8 +411,16 @@ fn turn_end_uploads_encrypted_snapshot_and_replaces_earlier_base_and_counts_stor
             .is_some_and(|s| s.stream != snap1.stream)
     });
 
-    // The previous stream is deleted after the new stream committed, so only
-    // the latest snapshot is live on the server, and `since` is cleared.
+    // The previous stream is deleted once its grace after the new stream
+    // committed has passed, so only the latest snapshot is live on the
+    // server, and `since` is cleared.
+    assert!(w.server.state().transcripts[&stream_id]
+        .removed_at
+        .is_none());
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    feed_taken_in(&w.here, &w.clock, w.clock.now());
+    w.here.inner().poke();
     until("previous stream deleted", || {
         w.server.state().transcripts[&stream_id]
             .removed_at
@@ -472,15 +487,16 @@ fn sleep_bypasses_one_minute_throttle_and_quit_flushes_pending_snapshot() {
     let stream1: Id = snap1.stream.unwrap().parse().unwrap();
     let stream3: Id = snap3.stream.unwrap().parse().unwrap();
     assert_ne!(stream3, stream1);
+    // The streams the later snapshots replaced wait out their grace.
     let s = w.server.state();
-    assert!(s.transcripts[&stream1].removed_at.is_some());
+    assert!(s.transcripts[&stream1].removed_at.is_none());
     assert!(s.transcripts[&stream3].removed_at.is_none());
     assert_eq!(
         s.transcripts
             .values()
             .filter(|t| t.removed_at.is_none())
             .count(),
-        1
+        3
     );
 }
 
@@ -816,7 +832,7 @@ fn sleep_during_active_upload_waits_without_duplicating_upload() {
 }
 
 #[test]
-fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
+fn a_cleared_snapshot_keeps_its_stream_through_the_grace_and_retries_a_failed_delete() {
     let w = SnapWorld::new("failed-delete");
     fs::write(w.repo.join("wip.rs"), "pub fn wip() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
@@ -843,22 +859,40 @@ fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
     assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
-    // Because DELETE failed, the work record MUST still reference the stream.
-    assert_eq!(
-        w.work_snapshot().0.and_then(|s| s.stream).as_deref(),
-        Some(first_stream.to_string().as_str())
-    );
+    // The record clears at once; the stream it named waits out its grace.
+    assert!(w.work_snapshot().0.is_none());
+    assert!(w.server.state().transcripts[&first_stream]
+        .removed_at
+        .is_none());
 
-    // Allow DELETE to succeed, advance past backoff -> stream and record clear.
-    w.server.state().fail_delete_transcript = false;
-    w.clock.advance(5 * 60_000);
+    // Past the grace the delete fails and backs off, keeping it journaled.
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    feed_taken_in(&w.here, &w.clock, w.clock.now());
     w.here.run_snapshots_now();
-    until("snapshot cleared after delete retry", || {
-        w.work_snapshot().0.is_none()
+    until("failed delete backs off", || {
+        engine.stream_delete_retry().unwrap().0.is_some()
     });
     assert!(w.server.state().transcripts[&first_stream]
         .removed_at
-        .is_some());
+        .is_none());
+    assert!(engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&first_stream));
+
+    // Allow DELETE to succeed, advance past backoff -> the stream goes.
+    w.server.state().fail_delete_transcript = false;
+    w.clock.advance(15 * 60_000);
+    w.here.run_snapshots_now();
+    until("stream deleted after delete retry", || {
+        w.server.state().transcripts[&first_stream]
+            .removed_at
+            .is_some()
+    });
 
     // Subsequent edit uploads onto a brand-new stream id.
     fs::write(w.repo.join("after.rs"), "pub fn after() {}\n").unwrap();
@@ -985,21 +1019,30 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
     w.server.state().fail_delete_transcript = false;
     w.clock.advance(5 * 60_000);
     w.here.run_snapshots_now();
-    until(
-        "retry uploads fresh stream and deletes old & aborted",
-        || {
-            let s = w.server.state();
-            let current_stream = w
-                .work_snapshot()
-                .0
-                .and_then(|snap| snap.stream)
-                .and_then(|id| id.parse::<Id>().ok());
-            current_stream.is_some_and(|id| id != good_stream && id != aborted_id)
-                && s.transcripts[&aborted_id].removed_at.is_some()
-                && s.transcripts[&good_stream].removed_at.is_some()
-                && engine.pending_delete_streams().unwrap().is_empty()
-        },
-    );
+    until("retry uploads fresh stream and deletes aborted", || {
+        let s = w.server.state();
+        let current_stream = w
+            .work_snapshot()
+            .0
+            .and_then(|snap| snap.stream)
+            .and_then(|id| id.parse::<Id>().ok());
+        current_stream.is_some_and(|id| id != good_stream && id != aborted_id)
+            && s.transcripts[&aborted_id].removed_at.is_some()
+    });
+    // The good snapshot it replaced goes once its grace has passed.
+    assert!(w.server.state().transcripts[&good_stream]
+        .removed_at
+        .is_none());
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    feed_taken_in(&w.here, &w.clock, w.clock.now());
+    w.here.run_snapshots_now();
+    until("replaced snapshot deleted", || {
+        w.server.state().transcripts[&good_stream]
+            .removed_at
+            .is_some()
+            && engine.pending_delete_streams().unwrap().is_empty()
+    });
 
     // Verify the final fresh stream decrypts to a valid git bundle.
     let fresh_id: Id = w
@@ -1108,12 +1151,15 @@ fn restart_with_partial_base_on_recorded_stream_uploads_cleanly_on_fresh_stream(
         new_stream, old_stream,
         "post-restart upload must use a fresh stream id instead of appending to partial base"
     );
-    assert!(w.server.state().transcripts[&old_stream]
-        .removed_at
-        .is_some());
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    assert!(engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&old_stream));
 
     // Verify the new stream decrypts cleanly to a valid git bundle.
-    let engine = w.here.inner().slot().engine.clone().unwrap();
     let keys = engine.epoch_keys().unwrap();
     let account_id = engine.account_id();
     let reassembled = {
@@ -1159,8 +1205,9 @@ fn restart_retries_persisted_pending_delete_stream() {
         .parse()
         .unwrap();
 
-    // Upload a second snapshot while DELETE fails so `first_stream` is
-    // persisted to `sync.json`'s `pending_delete_streams`.
+    // Upload a second snapshot, so `first_stream` is persisted to
+    // `sync.json`'s `pending_delete_streams`, and fail its delete once its
+    // grace has passed.
     fs::write(w.repo.join("v2.rs"), "pub fn v2() {}\n").unwrap();
     w.server.state().fail_delete_transcript = true;
     w.clock.advance(5_000);
@@ -1182,6 +1229,17 @@ fn restart_retries_persisted_pending_delete_stream() {
         .removed_at
         .is_none());
     let old_engine = w.here.inner().slot().engine.clone().unwrap();
+    w.here.woke();
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    feed_taken_in(&w.here, &w.clock, w.clock.now());
+    w.here.run_snapshots_now();
+    until("failed delete backs off", || {
+        old_engine.stream_delete_retry().unwrap().0.is_some()
+    });
+    assert!(w.server.state().transcripts[&first_stream]
+        .removed_at
+        .is_none());
     assert!(old_engine
         .pending_delete_streams()
         .unwrap()
@@ -1196,6 +1254,7 @@ fn restart_retries_persisted_pending_delete_stream() {
         w.clock
             .advance(retry_at.saturating_sub(w.clock.now()).saturating_add(1));
     }
+    feed_taken_in(&restarted, &w.clock, w.clock.now());
     restarted.run_snapshots_now();
     until(
         "restarted instance deletes persisted pending stream",
@@ -2178,12 +2237,13 @@ fn cleanup_does_not_delete_a_stream_adopted_after_candidate_selection() {
     assert!(candidates.contains(&uploaded.stream.unwrap()));
     assert!(publish_conversation_test(&engine, &project, &uploaded));
     drop(lease);
+    let generation = w.here.inner().slot().generation;
     w.here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
-        candidates,
+        (candidates, None),
         Vec::new(),
     );
     assert!(w.server.state().transcripts[&uploaded.stream.unwrap()]
@@ -2222,12 +2282,13 @@ fn cleanup_completion_preserves_a_newer_persisted_delete_backoff() {
     let inner = w.here.inner().clone();
     let worker_engine = engine.clone();
     let worker = std::thread::spawn(move || {
+        let generation = inner.slot().generation;
         inner.execute_snapshot_jobs(
-            &worker_engine,
+            (&worker_engine, generation),
             None,
             SnapshotLimits::default(),
             Vec::new(),
-            vec![stream],
+            (vec![stream], None),
             Vec::new(),
         )
     });
@@ -2262,12 +2323,13 @@ fn cleanup_does_not_clear_backoff_while_a_locked_stream_is_still_pending() {
     engine.add_pending_delete_stream(orphan).unwrap();
     let retry = (Some(T0), 3);
     engine.set_stream_delete_retry(retry).unwrap();
+    let generation = w.here.inner().slot().generation;
     w.here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
-        vec![orphan],
+        (vec![orphan], None),
         Vec::new(),
     );
     assert!(
@@ -2305,4 +2367,691 @@ fn a_queued_delete_does_not_replace_a_running_persisted_backoff() {
         (Some(T0 + 1_000), 1)
     );
     drop(w);
+}
+
+/// Takes a snapshot of the checkout after writing `file` into it, before a
+/// sleep, and answers it.
+fn snapshot_with(w: &SnapWorld, file: &str, running: bool) -> WorkSnapshot {
+    fs::write(w.repo.join(file), format!("// {file}\n")).unwrap();
+    w.clock.advance(MIN_INTERVAL_MS + 5_000);
+    w.here
+        .sessions_here(vec![w.row(running, Some(w.clock.now()))])
+        .unwrap();
+    assert!(w.here.sleeping(SETTLE));
+    w.here.woke();
+    w.work_snapshot().0.expect("a snapshot")
+}
+
+fn stream_of(snap: &WorkSnapshot) -> Id {
+    snap.stream.as_deref().unwrap().parse().unwrap()
+}
+
+/// When the journal lets the superseded `stream` be deleted, if it holds it.
+fn not_before(engine: &Engine, stream: &Id) -> Option<u64> {
+    let state = engine.folder().peek().unwrap();
+    state
+        .pending_delete_streams
+        .contains(stream)
+        .then(|| state.stream_delete_not_before.get(stream).copied())
+        .flatten()
+}
+
+fn fetchable(engine: &Engine, snap: &WorkSnapshot) -> bool {
+    super::super::streams::fetch_stream(
+        engine.api(),
+        &engine.epoch_keys().unwrap(),
+        &engine.account_id(),
+        &stream_of(snap),
+        snap.head.as_deref().unwrap(),
+        u64::MAX,
+        &|| false,
+    )
+    .is_ok()
+}
+
+/// Runs the pending-delete pass once, as the snapshot worker runs it, with
+/// the clock at `now` and the moves having taken in a feed read begun at
+/// `fed`.
+fn sweep(here: &AccountHere, now: u64, fed: Option<u64>) {
+    let engine = here.inner().slot().engine.clone().unwrap();
+    let tasks = engine.stream_tasks(now, fed).unwrap();
+    let generation = here.inner().slot().generation;
+    here.inner().execute_snapshot_jobs(
+        (&engine, generation),
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        (tasks.pending_deletes, fed),
+        Vec::new(),
+    );
+}
+
+/// Has `here`'s runner read the feed and its moves look take that read in,
+/// as the watcher does, once a read begun at or after `since` is in.
+fn feed_taken_in(here: &AccountHere, clock: &Clock, since: u64) {
+    let runner = here.inner().slot().runner.clone().expect("a runner");
+    runner.focused(clock.now());
+    until("the feed read", || {
+        runner.last_synced().is_some_and(|at| at >= since)
+    });
+    clock.advance(super::super::afterwards::MOVES_EVERY_MS + 1);
+    here.inner().poke();
+    until("the moves took the feed in", || {
+        super::super::afterwards::moves_taken_in(&here.inner().slot()).is_some_and(|at| at >= since)
+    });
+}
+
+/// Runs the snapshot scheduler once and waits for its worker to end.
+fn cleanup(here: &AccountHere) {
+    until("snapshot worker idle", || {
+        !here.inner().slot().snapshots.working
+    });
+    here.run_snapshots_now();
+    until("snapshot worker idle", || {
+        !here.inner().slot().snapshots.working
+    });
+}
+
+/// A job for the world's checkout, as the scheduler makes one.
+fn job_for(w: &SnapWorld) -> SnapJob {
+    let slot = w.here.inner().slot();
+    let (checkout, entry) = slot
+        .snapshots
+        .checkouts
+        .iter()
+        .next()
+        .expect("the checkout is known");
+    SnapJob {
+        checkout: checkout.clone(),
+        project_id: entry.project_id.clone(),
+        work_id: entry.work_id.clone(),
+        worktree: entry.worktree.clone(),
+        last_key: None,
+    }
+}
+
+const GRACE: u64 = crate::account_sync::sessions::SUPERSEDED_KEPT_MS;
+
+#[test]
+fn a_superseded_stream_is_fetchable_through_its_grace_and_deleted_after() {
+    let w = SnapWorld::new("superseded-grace");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let replaced_at = w.clock.now();
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    assert_ne!(stream_of(&first), stream_of(&second));
+    let due = replaced_at + GRACE;
+    assert_eq!(not_before(&engine, &stream_of(&first)), Some(due));
+
+    w.clock.advance(due - 1 - w.clock.now());
+    sweep(&w.here, due - 1, Some(due - 1));
+    assert!(fetchable(&engine, &first), "deleted inside its grace");
+    // Its time has come, but no feed read since has had its moves acted on.
+    w.clock.advance(1);
+    sweep(&w.here, due, Some(due - 1));
+    assert!(
+        fetchable(&engine, &first),
+        "deleted before the feed was read"
+    );
+
+    sweep(&w.here, due, Some(due));
+    assert!(!fetchable(&engine, &first), "kept past its grace");
+    let state = engine.folder().peek().unwrap();
+    assert!(state.pending_delete_streams.is_empty());
+    assert!(state.stream_delete_not_before.is_empty());
+    assert!(fetchable(&engine, &second));
+    drop(held);
+}
+
+#[test]
+fn the_scheduler_deletes_a_superseded_stream_once_a_later_feed_read_is_taken_in() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("superseded-scheduled");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+
+    // Past its time, with no feed read answering, the scheduler keeps it.
+    let gate = Gate::on(&w.server, |request| {
+        request.method == Method::Get && request.path().starts_with("/v1/changes")
+    });
+    w.clock.advance(due - w.clock.now() + 60_000);
+    cleanup(&w.here);
+    assert!(fetchable(&engine, &first));
+
+    gate.release();
+    feed_taken_in(&w.here, &w.clock, due);
+    cleanup(&w.here);
+    until("the superseded stream deleted", || {
+        w.server.state().transcripts[&stream_of(&first)]
+            .removed_at
+            .is_some()
+    });
+    assert!(fetchable(&engine, &second));
+}
+
+#[test]
+fn the_delete_retry_waits_for_not_before_and_spares_the_stream_work_names() {
+    let w = SnapWorld::new("retry-not-before");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (first_id, second_id) = (stream_of(&first), stream_of(&second));
+    let due = not_before(&engine, &first_id).expect("journaled with a time");
+    // An aborted stream journaled without a time, and the stream the `work`
+    // record names, journaled as a stale entry would be. A retry is due.
+    let orphan = Id::from([first_id.as_bytes()[0].wrapping_add(1); 16]);
+    engine.add_pending_delete_stream(orphan).unwrap();
+    engine.add_pending_delete_stream(second_id).unwrap();
+    engine
+        .set_stream_delete_retry((Some(w.clock.now()), 2))
+        .unwrap();
+    let now = w.clock.now();
+
+    let listed = engine.stream_tasks(now, Some(now)).unwrap().pending_deletes;
+    assert!(!listed.contains(&first_id), "{listed:?}");
+    // The pass checks the time again for a stream handed to it anyway.
+    let generation = w.here.inner().slot().generation;
+    w.here.inner().execute_snapshot_jobs(
+        (&engine, generation),
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        (vec![first_id, orphan, second_id], Some(now)),
+        Vec::new(),
+    );
+    let journal = engine.folder().peek().unwrap().pending_delete_streams;
+    assert!(fetchable(&engine, &first));
+    assert!(journal.contains(&first_id));
+    assert!(!journal.contains(&orphan), "an orphan waits for nothing");
+    assert!(fetchable(&engine, &second));
+    assert!(
+        !journal.contains(&second_id),
+        "the named stream stays journaled"
+    );
+
+    w.clock.advance(due - w.clock.now());
+    sweep(&w.here, due, Some(due));
+    assert!(!fetchable(&engine, &first));
+    assert!(fetchable(&engine, &second));
+    drop(held);
+}
+
+#[test]
+fn cleanup_after_a_restart_waits_for_the_first_feed_read() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("restart-before-feed");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let old = hold_worker(&w.here);
+    let runner = w.here.inner().slot().runner.take();
+    if let Some(runner) = runner {
+        let _ = super::super::stop_apart(runner).join();
+    }
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    let orphan = Id::from([stream_of(&first).as_bytes()[0].wrapping_add(1); 16]);
+    engine.add_pending_delete_stream(orphan).unwrap();
+
+    // Chord starts again past the stream's time, and its first feed read
+    // does not answer before cleanup runs.
+    w.clock.advance(due - w.clock.now() + 60_000);
+    let gate = Gate::on(&w.server, |request| {
+        request.method == Method::Get && request.path().starts_with("/v1/changes")
+    });
+    let restarted = w.restart_unsettled();
+    gate.reached();
+    let again = restarted.inner().slot().engine.clone().unwrap();
+    assert_eq!(not_before(&again, &stream_of(&first)), Some(due));
+    cleanup(&restarted);
+    assert!(fetchable(&again, &first));
+    assert!(
+        !again
+            .folder()
+            .peek()
+            .unwrap()
+            .pending_delete_streams
+            .contains(&orphan),
+        "an aborted stream waits for no feed"
+    );
+
+    gate.release();
+    feed_taken_in(&restarted, &w.clock, due);
+    cleanup(&restarted);
+    until("the superseded stream deleted", || {
+        w.server.state().transcripts[&stream_of(&first)]
+            .removed_at
+            .is_some()
+    });
+    assert!(fetchable(&again, &second));
+    drop(old);
+}
+
+#[test]
+fn a_stream_superseded_again_inside_its_grace_is_still_deleted_at_its_own_time() {
+    let w = SnapWorld::new("superseded-twice");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let third = snapshot_with(&w, "v3.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let first_due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    let second_due = not_before(&engine, &stream_of(&second)).expect("journaled");
+    assert!(first_due < second_due);
+
+    w.clock.advance(first_due - w.clock.now());
+    sweep(&w.here, first_due, Some(first_due));
+    assert!(!fetchable(&engine, &first));
+    assert!(fetchable(&engine, &second));
+
+    w.clock.advance(second_due - w.clock.now());
+    sweep(&w.here, second_due, Some(second_due));
+    assert!(!fetchable(&engine, &second));
+    assert!(fetchable(&engine, &third));
+    drop(held);
+}
+
+#[test]
+fn the_grace_of_a_replaced_stream_starts_when_its_replacement_is_published() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("grace-from-publication");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    fs::write(w.repo.join("v2.rs"), "// v2.rs\n").unwrap();
+    let job = job_for(&w);
+    let taken_at = w.clock.now();
+    let gate = Gate::on(&w.server, |request| {
+        request.method == Method::Post && request.path().ends_with("/segments")
+    });
+    let upload = {
+        let (engine, clock) = (engine.clone(), w.clock.clone());
+        std::thread::spawn(move || run_one_job(&engine, &job, SnapshotLimits::default(), &*clock))
+    };
+
+    // The upload takes as long as the grace.
+    gate.reached();
+    w.clock.advance(GRACE);
+    let published_at = w.clock.now();
+    gate.release();
+    let JobDone::Uploaded { .. } = upload.join().unwrap() else {
+        panic!("the snapshot did not upload");
+    };
+    assert_eq!(w.work_snapshot().0.unwrap().at, taken_at);
+    assert_eq!(
+        not_before(&engine, &stream_of(&first)),
+        Some(published_at + GRACE)
+    );
+    sweep(&w.here, published_at, Some(published_at));
+    assert!(fetchable(&engine, &first));
+    drop(held);
+}
+
+#[test]
+fn overlapping_publications_each_journal_the_stream_the_record_named() {
+    use crate::account_api::fake::server::Gate;
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("overlapping-publications");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    fs::write(w.repo.join("v2.rs"), "// v2.rs\n").unwrap();
+    let job = job_for(&w);
+    let gate = Gate::on(&w.server, |request| {
+        request.method == Method::Post && request.path().ends_with("/segments")
+    });
+    let upload = {
+        let (engine, clock) = (engine.clone(), w.clock.clone());
+        std::thread::spawn(move || run_one_job(&engine, &job, SnapshotLimits::default(), &*clock))
+    };
+    gate.reached();
+
+    // Another publication replaces the first stream while this upload runs.
+    w.clock.advance(1_000);
+    let between_at = w.clock.now();
+    let between = Id::from([0x5a; 16]);
+    let snap = WorkSnapshot {
+        stream: Some(between.to_string()),
+        head: Some("00".repeat(32)),
+        at: between_at,
+        size: 1,
+        too_large: false,
+        left_out: Vec::new(),
+        left_out_more: 0,
+    };
+    let job = job_for(&w);
+    assert!(engine
+        .set_work_snapshot(
+            &job.work_id,
+            &job.project_id,
+            None,
+            Some(&snap),
+            true,
+            between_at
+        )
+        .unwrap());
+
+    w.clock.advance(1_000);
+    let published_at = w.clock.now();
+    gate.release();
+    let JobDone::Uploaded { stream, .. } = upload.join().unwrap() else {
+        panic!("the snapshot did not upload");
+    };
+    assert_eq!(
+        w.work_snapshot().0.and_then(|s| s.stream),
+        Some(stream.to_string())
+    );
+    assert_eq!(
+        not_before(&engine, &stream_of(&first)),
+        Some(between_at + GRACE)
+    );
+    assert_eq!(
+        not_before(&engine, &between),
+        Some(published_at + GRACE),
+        "the record's own predecessor, not the one the job began with"
+    );
+    assert!(!engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&stream));
+    drop(held);
+}
+
+#[test]
+fn a_snapshot_worker_that_panics_while_deleting_leaves_the_scheduler_free() {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new("panic-while-deleting");
+    let first = snapshot_with(&w, "v1.rs", true);
+    snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    let path = format!("/v1/transcripts/{}", stream_of(&first));
+    let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = panicked.clone();
+    w.server.hook(move |request| {
+        if request.method == Method::Delete
+            && request.path() == path
+            && !once.swap(true, Ordering::SeqCst)
+        {
+            panic!("the snapshot worker dies while deleting");
+        }
+    });
+    w.clock.advance(due - w.clock.now() + 60_000);
+    feed_taken_in(&w.here, &w.clock, due);
+
+    // A snapshot of the checkout is due in the same pass as the delete.
+    fs::write(w.repo.join("v3.rs"), "// v3.rs\n").unwrap();
+    let before = w.work_snapshot().0.and_then(|snap| snap.stream);
+    {
+        let now = w.clock.now();
+        let mut slot = w.here.inner().slot();
+        let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+        entry.ran_since_snapshot = true;
+        entry.turn_end_due = Some(now);
+        entry.last_taken_at = None;
+    }
+    drop(held);
+    w.here.run_snapshots_now();
+    until("the worker died", || panicked.load(Ordering::SeqCst));
+
+    // A later pass, from the watcher or this one, can only delete the
+    // stream and take the snapshot if the dead worker freed the scheduler,
+    // the delete reservation and the checkout's upload flag.
+    cleanup(&w.here);
+    until("the next pass ran", || {
+        w.server.state().transcripts[&stream_of(&first)]
+            .removed_at
+            .is_some()
+            && w.work_snapshot().0.and_then(|snap| snap.stream) != before
+    });
+}
+
+/// Sends once when dropped, a panic included.
+struct SendOnDrop(std::sync::mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Holds the next periodic worker for `engine` once it is admitted, until
+/// `release` sends; `ended` hears when its run is over and its hold on the
+/// scheduler let go, a panic included.
+struct HeldRun {
+    reached: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    ended: std::sync::mpsc::Receiver<()>,
+    key: usize,
+}
+
+impl HeldRun {
+    fn on(engine: &Arc<Engine>) -> HeldRun {
+        let (reach, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (end, ended) = std::sync::mpsc::channel();
+        let gates = std::sync::Mutex::new(Some((reach, released, end)));
+        let key = Arc::as_ptr(engine) as usize;
+        super::AROUND_EXECUTE.lock().unwrap().insert(
+            key,
+            Arc::new(move |run: &mut dyn FnMut()| {
+                let taken = gates.lock().unwrap().take();
+                let Some((reach, released, end)) = taken else {
+                    return run();
+                };
+                let _end = SendOnDrop(end);
+                let _ = reach.send(());
+                let _ = released.recv_timeout(Duration::from_secs(60));
+                run();
+            }),
+        );
+        HeldRun {
+            reached,
+            release,
+            ended,
+            key,
+        }
+    }
+}
+
+impl Drop for HeldRun {
+    fn drop(&mut self) {
+        super::AROUND_EXECUTE.lock().unwrap().remove(&self.key);
+    }
+}
+
+/// Makes a snapshot of the world's one checkout due now.
+fn snapshot_due(w: &SnapWorld, file: &str) {
+    fs::write(w.repo.join(file), format!("// {file}\n")).unwrap();
+    let now = w.clock.now();
+    let mut slot = w.here.inner().slot();
+    let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+    entry.ran_since_snapshot = true;
+    entry.turn_end_due = Some(now);
+    entry.last_taken_at = None;
+}
+
+/// The account's generation moves on, and its worker holds the scheduler,
+/// the delete reservation and the checkout's upload, as a replacement
+/// account's worker would. Gives the stream the entry names.
+fn a_newer_generation_holds_everything(w: &SnapWorld) -> Option<Id> {
+    let mut slot = w.here.inner().slot();
+    slot.generation += 1;
+    slot.snapshots.working = true;
+    slot.snapshots.deleting = true;
+    let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+    entry.uploading = true;
+    entry.stream
+}
+
+fn assert_the_newer_holds_survive(w: &SnapWorld, stream: Option<Id>) {
+    let slot = w.here.inner().slot();
+    assert!(slot.snapshots.working, "the scheduler hold was freed");
+    assert!(slot.snapshots.deleting, "the delete reservation was freed");
+    let entry = slot.snapshots.checkouts.values().next().unwrap();
+    assert!(entry.uploading, "the upload reservation was freed");
+    assert_eq!(entry.stream, stream, "a stale completion updated the entry");
+}
+
+/// A periodic worker admitted with cleanup and an upload is held before its
+/// run while the account's generation moves on and the newer generation
+/// takes every hold. The old worker then runs, or dies deleting.
+fn an_old_worker_held_before_its_run(name: &str, panics: bool) {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new(name);
+    let first = snapshot_with(&w, "v1.rs", true);
+    snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    if panics {
+        let path = format!("/v1/transcripts/{}", stream_of(&first));
+        w.server.hook(move |request| {
+            if request.method == Method::Delete && request.path() == path {
+                panic!("the old worker dies while deleting");
+            }
+        });
+    }
+    w.clock.advance(due - w.clock.now() + 60_000);
+    feed_taken_in(&w.here, &w.clock, due);
+    snapshot_due(&w, "v3.rs");
+
+    let run = HeldRun::on(&engine);
+    drop(held);
+    w.here.run_snapshots_now();
+    run.reached.recv_timeout(Duration::from_secs(60)).unwrap();
+    {
+        let slot = w.here.inner().slot();
+        assert!(slot.snapshots.deleting, "the cleanup was not admitted");
+        assert!(slot.snapshots.checkouts.values().all(|e| e.uploading));
+    }
+
+    let stream = a_newer_generation_holds_everything(&w);
+    run.release.send(()).unwrap();
+    run.ended.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_the_newer_holds_survive(&w, stream);
+}
+
+#[test]
+fn an_old_worker_held_before_its_run_frees_none_of_a_newer_generations_holds() {
+    an_old_worker_held_before_its_run("old-worker-runs", false);
+}
+
+#[test]
+fn an_old_worker_that_panics_after_a_generation_change_frees_none_of_its_holds() {
+    an_old_worker_held_before_its_run("old-worker-panics", true);
+}
+
+/// A periodic worker is uploading when the account's generation moves on
+/// and the newer generation reserves the same checkout. The old upload
+/// then ends, or dies.
+fn a_generation_change_during_an_upload(name: &str, panics: bool) {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new(name);
+    snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (reach, reached) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let gates = std::sync::Mutex::new(Some((reach, released)));
+    w.server.hook(move |request| {
+        if request.method == Method::Post && request.path().ends_with("/segments") {
+            let taken = gates.lock().unwrap().take();
+            if let Some((reach, released)) = taken {
+                let _ = reach.send(());
+                let _ = released.recv_timeout(Duration::from_secs(60));
+                if panics {
+                    panic!("the old upload dies");
+                }
+            }
+        }
+    });
+    snapshot_due(&w, "v2.rs");
+
+    let run = HeldRun::on(&engine);
+    drop(held);
+    w.here.run_snapshots_now();
+    run.reached.recv_timeout(Duration::from_secs(60)).unwrap();
+    run.release.send(()).unwrap();
+    reached.recv_timeout(Duration::from_secs(60)).unwrap();
+
+    let stream = a_newer_generation_holds_everything(&w);
+    release.send(()).unwrap();
+    run.ended.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_the_newer_holds_survive(&w, stream);
+}
+
+#[test]
+fn an_upload_that_ends_after_a_generation_change_leaves_the_newer_reservation() {
+    a_generation_change_during_an_upload("upload-ends-across-generations", false);
+}
+
+#[test]
+fn an_upload_that_panics_after_a_generation_change_leaves_the_newer_reservation() {
+    a_generation_change_during_an_upload("upload-panics-across-generations", true);
+}
+
+#[test]
+fn a_flush_that_fails_to_start_frees_only_the_uploads_it_reserved() {
+    let w = SnapWorld::new("flush-refused");
+    snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (busy, fresh) = {
+        let mut slot = w.here.inner().slot();
+        let (busy, entry) = slot.snapshots.checkouts.iter_mut().next().unwrap();
+        // Another worker is uploading this checkout.
+        entry.uploading = true;
+        let mut other = entry.clone();
+        let busy = busy.clone();
+        // A second checkout the flush takes on itself.
+        other.uploading = false;
+        other.ran_since_snapshot = true;
+        other.permanent_skip = false;
+        other.retry_after = None;
+        let fresh = w.repo.join("other-checkout");
+        slot.snapshots.checkouts.insert(fresh.clone(), other);
+        (busy, fresh)
+    };
+    super::REFUSE_FLUSH_SPAWN
+        .lock()
+        .unwrap()
+        .insert(Arc::as_ptr(&engine) as usize);
+
+    let flushed = w
+        .here
+        .inner()
+        .flush_snapshots_within(Duration::from_secs(1), true, false);
+    super::REFUSE_FLUSH_SPAWN
+        .lock()
+        .unwrap()
+        .remove(&(Arc::as_ptr(&engine) as usize));
+    assert!(!flushed);
+    let slot = w.here.inner().slot();
+    assert!(
+        slot.snapshots.checkouts[&busy].uploading,
+        "the other worker's upload was freed"
+    );
+    assert!(
+        !slot.snapshots.checkouts[&fresh].uploading,
+        "the flush kept its own reservation"
+    );
+    drop(slot);
+    drop(held);
 }
