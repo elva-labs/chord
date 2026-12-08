@@ -1910,7 +1910,9 @@ time count towards the goal whose setting ran the turn, not a replacement
 waiting behind it. A met or impossible goal ends with what Claude Code
 counted for its setting added to what the goal spent before it, as across
 a pause; Chord keeps which setting runs the goal and what it had spent as
-that setting began, so a restart loses neither. The transcript is read for that
+that setting began, so a restart loses neither. A turn that ends while a
+set waits behind it counts before that set's setting, and the answer to an
+earlier set of the same goal leaves a later one Chord asked for awaited. The transcript is read for that
 at each turn's end, a few times more shortly after it while the goal goes
 on, and as the agent goes idle.
 
@@ -1925,9 +1927,11 @@ is a goal of Claude Code's own, kept in place of Chord's with its last
 check and tries. Chord's goal is set in the session where the transcript
 holds none or an older one, and one Chord paused or stopped is cleared
 there. A transcript that is there and cannot be read changes nothing. A
-goal cleared from the window is remembered with its setting: the
-session's start clears that setting in Claude Code where it still holds
-it, and takes up only a setting made after it.
+goal cleared from the window is remembered with its setting, or with the
+set Chord asked for and had no answer to: the session's start clears that
+setting in Claude Code where it still holds it, including the first
+setting of the objective since that set was asked, and takes up only a
+setting made after it.
 
 After the fifth try Chord stops the turn and clears the goal in the
 session, before Claude Code's own limit of nine checks in a row is
