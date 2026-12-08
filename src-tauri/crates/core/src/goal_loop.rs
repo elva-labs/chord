@@ -100,7 +100,9 @@ pub trait Seat: Send + Sync {
     /// without waiting for the store's lock, which a goal request may
     /// hold while it waits on the session whose event is heard. A try
     /// owed to the goal is not applied: what it changes is never the
-    /// goal's setting or its engine.
+    /// goal's setting or its engine. None where the store cannot be read
+    /// just then, and the event heard is dropped: a turn's end is not
+    /// judged, and a user's message leaves the goal's tries standing.
     fn peek(&self, conversation: &str) -> Option<Goal> {
         self.goal(conversation)
     }

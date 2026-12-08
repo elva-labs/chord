@@ -2898,8 +2898,8 @@ fn a_goal_handed_to_the_judge_stops_after_its_tries_and_counts_each_turn_once() 
 /// A clear whose goal another Chord set again meanwhile is reconciled by
 /// setting the goal the store keeps again in Claude Code, while the store
 /// is held. The `/goal` line that sends goes out through the session's
-/// goal taps, which never wait for the store's lock, and the reconcile
-/// ends with the session going on with the goal kept.
+/// goal taps, and the reconcile ends with the session going on with the
+/// goal kept.
 #[test]
 fn a_clear_reconciled_while_the_store_is_held_sets_the_goal_kept_and_ends() {
     use crate::goals::{Ask, Goal, GoalEngine};

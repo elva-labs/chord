@@ -9,10 +9,13 @@ type Hook = Box<dyn Fn(&StandIn) + Send + Sync>;
 /// the goal's lock, as the core's is under the store's, and checks the
 /// session's activity last, as the session does in the step it takes the
 /// line in. Hooks run in the judge, just before a line is delivered and
-/// once it was admitted, for what happens meanwhile.
+/// once it was admitted, for what happens meanwhile. Its goal is read
+/// under `store`, as the core's is under the store's lock, and peeked at
+/// without it.
 #[derive(Default)]
 struct StandIn {
     goal: Mutex<Option<Goal>>,
+    store: Mutex<()>,
     answers: Mutex<VecDeque<Result<Answer, String>>>,
     waits: Mutex<Option<Wait>>,
     judged: Mutex<Vec<Turn>>,
@@ -75,6 +78,11 @@ impl StandIn {
 
 impl Seat for StandIn {
     fn goal(&self, _conversation: &str) -> Option<Goal> {
+        let _store = self.store.lock().unwrap();
+        self.goal.lock().unwrap().clone()
+    }
+
+    fn peek(&self, _conversation: &str) -> Option<Goal> {
         self.goal.lock().unwrap().clone()
     }
 
@@ -328,6 +336,51 @@ fn a_message_of_the_user_s_counts_tries_afresh_and_chord_s_own_does_not() {
         json!({"id": "int-1", "type": "message", "message": "m-user", "state": "sent", "text": "try the other way", "images": []}),
     );
     assert_eq!(seat.kept().tries, 0);
+}
+
+/// A user's message and a turn's end are taken in and their work queued
+/// while the store is held, as by a goal request waiting on a control
+/// reply that comes out on the same thread as the events.
+#[test]
+fn events_are_taken_in_while_the_store_is_held() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "not yet");
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    let held = seat.store.lock().unwrap();
+    let (said, heard) = std::sync::mpsc::channel();
+    let outbox = std::thread::spawn({
+        let goals = goals.clone();
+        move || {
+            for event in [
+                json!({"id": "int-1", "type": "message", "message": "m-user", "state": "sent", "text": "try the other way", "images": []}),
+                json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+                json!({"id": "int-1", "type": "turnEnded", "outcome": "done", "error": null, "activity": 0, "usage": {}}),
+            ] {
+                let work = goals.hear(&event);
+                said.send((event["type"].clone(), work)).unwrap();
+            }
+        }
+    });
+    let mut works = Vec::new();
+    for kind in ["message", "turnStarted", "turnEnded"] {
+        let (heard_kind, work) = heard
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("a {kind} waited for the store"));
+        assert_eq!(heard_kind, kind);
+        works.extend(work);
+    }
+    assert_eq!(
+        works.len(),
+        2,
+        "a user's message and a turn's end queue work"
+    );
+    drop(held);
+    outbox.join().unwrap();
+    for work in works {
+        work.join().unwrap();
+    }
+    assert_eq!(seat.judged(), 1);
 }
 
 #[test]
