@@ -1937,3 +1937,45 @@ fn a_version_that_could_not_be_sent_waits_for_a_later_pass() {
     });
     assert_eq!(updates_sent(&world), 1);
 }
+
+/// Lets the watch's own call to the account meet the refusal and drop the
+/// session before the runner's next pass, which then finds no tokens.
+fn refused_first_by_the_watch(world: &World) {
+    world.here.inner().watch();
+    until("the session dropped", || {
+        world.store.load().unwrap().unwrap().tokens().is_none()
+    });
+    world.clock.advance(60_000);
+    world.here.focused();
+    until("stopped", || world.here.inner().runner().is_none());
+}
+
+#[test]
+fn a_sign_out_everywhere_another_call_heard_first_is_said_as_such() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().signed_out = true;
+    refused_first_by_the_watch(&world);
+    let overview = world.here.overview();
+    assert_eq!(
+        overview.signed_out_everywhere,
+        Some(EverywhereBy::AnotherMachine)
+    );
+    assert!(overview.sign_in_ran_out);
+}
+
+#[test]
+fn a_removal_another_call_heard_first_is_said_as_such() {
+    let world = World::new(true);
+    world.running();
+    world.server.state().removed.insert(id(2));
+    refused_first_by_the_watch(&world);
+    assert_eq!(
+        world.here.overview().sync,
+        SyncView::Stopped {
+            reason: Some(Reason::Removed),
+            error: Some("this machine was removed from the account".into()),
+        }
+    );
+}
