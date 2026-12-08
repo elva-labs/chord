@@ -252,22 +252,34 @@ impl Moved {
     /// This machine writes the session as its own, with a work snapshot
     /// of its checkout. Answers the snapshot's key and the snapshot.
     fn publish_here(&self) -> (SnapshotKey, crate::work_snapshot::WorkSnapshot) {
+        self.publish_sessions(&[TOKEN])
+    }
+
+    /// [`Self::publish_here`] for the sessions `tokens`, all in the checkout.
+    fn publish_sessions(
+        &self,
+        tokens: &[&str],
+    ) -> (SnapshotKey, crate::work_snapshot::WorkSnapshot) {
         let engine = self.engine();
         let work_id = engine.work_id(&self.repo.to_string_lossy()).unwrap();
+        let sessions: Vec<SessionHere> = tokens
+            .iter()
+            .map(|token| SessionHere {
+                token: (*token).into(),
+                project: self.project.clone(),
+                title: Some("Storage meter".into()),
+                harness: "test-carrier".into(),
+                conversation: Some("c0ffee".into()),
+                harness_account: None,
+                started: Some(T0),
+                last_turn: Some(T0 + 10),
+                running: false,
+                work: Some(work_id.clone()),
+            })
+            .collect();
         engine
             .sessions_here(
-                &[SessionHere {
-                    token: TOKEN.into(),
-                    project: self.project.clone(),
-                    title: Some("Storage meter".into()),
-                    harness: "test-carrier".into(),
-                    conversation: Some("c0ffee".into()),
-                    harness_account: None,
-                    started: Some(T0),
-                    last_turn: Some(T0 + 10),
-                    running: false,
-                    work: Some(work_id.clone()),
-                }],
+                &sessions,
                 &[],
                 &[WorkHere {
                     id: work_id.clone(),
@@ -297,6 +309,16 @@ impl Moved {
 
     /// `b` continues the session, taking the snapshot `snap` of `key`.
     fn claim_there(&self, key: &SnapshotKey, snap: &crate::work_snapshot::WorkSnapshot) {
+        self.claim_session(TOKEN, key, snap);
+    }
+
+    /// [`Self::claim_there`] for the session `token`.
+    fn claim_session(
+        &self,
+        token: &str,
+        key: &SnapshotKey,
+        snap: &crate::work_snapshot::WorkSnapshot,
+    ) {
         self.b.pull(T0 + 500).unwrap();
         let took = Took {
             head: key.head.clone(),
@@ -308,7 +330,7 @@ impl Moved {
         };
         assert_eq!(
             self.b
-                .claim_home_with(TOKEN, id(2), Some(&took), T0 + 1_000)
+                .claim_home_with(token, id(2), Some(&took), T0 + 1_000)
                 .unwrap(),
             crate::account_sync::moving::Claim::Claimed
         );
@@ -1251,37 +1273,99 @@ fn a_wake_past_the_grace_keeps_the_stream_taken_until_the_move_is_seen() {
     });
 }
 
+/// Keeps the periodic snapshot worker from starting a pass until
+/// [`let_snapshots_go`], once any pass already running has ended.
+fn hold_snapshots(moved: &Moved) {
+    until("snapshot worker idle", || {
+        let mut slot = moved.here.inner().slot();
+        !std::mem::replace(&mut slot.snapshots.working, true)
+    });
+}
+
+fn let_snapshots_go(moved: &Moved) {
+    moved.here.inner().slot().snapshots.working = false;
+    moved.here.inner().poke();
+}
+
+fn taken_in(moved: &Moved) -> Option<u64> {
+    super::moves_taken_in(&moved.here.inner().slot())
+}
+
+/// This machine's runner reads the feed at the clock's time.
+fn read_feed(moved: &Moved) {
+    let at = moved.clock.now();
+    let runner = moved.here.inner().slot().runner.clone().expect("a runner");
+    runner.focused(at);
+    until("the feed read", || {
+        runner.last_synced().is_some_and(|read| read >= at)
+    });
+}
+
+/// The session's stream `S` is replaced here, `b` continues from it, and
+/// the clock is past its time with a feed read that brings the move, while
+/// the snapshot worker is held. Answers `S`.
+fn moved_past_the_grace(moved: &Moved, tokens: &[&str]) -> String {
+    hold_snapshots(moved);
+    moved.hold(
+        tokens
+            .iter()
+            .map(|token| moved.row(token, false, T0 + 10))
+            .collect(),
+    );
+    let (key, snap) = moved.publish_sessions(tokens);
+    for token in tokens {
+        moved.claim_session(token, &key, &snap);
+    }
+    replace_here(moved, &key);
+    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    read_feed(moved);
+    snap.stream.expect("a snapshot stream")
+}
+
+/// Once the move is acted on, the stream it took goes.
+fn deleted_after_the_move(moved: &Moved, took: &str) {
+    let view = moved.done();
+    assert!(view.laid, "{view:?}");
+    until("the taken stream deleted", || {
+        moved.tick();
+        !live(moved, took)
+    });
+}
+
 #[test]
 fn a_move_seen_while_cleanup_deletes_waits_for_the_delete() {
     use crate::account_api::fake::server::Gate;
     use crate::account_signin::http::Method;
 
     let moved = Moved::new("cleanup-first");
+    hold_snapshots(&moved);
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
     let (key, snap) = moved.publish_here();
     let took = snap.stream.clone().expect("a snapshot stream");
     replace_here(&moved, &key);
-    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
-    feed_taken_in(&moved, REPLACED_DUE);
-
-    // Cleanup has taken up the stream and its delete is under way.
     let path = format!("/v1/transcripts/{took}");
     let gate = Gate::on(&moved._server, move |request| {
         request.method == Method::Delete && request.path() == path
     });
+    moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    feed_taken_in(&moved, REPLACED_DUE);
+
+    // Cleanup takes up the stream and its delete is under way.
+    let_snapshots_go(&moved);
     moved.here.run_snapshots_now();
     gate.reached();
 
     // `b` continues the session from that stream, and this machine sees
-    // the move while the delete runs: it is not acted on.
+    // the move while the delete runs: a look for moves now acts on nothing.
     moved.claim_there(&key, &snap);
     moved.engine().pull(moved.clock.now()).unwrap();
-    for _ in 0..20 {
-        moved.tick();
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(moved.view().is_none(), "{:?}", moved.view());
-        assert!(!moved.here.inner().slot().moves.working);
-    }
+    moved
+        .clock
+        .0
+        .fetch_add(MOVES_EVERY_MS + 1, Ordering::SeqCst);
+    moved.here.inner().act_on_moves_if_due();
+    assert!(moved.view().is_none(), "{:?}", moved.view());
+    assert!(!moved.here.inner().slot().moves.working);
 
     gate.release();
     until("the stream deleted", || !live(&moved, &took));
@@ -1296,19 +1380,143 @@ fn a_move_seen_while_cleanup_deletes_waits_for_the_delete() {
 #[test]
 fn cleanup_waits_for_a_move_reserved_before_its_stage_is_saved() {
     let moved = Moved::new("reserved-move");
+    hold_snapshots(&moved);
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
     let (key, snap) = moved.publish_here();
     let took = snap.stream.clone().expect("a snapshot stream");
     replace_here(&moved, &key);
     moved.clock.0.store(REPLACED_DUE + 60_000, Ordering::SeqCst);
+    // A feed read past the grace, before `b` continues, is taken in.
     feed_taken_in(&moved, REPLACED_DUE);
 
-    // A move is reserved and its worker has not saved a stage yet.
-    moved.here.inner().slot().moves.working = true;
-    cleanup(&moved);
-    assert!(live(&moved, &took));
+    // The move is reserved and its worker holds before saving a stage.
+    let (reached, acting) = std::sync::mpsc::channel::<()>();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (reached, held) = (std::sync::Mutex::new(reached), std::sync::Mutex::new(held));
+    super::BEFORE_ACT.lock().unwrap().insert(
+        moved.repo.clone(),
+        Arc::new(move || {
+            let _ = reached.lock().unwrap().send(());
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+        }),
+    );
+    moved.claim_there(&key, &snap);
+    moved.see();
+    acting.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(moved.view().is_none());
 
-    moved.here.inner().slot().moves.working = false;
+    let_snapshots_go(&moved);
     cleanup(&moved);
-    until("the stream deleted", || !live(&moved, &took));
+    assert!(live(&moved, &took), "deleted while a move was reserved");
+
+    release.send(()).unwrap();
+    super::BEFORE_ACT.lock().unwrap().remove(&moved.repo);
+    deleted_after_the_move(&moved, &took);
+}
+
+#[test]
+fn a_move_worker_that_fails_to_start_takes_in_no_feed() {
+    let moved = Moved::new("refused-spawn");
+    super::REFUSE_SPAWN
+        .lock()
+        .unwrap()
+        .insert(moved.repo.clone());
+    let took = moved_past_the_grace(&moved, &[TOKEN]);
+    moved
+        .clock
+        .0
+        .fetch_add(MOVES_EVERY_MS + 1, Ordering::SeqCst);
+    moved.here.inner().act_on_moves_if_due();
+    assert!(taken_in(&moved).is_none_or(|at| at < REPLACED_DUE));
+    until("the moves free", || {
+        !moved.here.inner().slot().moves.working
+    });
+
+    let_snapshots_go(&moved);
+    cleanup(&moved);
+    assert!(live(&moved, &took), "deleted before the move was acted on");
+
+    super::REFUSE_SPAWN.lock().unwrap().remove(&moved.repo);
+    deleted_after_the_move(&moved, &took);
+}
+
+#[test]
+fn a_move_worker_that_panics_before_its_first_stage_takes_in_no_feed() {
+    let moved = Moved::new("panic-before-stage");
+    let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = panicked.clone();
+    super::BEFORE_ACT.lock().unwrap().insert(
+        moved.repo.clone(),
+        Arc::new(move || {
+            if !once.swap(true, Ordering::SeqCst) {
+                panic!("the move worker dies before its first stage");
+            }
+        }),
+    );
+    let took = moved_past_the_grace(&moved, &[TOKEN]);
+    moved.tick();
+    until("the worker died", || {
+        panicked.load(Ordering::SeqCst) && !moved.here.inner().slot().moves.working
+    });
+    assert!(taken_in(&moved).is_none_or(|at| at < REPLACED_DUE));
+
+    let_snapshots_go(&moved);
+    cleanup(&moved);
+    assert!(live(&moved, &took), "deleted before the move was acted on");
+
+    super::BEFORE_ACT.lock().unwrap().remove(&moved.repo);
+    deleted_after_the_move(&moved, &took);
+}
+
+#[test]
+fn a_batch_that_leaves_a_later_move_unhandled_takes_in_no_feed() {
+    let moved = Moved::new("later-move");
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = calls.clone();
+    super::BEFORE_ACT.lock().unwrap().insert(
+        moved.repo.clone(),
+        Arc::new(move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+                panic!("the move worker dies on the second move");
+            }
+        }),
+    );
+    let took = moved_past_the_grace(&moved, &[TOKEN, OTHER]);
+    moved.tick();
+    until("the worker died on the second move", || {
+        calls.load(Ordering::SeqCst) >= 2 && !moved.here.inner().slot().moves.working
+    });
+    assert!(taken_in(&moved).is_none_or(|at| at < REPLACED_DUE));
+    let done = moved
+        .here
+        .overview()
+        .moved_away
+        .into_iter()
+        .filter(|view| view.stage == Stage::Done)
+        .count();
+    assert_eq!(done, 1, "the first move is handled, the second is not");
+
+    let_snapshots_go(&moved);
+    cleanup(&moved);
+    assert!(
+        live(&moved, &took),
+        "deleted before the later move was acted on"
+    );
+
+    super::BEFORE_ACT.lock().unwrap().remove(&moved.repo);
+    until("the later move acted on", || {
+        moved.tick();
+        moved
+            .here
+            .overview()
+            .moved_away
+            .iter()
+            .filter(|view| view.stage == Stage::Done)
+            .count()
+            == 2
+    });
+    until("the taken stream deleted", || {
+        moved.tick();
+        !live(&moved, &took)
+    });
 }

@@ -427,7 +427,7 @@ impl Inner {
                 Some((one, checkout))
             })
             .collect();
-        let todo: Vec<MovedAway> = {
+        let (todo, whole) = {
             let mut slot = self.slot();
             let found = checkouts.len();
             let todo: Vec<(MovedAway, PathBuf)> = checkouts
@@ -443,23 +443,40 @@ impl Inner {
             slot.moves
                 .acting
                 .extend(todo.iter().map(|(_, checkout)| checkout.clone()));
-            if todo.len() == found {
-                took_in(&mut slot, &engine, feed);
-            }
-            todo.into_iter().map(|(one, _)| one).collect()
+            let whole = todo.len() == found;
+            (todo, whole)
         };
         if todo.is_empty() {
             return;
         }
+        #[cfg(test)]
+        let refused = todo
+            .iter()
+            .any(|(_, checkout)| REFUSE_SPAWN.lock().unwrap().contains(checkout));
+        #[cfg(not(test))]
+        let refused = false;
+        let todo: Vec<MovedAway> = todo.into_iter().map(|(one, _)| one).collect();
         let inner = Arc::clone(self);
-        let spawned = std::thread::Builder::new()
-            .name("account-moved-away".into())
-            .spawn(move || {
-                let _working = WorkingGuard::new(&inner);
-                for one in todo {
-                    inner.act_on_move(&engine, &one, &rows);
-                }
-            });
+        let spawned = if refused {
+            Err(std::io::Error::other("refused for the test"))
+        } else {
+            std::thread::Builder::new()
+                .name("account-moved-away".into())
+                .spawn(move || {
+                    let _working = WorkingGuard::new(&inner);
+                    for one in todo {
+                        inner.act_on_move(&engine, &one, &rows);
+                    }
+                    // Every move the feed read showed is handled, so the read
+                    // is taken in while the moves are still reserved. A batch
+                    // that left a move to a later look, or ended in a panic,
+                    // takes in nothing.
+                    if whole {
+                        took_in(&mut inner.slot(), &engine, feed);
+                    }
+                })
+                .map(|_| ())
+        };
         if spawned.is_ok() {
             guard.disarm();
         }
@@ -472,6 +489,8 @@ impl Inner {
         let Some(row) = rows.iter().find(|row| row.token == one.token) else {
             return;
         };
+        #[cfg(test)]
+        before_act(&checkout_of(row));
         let to = one.to.to_string();
         // A move a restart stopped part way goes on from what was saved, so
         // a branch already made is not made again.
@@ -842,6 +861,33 @@ impl Inner {
         let laid = continue_work::lay_unless_taken(checkout, &plan, &work, kept, taken)
             .map_err(|e| format!("{e}."))?;
         Ok(laid.kept)
+    }
+}
+
+/// What a test does as a move of a session in a checkout begins, before
+/// any stage of it is saved, by checkout.
+#[cfg(test)]
+pub(super) static BEFORE_ACT: std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, Arc<dyn Fn() + Send + Sync>>,
+> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Checkouts whose move workers fail to start, as when the system refuses
+/// a thread.
+#[cfg(test)]
+pub(super) static REFUSE_SPAWN: std::sync::Mutex<BTreeSet<std::path::PathBuf>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(test)]
+fn before_act(checkout: &Path) {
+    // Called with the hooks unlocked, since a hook may block or panic.
+    let found = BEFORE_ACT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(dir, _)| dunce::canonicalize(dir).ok() == dunce::canonicalize(checkout).ok())
+        .map(|(_, hook)| Arc::clone(hook));
+    if let Some(hook) = found {
+        hook();
     }
 }
 
