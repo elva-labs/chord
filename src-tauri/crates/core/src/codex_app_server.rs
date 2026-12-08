@@ -2945,15 +2945,16 @@ impl AppServer {
             item["tool"].as_str(),
             Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
         );
-        // Its next run belongs to that call, while it has none at work.
+        // Its next run belongs to that call, while it has none at work. A
+        // subagent this session has not seen start, one of the
+        // conversation's before it was resumed, is taken up as its own.
         if sets_working && self.turn.is_some() {
             for thread in receivers(item) {
-                if let Some(child) = self.children.get_mut(&thread) {
-                    child.active = true;
-                    if !child.open {
-                        child.call = call.to_string();
-                        child.prompt = text(&item["prompt"]);
-                    }
+                let child = self.known_child(&thread, call);
+                child.active = true;
+                if !child.open {
+                    child.call = call.to_string();
+                    child.prompt = text(&item["prompt"]);
                 }
             }
         }
@@ -2994,9 +2995,10 @@ impl AppServer {
             if !child_working(&status) || self.turn.is_none() {
                 continue;
             }
-            let Some(child) = self.children.get_mut(&thread).filter(|child| !child.open) else {
+            let child = self.known_child(&thread, call);
+            if child.open {
                 continue;
-            };
+            }
             if !child.active {
                 child.active = true;
                 child.call = call.to_string();
@@ -3004,6 +3006,29 @@ impl AppServer {
             }
             self.start_run(&thread, out);
         }
+    }
+
+    /// The subagent of a thread a call of this session's thread names,
+    /// taken up under that call where this session has not seen it start:
+    /// one of the conversation's from before it was resumed, which has had
+    /// its first run.
+    fn known_child(&mut self, thread: &str, call: &str) -> &mut Child {
+        let named = self.roles.remove(thread);
+        let child = self
+            .children
+            .entry(thread.to_string())
+            .or_insert_with(|| Child {
+                call: call.to_string(),
+                prompt: None,
+                runs: vec![thread.to_string()],
+                named: Named::default(),
+                open: false,
+                active: false,
+            });
+        if let Some(named) = named {
+            child.named = named;
+        }
+        child
     }
 
     /// Starts a run of work of a subagent's, as a task of its own under the
@@ -3056,8 +3081,9 @@ impl AppServer {
         });
     }
 
-    /// The call that started the subagent whose thread a message names,
-    /// where it is one of this session's that works for the turn that runs.
+    /// The call that set working the subagent whose thread a message
+    /// names, where it is one of this session's that works for the turn
+    /// that runs.
     fn child_of(&self, params: &Value) -> Option<String> {
         let thread = params["threadId"].as_str()?;
         self.children

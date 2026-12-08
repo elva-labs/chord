@@ -6588,3 +6588,57 @@ fn each_call_codex_makes_on_its_subagents_is_a_subagents_step_with_its_act() {
         ))
     );
 }
+
+/// A driver that resumed the conversation `THREAD` through `thread/resume`,
+/// with none of its earlier turns played through it.
+fn resumed() -> AppServer {
+    let mut driver = launch_with(&HashMap::new(), |launch| {
+        launch.resume = true;
+        launch.session = Some(THREAD);
+    });
+    let (lines, _) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    assert!(lines.iter().any(|line| line["method"] == "thread/resume"));
+    driver
+}
+
+#[test]
+fn a_resumed_session_takes_up_a_subagent_of_its_conversation_set_working() {
+    for (tool, states) in [
+        ("resumeAgent", json!({"old-child": {"status": "running"}})),
+        ("sendInput", json!({"old-child": {}})),
+        ("followupTask", json!({"old-child": {}})),
+        ("wait", json!({"old-child": {"status": "running"}})),
+    ] {
+        let mut driver = resumed();
+        turn(&mut driver, M1);
+        let mut out = events(&mut driver, &[collab("again", tool, states)]);
+        out.extend(events(
+            &mut driver,
+            &[notification(
+                "turn/started",
+                json!({"threadId": "old-child", "turn": {"id": "oc-2", "status": "inProgress", "items": []}}),
+            )],
+        ));
+        assert_eq!(
+            runs(&out),
+            ["start old-child#again again old-child"],
+            "{tool}"
+        );
+        let asked = read(&mut driver, child_asks(201, "old-child", json!("oc-2")));
+        assert!(asked.writes.is_empty(), "{tool}: {:?}", asked.writes);
+        assert!(
+            matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "again"),
+            "{tool}: {:?}",
+            asked.events
+        );
+    }
+    // A thread no call of its names is still none of its own.
+    let mut driver = resumed();
+    turn(&mut driver, M1);
+    let reading = read(&mut driver, child_asks(202, "stranger", json!(null)));
+    assert!(reading.events.is_empty());
+}
