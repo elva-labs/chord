@@ -4314,7 +4314,9 @@ fn a_goal_is_set_paused_resumed_and_cleared_in_the_thread_and_kept_as_codex_has_
 #[test]
 fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
     use crate::goals::{Goal, GoalEngine, GoalOrigin, GoalStatus, Kept};
-    let terminal = codex_goal("from the terminal", "active", None, (300, 12), (2000, 2010));
+    // Codex keeps the goal's creation time when its objective is changed
+    // in the terminal, as 0.174 does.
+    let terminal = codex_goal("from the terminal", "active", None, (300, 12), (1000, 2010));
     let scenario = [
         ready_scenario(),
         r#"expect "method":"thread/goal/get""#.into(),
@@ -4327,7 +4329,7 @@ fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
             "paused",
             None,
             (300, 12),
-            (2000, 2020),
+            (1000, 2020),
         )),
         "drain".into(),
     ]
@@ -4356,7 +4358,13 @@ fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
     assert_ne!(adopted.generation, older.generation);
     assert_eq!(adopted.status, GoalStatus::Active);
     assert_eq!((adopted.tokens_used, adopted.seconds_used), (300, 12));
-    assert_eq!((adopted.budget, adopted.set_at), (None, 2000));
+    assert_eq!((adopted.budget, adopted.set_at), (None, 1000));
+    // A request a window made for the goal Chord kept is refused.
+    assert_eq!(
+        core.goal_pause(THREAD, "codex", Some(&h.id), &older.generation)
+            .unwrap_err(),
+        "the goal was set again since this request was made"
+    );
     // It is Chord's to pause like any other.
     let paused = core
         .goal_pause(THREAD, "codex", Some(&h.id), &adopted.generation)

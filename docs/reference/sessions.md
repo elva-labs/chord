@@ -1897,10 +1897,13 @@ gives no reason when it finds a goal not met, so a Codex goal has no last
 check.
 
 When a Codex conversation is resumed in Chord, Chord reads the thread's
-goal. A goal set in Codex's own terminal after Chord's takes its place and
-shows as set by the harness; a goal Chord kept that the thread no longer
-has is cleared; and Chord's own goal takes what Codex spent on it
-meanwhile. What Codex tells while one of Chord's requests about the goal
+goal, and in a running session it hears each change Codex tells. A goal
+with another objective than the one Chord keeps, or one set again since,
+was set or changed in Codex's own terminal: it takes the kept goal's place
+as a fresh setting, with what Codex spent on it and none of Chord's tries,
+shows as set by the harness, and a request made for the goal before it is
+refused. A goal Chord kept that the thread no longer has is cleared, and
+Chord's own goal takes what Codex spent on it meanwhile. What Codex tells while one of Chord's requests about the goal
 is carried out is passed over, since the request's answer says the same.
 
 A try is each time the goal was found not met and work went on. A check

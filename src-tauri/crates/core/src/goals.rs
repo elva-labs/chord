@@ -354,25 +354,24 @@ impl Goal {
 }
 
 /// The goal to keep once the harness told `heard` of its own goal, or that
-/// it has none, where `kept` is the one kept. The harness's goal is the
-/// one kept where it was set at the same time or has the same objective;
-/// one set later is a goal set in the harness's own terminal, which takes
-/// the kept one's place; one set earlier says nothing of the kept one. A
-/// goal run by Chord's judge, or by an engine of a later version, is left
-/// as it is.
+/// it has none, where `kept` is the one kept. A report comes after every
+/// request's answer Chord kept, so it is the harness's goal as it is now.
+/// The harness's goal is the one kept where it has the same objective and
+/// was set at the same time; any other is a goal set or changed in the
+/// harness's own terminal, which takes the kept one's place as a fresh
+/// setting. A goal run by Chord's judge, or by an engine of a later
+/// version, is left as it is.
 pub fn heard(kept: Option<Goal>, heard: Option<&Heard>) -> Option<Goal> {
     match (kept, heard) {
         (Some(kept), _) if kept.engine.known() != Some(GoalEngine::Native) => Some(kept),
         (Some(_), None) | (None, None) => None,
         (None, Some(heard)) => Some(Goal::of_harness(heard)),
         (Some(mut kept), Some(heard)) => {
-            if heard.set_at == kept.set_at || heard.objective == kept.objective {
+            if heard.set_at == kept.set_at && heard.objective == kept.objective {
                 kept.hear(heard);
                 Some(kept)
-            } else if heard.set_at > kept.set_at {
-                Some(Goal::of_harness(heard))
             } else {
-                Some(kept)
+                Some(Goal::of_harness(heard))
             }
         }
     }
@@ -903,31 +902,36 @@ mod tests {
     #[test]
     fn what_a_harness_tells_of_its_goal_lands_on_the_goal_it_is() {
         let kept = native("ship", 100);
-        // The same setting, by its time, takes what the harness spent and
-        // its objective as the harness has it now.
-        let same = heard(Some(kept.clone()), Some(&told("ship it", 100))).unwrap();
+        // The same setting takes what the harness spent.
+        let same = heard(Some(kept.clone()), Some(&told("ship", 100))).unwrap();
         assert_eq!(same.generation, kept.generation);
-        assert_eq!(same.objective, "ship it");
         assert_eq!((same.tokens_used, same.seconds_used), (40, 5));
         assert_eq!((same.budget, same.updated_at), (Some(900), 105));
         assert_eq!(same.origin, Kept::Known(GoalOrigin::User));
-        // So does the same objective set again in the harness, as Chord
-        // does when it puts a goal back.
-        let again = heard(Some(kept.clone()), Some(&told("ship", 300))).unwrap();
-        assert_eq!(again.generation, kept.generation);
-        assert_eq!(again.set_at, 300);
-        // Another objective set since is set in the harness's terminal:
-        // it takes the kept goal's place.
-        let later = heard(Some(kept.clone()), Some(&told("other", 300))).unwrap();
-        assert_ne!(later.generation, kept.generation);
-        assert_eq!(later.origin, Kept::Known(GoalOrigin::Harness));
-        assert_eq!(later.engine, Kept::Known(GoalEngine::Native));
-        assert_eq!(later.objective, "other");
-        // One set before says nothing of the kept goal.
-        assert_eq!(
-            heard(Some(kept.clone()), Some(&told("older", 50))),
-            Some(kept.clone())
-        );
+        // Codex keeps a goal's creation time when its objective is changed
+        // in the terminal: that is a goal of the harness's own, a fresh
+        // setting with what the harness spent and none of Chord's tries.
+        let tried = Goal {
+            tries: 3,
+            ..kept.clone()
+        };
+        let edited = heard(Some(tried), Some(&told("ship it", 100))).unwrap();
+        assert_ne!(edited.generation, kept.generation);
+        assert_eq!(edited.origin, Kept::Known(GoalOrigin::Harness));
+        assert_eq!(edited.engine, Kept::Known(GoalEngine::Native));
+        assert_eq!((edited.objective.as_str(), edited.tries), ("ship it", 0));
+        assert_eq!((edited.tokens_used, edited.set_at), (40, 100));
+        // So is the same objective set again there, and another one, set
+        // later or earlier.
+        for (objective, set_at) in [("ship", 300), ("other", 300), ("older", 50)] {
+            let replaced = heard(Some(kept.clone()), Some(&told(objective, set_at))).unwrap();
+            assert_ne!(replaced.generation, kept.generation, "{objective}");
+            assert_eq!(replaced.origin, Kept::Known(GoalOrigin::Harness));
+            assert_eq!(
+                (replaced.objective.as_str(), replaced.set_at),
+                (objective, set_at)
+            );
+        }
         // A harness with no goal clears the kept one.
         assert_eq!(heard(Some(kept), None), None);
         // One told where none is kept is the harness's own.
