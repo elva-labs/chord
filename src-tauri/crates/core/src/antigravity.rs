@@ -377,6 +377,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
         send_now: SendNow::Steers,
         heard: !cfg!(windows),
         terminal_effort: true,
+        goals: Some(crate::goals::GoalEngine::Chord),
         ..Caps::NONE
     },
     modes: Cow::Borrowed(ANTIGRAVITY_MODES),

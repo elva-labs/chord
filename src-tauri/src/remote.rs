@@ -260,6 +260,9 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             }
             payload["host"] = Value::String(host.to_string());
         }
+        chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
+            payload["host"] = Value::String(host.to_string());
+        }
         _ => {}
     }
     payload
@@ -1127,6 +1130,13 @@ mod tests {
         );
         assert_eq!(back["host"], json!("lab"));
         assert_eq!(back["data"]["mine"], json!({ "ssh://lab/srv/api": ["r1"] }));
+        for event in [
+            chord_core::goals::GOAL_CHANGED,
+            chord_core::goals::GOAL_CLEARED,
+        ] {
+            let told = homeward("lab", event, json!({ "conversation": "r1" }));
+            assert_eq!(told, json!({ "conversation": "r1", "host": "lab" }));
+        }
         assert_eq!(
             back["data"]["tokens"]["r1"]["project"],
             json!("ssh://lab/srv/api")

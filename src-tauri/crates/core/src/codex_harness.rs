@@ -160,6 +160,8 @@ pub const CODEX_HARNESS: Description = Description {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: None,
         carries: true,
+        goals: Some(crate::goals::GoalEngine::Native),
+        goal_budget: true,
     },
     modes: Cow::Borrowed(CODEX_MODES),
 };

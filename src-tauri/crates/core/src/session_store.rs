@@ -25,10 +25,16 @@
 //! conversation in a project records a tombstone and bumps the row version
 //! even when the row is already absent.
 //!
+//! Each conversation's goal is kept here too, apart from the versions: the
+//! window does not write it, and every change to it is the core's own,
+//! made through [`SessionStore::edit_goal`], which tells the window of it
+//! as [`crate::goals::GOAL_CHANGED`] or [`crate::goals::GOAL_CLEARED`].
+//!
 //! Forward compatibility follows the release rules: every field defaults on
 //! read (a file without `versions`, `tokenVersions` or `tombstones` reads as
-//! version 0 everywhere) and unknown fields at the top level or inside a token
-//! entry are preserved through writes.
+//! version 0 everywhere, and one without `goals` as no goals) and unknown
+//! fields at the top level, inside a token entry or inside a goal are
+//! preserved through writes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -39,6 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
+use crate::goals::{Goal, GoalChanged, GoalCleared, GOAL_CHANGED, GOAL_CLEARED};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -110,6 +117,9 @@ pub struct SessionData {
     /// handover or stale retries cannot resurrect an archived row.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tombstones: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Each conversation's goal, by conversation id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub goals: BTreeMap<String, Goal>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -129,6 +139,7 @@ impl Default for SessionData {
             token_versions: BTreeMap::new(),
             quarantined: BTreeSet::new(),
             tombstones: BTreeMap::new(),
+            goals: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -324,6 +335,8 @@ impl SessionData {
             }
         }
         self.tombstones = cleaned_tombs;
+        self.goals
+            .retain(|id, goal| !id.is_empty() && !goal.objective.is_empty());
     }
 
     /// Merges legacy window data into an existing store during handover:
@@ -891,6 +904,7 @@ impl SessionStore {
         held.token_versions.clear();
         held.quarantined.clear();
         held.tombstones.clear();
+        held.goals.clear();
         held.revision = 0;
 
         let _guard = self
@@ -1043,6 +1057,81 @@ impl SessionStore {
             entry: None,
             entries: Vec::new(),
         })
+    }
+
+    /// The goal kept for conversation `id`, if any.
+    pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
+        Ok(self.get()?.data.goals.get(id).cloned())
+    }
+
+    /// Changes the goal of conversation `id` on a fresh read under the
+    /// cross-process lock: `edit` is given the goal kept, if any, and
+    /// answers with the one to keep, None to clear it, or an error that
+    /// leaves the store as it was. A change is written and told to the
+    /// window; the answer is the goal kept after it.
+    pub fn edit_goal(
+        &self,
+        id: &str,
+        edit: impl FnOnce(Option<Goal>) -> Result<Option<Goal>, String>,
+    ) -> Result<Option<Goal>, String> {
+        if id.is_empty() {
+            return Err("a goal belongs to a conversation, and none was named".into());
+        }
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _file_lock = lock_resolved(&target)?;
+        let mut data = match read_file(&target) {
+            Found::Whole(data) => *data,
+            Found::Missing => {
+                return Err(
+                    "the session store has not been initialized yet; hand over first".into(),
+                );
+            }
+            Found::Unreadable(reason) => {
+                eprintln!("chord: {reason}");
+                return Err(reason);
+            }
+        };
+        let kept = data.goals.get(id).cloned();
+        let next = edit(kept.clone())?;
+        if let Some(goal) = &next {
+            if goal.objective.is_empty() {
+                return Err("a goal needs an objective".into());
+            }
+        }
+        if next == kept {
+            return Ok(next);
+        }
+        match &next {
+            Some(goal) => data.goals.insert(id.to_string(), goal.clone()),
+            None => data.goals.remove(id),
+        };
+        data.revision = data.revision.saturating_add(1);
+        write_atomic_resolved(&target, &render(&data)?)?;
+        self.announce(&data);
+        match &next {
+            Some(goal) => events::emit(
+                &self.sink,
+                GOAL_CHANGED,
+                &GoalChanged {
+                    host: None,
+                    conversation: id.to_string(),
+                    goal: goal.clone(),
+                },
+            ),
+            None => events::emit(
+                &self.sink,
+                GOAL_CLEARED,
+                &GoalCleared {
+                    host: None,
+                    conversation: id.to_string(),
+                },
+            ),
+        }
+        Ok(next)
     }
 
     fn announce(&self, data: &SessionData) {
@@ -2080,5 +2169,158 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    fn goal(objective: &str) -> Goal {
+        Goal::new(objective, None, crate::goals::GoalEngine::Chord, 10).unwrap()
+    }
+
+    fn told(events: &[(String, Value)]) -> Vec<&str> {
+        events.iter().map(|(event, _)| event.as_str()).collect()
+    }
+
+    #[test]
+    fn a_goal_is_not_kept_before_the_store_is() {
+        let (_home, sink, store) = make_store();
+        assert!(store.edit_goal("s1", |_| Ok(Some(goal("ship")))).is_err());
+        assert!(!store.path().exists());
+        assert!(sink.take().is_empty());
+    }
+
+    #[test]
+    fn a_goal_is_kept_changed_and_cleared_and_each_change_is_told() {
+        let (_home, sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        sink.take();
+
+        let kept = store.edit_goal("s1", |_| Ok(Some(goal("ship")))).unwrap();
+        assert_eq!(kept, Some(goal("ship")));
+        let events = sink.take();
+        assert_eq!(told(&events), [SESSION_STORE_CHANGED, GOAL_CHANGED]);
+        assert_eq!(
+            events[1].1,
+            serde_json::json!({ "conversation": "s1", "goal": goal("ship") })
+        );
+        let stored = store.get().unwrap().data;
+        assert_eq!(stored.revision, 2);
+        assert_eq!(stored.goals.get("s1"), Some(&goal("ship")));
+        // A goal moves no row or token version.
+        assert_eq!(stored.version_of("s1"), 0);
+        assert_eq!(stored.token_version_of("s1"), 0);
+
+        let paused = store
+            .edit_goal("s1", |kept| {
+                let mut goal = kept.unwrap();
+                goal.pause(11);
+                Ok(Some(goal))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(paused.paused);
+        assert_eq!(store.goal("s1").unwrap(), Some(paused.clone()));
+        assert_eq!(told(&sink.take()), [SESSION_STORE_CHANGED, GOAL_CHANGED]);
+
+        // Nothing changed is nothing written or told.
+        store.edit_goal("s1", Ok).unwrap();
+        assert!(sink.take().is_empty());
+        assert_eq!(store.get().unwrap().data.revision, 3);
+
+        // An edit that fails leaves the goal as it was.
+        assert!(store
+            .edit_goal("s1", |_| Err("refused".to_string()))
+            .is_err());
+        assert!(store
+            .edit_goal("s1", |_| Ok(Some(Goal::default())))
+            .is_err());
+        assert_eq!(store.goal("s1").unwrap(), Some(paused));
+        assert!(sink.take().is_empty());
+
+        assert_eq!(store.edit_goal("s1", |_| Ok(None)).unwrap(), None);
+        let events = sink.take();
+        assert_eq!(told(&events), [SESSION_STORE_CHANGED, GOAL_CLEARED]);
+        assert_eq!(events[1].1, serde_json::json!({ "conversation": "s1" }));
+        assert!(store.get().unwrap().data.goals.is_empty());
+        assert!(store.edit_goal("", |_| Ok(Some(goal("ship")))).is_err());
+    }
+
+    #[test]
+    fn a_store_kept_before_goals_reads_with_none() {
+        let (_home, _sink, store) = make_store();
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(
+            store.path(),
+            r#"{"version":1,"revision":3,"mine":{"/repo":["s1"]},"names":{},"ownNames":[],"placeholderNames":[],"tokens":{}}"#,
+        )
+        .unwrap();
+        let stored = store.get().unwrap();
+        assert!(!stored.unreadable);
+        assert!(stored.data.goals.is_empty());
+        let raw: Value = serde_json::from_str(&render(&stored.data).unwrap()).unwrap();
+        assert!(raw.get("goals").is_none());
+    }
+
+    #[test]
+    fn a_kept_goal_reads_with_its_fields_defaulted_and_keeps_what_it_does_not_know() {
+        let (_home, _sink, store) = make_store();
+        std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+        std::fs::write(
+            store.path(),
+            r#"{"version":1,"revision":3,"mine":{},"names":{},"ownNames":[],"placeholderNames":[],"tokens":{},
+               "goals":{"s1":{"objective":"ship","reviewer":"lead"},"s2":{"status":"active"}}}"#,
+        )
+        .unwrap();
+        let kept = store.goal("s1").unwrap().unwrap();
+        assert_eq!(kept.objective, "ship");
+        assert_eq!(kept.status, crate::goals::GoalStatus::Active);
+        assert_eq!((kept.tries, kept.paused, kept.budget), (0, false, None));
+        store.hand_over(SessionData::default()).unwrap();
+        store
+            .update(
+                &Change::Adopt {
+                    project: "/repo".into(),
+                    id: "s3".into(),
+                },
+                Some(0),
+            )
+            .unwrap();
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap();
+        assert_eq!(raw["goals"]["s1"]["reviewer"], Value::String("lead".into()));
+        // One with no objective is no goal.
+        let mut data = store.get().unwrap().data;
+        data.sanitize();
+        assert!(!data.goals.contains_key("s2"));
+    }
+
+    /// The store as the version before goals reads it: every field it
+    /// knows, and the rest kept as it came.
+    #[derive(Serialize, Deserialize)]
+    struct BeforeGoals {
+        #[serde(default)]
+        mine: BTreeMap<String, Vec<String>>,
+        #[serde(flatten)]
+        extra: BTreeMap<String, Value>,
+    }
+
+    #[test]
+    fn the_version_before_goals_reads_a_store_with_goals_and_writes_them_back() {
+        let mut data = SessionData::default();
+        data.mine.insert("/repo".into(), vec!["s1".into()]);
+        data.goals.insert("s1".into(), goal("ship"));
+        let written = render(&data).unwrap();
+        let before: BeforeGoals = serde_json::from_str(&written).unwrap();
+        assert_eq!(before.mine.get("/repo").unwrap(), &vec!["s1".to_string()]);
+        let rewritten = serde_json::to_string(&before).unwrap();
+        let after: SessionData = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(after.goals.get("s1"), Some(&goal("ship")));
+    }
+
+    #[test]
+    fn a_hand_over_brings_no_goal() {
+        let (_home, _sink, store) = make_store();
+        let mut held = SessionData::default();
+        held.goals.insert("s1".into(), goal("ship"));
+        let stored = store.hand_over(held).unwrap();
+        assert!(stored.data.goals.is_empty());
     }
 }

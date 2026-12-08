@@ -121,6 +121,11 @@ export interface HarnessCaps {
   startedColdAfterMinutes: number | null;
   /** Its conversations can be carried to another machine and continued there. */
   carries: boolean;
+  /** Who runs a session's goal: the harness's own goals, or Chord's judge.
+      Null for a harness whose sessions take no goal. */
+  goals: GoalEngine | null;
+  /** A goal can be given a budget of tokens, which the harness keeps. */
+  goalBudget: boolean;
 }
 
 /** A harness as the core describes it: every list and label naming a
@@ -3126,6 +3131,66 @@ export interface SessionStoreData {
   tokenVersions?: Record<string, number>;
   quarantined?: string[];
   tombstones?: Record<string, Record<string, number>>;
+  /** Each conversation's goal, by conversation id. The core alone writes
+      them, through the goal requests. */
+  goals?: Record<string, SessionGoal>;
+}
+
+/** Who runs a session's goal: the harness's own goals, or Chord, which
+    judges after each turn whether the goal is met. */
+export type GoalEngine = "native" | "chord";
+
+/** Where a goal's work stands. Whether the user paused it is apart, in
+    `paused`. `stopped` is after five tries in a row; `budgetSpent` is the
+    harness's own budget spent; `waitsForLimit` is held by a usage limit. */
+export type GoalStatus = "active" | "met" | "stuck" | "stopped" | "budgetSpent" | "waitsForLimit";
+
+/** A session's goal as the core keeps it. */
+export interface SessionGoal {
+  objective: string;
+  status: GoalStatus;
+  /** Set by the user through Chord, or in the harness's own terminal. */
+  origin: "user" | "harness";
+  engine: GoalEngine;
+  /** The tokens it may spend, where the harness keeps a budget. */
+  budget?: number;
+  /** The tokens spent and the seconds worked on it since it was set. */
+  tokensUsed: number;
+  secondsUsed: number;
+  /** The last check that found it not met, with why and when (seconds
+      since the epoch). */
+  lastCheck?: { reason: string; at: number };
+  /** The tries in a row since the user last wrote, each a time it was
+      found not met and work went on. It stops after five. */
+  tries: number;
+  /** Paused by the user: the running turn finishes and no more goal turns
+      start until Resume. */
+  paused: boolean;
+  setAt: number;
+  updatedAt: number;
+}
+
+/** The conversation a goal request is about: the project it runs in, which
+    names the core that keeps its goal, its harness, and the integrated
+    session running it where one is. */
+export interface GoalTarget {
+  project: string;
+  conversation: string;
+  harness: string;
+  session?: string | null;
+}
+
+/** A conversation's goal was set or changed. */
+export interface GoalChanged {
+  host?: string | null;
+  conversation: string;
+  goal: SessionGoal;
+}
+
+/** A conversation's goal was cleared. */
+export interface GoalCleared {
+  host?: string | null;
+  conversation: string;
 }
 
 /** The core's current state for one conversation id, returned on conflict. */
@@ -3720,6 +3785,19 @@ export interface Core {
   ): Promise<SessionStoreUpdateOutcome>;
   /** The session store changed on a local or remote core. */
   onSessionStoreChanged(handler: (event: SessionStoreChanged) => void): Promise<() => void>;
+  /** Sets a conversation's goal in place of any it had, with a budget of
+      tokens where its harness keeps one; answers with the goal kept. */
+  goalSet(target: GoalTarget, objective: string, budget?: number | null): Promise<SessionGoal>;
+  /** Clears a conversation's goal; answers whether it had one. */
+  goalClear(target: GoalTarget): Promise<boolean>;
+  /** Pauses a conversation's goal: no more goal turns after the running one. */
+  goalPause(target: GoalTarget): Promise<SessionGoal>;
+  /** Resumes a conversation's goal, with its tries counted afresh. */
+  goalResume(target: GoalTarget): Promise<SessionGoal>;
+  /** A conversation's goal was set or changed, on a local or remote core. */
+  onGoalChanged(handler: (event: GoalChanged) => void): Promise<() => void>;
+  /** A conversation's goal was cleared, on a local or remote core. */
+  onGoalCleared(handler: (event: GoalCleared) => void): Promise<() => void>;
   /** The user's own stylesheet on the machine the window runs on. */
   stylesGet(): Promise<UserStyles>;
   /** Writes it, once it passes; rejects with the reason when it does not.
@@ -4470,6 +4548,17 @@ const tauriCore: Core = {
       handler(event.payload),
     );
   },
+  goalSet: (target, objective, budget) =>
+    invoke<SessionGoal>("goal_set", { ...target, session: target.session ?? null, objective, budget: budget ?? null }),
+  goalClear: (target) => invoke<boolean>("goal_clear", { ...target, session: target.session ?? null }),
+  goalPause: (target) => invoke<SessionGoal>("goal_pause", { ...target, session: target.session ?? null }),
+  goalResume: (target) => invoke<SessionGoal>("goal_resume", { ...target, session: target.session ?? null }),
+  async onGoalChanged(handler) {
+    return listen<GoalChanged>("goal_changed", (event) => handler(event.payload));
+  },
+  async onGoalCleared(handler) {
+    return listen<GoalCleared>("goal_cleared", (event) => handler(event.payload));
+  },
   stylesGet: () => invoke<UserStyles>("styles_get"),
   stylesSet: (css) => invoke<UserStyles>("styles_set", { css }),
   async onStylesChanged(handler) {
@@ -5043,6 +5132,24 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async onSessionStoreChanged() {
+    return () => {};
+  },
+  async goalSet() {
+    throw new Error("no core");
+  },
+  async goalClear() {
+    throw new Error("no core");
+  },
+  async goalPause() {
+    throw new Error("no core");
+  },
+  async goalResume() {
+    throw new Error("no core");
+  },
+  async onGoalChanged() {
+    return () => {};
+  },
+  async onGoalCleared() {
     return () => {};
   },
   async stylesGet() {

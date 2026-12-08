@@ -719,6 +719,160 @@ impl Core {
         self.session_store()?.update(change, base_version)
     }
 
+    /// Sets the goal of `conversation`, a conversation of `harness`, in
+    /// place of any it had, with a budget of tokens where the harness keeps
+    /// one. The engine that runs it is told first, through the integrated
+    /// `session` running the conversation where one is; the store keeps it
+    /// once the engine took it. Answers with the goal kept.
+    pub fn goal_set(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+        objective: &str,
+        budget: Option<u64>,
+    ) -> Result<crate::goals::Goal, String> {
+        let adapter = self.goal_harness(harness)?;
+        let caps = adapter.caps();
+        let Some(engine) = caps.goals else {
+            return Err(format!(
+                "{} sessions take no goal",
+                adapter.describe().product
+            ));
+        };
+        if budget.is_some() && !caps.goal_budget {
+            return Err(format!(
+                "{} keeps no budget for a goal",
+                adapter.describe().product
+            ));
+        }
+        let goal = crate::goals::Goal::new(objective, budget, engine, now_secs())?;
+        let store = self.goal_store()?;
+        crate::goals::engine_for(adapter, engine).ask(&crate::goals::Asked {
+            conversation,
+            harness,
+            session,
+            ask: crate::goals::Ask::Set,
+            goal: &goal,
+        })?;
+        store
+            .edit_goal(conversation, |_| Ok(Some(goal)))?
+            .ok_or_else(|| "the goal was not kept".to_string())
+    }
+
+    /// Clears the goal of `conversation`, telling the engine that runs it
+    /// first. Answers whether there was one.
+    pub fn goal_clear(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+    ) -> Result<bool, String> {
+        let adapter = self.goal_harness(harness)?;
+        let store = self.goal_store()?;
+        let Some(goal) = store.goal(conversation)? else {
+            return Ok(false);
+        };
+        crate::goals::engine_for(adapter, goal.engine).ask(&crate::goals::Asked {
+            conversation,
+            harness,
+            session,
+            ask: crate::goals::Ask::Clear,
+            goal: &goal,
+        })?;
+        store.edit_goal(conversation, |_| Ok(None))?;
+        Ok(true)
+    }
+
+    /// Pauses the goal of `conversation`: the running turn finishes and no
+    /// more goal turns start until it is resumed. Answers with the goal
+    /// kept.
+    pub fn goal_pause(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+    ) -> Result<crate::goals::Goal, String> {
+        self.goal_turn(
+            conversation,
+            harness,
+            session,
+            crate::goals::Ask::Pause,
+            |goal, now| goal.pause(now),
+        )
+    }
+
+    /// Resumes the goal of `conversation`, with its tries counted afresh.
+    /// Answers with the goal kept.
+    pub fn goal_resume(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+    ) -> Result<crate::goals::Goal, String> {
+        self.goal_turn(
+            conversation,
+            harness,
+            session,
+            crate::goals::Ask::Resume,
+            |goal, now| goal.resume(now),
+        )
+    }
+
+    /// The harness a goal request names.
+    fn goal_harness(&self, harness: &str) -> Result<&dyn adapter::Harness, String> {
+        self.registry
+            .adapter_for(harness)
+            .ok_or_else(|| format!("no harness is called {harness}"))
+    }
+
+    /// The session store goals are kept in, once it is there and readable,
+    /// so that no engine is told of a goal the store could not keep.
+    fn goal_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
+        let store = self.session_store()?;
+        let stored = store.get()?;
+        if !stored.stored || stored.unreadable {
+            return Err("the session store is not there to keep a goal in".to_string());
+        }
+        Ok(store)
+    }
+
+    /// Pauses or resumes the goal of `conversation` by `change`: the engine
+    /// is told of the goal as it will be, and the store then makes the same
+    /// change to the goal it keeps. A goal the change leaves as it was is
+    /// not told of.
+    fn goal_turn(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+        ask: crate::goals::Ask,
+        change: impl Fn(&mut crate::goals::Goal, u64) -> bool,
+    ) -> Result<crate::goals::Goal, String> {
+        let adapter = self.goal_harness(harness)?;
+        let store = self.goal_store()?;
+        let none = || "this session has no goal".to_string();
+        let mut goal = store.goal(conversation)?.ok_or_else(none)?;
+        let now = now_secs();
+        if !change(&mut goal, now) {
+            return Ok(goal);
+        }
+        crate::goals::engine_for(adapter, goal.engine).ask(&crate::goals::Asked {
+            conversation,
+            harness,
+            session,
+            ask,
+            goal: &goal,
+        })?;
+        store
+            .edit_goal(conversation, |kept| {
+                let mut kept = kept.ok_or_else(none)?;
+                change(&mut kept, now);
+                Ok(Some(kept))
+            })?
+            .ok_or_else(none)
+    }
+
     /// Whether a switch of the settings is on, as stored, or as by default
     /// where there are none.
     fn switched_on(&self, switch: impl Fn(&crate::settings::Settings) -> bool) -> bool {

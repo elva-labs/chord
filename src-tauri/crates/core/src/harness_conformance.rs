@@ -215,6 +215,19 @@ fn parts(registry: &Registry) -> Vec<String> {
             caps.carries == harness.carry().is_some(),
             "carries is not whether it has carry",
         );
+        let native_goals = caps.goals == Some(crate::goals::GoalEngine::Native);
+        check(
+            native_goals == harness.goals().is_some(),
+            "runs goals natively is not whether it has goals of its own",
+        );
+        check(
+            caps.goals.is_none() || conversation,
+            "takes a goal with no conversation",
+        );
+        check(
+            !caps.goal_budget || native_goals,
+            "has a goal budget with no goals of its own to keep it",
+        );
         check(
             !caps.heard || harness.installer().is_some(),
             "is heard with no installer to hear it by",
@@ -888,6 +901,8 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     broken.caps.heard = true;
     broken.caps.files_back = true;
     broken.caps.lists_models = true;
+    broken.caps.goals = Some(crate::goals::GoalEngine::Chord);
+    broken.caps.goal_budget = true;
     broken.models = Cow::Borrowed(&[crate::models::ModelEntry {
         id: Cow::Borrowed("gemini-pro"),
         label: Cow::Borrowed("Gemini Pro"),
@@ -912,6 +927,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
         [
             "gemini: integrated is not whether it has a conversation",
             "gemini: lists_models is not whether it has models",
+            "gemini: has a goal budget with no goals of its own to keep it",
             "gemini: is heard with no installer to hear it by",
             "gemini: puts files back with no going back",
         ]

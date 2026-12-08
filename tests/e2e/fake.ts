@@ -858,6 +858,53 @@ export async function installFakeCore(
           return { found: true as const, unreadable: true as const, data: emptySessions() };
         }
       };
+      type FakeGoal = Record<string, unknown> & { paused: boolean; status: string; tries: number };
+      type GoalTarget = { project: string; conversation: string; harness: string; session?: string | null };
+      const goalsOf = (project: string): Record<string, FakeGoal> =>
+        (readSessionStore(project).data as { goals?: Record<string, FakeGoal> }).goals ?? {};
+      /** Carries out a goal request as the core does: records it, then keeps
+          what `change` makes of the goal, None to clear it, and tells the
+          window of a change. */
+      const keepGoal = (
+        target: GoalTarget,
+        ask: "set" | "clear" | "pause" | "resume",
+        change: (goal: FakeGoal) => FakeGoal | null,
+      ) => {
+        const res = readSessionStore(target.project);
+        if (res.unreadable || !res.found) throw new Error("the session store is not there to keep a goal in");
+        const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
+        const goals = { ...(data.goals ?? {}) };
+        const kept = goals[target.conversation];
+        if (kept === undefined && ask !== "set") throw new Error("this session has no goal");
+        const next = change(kept as FakeGoal);
+        if (next === kept) return kept;
+        const w = window as unknown as {
+          __goalAsks?: unknown[];
+          __goalChanged?: (event: unknown) => void;
+          __goalCleared?: (event: unknown) => void;
+        };
+        (w.__goalAsks ??= []).push({
+          conversation: target.conversation,
+          harness: target.harness,
+          session: target.session ?? null,
+          ask,
+          objective: (next ?? kept).objective,
+        });
+        if (next === null) delete goals[target.conversation];
+        else goals[target.conversation] = { ...next, updatedAt: Math.floor(Date.now() / 1000) };
+        data.goals = goals;
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(target.project), JSON.stringify(data));
+        emitSessionStore(target.project, data);
+        const host = hostFromProject(target.project);
+        const told = {
+          ...(host === null ? {} : { host }),
+          conversation: target.conversation,
+        };
+        if (next === null) w.__goalCleared?.(told);
+        else w.__goalChanged?.({ ...told, goal: goals[target.conversation] });
+        return next;
+      };
       const emitSessionStore = (project: string, data: ReturnType<typeof emptySessions>) => {
         const host = hostFromProject(project);
         const w = window as unknown as {
@@ -3791,6 +3838,65 @@ export async function installFakeCore(
         },
         onSessionStoreChanged: async (handler: (event: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__sessionStoreChanged = handler;
+          return () => {};
+        },
+        // Goals are kept in the fake store as the core keeps them, and each
+        // request is recorded in `__goalAsks`, as the core's stub engine
+        // records it, for a test to read.
+        goalSet: async (
+          target: { project: string; conversation: string; harness: string; session?: string | null },
+          objective: string,
+          budget?: number | null,
+        ) => {
+          const harness = integrated().harnesses().find((h) => h.id === target.harness);
+          if (!harness) throw new Error(`no harness is called ${target.harness}`);
+          if (harness.caps.goals === null) throw new Error(`${harness.product} sessions take no goal`);
+          if (budget != null && !harness.caps.goalBudget) {
+            throw new Error(`${harness.product} keeps no budget for a goal`);
+          }
+          const trimmed = objective.trim();
+          if (trimmed === "") throw new Error("a goal needs an objective");
+          const now = Math.floor(Date.now() / 1000);
+          const goal = {
+            objective: trimmed,
+            status: "active",
+            origin: "user",
+            engine: harness.caps.goals,
+            ...(budget != null ? { budget } : {}),
+            tokensUsed: 0,
+            secondsUsed: 0,
+            tries: 0,
+            paused: false,
+            setAt: now,
+            updatedAt: now,
+          };
+          return keepGoal(target, "set", () => goal);
+        },
+        goalClear: async (target: { project: string; conversation: string; harness: string; session?: string | null }) => {
+          const kept = goalsOf(target.project)[target.conversation];
+          if (kept === undefined) return false;
+          keepGoal(target, "clear", () => null);
+          return true;
+        },
+        goalPause: async (target: { project: string; conversation: string; harness: string; session?: string | null }) =>
+          keepGoal(target, "pause", (goal) => (goal.paused ? goal : { ...goal, paused: true })),
+        goalResume: async (target: { project: string; conversation: string; harness: string; session?: string | null }) =>
+          keepGoal(target, "resume", (goal) =>
+            !goal.paused && goal.status !== "stopped" && goal.tries === 0
+              ? goal
+              : {
+                  ...goal,
+                  paused: false,
+                  tries: 0,
+                  status: goal.status === "stopped" ? "active" : goal.status,
+                },
+          ),
+        onGoalChanged: async (handler: (event: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__goalChanged = handler;
+          return () => {};
+        },
+        onGoalCleared: async (handler: (event: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__goalCleared = handler;
           return () => {};
         },
       };
