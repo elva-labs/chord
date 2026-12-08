@@ -3,7 +3,7 @@
 //! The hub is the core's [`Sink`] where more than one window, or one that
 //! comes and goes, talks to it. Each client is a writer the hub never waits
 //! on: what goes to it is put in its queue, and a thread of its own drains
-//! the queue to the writer. A client whose queue grows past its limit is cut
+//! the queue to the writer. A client whose queue reaches its limit is cut
 //! off, so a client that stops reading costs memory up to that limit and
 //! never holds up an agent.
 //!
@@ -13,8 +13,11 @@
 //! log a client can be replayed from. A pty's bytes go into a ring of its
 //! latest output with their running offset, and from there to the clients
 //! attached to that pty: its spawner, and any that asked with `pty_attach`.
+//! A client whose queue is above a mark stops being sent a pty's bytes and
+//! is sent them from the ring once it has drained, so terminal output never
+//! cuts a client off and never waits for one.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -43,8 +46,22 @@ pub struct Limits {
     pub log_age: Duration,
     /// The most of a pty's latest output its ring holds.
     pub ring_bytes: usize,
-    /// The most that may wait for one client before it is cut off.
+    /// The most that may wait for one client before it is cut off. A pty's
+    /// bytes are held back from a client while a quarter of this waits,
+    /// and sent from the ring once an eighth or less does.
     pub queue_bytes: usize,
+}
+
+impl Limits {
+    /// Above this much waiting, a client is sent no more of a pty's bytes.
+    fn pty_high(&self) -> usize {
+        self.queue_bytes / 4
+    }
+
+    /// At or below this much waiting, a client held back is sent the rest.
+    fn pty_low(&self) -> usize {
+        self.queue_bytes / 8
+    }
 }
 
 impl Default for Limits {
@@ -100,6 +117,7 @@ struct State {
     next_client: ClientId,
     /// The number the next event gets; the first is 1.
     next_seq: u64,
+    /// The latest events, numbered with no gaps between them.
     log: VecDeque<Logged>,
     log_bytes: usize,
     rings: HashMap<String, Ring>,
@@ -307,36 +325,72 @@ impl Hub {
 
     /// Attaches `client` to a pty's output: what the ring holds from `from`
     /// goes to it, then every byte after. Where the ring no longer holds
-    /// `from`, or never held it, the bytes start where the ring does.
+    /// `from`, or never held it, the bytes start where the ring does. A pty
+    /// that has ended is attached to until its end leaves the log: its ring
+    /// is sent whole, and nothing follows.
     pub fn attach(&self, client: ClientId, pty: &str, from: u64) -> Result<Attached, String> {
         let mut state = self.lock();
-        if !state.clients.contains_key(&client) {
-            return Err("no such client".into());
-        }
-        let ring = state.rings.get_mut(pty).ok_or("no such session")?;
+        self.trim(&mut state, Instant::now());
+        let State { clients, rings, .. } = &mut *state;
+        let queue = clients.get(&client).ok_or("no such client")?.queue.as_ref();
+        let ring = rings.get_mut(pty).ok_or("no such session")?;
         let truncated = from < ring.start || from > ring.end();
         let start = if truncated { ring.start } else { from };
-        let lines: Vec<Arc<str>> = ring
-            .since(start)
-            .map(|(at, bytes)| line(pty, at, &bytes))
-            .collect();
-        ring.attached.insert(client);
-        let queue = Arc::clone(&state.clients[&client].queue);
-        let mut fits = true;
-        for line in lines {
-            fits &= queue.put(line, self.limits.queue_bytes);
+        ring.attached.insert(client, Some(start));
+        let ended = ring.ended.is_some();
+        self.catch_up(pty, ring, client, queue, ended);
+        if ended {
+            ring.attached.remove(&client);
         }
-        let closers = if fits {
-            Vec::new()
-        } else {
-            self.cut(&mut state, &[client])
-        };
-        drop(state);
-        run(closers);
         Ok(Attached {
             from: start,
             truncated,
         })
+    }
+
+    /// Sends `client`, held back on a pty, what the ring holds from where
+    /// it was, in pieces while its queue is under the pty mark, or all of
+    /// it with `all`. Where it is all sent, the client is sent the pty's
+    /// bytes live again; otherwise its writer asks for the rest once it has
+    /// drained. The first piece says `truncated` where the ring had moved
+    /// past where the client was.
+    fn catch_up(&self, pty: &str, ring: &mut Ring, client: ClientId, queue: &Queue, all: bool) {
+        let Some(Some(mut at)) = ring.attached.get(&client).copied() else {
+            return;
+        };
+        let mut truncated = false;
+        if at < ring.start {
+            at = ring.start;
+            truncated = true;
+        }
+        while at < ring.end() {
+            if !all && queue.bytes() > self.limits.pty_high() {
+                // Kept as it was, so a jump is still told when it resumes.
+                if !truncated {
+                    ring.attached.insert(client, Some(at));
+                }
+                queue.hold_back();
+                return;
+            }
+            let piece = ring.piece(at, REPLAY_PIECE);
+            queue.put(line(pty, at, &piece, truncated), usize::MAX);
+            truncated = false;
+            at += piece.len() as u64;
+        }
+        ring.attached.insert(client, None);
+    }
+
+    /// The client's writer has drained what held it back: it is sent what
+    /// it missed of every pty it is held back on.
+    fn resume(&self, client: ClientId) {
+        let mut state = self.lock();
+        let State { clients, rings, .. } = &mut *state;
+        let Some(queue) = clients.get(&client).map(|c| c.queue.as_ref()) else {
+            return;
+        };
+        for (pty, ring) in rings.iter_mut() {
+            self.catch_up(pty, ring, client, queue, false);
+        }
     }
 
     /// Makes the ring for a pty just started, with `client` attached.
@@ -345,32 +399,40 @@ impl Hub {
         let attached = state.clients.contains_key(&client);
         let ring = state.rings.entry(pty.to_string()).or_default();
         if attached {
-            ring.attached.insert(client);
+            ring.attached.insert(client, None);
         }
     }
 
-    /// A pty's bytes: into its ring, and out to whoever is attached.
+    /// A pty's bytes: into its ring, and out to whoever is attached and not
+    /// held back. A client whose queue is above the pty mark is held back
+    /// from here, and sent the rest from the ring once it has drained.
     pub fn output(&self, pty: &str, bytes: &[u8]) {
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         let mut state = self.lock();
-        let Some(ring) = state.rings.get_mut(pty) else {
+        let State { clients, rings, .. } = &mut *state;
+        let Some(ring) = rings.get_mut(pty) else {
             return;
         };
+        if ring.ended.is_some() {
+            return;
+        }
         let at = ring.end();
         ring.push(bytes, self.limits.ring_bytes);
-        let to: Vec<ClientId> = ring.attached.iter().copied().collect();
-        let line: Arc<str> = output_line(pty, at, &data).into();
-        let mut over = Vec::new();
-        for client in to {
-            if let Some(c) = state.clients.get(&client) {
-                if !c.queue.put(Arc::clone(&line), self.limits.queue_bytes) {
-                    over.push(client);
-                }
+        let line: Arc<str> = output_line(pty, at, &data, false).into();
+        for (client, behind) in ring.attached.iter_mut() {
+            if behind.is_some() {
+                continue;
+            }
+            let Some(queue) = clients.get(client).map(|c| &c.queue) else {
+                continue;
+            };
+            if queue.bytes() > self.limits.pty_high() {
+                *behind = Some(at);
+                queue.hold_back();
+            } else {
+                queue.put(Arc::clone(&line), usize::MAX);
             }
         }
-        let closers = self.cut(&mut state, &over);
-        drop(state);
-        run(closers);
     }
 
     /// Removes the clients in `over` whose queues overflowed, and hands
@@ -392,6 +454,29 @@ impl Hub {
         closers
     }
 
+    /// A pty has ended with event `seq`: whoever was held back on it is sent
+    /// the rest of its bytes ahead of the end, and the ring stays, with
+    /// nobody attached, while the end is in the log.
+    fn end_ring(&self, state: &mut State, pty: &str, seq: u64) {
+        let State { clients, rings, .. } = state;
+        let Some(ring) = rings.get_mut(pty) else {
+            return;
+        };
+        let behind: Vec<ClientId> = ring
+            .attached
+            .iter()
+            .filter(|(_, behind)| behind.is_some())
+            .map(|(client, _)| *client)
+            .collect();
+        for client in behind {
+            if let Some(queue) = clients.get(&client).map(|c| c.queue.as_ref()) {
+                self.catch_up(pty, ring, client, queue, true);
+            }
+        }
+        ring.attached.clear();
+        ring.ended = Some(seq);
+    }
+
     /// Drops what the log holds past its size or its age.
     fn trim(&self, state: &mut State, now: Instant) {
         while let Some(oldest) = state.log.front() {
@@ -402,6 +487,13 @@ impl Hub {
             state.log_bytes -= oldest.line.len();
             state.log.pop_front();
         }
+        // An ended pty's ring is kept while its end is in the log.
+        let first = state.log.front().map(|logged| logged.seq);
+        state.rings.retain(|_, ring| match (ring.ended, first) {
+            (None, _) => true,
+            (Some(end), Some(first)) => end >= first,
+            (Some(_), None) => false,
+        });
     }
 }
 
@@ -420,6 +512,7 @@ impl State {
         if next < first {
             return None;
         }
+        // The log's numbers run on with no gaps, so position is number.
         let skip = (next - first) as usize;
         Some(
             self.log
@@ -455,6 +548,11 @@ impl Sink for Hub {
         let seq = state.next_seq;
         state.next_seq += 1;
         let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
+        if event == crate::pty::SESSION_ENDED {
+            if let Some(id) = payload.get("id").and_then(Value::as_str) {
+                self.end_ring(&mut state, id, seq);
+            }
+        }
         if line.len() <= self.limits.log_bytes {
             state.log_bytes += line.len();
             state.log.push_back(Logged {
@@ -462,13 +560,13 @@ impl Sink for Hub {
                 at: now,
                 line: Arc::clone(&line),
             });
+        } else {
+            // A replay from before this event would leave it out, so none
+            // is given: the log starts again after it.
+            state.log.clear();
+            state.log_bytes = 0;
         }
         self.trim(&mut state, now);
-        if event == crate::pty::SESSION_ENDED {
-            if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                state.rings.remove(id);
-            }
-        }
         let over: Vec<ClientId> = state
             .clients
             .iter()
@@ -487,17 +585,19 @@ fn run(closers: Vec<Closer>) {
     }
 }
 
-fn output_line(pty: &str, offset: u64, data: &str) -> String {
-    let event = json!({
-        "event": PTY_OUTPUT,
-        "payload": { "id": pty, "data": data, "offset": offset },
-    });
-    event.to_string()
+/// A `pty_output` event; `truncated` where its offset is past the bytes the
+/// client was sent before, because the ring no longer held them.
+fn output_line(pty: &str, offset: u64, data: &str, truncated: bool) -> String {
+    let mut payload = json!({ "id": pty, "data": data, "offset": offset });
+    if truncated {
+        payload["truncated"] = json!(true);
+    }
+    json!({ "event": PTY_OUTPUT, "payload": payload }).to_string()
 }
 
-fn line(pty: &str, offset: u64, bytes: &[u8]) -> Arc<str> {
+fn line(pty: &str, offset: u64, bytes: &[u8], truncated: bool) -> Arc<str> {
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    output_line(pty, offset, &data).into()
+    output_line(pty, offset, &data, truncated).into()
 }
 
 /// A pty's latest output, and where in all of it that starts.
@@ -506,7 +606,11 @@ struct Ring {
     bytes: VecDeque<u8>,
     /// The offset of the first byte held, counted from the pty's first.
     start: u64,
-    attached: HashSet<ClientId>,
+    /// Who is sent its bytes, each with the offset it is held back at, if
+    /// it is.
+    attached: HashMap<ClientId, Option<u64>>,
+    /// The sequence number of its end event, once it has ended.
+    ended: Option<u64>,
 }
 
 impl Ring {
@@ -515,25 +619,30 @@ impl Ring {
         self.start + self.bytes.len() as u64
     }
 
+    /// Adds a pty's bytes, and drops the oldest past `cap`. A ring trimmed
+    /// starts at a whole UTF-8 character: the trailing bytes of one cut in
+    /// two go with it.
     fn push(&mut self, bytes: &[u8], cap: usize) {
         self.bytes.extend(bytes);
-        let over = self.bytes.len().saturating_sub(cap);
+        let mut over = self.bytes.len().saturating_sub(cap);
         if over > 0 {
+            over += self
+                .bytes
+                .iter()
+                .skip(over)
+                .take(3)
+                .take_while(|byte| (0x80..=0xBF).contains(*byte))
+                .count();
             self.bytes.drain(..over);
             self.start += over as u64;
         }
     }
 
-    /// What the ring holds from offset `from`, in pieces with their offsets.
-    fn since(&self, from: u64) -> impl Iterator<Item = (u64, Vec<u8>)> + '_ {
-        let skip = (from - self.start) as usize;
-        let held: Vec<u8> = self.bytes.iter().skip(skip).copied().collect();
-        let pieces: Vec<(u64, Vec<u8>)> = held
-            .chunks(REPLAY_PIECE)
-            .enumerate()
-            .map(|(n, piece)| (from + (n * REPLAY_PIECE) as u64, piece.to_vec()))
-            .collect();
-        pieces.into_iter()
+    /// Up to `most` bytes the ring holds from offset `at`, which it holds.
+    fn piece(&self, at: u64, most: usize) -> Vec<u8> {
+        let skip = (at - self.start) as usize;
+        let until = self.bytes.len().min(skip + most);
+        self.bytes.range(skip..until).copied().collect()
     }
 }
 
@@ -551,23 +660,47 @@ struct Waiting {
     /// A line is being written: it has left the queue but not the client.
     writing: bool,
     closed: bool,
+    /// The client is held back on a pty, and its writer asks the hub for
+    /// the rest once it has drained to the low mark.
+    held_back: bool,
 }
 
 impl Queue {
-    /// Queues a line unless that would take the queue past `limit`: false
-    /// then, and the queue holds what it held.
+    /// Queues a line while less than `limit` waits, however long the line:
+    /// false once that much waits, and the queue holds what it held. So a
+    /// queue holds at most its limit and one line.
     fn put(&self, line: Arc<str>, limit: usize) -> bool {
         let mut waiting = self.inner.lock().expect("queue lock");
         if waiting.closed {
             return true;
         }
-        if waiting.bytes.saturating_add(line.len()) > limit {
+        if waiting.bytes >= limit {
             return false;
         }
         waiting.bytes += line.len();
         waiting.lines.push_back(line);
         self.changed.notify_all();
         true
+    }
+
+    /// How much waits.
+    fn bytes(&self) -> usize {
+        self.inner.lock().expect("queue lock").bytes
+    }
+
+    fn hold_back(&self) {
+        self.inner.lock().expect("queue lock").held_back = true;
+    }
+
+    /// Whether the client was held back on a pty and has drained to `low`
+    /// since; it is no longer held back once this says so.
+    fn drained_to(&self, low: usize) -> bool {
+        let mut waiting = self.inner.lock().expect("queue lock");
+        let resume = waiting.held_back && waiting.bytes <= low && !waiting.closed;
+        if resume {
+            waiting.held_back = false;
+        }
+        resume
     }
 
     /// Nothing more goes out, and what waits is let go.
@@ -618,6 +751,10 @@ impl Queue {
 /// A client's writer thread: writes what is queued until the queue closes
 /// or a write fails, and in that case tells the hub the client is gone.
 fn drain(hub: Weak<Hub>, id: ClientId, queue: Arc<Queue>, mut writer: Box<dyn Write + Send>) {
+    let low = match hub.upgrade() {
+        Some(hub) => hub.limits.pty_low(),
+        None => return,
+    };
     while let Some(line) = queue.next() {
         let wrote = writer
             .write_all(line.as_bytes())
@@ -634,6 +771,12 @@ fn drain(hub: Weak<Hub>, id: ClientId, queue: Arc<Queue>, mut writer: Box<dyn Wr
                 hub.leave(id);
             }
             return;
+        }
+        if queue.drained_to(low) {
+            match hub.upgrade() {
+                Some(hub) => hub.resume(id),
+                None => return,
+            }
         }
     }
 }
@@ -896,12 +1039,11 @@ mod tests {
         let hub = Hub::new(Limits::default());
         let stuck = Stuck::default();
         stuck.let_go();
-        hub.connect(Box::new(stuck), None, None);
+        let (id, _) = hub.connect(Box::new(stuck), None, None);
         hub.emit("tick", json!(null));
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while hub.attached() > 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        // Its queue never drains: flushing waits until the failed write has
+        // closed it, and the client left in the same breath.
+        assert!(!hub.flush(id, Duration::from_secs(120)));
         assert_eq!(hub.attached(), 0);
         assert!(hub.empty_since().is_some());
     }
@@ -1067,11 +1209,11 @@ mod tests {
     }
 
     #[test]
-    fn only_attached_clients_hear_a_pty_and_its_end_drops_the_ring() {
+    fn only_attached_clients_hear_a_pty_and_its_ring_outlives_its_end_in_the_log() {
         let hub = Hub::new(Limits::default());
         let (spawner, other) = (Lines::default(), Lines::default());
         let (a, _) = hub.connect(spawner.writer(), None, None);
-        hub.connect(other.writer(), None, None);
+        let (b, _) = hub.connect(other.writer(), None, None);
         hub.open_ring("pty-y", a);
         hub.output("pty-y", b"bytes");
         hub.emit(
@@ -1082,11 +1224,252 @@ mod tests {
         assert_eq!(heard[0]["event"], crate::pty::SESSION_ENDED);
         let heard = spawner.until(|lines| lines.len() == 2);
         assert_eq!(heard[0]["event"], PTY_OUTPUT);
-        assert!(hub.attach(a, "pty-y", 0).is_err());
         // Bytes the reader had in hand as the end was told go nowhere.
         hub.output("pty-y", b"late");
+        // One that was away hears the last of it while the end is logged.
+        assert_eq!(
+            hub.attach(b, "pty-y", 0).unwrap(),
+            Attached {
+                from: 0,
+                truncated: false
+            }
+        );
+        let heard = other.until(|lines| !bytes_of(lines, "pty-y").1.is_empty());
+        assert_eq!(bytes_of(&heard, "pty-y"), (Some(0), b"bytes".to_vec()));
         hub.emit("after", json!(null));
         assert_eq!(spawner.until(|lines| lines.len() == 3)[2]["event"], "after");
+        assert_eq!(other.until(|lines| lines.len() == 3)[2]["event"], "after");
+
+        // A hub that logs nothing drops the ring with the end.
+        let hub = Hub::new(Limits {
+            log_bytes: 0,
+            ..Limits::default()
+        });
+        let (a, _) = hub.connect(Lines::default().writer(), None, None);
+        hub.open_ring("pty-z", a);
+        hub.output("pty-z", b"bytes");
+        hub.emit(crate::pty::SESSION_ENDED, json!({ "id": "pty-z" }));
+        assert!(hub.attach(a, "pty-z", 0).is_err());
+    }
+
+    #[test]
+    fn a_ring_trimmed_mid_character_starts_at_the_next_whole_one() {
+        let hub = Hub::new(Limits {
+            ring_bytes: 3,
+            ..Limits::default()
+        });
+        let (a, _) = hub.connect(Lines::default().writer(), None, None);
+        hub.open_ring("pty-u", a);
+        // "a€b" is five bytes; the last three start inside the euro sign.
+        hub.output("pty-u", "a€b".as_bytes());
+        let late = Lines::default();
+        let (b, _) = hub.connect(late.writer(), None, None);
+        assert_eq!(
+            hub.attach(b, "pty-u", 0).unwrap(),
+            Attached {
+                from: 4,
+                truncated: true
+            }
+        );
+        let heard = late.until(|lines| !lines.is_empty());
+        assert_eq!(bytes_of(&heard, "pty-u"), (Some(4), b"b".to_vec()));
+    }
+
+    /// The byte a flood writes at `offset`.
+    fn flood_byte(offset: u64) -> u8 {
+        (offset % 251) as u8
+    }
+
+    fn flood(hub: &Hub, pty: &str, chunks: u64, chunk: u64) {
+        for n in 0..chunks {
+            let piece: Vec<u8> = (n * chunk..(n + 1) * chunk).map(flood_byte).collect();
+            hub.output(pty, &piece);
+        }
+    }
+
+    /// Checks the flood's bytes heard for `pty` from offset 0 are the ones
+    /// written, with a jump only where a piece says `truncated`, and hands
+    /// back the offset they reach and the number of jumps.
+    fn joined(lines: &[Value], pty: &str) -> (u64, usize) {
+        let (mut at, mut jumps) = (0, 0);
+        for line in lines.iter().filter(|line| line["event"] == PTY_OUTPUT) {
+            let payload = &line["payload"];
+            if payload["id"] != pty {
+                continue;
+            }
+            let offset = payload["offset"].as_u64().unwrap();
+            if offset == at {
+                assert!(payload.get("truncated").is_none(), "{payload}");
+            } else {
+                assert!(offset > at && payload["truncated"] == true, "a gap at {at}");
+                jumps += 1;
+            }
+            let (_, bytes) = crate::protocol::output_bytes(PTY_OUTPUT, payload).unwrap();
+            for (n, byte) in bytes.iter().enumerate() {
+                assert_eq!(
+                    *byte,
+                    flood_byte(offset + n as u64),
+                    "at {}",
+                    offset + n as u64
+                );
+            }
+            at = offset + bytes.len() as u64;
+        }
+        (at, jumps)
+    }
+
+    /// A client reading slower than a pty writes, as over a slow link.
+    #[derive(Clone)]
+    struct Slow(Lines);
+
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_micros(100));
+            self.0.write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_terminal_faster_than_its_client_skips_ahead_and_never_cuts_it_off() {
+        let hub = Hub::new(Limits {
+            queue_bytes: 64 * 1024,
+            ring_bytes: 32 * 1024,
+            ..Limits::default()
+        });
+        let lines = Lines::default();
+        let (a, _) = hub.connect(Box::new(Slow(lines.clone())), None, None);
+        hub.open_ring("pty-f", a);
+        // 2 MB, far more than the queue lets wait.
+        let (chunks, chunk) = (2048, 1024);
+        flood(&hub, "pty-f", chunks, chunk);
+        hub.emit(crate::pty::SESSION_ENDED, json!({ "id": "pty-f" }));
+        let heard = lines.until(|lines| lines.iter().any(|line| line.get("seq").is_some()));
+        assert_eq!(hub.attached(), 1, "the client was cut off");
+        // It heard up to the last byte, all of it ahead of the end.
+        let (end, jumps) = joined(&heard, "pty-f");
+        assert_eq!(end, chunks * chunk);
+        assert!(jumps > 0, "a 2 MB flood fit a 64 KB queue");
+        assert_eq!(heard.last().unwrap()["event"], crate::pty::SESSION_ENDED);
+    }
+
+    #[test]
+    fn a_slow_client_hears_every_byte_of_a_flood_the_ring_holds() {
+        let hub = Hub::new(Limits {
+            queue_bytes: 64 * 1024,
+            ring_bytes: 4 * 1024 * 1024,
+            ..Limits::default()
+        });
+        let lines = Lines::default();
+        let (a, _) = hub.connect(Box::new(Slow(lines.clone())), None, None);
+        hub.open_ring("pty-g", a);
+        let (chunks, chunk) = (2048, 1024);
+        flood(&hub, "pty-g", chunks, chunk);
+        let heard = lines.until(|lines| joined(lines, "pty-g").0 == chunks * chunk);
+        assert_eq!(joined(&heard, "pty-g"), (chunks * chunk, 0));
+        assert_eq!(hub.attached(), 1);
+    }
+
+    #[test]
+    fn an_answer_larger_than_the_queue_limit_goes_to_an_idle_client() {
+        let hub = Hub::new(Limits {
+            queue_bytes: 1024,
+            ..Limits::default()
+        });
+        let lines = Lines::default();
+        let (a, _) = hub.connect(lines.writer(), None, None);
+        let big = "x".repeat(8 * 1024);
+        hub.answer(a, &Message::ok(1, json!(big)));
+        let heard = lines.until(|lines| !lines.is_empty());
+        assert_eq!(heard[0]["id"], 1);
+        assert_eq!(heard[0]["result"], json!(big));
+        assert_eq!(hub.attached(), 1);
+    }
+
+    #[test]
+    fn a_replay_across_an_event_too_large_for_the_log_is_refused() {
+        let hub = Hub::new(Limits {
+            log_bytes: 300,
+            ..Limits::default()
+        });
+        hub.emit("tick", json!({ "n": 1 }));
+        hub.emit("tick", json!({ "pad": "x".repeat(1000) }));
+        hub.emit("tick", json!({ "n": 3 }));
+        for after in [0, 1] {
+            let (_, replay) = hub.connect(Lines::default().writer(), None, Some(after));
+            assert_eq!(replay, Replay::Refused, "after {after}");
+        }
+        let lines = Lines::default();
+        let (_, replay) = hub.connect(lines.writer(), None, Some(2));
+        assert_eq!(replay, Replay::Tail { events: 1 });
+        assert_eq!(seqs(&lines.until(|lines| !lines.is_empty())), [3]);
+        let (_, replay) = hub.connect(Lines::default().writer(), None, Some(3));
+        assert_eq!(replay, Replay::Tail { events: 0 });
+    }
+
+    #[test]
+    fn clients_connecting_while_two_threads_emit_hear_every_event_once_in_order() {
+        let hub = Hub::new(Limits::default());
+        let emitters: Vec<_> = (0..2)
+            .map(|_| {
+                let hub = Arc::clone(&hub);
+                std::thread::spawn(move || {
+                    for n in 0..500 {
+                        hub.emit("tick", json!({ "n": n }));
+                    }
+                })
+            })
+            .collect();
+        let mut clients = Vec::new();
+        for _ in 0..20 {
+            let lines = Lines::default();
+            let after = hub.latest();
+            let (_, replay) = hub.connect(lines.writer(), None, Some(after));
+            assert!(matches!(replay, Replay::Tail { .. }), "{replay:?}");
+            clients.push((after, lines));
+        }
+        for emitter in emitters {
+            emitter.join().unwrap();
+        }
+        hub.emit("done", json!(null));
+        let last = hub.latest();
+        assert_eq!(last, 1001);
+        for (after, lines) in clients {
+            let heard = lines.until(|lines| seqs(lines).last() == Some(&last));
+            assert_eq!(seqs(&heard), (after + 1..=last).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn clients_attaching_while_a_pty_prints_hear_its_bytes_join_up() {
+        let hub = Hub::new(Limits {
+            ring_bytes: 4 * 1024 * 1024,
+            ..Limits::default()
+        });
+        let spawner = Lines::default();
+        let (a, _) = hub.connect(spawner.writer(), None, None);
+        hub.open_ring("pty-c", a);
+        let (chunks, chunk) = (2000, 512);
+        let printer = {
+            let hub = Arc::clone(&hub);
+            std::thread::spawn(move || flood(&hub, "pty-c", chunks, chunk))
+        };
+        let mut watchers = Vec::new();
+        for _ in 0..10 {
+            let lines = Lines::default();
+            let (b, _) = hub.connect(lines.writer(), None, None);
+            assert!(!hub.attach(b, "pty-c", 0).unwrap().truncated);
+            watchers.push(lines);
+        }
+        printer.join().unwrap();
+        let total = chunks * chunk;
+        for lines in watchers.iter().chain([&spawner]) {
+            let heard = lines.until(|lines| joined(lines, "pty-c").0 == total);
+            assert_eq!(joined(&heard, "pty-c"), (total, 0));
+        }
     }
 
     #[cfg(unix)]
