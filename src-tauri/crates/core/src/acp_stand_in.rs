@@ -331,6 +331,18 @@ fn start_on(
     scenario: &str,
     adjust: impl FnOnce(&mut Launch),
 ) -> Harness {
+    start_heard(name, protocol, scenario, adjust, |recorder, _| recorder)
+}
+
+/// Starts a session as [`start_on`] does, its events going out through
+/// the sink `heard` makes of the recorder and the sessions.
+fn start_heard(
+    name: &str,
+    protocol: &'static Acp,
+    scenario: &str,
+    adjust: impl FnOnce(&mut Launch),
+    heard: impl FnOnce(Arc<Recorder>, &Arc<Sessions>) -> Arc<dyn crate::events::Sink>,
+) -> Harness {
     let dir = Arc::new(Scratch::new(&format!("acp-{name}")));
     crate::executable::write(dir.join("agy"), STAND_IN).unwrap();
     std::fs::write(dir.join("scenario"), scenario).unwrap();
@@ -381,7 +393,7 @@ fn start_on(
         log: Arc::clone(&log),
     };
     let started = start(
-        recorder.clone(),
+        heard(recorder.clone(), &sessions),
         Arc::clone(&sessions),
         &checked,
         &launch,
@@ -2833,3 +2845,6 @@ fn a_message_sent_while_a_compaction_goes_waits_for_it_and_goes_after() {
     );
     h.stop();
 }
+
+#[path = "acp_goal_stand_in.rs"]
+mod goals;

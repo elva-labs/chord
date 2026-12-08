@@ -517,6 +517,7 @@ impl Core {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        let limits = Arc::new(crate::limits::Limits::new(home.as_deref()));
         #[cfg(all(test, unix))]
         let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
@@ -526,6 +527,7 @@ impl Core {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: home.clone(),
+            limits: Arc::clone(&limits),
             #[cfg(all(test, unix))]
             judging: Arc::clone(&judging),
         }));
@@ -549,7 +551,7 @@ impl Core {
             ))]
             account,
             deadlines: Arc::default(),
-            limits: Arc::new(crate::limits::Limits::new(home.as_deref())),
+            limits,
             runs,
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
@@ -4433,6 +4435,7 @@ pub(crate) mod tests {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        let limits = Arc::new(crate::limits::Limits::new(Some(home)));
         #[cfg(all(test, unix))]
         let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
@@ -4442,6 +4445,7 @@ pub(crate) mod tests {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: Some(home.to_path_buf()),
+            limits: Arc::clone(&limits),
             #[cfg(unix)]
             judging: Arc::clone(&judging),
         }));
@@ -4466,7 +4470,7 @@ pub(crate) mod tests {
             ))]
             account: None,
             deadlines: Arc::default(),
-            limits: Arc::new(crate::limits::Limits::new(Some(home))),
+            limits,
             runs,
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),

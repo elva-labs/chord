@@ -28,6 +28,10 @@ struct StandIn {
     after_admit: Mutex<Option<Hook>>,
     /// The session's activity, as its machine keeps it.
     activity: Mutex<u64>,
+    /// The ids of the lines sent, in order.
+    messages: Mutex<Vec<String>>,
+    /// What the account's limits say, for [`Seat::limit_spent`].
+    spent: Mutex<bool>,
 }
 
 impl StandIn {
@@ -134,7 +138,7 @@ impl Seat for StandIn {
         conversation: &str,
         generation: &str,
         activity: u64,
-        _message: &str,
+        message: &str,
         text: &str,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
     ) -> Result<Goal, Refused> {
@@ -166,8 +170,13 @@ impl Seat for StandIn {
             .lock()
             .unwrap()
             .push((session.to_string(), text.to_string()));
+        self.messages.lock().unwrap().push(message.to_string());
         *kept = Some(after.clone());
         Ok(after)
+    }
+
+    fn limit_spent(&self, _session: &str) -> bool {
+        *self.spent.lock().unwrap()
     }
 
     fn now(&self) -> u64 {
@@ -458,6 +467,162 @@ fn a_usage_limit_holds_the_goal_until_a_turn_ends_fine() {
     seat.answer(Verdict::Met, "done");
     turn(&goals, "Done.", "done");
     assert_eq!(seat.kept().status, GoalStatus::Met);
+}
+
+/// The last line Chord sent, dropped by the session with `error`.
+fn dropped(goals: &Arc<GoalLoop>, seat: &StandIn, error: &str) {
+    let message = seat.messages.lock().unwrap().last().cloned().unwrap();
+    hear(
+        goals,
+        json!({"id": "int-1", "type": "message", "message": message, "state": "dropped", "error": error}),
+    );
+}
+
+/// A turn of session `int-1` that fails with `error`.
+fn failed_turn(goals: &Arc<GoalLoop>, error: &str) {
+    for event in [
+        json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+        json!({"id": "int-1", "type": "turnEnded", "outcome": "failed", "error": error, "usage": null}),
+    ] {
+        hear(goals, event);
+    }
+}
+
+#[test]
+fn a_continue_line_the_session_drops_gives_its_try_back_and_says_why() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "the parser test fails");
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    turn(&goals, "Not yet.", "done");
+    assert_eq!(seat.kept().tries, 1);
+
+    dropped(&goals, &seat, "quota exhausted");
+    let kept = seat.kept();
+    assert_eq!((kept.status, kept.tries), (GoalStatus::Active, 0));
+    assert_eq!(
+        kept.last_check.unwrap().reason,
+        "The session refused the goal line: quota exhausted. The goal goes on with your next message."
+    );
+    assert_eq!(seat.sent().len(), 1, "nothing more is sent");
+}
+
+#[test]
+fn a_start_line_the_session_drops_says_why() {
+    let seat = StandIn::with(judged_goal());
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    assert!(goals.start("int-1", "c1", &seat.kept()));
+    dropped(&goals, &seat, "");
+    let kept = seat.kept();
+    assert_eq!((kept.status, kept.tries), (GoalStatus::Active, 0));
+    assert_eq!(
+        kept.last_check.unwrap().reason,
+        "The session refused the goal line: no reason was given. The goal goes on with your next message."
+    );
+}
+
+#[test]
+fn a_line_of_the_user_s_dropped_is_not_the_goal_s() {
+    let seat = StandIn::with(judged_goal());
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    let before = seat.kept();
+    hear(
+        &goals,
+        json!({"id": "int-1", "type": "message", "message": "m-user", "state": "dropped", "error": "no"}),
+    );
+    assert_eq!(seat.kept(), before);
+}
+
+#[test]
+fn a_goal_turn_that_fails_keeps_its_try_and_says_why() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "the parser test fails");
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    turn(&goals, "Not yet.", "done");
+    failed_turn(&goals, "⚠ The model is overloaded.");
+
+    let kept = seat.kept();
+    assert_eq!((kept.status, kept.tries), (GoalStatus::Active, 1));
+    assert_eq!(
+        kept.last_check.unwrap().reason,
+        "The goal's turn failed: ⚠ The model is overloaded. The goal goes on with your next message."
+    );
+    assert_eq!(seat.judged(), 1, "the failed turn is not judged");
+    assert_eq!(seat.sent().len(), 1);
+}
+
+#[test]
+fn a_turn_that_fails_once_the_limit_is_used_up_waits_for_it() {
+    let seat = StandIn::with(judged_goal());
+    *seat.spent.lock().unwrap() = true;
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    failed_turn(&goals, "⚠ You have reached your quota.");
+    let kept = seat.kept();
+    assert_eq!(kept.status, GoalStatus::WaitsForLimit);
+    assert!(kept
+        .last_check
+        .unwrap()
+        .reason
+        .contains("The account's usage limit is used up"));
+    assert_eq!(seat.judged(), 0);
+
+    // The next turn that ends done takes it up again.
+    *seat.spent.lock().unwrap() = false;
+    seat.answer(Verdict::Met, "done");
+    turn(&goals, "Done.", "done");
+    assert_eq!(seat.kept().status, GoalStatus::Met);
+}
+
+#[test]
+fn a_session_that_ends_mid_turn_records_the_failure_whenever_its_end_is_heard() {
+    for _ in 0..20 {
+        let seat = StandIn::with(judged_goal());
+        *seat.spent.lock().unwrap() = true;
+        let goals = GoalLoop::new(seat.clone());
+        ready(&goals);
+        hear(
+            &goals,
+            json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+        );
+        let work = goals.hear(
+            &json!({"id": "int-1", "type": "turnEnded", "outcome": "failed",
+                                      "error": "the agent ended during the turn", "usage": null,
+                                      "activity": seat.activity("int-1")}),
+        );
+        assert!(goals
+            .hear(&json!({"id": "int-1", "type": "ended"}))
+            .is_none());
+        // The limits read when the turn failed hold, whatever they say after.
+        *seat.spent.lock().unwrap() = false;
+        work.unwrap().join().unwrap();
+
+        let kept = seat.kept();
+        assert_eq!(kept.status, GoalStatus::WaitsForLimit);
+        assert!(kept
+            .last_check
+            .unwrap()
+            .reason
+            .starts_with("The goal's turn failed: the agent ended during the turn."));
+        assert!(goals.heard().is_empty(), "the ended session is forgotten");
+    }
+}
+
+#[test]
+fn a_failed_turn_of_a_paused_goal_records_nothing() {
+    let seat = StandIn::with(judged_goal());
+    seat.set(|goal| {
+        goal.pause(2);
+    });
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    failed_turn(&goals, "broke");
+    let kept = seat.kept();
+    assert!(kept.last_check.is_none());
+    assert_eq!(kept.status, GoalStatus::Active);
 }
 
 #[test]

@@ -2068,14 +2068,27 @@ where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
 started that is still at work, or a gate of its team's run that is open.
-A turn the user stopped, or one that failed, is not judged. A verdict is
-taken up only while the turn judged is still the last: one that comes
-after the user wrote or another turn started is dropped, and that turn is
-judged in its place. The session counts what it takes up, each message or
-command of the user's the moment it is taken and each turn as it starts,
-and a turn's end says the count it ended at; the turn is still the last
-while the count is still that, whether or not Chord has yet heard of what
-moved it on.
+A turn the user stopped, or one that failed, is not judged.
+
+A turn that fails, or a line of Chord's the session refuses, which drops
+it with no turn, leaves nothing running for the goal. While the goal is
+active and not paused, the error is kept as its last check, saying that
+the goal goes on with the user's next message, and a continue line
+refused gives its try back. A session that ends during a goal's turn
+fails that turn, and it is kept the same way. Where Chord's reading of
+the account's usage limits, as it held them when the turn failed or the
+line was refused, has the account's own session or week used up and not
+yet reset, the goal waits for the limit instead, and the next turn that
+ends done takes it up again. A week of one model's alone used up does
+not count, since the session may run on another.
+
+A verdict is taken up only while the turn judged is still the last: one
+that comes after the user wrote or another turn started is dropped, and
+that turn is judged in its place. The session counts what it takes up,
+each message or command of the user's the moment it is taken and each
+turn as it starts, and a turn's end says the count it ended at; the turn
+is still the last while the count is still that, whether or not Chord
+has yet heard of what moved it on.
 
 A turn, or a goal's start, held back by a session still at work or a gate
 open is kept and taken up once that clears: when another session's turn
@@ -2167,6 +2180,18 @@ Chord takes no other shape, no other field and no longer reason.
 
 A judge that cannot run, or answers in another shape, keeps why as the
 goal's last check and sends nothing.
+
+An Antigravity CLI goal is Chord's, judged as above, and Chord's lines
+go to `agy` as prompts in the conversation, as a message of the user's
+does, so `agy` and its transcript take them for the user's. A prompt
+`agy` refuses or a turn it fails, as for its quota, is not judged, and is
+kept as the goal's last check as above. `agy` never names a refusal as
+its usage limit, so whether the goal waits for the limit comes from
+Chord's own reading of the account's limits, which `agy usage` gives.
+
+A `/goal` typed in `agy`'s own terminal goes to `agy`, which runs a goal
+of its own on it for as long as its model finds it not done. Chord does
+not keep, show, pause or clear that goal, and judges nothing for it.
 
 A goal Chord's judge runs that is set, or resumed, while its session is
 idle and waits on nothing is started with a line of Chord's giving the
