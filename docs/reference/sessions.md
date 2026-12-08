@@ -1950,11 +1950,18 @@ CLAUDE.md, skills, plugins, hooks, MCP servers, custom commands and
 agents, with no built-in tool, no MCP server and no slash command; only
 the user's own settings are read, for how it signs in, and an
 administrator's managed settings still apply. Codex runs under a Codex
-home of the judge's own that holds only links to the account's login, so
-it signs in as the account but reads none of the account's
-configuration, rules, AGENTS.md or skills, and so none of its MCP
-servers, profiles or hooks; no skill elsewhere is described to it, and no
-project AGENTS.md is read. It runs with a catalog of Chord's for its
+home of the judge's own that holds only a copy of the account's
+`auth.json`, so it signs in as the account but reads none of the
+account's configuration, rules, AGENTS.md or skills, and so none of its
+MCP servers, profiles or hooks; no skill elsewhere is described to it,
+and no project AGENTS.md is read. The copy is taken under the lock Codex
+holds while it renews a sign-in, and a sign-in the judge renews is
+written back to the account under that lock once the run ends, unless
+the account renewed its own meanwhile. No link is made, so an account
+with no right to make links, as an ordinary Windows account, judges the
+same. A sign-in Codex keeps in the system keyring is not carried: Codex
+does not judge as that account, and where no other harness can, the
+goal's last check says why. It runs with a catalog of Chord's for its
 model that gives it no shell, code mode, patch, web search or agents of
 its own; every feature that runs something is off, and its sandbox reads
 only. With Codex 0.174, the request it sends offers the model no tool.

@@ -280,6 +280,18 @@ pub trait Runner: Send + Sync {
         prompt: &str,
         schema: &str,
     ) -> Result<Value, String>;
+
+    /// Whether it can run as the account whose directory for its harness
+    /// is `config_dir`, the harness's own where None: where it cannot,
+    /// why.
+    fn usable(
+        &self,
+        _home: &Path,
+        _config_dir: Option<&Path>,
+        _vars: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The harness that judges for a session, and the account directory it
@@ -300,7 +312,8 @@ pub struct Account<'a> {
 }
 
 /// The judge for a session under `account`: the first harness with a
-/// runner that is installed and signed in under that account. The
+/// runner that is installed and signed in under that account, and can
+/// run as it. The
 /// session's own harness runs under the session's directory; another
 /// under the directory the account's mapping names for it, or its own
 /// where the mapping names none. Where the mapping is not known, only the
@@ -313,6 +326,7 @@ pub fn choose<'a>(
     home: &Path,
     signed_in: &dyn Fn(&dyn crate::adapter::Harness, Option<&Path>) -> bool,
 ) -> Result<Chosen<'a>, String> {
+    let mut unusable = None;
     for adapter in registry.adapters() {
         let Some(runner) = adapter.judge() else {
             continue;
@@ -332,16 +346,22 @@ pub fn choose<'a>(
         if !signed_in(adapter, dir.as_deref()) {
             continue;
         }
+        if let Err(why) = runner.usable(home, dir.as_deref(), vars) {
+            unusable = Some(why);
+            continue;
+        }
         return Ok(Chosen {
             harness: adapter,
             runner,
             config_dir: dir,
         });
     }
-    Err(
-        "no harness that judges a goal is installed and signed in under the session's account"
-            .into(),
-    )
+    let none =
+        "no harness that judges a goal is installed and signed in under the session's account";
+    Err(match unusable {
+        Some(why) => format!("{none}: {why}"),
+        None => none.into(),
+    })
 }
 
 /// The judge's answer for `turn`, from `runner`.
@@ -520,5 +540,43 @@ mod tests {
         ] {
             assert!(!is_check(not), "{not}");
         }
+    }
+
+    /// A harness whose runner cannot run as the account is passed over,
+    /// and where none is left the reason is said: a Codex account whose
+    /// login is kept in the keyring.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_cannot_run_as_the_account_is_passed_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::scratch::Scratch::new("judge-choose-usable");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("codex"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(
+            account.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n",
+        )
+        .unwrap();
+        let vars = HashMap::from([("PATH".to_string(), bin.display().to_string())]);
+        let registry = crate::adapter::Registry::default();
+        let as_codex = Account {
+            harness: "codex",
+            config_dir: Some(&account),
+            dirs: None,
+        };
+        let signed_in = |_: &dyn crate::adapter::Harness, _: Option<&Path>| true;
+        let why = choose(&registry, &vars, &as_codex, dir.path(), &signed_in)
+            .err()
+            .unwrap();
+        assert!(why.contains("keyring"), "{why}");
+
+        std::fs::write(account.join("auth.json"), "{}").unwrap();
+        let chosen = choose(&registry, &vars, &as_codex, dir.path(), &signed_in).unwrap();
+        assert_eq!(chosen.harness.id(), "codex");
     }
 }

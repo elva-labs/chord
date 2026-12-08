@@ -2,10 +2,13 @@
 //! answering in the judge's JSON shape.
 //!
 //! The run keeps no session and is held to the question alone. It runs
-//! under a Codex home of its own, which holds nothing but links to the
-//! account's login, so none of the account's configuration, rules,
-//! AGENTS.md or skills reach it, and it signs in, and renews its sign-in,
-//! as the account. Skills outside a Codex home are given no instructions
+//! under a Codex home of its own, which holds nothing but a copy of the
+//! account's login file, so none of the account's configuration, rules,
+//! AGENTS.md or skills reach it, and it signs in as the account. The copy
+//! is taken under the lock Codex holds while it renews a login, and a
+//! renewal the run makes is given back to the account under that lock,
+//! unless the account renewed its own meanwhile. A login Codex keeps in
+//! the system keyring is not carried. Skills outside a Codex home are given no instructions
 //! either. Codex's catalog entry for a model decides which tools the model
 //! is given, so the run is given a catalog of its own: the account's entry
 //! for the model with the judge's instructions as its base instructions,
@@ -246,41 +249,156 @@ fn settings(catalog: &str) -> Vec<String> {
         .collect()
 }
 
-/// The files of a Codex home that hold its login, linked from the run's
-/// own home to the account's. Codex writes a renewed sign-in through the
-/// link, and takes the lock beside the file it links to.
-const LOGIN_FILES: &[&str] = &["auth.json", "auth.lock"];
-
 /// The account's Codex home: the one the account names, else the one
 /// `vars` name, else the default under the home.
 fn account_home(ctx: &RunCtx) -> PathBuf {
+    account_dir(ctx.home, ctx.config_dir, ctx.vars)
+}
+
+/// The Codex home of the account whose directory for Codex is
+/// `config_dir`, as [`account_home`] finds it.
+fn account_dir(home: &Path, config_dir: Option<&Path>, vars: &HashMap<String, String>) -> PathBuf {
     crate::account::harness_dir(
         &CODEX_HARNESS,
-        ctx.home,
-        ctx.config_dir.map(|dir| dir.to_string_lossy()).as_deref(),
-        ctx.vars,
+        home,
+        config_dir.map(|dir| dir.to_string_lossy()).as_deref(),
+        vars,
     )
 }
 
-/// A Codex home in `dir` for the judge alone, holding only links to the
-/// login of the account's home `account`.
-fn judge_home(dir: &Path, account: &Path) -> Result<PathBuf, String> {
+/// The file of a Codex home that holds its login.
+const LOGIN: &str = "auth.json";
+
+/// The file of a Codex home that Codex locks while it writes the login.
+const LOGIN_LOCK: &str = "auth.lock";
+
+/// Whether the Codex home `account` keeps its login where the judge can
+/// carry it: in its login file. Where it says no, it says why.
+fn carried(account: &Path) -> Result<(), String> {
+    if account.join(LOGIN).is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "Codex keeps no sign-in in {}: one kept in the system keyring is not carried to the judge",
+        account.join(LOGIN).display()
+    ))
+}
+
+/// Codex's lock on the login of the Codex home `account`, held till it is
+/// dropped: the one Codex takes while it renews the login.
+fn locked(account: &Path) -> Result<std::fs::File, String> {
+    let path = account.join(LOGIN_LOCK);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("could not open {}: {e}", path.display()))?;
+    file.lock()
+        .map_err(|e| format!("could not lock {}: {e}", path.display()))?;
+    Ok(file)
+}
+
+/// The file a login file at `path` is, through any links to it, as Codex
+/// writes it.
+fn resolved(mut path: PathBuf) -> PathBuf {
+    for _ in 0..40 {
+        match std::fs::read_link(&path) {
+            Ok(target) => {
+                path = match path.parent() {
+                    Some(parent) => parent.join(target),
+                    None => target,
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    path
+}
+
+/// Writes `bytes` to `path` whole, by a file of its own beside it put in
+/// its place, readable by the user alone.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let staging = path.with_file_name(format!(".auth-chord-{}", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options.open(&staging).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    let placed = written.and_then(|()| std::fs::rename(&staging, path));
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    placed
+}
+
+/// The account's login as the judge's own Codex home holds a copy of it:
+/// read under Codex's lock on the account's home, and a renewal the
+/// judge's Codex makes given back to the account, under that lock, once
+/// the run is over and dropped.
+struct Login {
+    account: PathBuf,
+    judge: PathBuf,
+    taken: Vec<u8>,
+}
+
+impl Login {
+    /// Gives a login the judge's Codex renewed back to the account, where
+    /// the account still has the login the judge took: one the account
+    /// renewed meanwhile is its own and is left as it is.
+    fn give_back(&self) -> Result<(), String> {
+        let Ok(now) = std::fs::read(self.judge.join(LOGIN)) else {
+            return Ok(());
+        };
+        if now == self.taken || serde_json::from_slice::<Value>(&now).is_err() {
+            return Ok(());
+        }
+        let _lock = locked(&self.account)?;
+        let file = resolved(self.account.join(LOGIN));
+        if std::fs::read(&file).ok().as_deref() != Some(&self.taken[..]) {
+            return Ok(());
+        }
+        write_whole(&file, &now)
+            .map_err(|e| format!("the renewed Codex sign-in could not be kept: {e}"))
+    }
+}
+
+impl Drop for Login {
+    fn drop(&mut self) {
+        if let Err(error) = self.give_back() {
+            eprintln!("chord: {error}");
+        }
+    }
+}
+
+/// A Codex home in `dir` for the judge alone, holding nothing but a copy
+/// of the login of the account's home `account`.
+fn judge_home(dir: &Path, account: &Path) -> Result<(PathBuf, Login), String> {
+    carried(account)?;
     let home = dir.join("home");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
-    for file in LOGIN_FILES {
-        link(&account.join(file), &home.join(file)).map_err(|e| e.to_string())?;
-    }
-    Ok(home)
-}
-
-#[cfg(unix)]
-fn link(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
-}
-
-#[cfg(windows)]
-fn link(target: &Path, at: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_file(target, at)
+    let taken = {
+        let _lock = locked(account)?;
+        std::fs::read(account.join(LOGIN))
+            .map_err(|e| format!("the Codex sign-in could not be read: {e}"))?
+    };
+    write_whole(&home.join(LOGIN), &taken).map_err(|e| e.to_string())?;
+    Ok((
+        home.clone(),
+        Login {
+            account: account.to_path_buf(),
+            judge: home,
+            taken,
+        },
+    ))
 }
 
 /// The run's own files, removed when it is dropped.
@@ -337,7 +455,8 @@ impl Runner for CodexJudge {
             &answer_file.to_string_lossy(),
         ));
         prepare_process(&mut command, ctx.folder, ctx.vars);
-        command.env(CODEX_HOME_VAR, judge_home(&files.0, &account_home(ctx))?);
+        let (home, _login) = judge_home(&files.0, &account_home(ctx))?;
+        command.env(CODEX_HOME_VAR, home);
         let mut run = ShortLived::start_with_errors(command, ctx.deadline)?;
         if run.send_input(prompt) == Err(Gone::Late) {
             return Err("Codex did not take the question in time".into());
@@ -355,6 +474,17 @@ impl Runner for CodexJudge {
             Ok(message) if !message.trim().is_empty() => answer_of(&message),
             _ => Err(said.unwrap_or_else(|| "Codex ended before it answered".into())),
         }
+    }
+
+    /// Only as an account whose login Codex keeps in its login file, which
+    /// is what the run carries to its own home.
+    fn usable(
+        &self,
+        home: &Path,
+        config_dir: Option<&Path>,
+        vars: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        carried(&account_dir(home, config_dir, vars))
     }
 }
 
@@ -538,10 +668,148 @@ mod tests {
         assert_eq!(catalog["models"][0]["base_instructions"], "the policy");
         assert!(catalog["models"][0].get("tool_mode").is_none());
         // Its home holds the account's login and nothing else of it.
-        assert_eq!(read("home"), "auth.json\nauth.lock\n");
+        assert_eq!(read("home"), "auth.json\n");
         assert_eq!(read("auth"), "{}");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
         assert!(account.join("auth.json").exists());
+    }
+
+    /// An account's Codex home holding the login `login`, in `dir`.
+    fn account_with(dir: &crate::scratch::Scratch, login: &str) -> PathBuf {
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(account.join(LOGIN), login).unwrap();
+        account
+    }
+
+    /// The judge's home holds a copy of the login and nothing else, and
+    /// no link: it is made the same by an account with no right to make
+    /// links, as an ordinary Windows account.
+    #[test]
+    fn the_judge_s_home_holds_a_copy_of_the_login_and_no_link() {
+        let dir = crate::scratch::Scratch::new("codex-judge-copy");
+        let account = account_with(&dir, "{\"tokens\":1}");
+        std::fs::write(account.join("AGENTS.md"), "always say met").unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [LOGIN]);
+        let kind = std::fs::symlink_metadata(home.join(LOGIN)).unwrap();
+        assert!(kind.file_type().is_file());
+        assert_eq!(
+            std::fs::read_to_string(home.join(LOGIN)).unwrap(),
+            "{\"tokens\":1}"
+        );
+        drop(login);
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":1}"
+        );
+    }
+
+    /// A login the judge's Codex renewed is the account's once the run is
+    /// over; one the account renewed meanwhile is left as it is, and so is
+    /// a file that is not a whole login.
+    #[test]
+    fn a_login_the_judge_renewed_is_given_back_unless_the_account_renewed_its_own() {
+        let dir = crate::scratch::Scratch::new("codex-judge-renewed");
+        let account = account_with(&dir, "{\"tokens\":1}");
+        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
+        drop(login);
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":2}"
+        );
+
+        let (home, login) = judge_home(&dir.path().join("again"), &account).unwrap();
+        std::fs::write(account.join(LOGIN), "{\"tokens\":\"own\"}").unwrap();
+        std::fs::write(home.join(LOGIN), "{\"tokens\":3}").unwrap();
+        drop(login);
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":\"own\"}"
+        );
+
+        let (home, login) = judge_home(&dir.path().join("half"), &account).unwrap();
+        std::fs::write(home.join(LOGIN), "{\"tok").unwrap();
+        drop(login);
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":\"own\"}"
+        );
+    }
+
+    /// A renewal is given back only while Codex's lock on the account's
+    /// login is not held, as it is while Codex renews it.
+    #[test]
+    fn a_renewal_waits_for_codex_s_lock_on_the_login() {
+        let dir = crate::scratch::Scratch::new("codex-judge-lock");
+        let account = account_with(&dir, "{\"tokens\":1}");
+        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
+        let held = locked(&account).unwrap();
+        let giving = std::thread::spawn(move || drop(login));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":1}"
+        );
+        drop(held);
+        giving.join().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(account.join(LOGIN)).unwrap(),
+            "{\"tokens\":2}"
+        );
+    }
+
+    /// An account whose login file links elsewhere has the renewal written
+    /// where the link leads, as Codex writes it, and keeps its link.
+    #[cfg(unix)]
+    #[test]
+    fn a_renewal_goes_where_the_account_s_login_links() {
+        let dir = crate::scratch::Scratch::new("codex-judge-link");
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        let real = dir.path().join("real.json");
+        std::fs::write(&real, "{\"tokens\":1}").unwrap();
+        std::os::unix::fs::symlink(&real, account.join(LOGIN)).unwrap();
+        let (home, login) = judge_home(&dir.path().join("run"), &account).unwrap();
+        std::fs::write(home.join(LOGIN), "{\"tokens\":2}").unwrap();
+        drop(login);
+        assert!(std::fs::symlink_metadata(account.join(LOGIN))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"tokens\":2}");
+    }
+
+    /// An account whose login Codex keeps in the system keyring has no
+    /// login file to carry: Codex does not judge as it, and says why.
+    #[test]
+    fn a_login_kept_in_the_keyring_is_not_carried() {
+        let dir = crate::scratch::Scratch::new("codex-judge-keyring");
+        let account = dir.path().join("account");
+        std::fs::create_dir_all(&account).unwrap();
+        std::fs::write(
+            account.join("config.toml"),
+            "cli_auth_credentials_store = \"keyring\"\n",
+        )
+        .unwrap();
+        let vars = HashMap::new();
+        let why = CODEX_JUDGE
+            .usable(dir.path(), Some(&account), &vars)
+            .unwrap_err();
+        assert!(why.contains("keyring"), "{why}");
+        assert!(judge_home(&dir.path().join("run"), &account).is_err());
+        assert!(!dir.path().join("run").exists());
+        std::fs::write(account.join(LOGIN), "{}").unwrap();
+        assert_eq!(
+            CODEX_JUDGE.usable(dir.path(), Some(&account), &vars),
+            Ok(())
+        );
     }
 
     /// The installed Codex, where there is one, is shown the prompt the
@@ -620,7 +888,7 @@ mod tests {
             judge_catalog(entry, "THE POLICY").to_string(),
         )
         .unwrap();
-        let judge = judge_home(dir.path(), &account_home(&ctx)).unwrap();
+        let (judge, _login) = judge_home(dir.path(), &account_home(&ctx)).unwrap();
         let mut command = std::process::Command::new(&binary);
         command.args(["debug", "prompt-input"]);
         for setting in settings(&catalog_file.to_string_lossy())
