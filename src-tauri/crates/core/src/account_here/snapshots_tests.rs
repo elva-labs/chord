@@ -1887,7 +1887,7 @@ fn first_snapshot_segment_refusal_leaves_no_phantom_delete_or_backoff() {
     w.server.state().rate_limit_segment = Some(30);
     w.server.state().fail_delete_transcript = true;
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
-    assert!(w.here.sleeping(Duration::from_secs(5)));
+    assert!(w.here.sleeping(SETTLE));
     let engine = w.here.inner().slot().engine.clone().unwrap();
     assert!(w.server.state().transcripts.is_empty());
     assert!(engine.pending_delete_streams().unwrap().is_empty());

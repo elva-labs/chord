@@ -378,12 +378,20 @@ impl Moved {
             .find(|view| view.token == TOKEN)
     }
 
-    /// Ticks until the move is acted on, and answers how. Laying runs
-    /// git many times over, which on a loaded machine takes minutes.
+    /// Ticks until the move is acted on, and answers how.
     fn done(&self) -> MovedAwayView {
+        self.done_where(|_| true)
+    }
+
+    /// Ticks until a move `wanted` accepts is acted on. Laying runs git
+    /// many times over, which on a loaded machine takes minutes.
+    fn done_where(&self, wanted: impl Fn(&MovedAwayView) -> bool) -> MovedAwayView {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
         while std::time::Instant::now() < deadline {
-            if let Some(view) = self.view().filter(|view| view.stage == Stage::Done) {
+            if let Some(view) = self
+                .view()
+                .filter(|view| view.stage == Stage::Done && wanted(view))
+            {
                 return view;
             }
             self.tick();
@@ -518,19 +526,7 @@ fn a_file_changed_between_keeping_and_laying_is_kept_on_a_branch() {
 
 /// Ticks until the move to `machine` at `at` is acted on, and answers how.
 fn done_at(moved: &Moved, machine: u8, at: u64) -> MovedAwayView {
-    for _ in 0..2_000 {
-        if let Some(view) = moved.view().filter(|view| {
-            view.stage == Stage::Done && view.machine_id == id(machine).to_string() && view.at == at
-        }) {
-            return view;
-        }
-        moved.tick();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!(
-        "the move to {machine} at {at} was never acted on: {:?}",
-        moved.view()
-    );
+    moved.done_where(|view| view.machine_id == id(machine).to_string() && view.at == at)
 }
 
 #[test]
