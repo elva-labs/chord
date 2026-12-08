@@ -634,3 +634,43 @@ fn keys_retired_while_a_registration_is_out_wait_for_it() {
     assert_eq!(r.retired().len(), 1);
     assert!(server.state().devices.contains_key(&id(3)));
 }
+
+#[test]
+fn the_running_version_is_sent_only_when_the_account_holds_another() {
+    let w = World::new();
+    let list = |version: &str| {
+        let mut this = w.device(2, "personal-machine-name");
+        this.chord_version = version.into();
+        DeviceList {
+            devices: vec![this],
+            version: 1,
+        }
+    };
+    w.fake.answer(200, &list("0.0.1"));
+    let mut updated = w.device(2, "personal-machine-name");
+    updated.chord_version = CHORD_VERSION.into();
+    w.fake.answer(200, &updated);
+    assert_eq!(announce_version(&w.client), Ok(true));
+    let sent = w.fake.last();
+    assert_eq!(sent.path(), "/v1/devices/me");
+    assert_eq!(sent.json(), json!({"chord_version": CHORD_VERSION}));
+
+    let before = w.fake.sent().len();
+    w.fake.answer(200, &list(CHORD_VERSION));
+    assert_eq!(announce_version(&w.client), Ok(false));
+    assert_eq!(w.fake.sent().len(), before + 1, "only the listing is sent");
+}
+
+#[test]
+fn a_machine_the_account_does_not_list_is_left_alone() {
+    let w = World::new();
+    w.fake.answer(
+        200,
+        &DeviceList {
+            devices: vec![w.device(3, "another")],
+            version: 1,
+        },
+    );
+    assert_eq!(announce_version(&w.client), Ok(false));
+    assert_eq!(w.fake.sent().len(), 1);
+}
