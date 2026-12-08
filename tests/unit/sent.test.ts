@@ -25,7 +25,7 @@ describe("a message the user typed", () => {
     expect(drawn("Hello there.\nA second line.\n\n\nAfter a gap.")).toBeNull();
     expect(drawn("2 * 3 * 4 is 24, snake_case_name stays, and a < b > c.")).toBeNull();
     expect(drawn("Keep the \\* and <b>tags</b> as typed.")).toBeNull();
-    expect(drawn("# Not a heading\n---\n| a | b |\n|---|---|\n~gone~")).toBeNull();
+    expect(drawn("#hashtag\n#\n---\n| a | b |\n|---|---|\n~gone~")).toBeNull();
   });
 
   it("draws a quote as only its own lines, and the line typed after it as its own", () => {
@@ -60,12 +60,54 @@ describe("a message the user typed", () => {
     expect(found(html, "pre code")[0].textContent).toBe("let a = 1;");
   });
 
-  it("shows headings, rules, tables and strikes as typed when it holds Markdown too", () => {
-    const html = drawn("**Note**\n# Title\n---\n~~gone~~");
+  it("shows rules, tables and strikes as typed when it holds Markdown too", () => {
+    const html = drawn("**Note**\n#tag\n---\n~~gone~~");
     expect(found(html, "h1, hr, del, table")).toHaveLength(0);
-    expect(seen(html).trim()).toBe("Note# Title---~~gone~~");
+    expect(seen(html).trim()).toBe("Note#tag---~~gone~~");
     expect(found(html, "p")).toHaveLength(1);
     expect(found(html, "p br")).toHaveLength(3);
+  });
+
+  it("draws a heading of each level, without its hashes", () => {
+    for (let level = 1; level <= 6; level++) {
+      const html = drawn(`${"#".repeat(level)} Level ${level}`);
+      const [heading] = found(html, `h${level}`);
+      expect(heading.textContent).toBe(`Level ${level}`);
+      expect(seen(html).trim()).toBe(`Level ${level}`);
+    }
+    expect(found(drawn("####### seven"), "h1, h2, h3, h4, h5, h6")).toHaveLength(0);
+  });
+
+  it("counts a message of one heading as Markdown, and keeps #tag and a lone # as text", () => {
+    expect(drawn("# EG")).not.toBeNull();
+    expect(drawn("#hashtag and more")).toBeNull();
+    expect(drawn("#")).toBeNull();
+    expect(drawn("# ")).toBeNull();
+  });
+
+  it("draws the blocks under a heading with the blank lines typed as the gaps", () => {
+    const html = drawn("# EG\n\n## And so on.\nA line.\n\n* one\n* two");
+    expect(found(html, "h1")[0].textContent).toBe("EG");
+    expect(found(html, "h2")[0].textContent).toBe("And so on.");
+    expect(found(html, "p")[0].textContent).toBe("A line.");
+    expect(found(html, "li")).toHaveLength(2);
+    expect(found(html, ".gap")).toHaveLength(2);
+  });
+
+  it("draws a mention, bold and a link inside a heading", () => {
+    const html = sentHtml(
+      [{ text: "## See " }, { text: "@a.ts", path: "a.ts" }, { text: " and **this** [x](https://example.com)" }],
+      () => true,
+    );
+    const [heading] = found(html, "h2");
+    expect(heading.querySelectorAll("button.mention")).toHaveLength(1);
+    expect(heading.querySelector("strong")?.textContent).toBe("this");
+    expect(heading.querySelector("a")?.getAttribute("href")).toBe("https://example.com");
+  });
+
+  it("draws a heading inside a quote and a list item", () => {
+    expect(found(drawn("> # Quoted\n> text"), "blockquote h1")).toHaveLength(1);
+    expect(found(drawn("* # Item\n* two"), "li .item h1")).toHaveLength(1);
   });
 
   it("loads no image and draws no HTML", () => {
