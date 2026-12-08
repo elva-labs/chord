@@ -6,7 +6,8 @@
 //! with `@ID@` replaced by the request id of the line last expected and
 //! `@UUID@` by its uuid, `sleep`, `exit` and `die` do what they say,
 //! `drain` reads until stdin closes, `err` writes a line to stderr, `big`
-//! writes a line of that many bytes, `bigresult` the result of a tool call
+//! writes a line of that many bytes, `arg` ends with code 1 unless it was
+//! given that argument, `bigresult` the result of a tool call
 //! with that much content, `spawn` leaves a command running
 //! in the background with its pid in a file beside the scenario, `deaf`
 //! does the same with a command that ignores the signal asking it to end,
@@ -73,6 +74,7 @@ while IFS= read -r step || [ -n "$step" ]; do
       done
       id=$(printf '%s' "$got" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
       uuid=$(printf '%s' "$got" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p') ;;
+    "arg "*) grep -qxF -- "${step#arg }" "$dir/args.$run" || exit 1 ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "die") kill -9 $$ ;;
@@ -113,9 +115,16 @@ const DONE: &str = r#"say {"type":"result","subtype":"success","is_error":false,
 /// A conversation of one turn, for the suite every harness is run through:
 /// the stand-in under `binary` in `dir` with a scenario that opens, takes
 /// one message, ends its turn and reads until it is stopped, and the
-/// environment that finds them.
-pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+/// environment that finds them. Resuming the session `resume`, it ends at
+/// once unless it was told to resume that one.
+pub(crate) fn one_turn(
+    dir: &std::path::Path,
+    binary: &str,
+    resume: Option<&str>,
+) -> HashMap<String, String> {
+    let resumes = resume.map(|id| format!("arg --resume\narg {id}"));
     let scenario = [
+        resumes.as_deref().unwrap_or(""),
         READY,
         r#"expect "type":"user""#,
         TAKE,

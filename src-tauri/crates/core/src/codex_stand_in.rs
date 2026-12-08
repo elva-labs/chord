@@ -5,8 +5,9 @@
 //! scenario a step a line, as the one for Claude Code does: `say` writes a
 //! line to its stdout, `expect` reads its stdin until a line holds the
 //! given text, `reply` writes a line with `@ID@` replaced by the id of the
-//! request last expected, `sleep`, `exit` and `die` do what they say,
-//! `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
+//! request last expected, `has` ends with code 1 unless the line last
+//! expected holds the given text, `sleep`, `exit` and `die` do what they
+//! say, `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
 //! runs a command in the background, writing its pid beside it, `shell`
 //! runs one in the background in a process group of its own, as Codex runs
 //! a command of the user's, and `await` waits until a file of that name is
@@ -47,6 +48,7 @@ while IFS= read -r step || [ -n "$step" ]; do
         case "$got" in *"$want"*) break ;; esac
       done
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
+    "has "*) case "$got" in *"${step#has }"*) ;; *) exit 1 ;; esac ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "die") kill -9 $$ ;;
@@ -123,10 +125,24 @@ fn done(turn: &str, status: &str) -> String {
 /// A conversation of one turn, for the suite every harness is run through:
 /// the stand-in under `binary` in `dir` with a scenario that opens, takes
 /// one message, ends its turn and reads until it is stopped, and the
-/// environment that finds them.
-pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+/// environment that finds them. Resuming the thread `resume`, it ends at
+/// once unless it was asked to resume that one.
+pub(crate) fn one_turn(
+    dir: &std::path::Path,
+    binary: &str,
+    resume: Option<&str>,
+) -> HashMap<String, String> {
+    let opened = match resume {
+        None => ready_scenario(),
+        Some(id) => ready_scenario().replace(
+            r#"expect "method":"thread/"#,
+            &format!(
+                "expect \"method\":\"thread/\nhas \"method\":\"thread/resume\"\nhas \"threadId\":\"{id}\""
+            ),
+        ),
+    };
     let scenario = [
-        ready_scenario(),
+        opened,
         take("turn-1"),
         item(
             "item/completed",
@@ -137,6 +153,10 @@ pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, S
         "drain".to_string(),
     ]
     .join("\n");
+    let scenario = match resume {
+        Some(id) => scenario.replace(THREAD, id),
+        None => scenario,
+    };
     crate::executable::write(dir.join(binary), STAND_IN).unwrap();
     std::fs::write(dir.join("scenario"), scenario).unwrap();
     HashMap::from([

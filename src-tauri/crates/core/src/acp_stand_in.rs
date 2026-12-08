@@ -6,7 +6,8 @@
 //! stand-ins for Claude Code and Codex do: `say` writes a line to its
 //! stdout, `expect` reads its stdin until a line holds the given text,
 //! `reply` writes a line with `@ID@` replaced by the id of the request last
-//! expected, `sleep`, `exit` and `die` do what they say, `err` writes to
+//! expected, `has` ends with code 1 unless the line last expected holds
+//! the given text, `sleep`, `exit` and `die` do what they say, `err` writes to
 //! stderr, and `drain` reads until stdin closes. It writes its arguments,
 //! its environment and every line it read beside the scenario.
 //!
@@ -46,6 +47,7 @@ while IFS= read -r step || [ -n "$step" ]; do
         case "$got" in *"$want"*) break ;; esac
       done
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
+    "has "*) case "$got" in *"${step#has }"*) ;; *) exit 1 ;; esac ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "pad "*)
@@ -192,11 +194,25 @@ fn closed() -> String {
 /// played by an agent that speaks ACP and offers no more than loading a
 /// conversation: the stand-in under `binary` in `dir` with a scenario that
 /// opens, takes one message, ends its turn and reads until it is stopped,
-/// and the environment that finds them.
-pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, String> {
+/// and the environment that finds them. Resuming the session `resume`, it
+/// ends at once unless it was asked to load that one.
+pub(crate) fn one_turn(
+    dir: &std::path::Path,
+    binary: &str,
+    resume: Option<&str>,
+) -> HashMap<String, String> {
+    let opens = match resume {
+        None => r#"expect "method":"session/new""#.to_string(),
+        Some(_) => [
+            r#"expect "method":"session/"#,
+            r#"has "method":"session/load""#,
+            &format!(r#"has "sessionId":"{SESSION}""#),
+        ]
+        .join("\n"),
+    };
     let scenario = [
         handshake(LOAD_ONLY_CAPS),
-        r#"expect "method":"session/new""#.to_string(),
+        opens,
         format!(
             r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
             session_result()
@@ -207,6 +223,10 @@ pub(crate) fn one_turn(dir: &std::path::Path, binary: &str) -> HashMap<String, S
         "drain".to_string(),
     ]
     .join("\n");
+    let scenario = match resume {
+        Some(id) => scenario.replace(SESSION, id),
+        None => scenario,
+    };
     crate::executable::write(dir.join(binary), STAND_IN).unwrap();
     std::fs::write(dir.join("scenario"), scenario).unwrap();
     HashMap::from([

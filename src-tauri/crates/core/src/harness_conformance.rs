@@ -272,12 +272,13 @@ const SESSION: &str = "0199aaaa-0000-7000-8000-00000000c0de";
 const TOKEN: &str = "conformance-token";
 
 /// A terminal start or resume in `project` on the environment given, with
-/// nothing asked of it beyond the mode.
+/// nothing asked of it beyond the mode and the model.
 #[cfg(unix)]
 fn launch_ctx<'a>(
     project: &'a Path,
     env: &'a HashMap<String, String>,
     mode: Option<&'a str>,
+    model: Option<&'a str>,
     start: &'a crate::adapter::Start,
 ) -> crate::adapter::LaunchCtx<'a> {
     crate::adapter::LaunchCtx {
@@ -286,7 +287,7 @@ fn launch_ctx<'a>(
         session: Some(SESSION),
         token: Some(TOKEN),
         prompt: None,
-        model: None,
+        model,
         effort: None,
         mode,
         config_dir: None,
@@ -311,21 +312,32 @@ fn argv(surface: crate::adapter::Surface) -> (Vec<String>, portable_pty::Command
     (args, command)
 }
 
+/// A model no harness names, as a harness that lists its models at run
+/// time could list it.
+#[cfg(unix)]
+const LISTED_MODEL: &str = "conformance-listed-model";
+
+/// A mode no harness offers.
+#[cfg(unix)]
+const NO_SUCH_MODE: &str = "no-such-mode";
+
 /// Where `registry`'s harnesses build no command to start or resume, or one
-/// that does not run their program on the session.
+/// that does not run their program on the session, in the mode and on the
+/// model it was given.
 #[cfg(unix)]
 fn commands(registry: &Registry) -> Vec<String> {
-    use crate::adapter::{StartCtx, SESSION_VAR};
+    use crate::adapter::{LaunchCtx, StartCtx, Surface, SESSION_VAR};
 
     let mut complaints = Vec::new();
     for harness in registry.adapters() {
         let id = harness.id();
+        let description = harness.describe();
         let dir = crate::scratch::Scratch::new(&format!("conformance-command-{id}"));
         let (home, project, bin) = (dir.join("home"), dir.join("project"), dir.join("bin"));
         for folder in [&home, &project, &bin] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let binary = bin.join(harness.describe().binary.as_ref());
+        let binary = bin.join(description.binary.as_ref());
         crate::executable::write(&binary, "#!/bin/sh\n").unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
         if harness.detect(&vars).as_deref() != Some(binary.as_path()) {
@@ -334,77 +346,162 @@ fn commands(registry: &Registry) -> Vec<String> {
             ));
             continue;
         }
-        let start = match harness.start(&StartCtx {
-            home: Some(&home),
-            project: &project,
-            config_dir: None,
-            vars: &vars,
-            model: None,
-            cache_ttl: None,
-            compact_at: None,
-            profile: None,
-            afresh: false,
-            wrap_up_at: None,
-        }) {
+        let start_on = |model: Option<&str>| {
+            harness.start(&StartCtx {
+                home: Some(&home),
+                project: &project,
+                config_dir: None,
+                vars: &vars,
+                model,
+                cache_ttl: None,
+                compact_at: None,
+                profile: None,
+                afresh: false,
+                wrap_up_at: None,
+            })
+        };
+        let start = match start_on(None) {
             Ok(start) => start,
             Err(e) => {
                 complaints.push(format!("{id}: a plain start is refused: {e}"));
                 continue;
             }
         };
-        let ctx = |mode, env| launch_ctx(&project, env, mode, &start);
-        let built = |how: &str, surface: Result<crate::adapter::Surface, String>| {
-            surface
-                .map(argv)
-                .map_err(|e| format!("{id}: its {how} is refused: {e}"))
-        };
-        let mut check = |how: &str, surface, names_session: bool| match built(how, surface) {
-            Err(e) => complaints.push(e),
-            Ok((args, command)) => {
+        type Build = fn(&dyn Harness, &LaunchCtx, &str) -> Result<Surface, String>;
+        let ways: [(&str, Build, bool); 2] = [
+            ("start", |h, ctx, s| h.launch(ctx, s), harness.takes_id()),
+            ("resume", |h, ctx, s| h.resume(ctx, s), true),
+        ];
+        for (how, build, names_session) in ways {
+            // The arguments of a command that runs its program on the
+            // session in the project, or None after saying what is wrong.
+            let built = |what: &str, ctx: &LaunchCtx, complaints: &mut Vec<String>| {
+                let (args, command) = match build(harness, ctx, SESSION).map(argv) {
+                    Ok(built) => built,
+                    Err(e) => {
+                        complaints.push(format!("{id}: its {what} is refused: {e}"));
+                        return None;
+                    }
+                };
                 if args.first().map(String::as_str) != Some(binary.to_str().unwrap()) {
                     complaints.push(format!(
-                        "{id}: its {how} does not run its program: {args:?}"
+                        "{id}: its {what} does not run its program: {args:?}"
                     ));
                 }
                 if command.get_cwd().map(Path::new) != Some(project.as_path()) {
-                    complaints.push(format!("{id}: its {how} does not run in the project"));
+                    complaints.push(format!("{id}: its {what} does not run in the project"));
                 }
                 if command.get_env(SESSION_VAR).and_then(|v| v.to_str()) != Some(TOKEN) {
                     complaints.push(format!(
-                        "{id}: its {how} does not name the session to its tools"
+                        "{id}: its {what} does not name the session to its tools"
                     ));
                 }
-                if names_session && !args.iter().any(|arg| arg.contains(SESSION)) {
-                    complaints.push(format!(
-                        "{id}: its {how} does not name the session: {args:?}"
-                    ));
+                Some(args)
+            };
+            let Some(plain) = built(
+                how,
+                &launch_ctx(&project, &vars, None, None, &start),
+                &mut complaints,
+            ) else {
+                continue;
+            };
+            if names_session && !plain.iter().any(|arg| arg.contains(SESSION)) {
+                complaints.push(format!(
+                    "{id}: its {how} does not name the session: {plain:?}"
+                ));
+            }
+
+            // A model it names, or one it lists, reaches the command; the
+            // one model of a harness that runs on its own default changes
+            // nothing.
+            let mut models: Vec<&str> = Vec::new();
+            if description.caps.default_model_only {
+                if let Some(own) = description.models.first() {
+                    let started = start_on(Some(&own.id)).unwrap();
+                    if let Some(args) = built(
+                        &format!("{how} on {}", own.id),
+                        &launch_ctx(&project, &vars, None, Some(&own.id), &started),
+                        &mut complaints,
+                    ) {
+                        if args != plain {
+                            complaints.push(format!(
+                                "{id}: its {how} on its own default model is not a plain one: {args:?}"
+                            ));
+                        }
+                    }
+                }
+            } else {
+                models.extend(description.models.first().map(|model| model.id.as_ref()));
+            }
+            if harness.models().is_some() {
+                models.push(LISTED_MODEL);
+            }
+            for model in models {
+                let started = match start_on(Some(model)) {
+                    Ok(started) => started,
+                    Err(e) => {
+                        complaints.push(format!("{id}: a start on {model} is refused: {e}"));
+                        continue;
+                    }
+                };
+                if let Some(args) = built(
+                    &format!("{how} on {model}"),
+                    &launch_ctx(&project, &vars, None, Some(model), &started),
+                    &mut complaints,
+                ) {
+                    if !args.iter().any(|arg| arg.contains(model)) {
+                        complaints.push(format!(
+                            "{id}: its {how} does not take the model {model}: {args:?}"
+                        ));
+                    }
                 }
             }
-        };
-        check(
-            "start",
-            harness.launch(&ctx(None, &vars), SESSION),
-            harness.takes_id(),
-        );
-        check("resume", harness.resume(&ctx(None, &vars), SESSION), true);
-        for mode in harness.describe().startable_modes() {
-            let mode = Some(mode.id.as_ref());
-            check(
-                &format!("start in {mode:?}"),
-                harness.launch(&ctx(mode, &vars), SESSION),
-                false,
-            );
-            check(
-                &format!("resume in {mode:?}"),
-                harness.resume(&ctx(mode, &vars), SESSION),
-                false,
-            );
+
+            // A mode reaches the command: one a session does not begin in
+            // is not a plain start, and two that stand differently are not
+            // the same. A mode it does not offer is refused.
+            let mut by_mode: Vec<(&str, u8, Vec<String>)> = Vec::new();
+            for mode in description.startable_modes() {
+                let what = format!("{how} in {}", mode.id);
+                let Some(args) = built(
+                    &what,
+                    &launch_ctx(&project, &vars, Some(&mode.id), None, &start),
+                    &mut complaints,
+                ) else {
+                    continue;
+                };
+                if !mode.asks_first && args == plain {
+                    complaints.push(format!("{id}: its {what} is a plain {how}"));
+                }
+                for (other, standing, built) in &by_mode {
+                    if *standing != mode.standing && *built == args {
+                        complaints.push(format!(
+                            "{id}: its {what} is the same as in {other}, which stands differently"
+                        ));
+                    }
+                }
+                by_mode.push((&mode.id, mode.standing, args));
+            }
+            if build(
+                harness,
+                &launch_ctx(&project, &vars, Some(NO_SUCH_MODE), None, &start),
+                SESSION,
+            )
+            .is_ok()
+            {
+                complaints.push(format!(
+                    "{id}: its {how} is not refused in a mode it does not offer"
+                ));
+            }
         }
         let nowhere = HashMap::from([(
             "PATH".to_string(),
             dir.join("empty").to_string_lossy().to_string(),
         )]);
-        if harness.launch(&ctx(None, &nowhere), SESSION).is_ok() {
+        if harness
+            .launch(&launch_ctx(&project, &nowhere, None, None, &start), SESSION)
+            .is_ok()
+        {
             complaints.push(format!("{id}: starts with its program nowhere on the PATH"));
         }
     }
@@ -412,9 +509,11 @@ fn commands(registry: &Registry) -> Vec<String> {
 }
 
 /// What writes a stand-in for a harness's conversation into a folder under
-/// the program's name, and gives the environment that finds it.
+/// the program's name, and gives the environment that finds it. Given the
+/// id of a session to resume, it plays one that ends at once unless it is
+/// asked to resume that session.
 #[cfg(unix)]
-type StandIn = fn(&Path, &str) -> HashMap<String, String>;
+type StandIn = fn(&Path, &str, Option<&str>) -> HashMap<String, String>;
 
 /// The stand-in that plays a conversation of `harness`: the ACP one for a
 /// harness that speaks ACP, and a harness's own for the others.
@@ -430,142 +529,220 @@ fn stand_in(harness: &dyn Harness) -> Option<StandIn> {
     }
 }
 
-/// Where a conversation of `registry`'s harnesses does not open and end a
-/// turn against its stand-in.
+/// How long a conversation of the suite is waited on for each thing it
+/// does, long enough for a stand-in on a loaded machine.
 #[cfg(unix)]
-fn conversations(registry: &Registry) -> Vec<String> {
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Where a conversation of `registry`'s harnesses, played by the stand-in
+/// `stand_ins` gives it, does not open and end a turn, started and resumed.
+#[cfg(unix)]
+fn conversations(
+    registry: &Registry,
+    stand_ins: fn(&dyn Harness) -> Option<StandIn>,
+    patience: std::time::Duration,
+) -> Vec<String> {
+    let mut complaints = Vec::new();
+    for harness in registry.adapters() {
+        let id = harness.id();
+        if harness.integrated().is_none() {
+            continue;
+        }
+        let Some(stand_in) = stand_ins(harness) else {
+            complaints.push(format!(
+                "{id}: has a conversation and no stand-in to play it; give this suite one"
+            ));
+            continue;
+        };
+        let started = conversation(registry, harness, stand_in, false, patience);
+        // A resume is tried once a start went through.
+        if started.is_empty() {
+            complaints.extend(conversation(registry, harness, stand_in, true, patience));
+        } else {
+            complaints.extend(started);
+        }
+    }
+    complaints
+}
+
+/// What goes wrong in a conversation of `harness` played by `stand_in`,
+/// started or resumed under the suite's session id, that opens, takes a
+/// message, ends its turn and is stopped.
+#[cfg(unix)]
+fn conversation(
+    registry: &Registry,
+    harness: &dyn Harness,
+    stand_in: StandIn,
+    resume: bool,
+    patience: std::time::Duration,
+) -> Vec<String> {
     use std::sync::Arc;
     use std::time::Duration;
 
     use crate::events::testing::{Recorder, Waits};
     use crate::integrated::{send, start, stop, Deadlines, Launch, Sessions, INTEGRATED_EVENT};
 
+    let who = if resume {
+        format!("{} resumed", harness.id())
+    } else {
+        harness.id().to_string()
+    };
     let mut complaints = Vec::new();
-    for harness in registry.adapters() {
-        let id = harness.id();
-        let Some(protocol) = harness.integrated() else {
-            continue;
-        };
-        let Some(stand_in) = stand_in(harness) else {
-            complaints.push(format!(
-                "{id}: has a conversation and no stand-in to play it; give this suite one"
-            ));
-            continue;
-        };
-        let dir = crate::scratch::Scratch::new(&format!("conformance-conversation-{id}"));
-        let vars = stand_in(&dir, &harness.describe().binary);
-        let own = harness
-            .start(&crate::adapter::StartCtx {
-                home: None,
-                project: &dir,
-                config_dir: None,
-                vars: &vars,
-                model: None,
-                cache_ttl: None,
-                compact_at: None,
-                profile: None,
-                afresh: false,
-                wrap_up_at: None,
-            })
-            .unwrap();
-        let launch = Launch {
-            registry,
-            project: &dir,
-            env: &vars,
-            session: harness.takes_id().then_some(SESSION),
-            token: Some(TOKEN),
-            resume: false,
-            model: None,
-            mode: None,
-            effort: None,
-            config_dir: None,
-            tool_server: None,
-            orchestrator: false,
-            instructions: None,
-            start_only: false,
-            resume_at: None,
-            reads_only: false,
+    let protocol = harness.integrated().unwrap();
+    let how = if resume { "resumed" } else { "started" };
+    let dir = crate::scratch::Scratch::new(&format!("conformance-{how}-{}", harness.id()));
+    let vars = stand_in(&dir, &harness.describe().binary, resume.then_some(SESSION));
+    let own = harness
+        .start(&crate::adapter::StartCtx {
             home: None,
-            start: &own,
-        };
-        let recorder = Arc::new(Recorder::default());
-        // A stand-in on a loaded machine can be slow to end once its input
-        // closes, which a stop waits for.
-        let sessions = Arc::new(Sessions::with_deadlines(Deadlines {
-            stop_grace: Duration::from_secs(120),
-            ..Deadlines::default()
-        }));
-        let started = match start(
-            recorder.clone(),
-            Arc::clone(&sessions),
-            protocol,
-            &launch,
-            Box::new(|_| {}),
-            Box::new(|_| {}),
-        ) {
-            Ok(started) => started,
-            Err(e) => {
-                complaints.push(format!("{id}: its conversation does not start: {e}"));
-                continue;
-            }
-        };
-        if harness.takes_id() && started.session_id.as_deref() != Some(SESSION) {
-            complaints.push(format!(
-                "{id}: its conversation is not under the id it was given"
-            ));
-        }
-        let events = || {
-            recorder
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == started.id)
-                .map(|(_, payload)| payload.clone())
-                .collect::<Vec<_>>()
-        };
-        let waits = Waits::default();
-        let ready = waits.until(events, |event| event["type"] == "ready");
-        if harness.takes_id() && ready.last().unwrap()["sessionId"] != SESSION {
-            complaints.push(format!("{id}: its conversation is ready under another id"));
-        }
-        send(
-            &sessions,
-            &started.id,
-            "0199aaaa-0000-7000-8000-0000000c0de1",
-            "Say hello",
-            &[],
-        )
+            project: &dir,
+            config_dir: None,
+            vars: &vars,
+            model: None,
+            cache_ttl: None,
+            compact_at: None,
+            profile: None,
+            afresh: false,
+            wrap_up_at: None,
+        })
         .unwrap();
-        let turn = waits.until(events, |event| event["type"] == "turnEnded");
-        if turn.last().unwrap()["outcome"] != "done" {
-            complaints.push(format!(
-                "{id}: its turn did not end done: {:?}",
-                turn.last()
-            ));
+    let names = resume || harness.takes_id();
+    let launch = Launch {
+        registry,
+        project: &dir,
+        env: &vars,
+        session: names.then_some(SESSION),
+        token: Some(TOKEN),
+        resume,
+        model: None,
+        mode: None,
+        effort: None,
+        config_dir: None,
+        tool_server: None,
+        orchestrator: false,
+        instructions: None,
+        start_only: false,
+        resume_at: None,
+        reads_only: false,
+        home: None,
+        start: &own,
+    };
+    let recorder = Arc::new(Recorder::default());
+    // A stand-in on a loaded machine can be slow to end once its input
+    // closes, which a stop waits for.
+    let sessions = Arc::new(Sessions::with_deadlines(Deadlines {
+        stop_grace: Duration::from_secs(120),
+        ..Deadlines::default()
+    }));
+    let started = match start(
+        recorder.clone(),
+        Arc::clone(&sessions),
+        protocol,
+        &launch,
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+    ) {
+        Ok(started) => started,
+        Err(e) => {
+            complaints.push(format!("{who}: its conversation does not start: {e}"));
+            return complaints;
         }
-        if !turn.iter().any(|event| event["type"] == "turnStarted") {
-            complaints.push(format!("{id}: its turn ended with no start"));
+    };
+    if names && started.session_id.as_deref() != Some(SESSION) {
+        complaints.push(format!(
+            "{who}: its conversation is not under the id it was given"
+        ));
+    }
+    let events = || {
+        recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, payload)| name == INTEGRATED_EVENT && payload["id"] == started.id)
+            .map(|(_, payload)| payload.clone())
+            .collect::<Vec<_>>()
+    };
+    let waits = Waits::default();
+    // The events up to the one of type `what`, or what to say where it
+    // never came, as when the conversation ended first.
+    let wait = |what: &str| {
+        waits
+            .within(
+                events,
+                |event| event["type"] == what || event["type"] == "ended",
+                patience,
+            )
+            .filter(|got| got.last().unwrap()["type"] == what)
+            .ok_or_else(|| {
+                let _ = stop(&sessions, &started.id);
+                format!(
+                    "{who}: its conversation never came to {what}: {:?}",
+                    events()
+                        .iter()
+                        .map(|event| event["type"].clone())
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    let ready = match wait("ready") {
+        Ok(ready) => ready,
+        Err(e) => {
+            complaints.push(e);
+            return complaints;
         }
-        stop(&sessions, &started.id).unwrap();
-        let ended = waits.until(events, |event| event["type"] == "ended");
-        if ended.last().unwrap()["clean"] != true {
-            complaints.push(format!(
-                "{id}: its conversation did not end cleanly: {:?}",
-                ended.last()
-            ));
+    };
+    if names && ready.last().unwrap()["sessionId"] != SESSION {
+        complaints.push(format!("{who}: its conversation is ready under another id"));
+    }
+    send(
+        &sessions,
+        &started.id,
+        "0199aaaa-0000-7000-8000-0000000c0de1",
+        "Say hello",
+        &[],
+    )
+    .unwrap();
+    let turn = match wait("turnEnded") {
+        Ok(turn) => turn,
+        Err(e) => {
+            complaints.push(e);
+            return complaints;
         }
-        if sessions.holds(&started.id) {
-            complaints.push(format!(
-                "{id}: its conversation is still held once it ended"
-            ));
+    };
+    if turn.last().unwrap()["outcome"] != "done" {
+        complaints.push(format!(
+            "{who}: its turn did not end done: {:?}",
+            turn.last()
+        ));
+    }
+    if !turn.iter().any(|event| event["type"] == "turnStarted") {
+        complaints.push(format!("{who}: its turn ended with no start"));
+    }
+    stop(&sessions, &started.id).unwrap();
+    let ended = match wait("ended") {
+        Ok(ended) => ended,
+        Err(e) => {
+            complaints.push(e);
+            return complaints;
         }
-        if events().iter().any(|event| event["type"] == "error") {
-            complaints.push(format!(
-                "{id}: its conversation told of an error: {:#?}",
-                events()
-            ));
-        }
+    };
+    if ended.last().unwrap()["clean"] != true {
+        complaints.push(format!(
+            "{who}: its conversation did not end cleanly: {:?}",
+            ended.last()
+        ));
+    }
+    if sessions.holds(&started.id) {
+        complaints.push(format!(
+            "{who}: its conversation is still held once it ended"
+        ));
+    }
+    if events().iter().any(|event| event["type"] == "error") {
+        complaints.push(format!(
+            "{who}: its conversation told of an error: {:#?}",
+            events()
+        ));
     }
     complaints
 }
@@ -588,8 +765,8 @@ fn every_harness_builds_a_command_to_start_and_to_resume() {
 
 #[cfg(unix)]
 #[test]
-fn every_harness_s_conversation_opens_and_ends_a_turn() {
-    report(&conversations(&Registry::default()));
+fn every_harness_s_conversation_opens_and_ends_a_turn_started_and_resumed() {
+    report(&conversations(&Registry::default(), stand_in, PATIENCE));
 }
 
 /// A harness that breaks the contract in the ways named, registered after
@@ -633,6 +810,16 @@ impl Harness for Broken {
     }
 }
 
+/// The complaints about the harness `id` alone, so a fault of a built-in
+/// one does not fail a test of another.
+fn about(id: &str, complaints: Vec<String>) -> Vec<String> {
+    let mine = [format!("{id}: "), format!("{id} ")];
+    complaints
+        .into_iter()
+        .filter(|line| mine.iter().any(|prefix| line.starts_with(prefix.as_str())))
+        .collect()
+}
+
 #[test]
 fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     use std::borrow::Cow;
@@ -643,6 +830,11 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     broken.caps.heard = true;
     broken.caps.files_back = true;
     broken.caps.lists_models = true;
+    broken.models = Cow::Borrowed(&[crate::models::ModelEntry {
+        id: Cow::Borrowed("gemini-pro"),
+        label: Cow::Borrowed("Gemini Pro"),
+        tier: None,
+    }]);
     let mut registry = Registry::default();
     registry
         .register(std::sync::Arc::new(Broken {
@@ -651,14 +843,14 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
         }))
         .unwrap();
     assert_eq!(
-        descriptions(&registry),
+        about("gemini", descriptions(&registry)),
         [
             "gemini: name is empty",
             "gemini under a home: name is empty"
         ]
     );
     assert_eq!(
-        parts(&registry),
+        about("gemini", parts(&registry)),
         [
             "gemini: integrated is not whether it has a conversation",
             "gemini: lists_models is not whether it has models",
@@ -668,25 +860,68 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     );
     #[cfg(unix)]
     {
-        let commands = commands(&registry);
-        assert!(
-            commands.iter().all(|line| line.starts_with("gemini: ")),
-            "{commands:#?}"
-        );
+        let commands = about("gemini", commands(&registry));
         for complaint in [
             "gemini: its start does not run its program: [\"/bin/sh\"]",
             "gemini: its start does not name the session to its tools",
             "gemini: its resume does not name the session: [\"/bin/sh\"]",
+            "gemini: its start does not take the model gemini-pro: [\"/bin/sh\"]",
+            "gemini: its resume does not take the model gemini-pro: [\"/bin/sh\"]",
+            "gemini: its start in auto_edit is a plain start",
+            "gemini: its resume in plan is a plain resume",
+            "gemini: its start in auto_edit is the same as in default, which stands differently",
+            "gemini: its start is not refused in a mode it does not offer",
+            "gemini: its resume is not refused in a mode it does not offer",
             "gemini: starts with its program nowhere on the PATH",
         ] {
             assert!(
                 commands.iter().any(|line| line == complaint),
-                "{commands:#?}"
+                "{complaint}\n{commands:#?}"
             );
         }
+        // Only a harness that speaks ACP has a stand-in without one of its
+        // own.
         assert_eq!(
-            conversations(&registry),
+            about(
+                "gemini",
+                conversations(
+                    &registry,
+                    |harness| (harness.id() == "gemini")
+                        .then(|| stand_in(harness))
+                        .flatten(),
+                    PATIENCE,
+                )
+            ),
             ["gemini: has a conversation and no stand-in to play it; give this suite one"]
+        );
+        // A turn that never ends is told of by its harness, and the suite
+        // goes on to the next.
+        fn never_ends(dir: &Path, _: &str, resume: Option<&str>) -> HashMap<String, String> {
+            let vars = crate::integrated::stand_in::one_turn(dir, "claude", resume);
+            let scenario = dir.join("scenario");
+            let played: Vec<String> = std::fs::read_to_string(&scenario)
+                .unwrap()
+                .lines()
+                .filter(|step| !step.starts_with(r#"say {"type":"result""#))
+                .map(str::to_string)
+                .collect();
+            std::fs::write(&scenario, played.join("\n")).unwrap();
+            vars
+        }
+        let never = about(
+            "gemini",
+            conversations(
+                &registry,
+                |harness| (harness.id() == "gemini").then_some(never_ends as StandIn),
+                std::time::Duration::from_secs(20),
+            ),
+        );
+        assert!(
+            matches!(
+                never.as_slice(),
+                [line] if line.starts_with("gemini: its conversation never came to turnEnded")
+            ),
+            "{never:#?}"
         );
     }
 }
