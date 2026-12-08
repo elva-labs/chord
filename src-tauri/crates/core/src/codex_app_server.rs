@@ -40,7 +40,8 @@ use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
-    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, ToolKind, Usage,
+    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, TaskKind,
+    TaskStatus, ToolKind, Usage,
 };
 use crate::version::numbers;
 
@@ -618,6 +619,9 @@ struct Asked {
     /// The id the answer goes back under, as the server gave it.
     id: Value,
     turn: Option<String>,
+    /// The thread of the subagent of the session's thread that asked it,
+    /// for one a subagent asked.
+    child: Option<String>,
     asking: Asking,
 }
 
@@ -920,6 +924,127 @@ impl Tokens {
     }
 }
 
+/// A subagent Codex started from this session's thread: a thread of its
+/// own, with `parentThreadId` naming this one.
+#[derive(Debug, Clone)]
+struct Child {
+    /// The call that set it working last, which its run's task and its
+    /// requests name: the start, or a later call that gave it more to do.
+    call: String,
+    /// What that call asked of it, which the next run it starts takes.
+    prompt: Option<String>,
+    /// The tasks of the runs of work it has started, the last its latest.
+    runs: Vec<String>,
+    /// What Codex calls it.
+    named: Named,
+    /// Its last run's task is still told as at work.
+    open: bool,
+    /// It works for the session's turn that runs, which started it or set
+    /// it working again: only then are its own thread's turns this
+    /// session's.
+    active: bool,
+    /// A call has given it more to do since its last run ended, which no
+    /// run has taken up yet.
+    pending: bool,
+    /// The call its last run was under, which has nothing more to give it.
+    ran_under: Option<String>,
+    /// The call, and what it asked, that gave it more to do while a run of
+    /// its was at work, which its next run takes up.
+    queued: Option<(String, Option<String>)>,
+}
+
+impl Child {
+    /// It may ask the user: while it works for the turn that runs and has
+    /// a run at work, or more to do that a run is yet to take up.
+    fn may_ask(&self) -> bool {
+        self.active && (self.open || self.pending)
+    }
+}
+
+/// How a subagent's state as Codex gives it ends its task, or None while
+/// it is still at work.
+pub(crate) fn child_ended(status: &str) -> Option<TaskStatus> {
+    match status {
+        "completed" => Some(TaskStatus::Completed),
+        "errored" => Some(TaskStatus::Failed),
+        "interrupted" | "shutdown" => Some(TaskStatus::Stopped),
+        "notFound" => Some(TaskStatus::Lost),
+        _ => None,
+    }
+}
+
+/// The subagents a `spawnAgent` item started, by their threads, with the
+/// state Codex gives each where it gives one.
+pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
+    if item["type"] != "collabAgentToolCall" || item["tool"] != "spawnAgent" {
+        return vec![];
+    }
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| {
+            let thread = thread.as_str()?;
+            let state = text(&item["agentsStates"][thread]["status"]);
+            Some((thread.to_string(), state))
+        })
+        .collect()
+}
+
+/// The task of a subagent's next run, under `call`, after the runs it has
+/// had: its first run's is its thread, and a later one's its thread and
+/// the call, `thread#call`, with how many runs it has had to tell apart
+/// two under one call, `thread#call#3`.
+pub(crate) fn run_task(thread: &str, call: &str, runs: &[String]) -> String {
+    if runs.is_empty() {
+        return thread.to_string();
+    }
+    let task = format!("{thread}#{call}");
+    if runs.contains(&task) {
+        format!("{task}#{}", runs.len() + 1)
+    } else {
+        task
+    }
+}
+
+/// Whether a subagent's state as Codex gives it says it is at work.
+pub(crate) fn child_working(status: &str) -> bool {
+    matches!(status, "pendingInit" | "running")
+}
+
+/// The act a call of Codex's on its subagents is, as a `subagents` step
+/// says it, for each call Codex makes on them other than starting one.
+pub(crate) fn subagents_act(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "wait" => "wait",
+        "sendInput" | "sendMessage" => "message",
+        "followupTask" => "followup",
+        "interruptAgent" => "interrupt",
+        "closeAgent" => "stop",
+        "resumeAgent" => "resume",
+        "listAgents" => "list",
+        _ => return None,
+    })
+}
+
+/// The subagents a call on them names, by their threads.
+pub(crate) fn receivers(item: &Value) -> Vec<String> {
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread.as_str().map(str::to_string))
+        .collect()
+}
+
+/// What Codex calls one of its subagents: its role, such as `explorer`,
+/// and the nickname it gave it.
+#[derive(Debug, Clone, Default)]
+struct Named {
+    role: Option<String>,
+    nickname: Option<String>,
+}
+
 /// A tool call as an item began it, until it completes.
 #[derive(Debug, Clone)]
 struct Call {
@@ -1046,6 +1171,14 @@ struct AppServer {
     /// Compaction items started and not yet completed.
     compacting: HashSet<String>,
     asked: HashMap<String, Asked>,
+    /// Codex's own subagents of this thread, by their threads, for as long
+    /// as the session runs, whether or not they work for the turn that
+    /// runs.
+    children: HashMap<String, Child>,
+    /// The role and nickname Codex gave each of its subagents as their
+    /// threads started, held until the call that started one names its
+    /// thread, or until the turn ends.
+    roles: HashMap<String, Named>,
 
     /// The thread's running total, as the agent last said it, and what it
     /// was when the turn began.
@@ -1487,11 +1620,30 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
             ToolKind::Other,
             item["arguments"].clone(),
         ),
-        "collabAgentToolCall" => (
-            text(&item["tool"]).unwrap_or_else(|| kind.to_string()),
+        // Starting a subagent is the call its subagent belongs to; Codex's
+        // other calls on its subagents, waiting on them, writing to them,
+        // giving them more to do, stopping and listing them, are steps of
+        // their own.
+        "collabAgentToolCall" if item["tool"] == "spawnAgent" => (
+            "spawnAgent".to_string(),
             ToolKind::Agent,
-            json!({ "prompt": item["prompt"], "model": item["model"] }),
+            json!({
+                "prompt": item["prompt"],
+                "model": item["model"],
+                "effort": item["reasoningEffort"],
+            }),
         ),
+        "collabAgentToolCall" => {
+            let tool = text(&item["tool"]).unwrap_or_else(|| kind.to_string());
+            let Some(act) = subagents_act(&tool) else {
+                return Some((tool, ToolKind::Other, json!({ "prompt": item["prompt"] })));
+            };
+            (
+                tool,
+                ToolKind::Subagents,
+                json!({ "act": act, "subagents": item["receiverThreadIds"], "prompt": item["prompt"] }),
+            )
+        }
         "webSearch" => (
             kind.to_string(),
             ToolKind::Web,
@@ -1682,6 +1834,8 @@ impl AppServer {
             streamed: HashSet::new(),
             compacting: HashSet::new(),
             asked: HashMap::new(),
+            children: HashMap::new(),
+            roles: HashMap::new(),
             total: None,
             base: None,
             lasts: Tokens::default(),
@@ -2520,20 +2674,31 @@ impl AppServer {
             _ => (self.lasts != Tokens::default()).then(|| self.lasts.usage()),
         };
         // What the turn left waiting for an answer is answered no, so the
-        // agent is not left holding it, and withdrawn.
+        // agent is not left holding it, and withdrawn, its subagents' too.
         let ended = text(&turn["id"]);
-        let left: Vec<String> = self
-            .asked
+        self.withdraw(
+            |asked| asked.child.is_some() || asked.turn.is_none() || asked.turn == ended,
+            out,
+        );
+        // Its subagents go with the turn: one Codex has not said ended
+        // ends with no word of how.
+        let open: Vec<String> = self
+            .children
             .iter()
-            .filter(|(_, asked)| asked.turn.is_none() || asked.turn == ended)
-            .map(|(key, _)| key.clone())
+            .filter(|(_, child)| child.open)
+            .map(|(thread, _)| thread.clone())
             .collect();
-        for key in left {
-            let asked = self.asked.remove(&key).expect("listed above");
-            out.writes
-                .push(json!({ "id": asked.id, "result": asked.refusal() }).to_string());
-            out.events.push(Event::Withdrawn { request: key });
+        for thread in open {
+            self.end_child(&thread, TaskStatus::Lost, None, out);
         }
+        // None of them works for the next turn until that turn sets it
+        // working.
+        for child in self.children.values_mut() {
+            child.active = false;
+            child.pending = false;
+            child.queued = None;
+        }
+        self.roles.clear();
         self.ended = self.turn.take().or(text(&turn["id"]));
         self.failure = None;
         self.told_signed_out = false;
@@ -2733,6 +2898,7 @@ impl AppServer {
             return;
         }
         self.start_call(id, item, out);
+        self.follow_children(item, out);
     }
 
     fn item_completed(&mut self, item: &Value, out: &mut Reading) {
@@ -2775,7 +2941,288 @@ impl AppServer {
                     truncated: false,
                     changes,
                 });
+                self.follow_children(item, out);
             }
+        }
+    }
+
+    /// Follows Codex's subagents through its calls on them: a start that
+    /// names its subagent's thread starts that subagent's first run, a call
+    /// that gives a finished subagent's state as at work starts another,
+    /// and any call that gives a subagent's state as ended ends its run.
+    fn follow_children(&mut self, item: &Value, out: &mut Reading) {
+        if item["type"] != "collabAgentToolCall" {
+            return;
+        }
+        let Some(call) = item["id"].as_str() else {
+            return;
+        };
+        // A call of the turn that runs which writes to a subagent, gives it
+        // more to do or resumes it sets it working for this turn.
+        let sets_working = matches!(
+            item["tool"].as_str(),
+            Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
+        );
+        // Its next run belongs to that call: the one to come where it has
+        // none at work, the one after where it has. A subagent this
+        // session has not seen start, one of the conversation's before it
+        // was resumed, is taken up as its own. A call that failed set
+        // nothing working.
+        let failed = item["status"] == "failed";
+        if sets_working && self.turn.is_some() {
+            for thread in receivers(item) {
+                let child = self.known_child(&thread, call);
+                child.active = true;
+                if child.ran_under.as_deref() == Some(call) {
+                    continue;
+                }
+                if !child.open {
+                    child.pending = !failed;
+                    child.call = call.to_string();
+                    child.prompt = text(&item["prompt"]);
+                } else if !failed && child.queued.is_none() {
+                    child.queued = Some((call.to_string(), text(&item["prompt"])));
+                }
+            }
+        }
+        for (thread, _) in spawned(item) {
+            if self.children.contains_key(&thread) {
+                continue;
+            }
+            self.children.insert(
+                thread.clone(),
+                Child {
+                    call: call.to_string(),
+                    prompt: text(&item["prompt"]),
+                    runs: Vec::new(),
+                    named: self.roles.remove(&thread).unwrap_or_default(),
+                    open: false,
+                    active: true,
+                    pending: false,
+                    ran_under: None,
+                    queued: None,
+                },
+            );
+            self.start_run(&thread, out);
+        }
+        let states: Vec<(String, String, Option<String>)> = item["agentsStates"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(thread, state)| {
+                let status = state["status"].as_str()?.to_string();
+                Some((thread.clone(), status, text(&state["message"])))
+            })
+            .collect();
+        for (thread, status, summary) in states {
+            if let Some(ended) = child_ended(&status) {
+                // More to do it has already done, by the time the call
+                // that gave it returned, is a run that ended.
+                if !failed
+                    && self
+                        .children
+                        .get(&thread)
+                        .is_some_and(|c| !c.open && c.pending)
+                {
+                    self.start_run(&thread, out);
+                }
+                self.end_child(&thread, ended, summary, out);
+                continue;
+            }
+            // One at work again after its run ended starts a run of this
+            // turn's, under the call that says so where no call of this
+            // turn has set it working.
+            if !child_working(&status) || self.turn.is_none() {
+                continue;
+            }
+            let child = self.known_child(&thread, call);
+            if child.open {
+                continue;
+            }
+            if !child.active {
+                child.active = true;
+                child.call = call.to_string();
+                child.prompt = text(&item["prompt"]);
+            }
+            self.start_run(&thread, out);
+        }
+    }
+
+    /// The subagent of a thread a call of this session's thread names,
+    /// taken up under that call where this session has not seen it start:
+    /// one of the conversation's from before it was resumed, which has had
+    /// its first run.
+    fn known_child(&mut self, thread: &str, call: &str) -> &mut Child {
+        let named = self.roles.remove(thread);
+        let child = self
+            .children
+            .entry(thread.to_string())
+            .or_insert_with(|| Child {
+                call: call.to_string(),
+                prompt: None,
+                runs: vec![thread.to_string()],
+                named: Named::default(),
+                open: false,
+                active: false,
+                pending: false,
+                ran_under: None,
+                queued: None,
+            });
+        if let Some(named) = named {
+            child.named = named;
+        }
+        child
+    }
+
+    /// Starts a run of work of a subagent's, as a task of its own under the
+    /// call that set it working.
+    fn start_run(&mut self, thread: &str, out: &mut Reading) {
+        let Some(child) = self.children.get_mut(thread).filter(|child| !child.open) else {
+            return;
+        };
+        child.open = true;
+        child.pending = false;
+        child.ran_under = Some(child.call.clone());
+        let task = run_task(thread, &child.call, &child.runs);
+        child.runs.push(task.clone());
+        out.events.push(Event::TaskStarted {
+            task,
+            call: Some(child.call.clone()),
+            kind: TaskKind::Agent,
+            description: None,
+            prompt: child.prompt.take(),
+            background: true,
+            ambient: false,
+            role: child.named.role.clone(),
+            nickname: child.named.nickname.clone(),
+            thread: Some(thread.to_string()),
+        });
+    }
+
+    /// Ends a subagent's run, once, and withdraws what it left asking,
+    /// whichever of its turns asked it. What it was given while the run was
+    /// at work is the more to do its next run takes up.
+    fn end_child(
+        &mut self,
+        thread: &str,
+        status: TaskStatus,
+        summary: Option<String>,
+        out: &mut Reading,
+    ) {
+        self.withdraw(|asked| asked.child.as_deref() == Some(thread), out);
+        let Some(child) = self.children.get_mut(thread).filter(|child| child.open) else {
+            return;
+        };
+        child.open = false;
+        child.pending = false;
+        out.events.push(Event::TaskFinished {
+            task: child
+                .runs
+                .last()
+                .cloned()
+                .unwrap_or_else(|| thread.to_string()),
+            call: Some(child.call.clone()),
+            status,
+            summary: summary.filter(|summary| !summary.trim().is_empty()),
+            reports: false,
+        });
+        if let Some((call, prompt)) = child.queued.take() {
+            child.pending = true;
+            child.call = call;
+            child.prompt = prompt;
+        }
+    }
+
+    /// The call that set working the subagent whose thread a message
+    /// names, where it is one of this session's that may ask now.
+    fn child_of(&self, params: &Value) -> Option<String> {
+        let thread = params["threadId"].as_str()?;
+        self.children
+            .get(thread)
+            .filter(|child| child.may_ask())
+            .map(|child| child.call.clone())
+    }
+
+    /// A thread started. One whose parent is this session's thread is a
+    /// subagent of it, whose role and nickname its task takes.
+    fn thread_started(&mut self, thread: &Value, out: &mut Reading) {
+        let (Some(id), Some(parent)) = (thread["id"].as_str(), thread["parentThreadId"].as_str())
+        else {
+            return;
+        };
+        if self.own_thread() != Some(parent) {
+            return;
+        }
+        let said = |key: &str| text(&thread[key]).filter(|said| !said.trim().is_empty());
+        let named = Named {
+            role: said("agentRole"),
+            nickname: said("agentNickname"),
+        };
+        if named.role.is_none() && named.nickname.is_none() {
+            return;
+        }
+        match self.children.get_mut(id) {
+            Some(child) => {
+                child.named = named.clone();
+                out.events.push(Event::TaskProgress {
+                    task: child.runs.last().cloned().unwrap_or_else(|| id.to_string()),
+                    call: Some(child.call.clone()),
+                    tool: None,
+                    description: None,
+                    role: named.role,
+                    nickname: named.nickname,
+                })
+            }
+            None => {
+                self.roles.insert(id.to_string(), named);
+            }
+        }
+    }
+
+    /// What a subagent's own thread says that this session takes: its turn
+    /// starting starts a run where none is at work, and its turn ending
+    /// ends its run's task and withdraws what it left asking. Nothing
+    /// else of its thread is this session's, nor anything of a thread that
+    /// is not a subagent working for the turn that runs.
+    fn child_notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
+        let Some(thread) = params["threadId"].as_str().map(str::to_string) else {
+            return;
+        };
+        let active = self.children.get(&thread).is_some_and(|child| child.active);
+        if !active {
+            return;
+        }
+        // Its thread's turn starting again is a run of its own.
+        if method == "turn/started" {
+            self.start_run(&thread, out);
+            return;
+        }
+        if method != "turn/completed" {
+            return;
+        }
+        let turn = &params["turn"];
+        let status = match turn["status"].as_str() {
+            Some("completed") => TaskStatus::Completed,
+            Some("interrupted") => TaskStatus::Stopped,
+            _ => TaskStatus::Failed,
+        };
+        self.end_child(&thread, status, text(&turn["error"]["message"]), out);
+    }
+
+    /// Answers no to the requests `which` picks, so the agent is not left
+    /// holding them, and withdraws them.
+    fn withdraw(&mut self, which: impl Fn(&Asked) -> bool, out: &mut Reading) {
+        let left: Vec<String> = self
+            .asked
+            .iter()
+            .filter(|(_, asked)| which(asked))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in left {
+            let asked = self.asked.remove(&key).expect("listed above");
+            out.writes
+                .push(json!({ "id": asked.id, "result": asked.refusal() }).to_string());
+            out.events.push(Event::Withdrawn { request: key });
         }
     }
 
@@ -2902,6 +3349,7 @@ impl AppServer {
     fn notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
         match method {
             "turn/started" => self.turn_started(params, out),
+            "thread/started" => self.thread_started(&params["thread"], out),
             "turn/completed" => self.turn_completed(params, out),
             "item/started" => self.item_started(&params["item"], text(&params["turnId"]), out),
             "item/completed" => self.item_completed(&params["item"], out),
@@ -3151,9 +3599,20 @@ impl AppServer {
 
     /// A request from the server: a permission or a question to ask, or
     /// something this side does not do, which is answered as such.
-    fn asked_of(&mut self, id: &Value, method: &str, params: &Value, out: &mut Reading) {
+    /// A request of this session's thread, or with `child` the call that
+    /// started the subagent whose thread asks, which the request names as
+    /// its parent and no call in it, since its calls are not this thread's.
+    fn asked_of(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        child: Option<String>,
+        out: &mut Reading,
+    ) {
         let key = request_key(id);
-        let call = text(&params["itemId"]);
+        let call = text(&params["itemId"]).filter(|_| child.is_none());
+        let by = child.as_ref().and_then(|_| text(&params["threadId"]));
         let turn = text(&params["turnId"]);
         let open_input = call
             .as_ref()
@@ -3252,7 +3711,7 @@ impl AppServer {
                 out.events.push(Event::QuestionAsked {
                     request: key.clone(),
                     call,
-                    parent: None,
+                    parent: child.clone(),
                     questions,
                 });
                 self.asked.insert(
@@ -3260,6 +3719,7 @@ impl AppServer {
                     Asked {
                         id: id.clone(),
                         turn,
+                        child: by.clone(),
                         asking: Asking::Question { ids, options },
                     },
                 );
@@ -3287,6 +3747,7 @@ impl AppServer {
                     .filter(|(_, open)| open.kind == ToolKind::Mcp && open.name == name)
                     .collect();
                 let call = match named.as_slice() {
+                    _ if child.is_some() => None,
                     [(call, _)] => Some((*call).clone()),
                     _ => {
                         let same: Vec<&String> = named
@@ -3306,7 +3767,8 @@ impl AppServer {
                 // the thread and is not offered.
                 let attached =
                     self.tool_server.is_some() && server == crate::adapter::CODEX_SERVER_KEY;
-                if attached && self.delegates(&tool, &input) {
+                // A subagent's delegating is the user's to allow.
+                if attached && child.is_none() && self.delegates(&tool, &input) {
                     out.writes.push(
                         json!({ "id": id, "result": { "action": "accept", "content": null } })
                             .to_string(),
@@ -3323,6 +3785,7 @@ impl AppServer {
                 let asked = Asked {
                     id: id.clone(),
                     turn,
+                    child: by.clone(),
                     asking: Asking::Mcp {
                         server: server.clone(),
                         tool: tool.clone(),
@@ -3332,7 +3795,7 @@ impl AppServer {
                 out.events.push(Event::PermissionAsked {
                     request: key.clone(),
                     call,
-                    parent: None,
+                    parent: child.clone(),
                     tool: format!("mcp__{server}__{tool}"),
                     requested: None,
                     input,
@@ -3371,12 +3834,13 @@ impl AppServer {
         let asked = Asked {
             id: id.clone(),
             turn,
+            child: by.clone(),
             asking,
         };
         out.events.push(Event::PermissionAsked {
             request: key.clone(),
             call,
-            parent: None,
+            parent: child.clone(),
             tool,
             requested: None,
             input,
@@ -3462,16 +3926,22 @@ impl Driver for AppServer {
         let method = value["method"].as_str();
         let elsewhere = self.another_thread(&value["params"]);
         match (value.get("id"), method) {
-            // Another thread's request, such as a sub-agent's, is not this
+            // One of its own subagents asks as the session does, under the
+            // call that started it. Any other thread's request is not this
             // session's to ask; it is told no rather than left waiting.
-            (Some(id), Some(method)) if elsewhere => out.writes.push(turned_down(id, method)),
-            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], &mut out),
+            (Some(id), Some(method)) if elsewhere => match self.child_of(&value["params"]) {
+                Some(call) => self.asked_of(id, method, &value["params"], Some(call), &mut out),
+                None => out.writes.push(turned_down(id, method)),
+            },
+            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], None, &mut out),
             (Some(id), None) => {
                 if let Some(id) = id.as_i64() {
                     self.answered(id, &value, &mut out);
                 }
             }
-            (None, Some(_)) if elsewhere => {}
+            (None, Some(method)) if elsewhere => {
+                self.child_notified(method, &value["params"], &mut out)
+            }
             (None, Some(method)) => self.notified(method, &value["params"], &mut out),
             (None, None) => {}
         }
