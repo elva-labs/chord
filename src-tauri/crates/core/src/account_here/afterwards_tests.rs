@@ -1198,6 +1198,15 @@ fn feed_taken_in(moved: &Moved, since: u64) {
     });
 }
 
+/// Waits until a pass of the window has written the sessions it holds to
+/// this machine's state.
+fn sessions_written(moved: &Moved) {
+    until("the window's sessions written", || {
+        let slot = moved.here.inner().slot();
+        slot.held.written_at.is_some() && !slot.held.writing
+    });
+}
+
 /// Runs the snapshot scheduler once and waits for its worker to end.
 fn cleanup(moved: &Moved) {
     let idle = || !moved.here.inner().slot().snapshots.working;
@@ -1215,6 +1224,10 @@ fn a_wake_past_the_grace_keeps_the_stream_taken_until_the_move_is_seen() {
     fs::write(moved.repo.join("README.md"), "hello, staged\n").unwrap();
     git(&moved.repo, &["add", "README.md"]);
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    // The window's write of the session is in before the snapshot's flush
+    // sends it, so no write of it is left over to meet `b`'s claim in a
+    // conflict, which would bring the move in without the feed.
+    sessions_written(&moved);
     let (key, snap) = moved.publish_here();
     // This machine's feed reads from here on wait at the gate, so none
     // brings the move before the test lets it.
