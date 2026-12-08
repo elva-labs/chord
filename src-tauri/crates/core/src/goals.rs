@@ -218,6 +218,11 @@ pub struct GoalGone {
     /// The harness's setting that ran it, where one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting: Option<u64>,
+    /// When Chord asked the harness for a setting of it that had no answer
+    /// as it went, in milliseconds since the epoch: the first setting of
+    /// its objective since is that request's, carried out after it went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<u64>,
     /// When it went, in milliseconds since the epoch.
     pub at: u64,
 }
@@ -358,6 +363,23 @@ impl Goal {
     /// Whether a goal turn may start for it now: active and not paused.
     pub fn goes_on(&self) -> bool {
         !self.paused && self.status == GoalStatus::Active
+    }
+}
+
+/// The time to ask a harness for a setting of a goal at, in milliseconds
+/// since the epoch: now, and later than any asked before, so that each
+/// request is known by it.
+pub fn asked_at() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::integrated::now_millis();
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let at = now.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, at, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return at,
+            Err(seen) => last = seen,
+        }
     }
 }
 
@@ -509,6 +531,9 @@ pub struct Held {
     pub objective: String,
     /// When it was set, in milliseconds since the epoch, where known.
     pub at: Option<u64>,
+    /// When the setting before it was set, in milliseconds since the
+    /// epoch: 0 where that is not known, none where it is the first.
+    pub before: Option<u64>,
     /// The checks that found it not met since, and the last one's reason
     /// with when it was given, in milliseconds since the epoch.
     pub checks: u32,
@@ -531,6 +556,9 @@ pub struct Sent {
     /// The setting of the goal the request was for.
     pub generation: String,
     pub ask: Ask,
+    /// For a set or resume, when it was asked, in milliseconds since the
+    /// epoch: the [`NativeSetting::at`] of the request it carries out.
+    pub at: Option<u64>,
     /// Whether it is sent again for one the session dropped.
     pub again: bool,
 }

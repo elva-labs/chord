@@ -241,8 +241,10 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
         match said {
             GoalSaid::Set { objective } => {
                 pending = false;
+                let before = held.as_ref().map(|held| held.at.unwrap_or(0));
                 held = Some(Held {
                     at: *at,
+                    before,
                     ..begun(objective)
                 });
             }
@@ -384,6 +386,7 @@ impl Goals {
         args: &str,
         ask: Ask,
         goal: &Goal,
+        at: Option<u64>,
         again: bool,
     ) -> Result<bool, String> {
         let Some((sessions, session)) = target.live() else {
@@ -400,6 +403,7 @@ impl Goals {
             conversation: target.conversation.to_string(),
             generation: goal.generation.clone(),
             ask,
+            at,
             again,
         };
         {
@@ -447,14 +451,15 @@ impl Engine for Goals {
                     ));
                 }
                 if goal.goes_on() {
-                    let sent = self.send(target, &goal.objective, ask, goal, false)?;
+                    let at = crate::goals::asked_at();
+                    let sent = self.send(target, &goal.objective, ask, goal, Some(at), false)?;
                     let mut taken = goal.clone();
-                    taken.asked_natively(sent, crate::integrated::now_millis());
+                    taken.asked_natively(sent, at);
                     return Ok(taken);
                 }
             }
             Ask::Clear | Ask::Pause => {
-                self.send(target, "clear", ask, goal, false)?;
+                self.send(target, "clear", ask, goal, None, false)?;
             }
         }
         Ok(goal.clone())
@@ -468,7 +473,7 @@ impl Engine for Goals {
                 &crate::integrated::Control::Interrupt,
             );
         }
-        self.send(target, "clear", Ask::Clear, goal, false)
+        self.send(target, "clear", Ask::Clear, goal, None, false)
             .map(|_| ())
     }
 
@@ -486,7 +491,7 @@ impl Engine for Goals {
         if sent.again {
             return Ok(());
         }
-        self.send(target, "clear", Ask::Clear, goal, true)
+        self.send(target, "clear", Ask::Clear, goal, None, true)
             .map(|_| ())
     }
 }
@@ -691,6 +696,23 @@ mod tests {
         assert_eq!(
             (held.checks, held.tries, held.check.as_deref()),
             (4, 1, Some("four"))
+        );
+    }
+
+    #[test]
+    fn the_last_setting_knows_when_the_one_before_it_was_set() {
+        let set = |objective: &str| {
+            entry(&status(
+                json!({"type":"goal_status","met":false,"sentinel":true,"condition":objective}),
+            ))
+            .unwrap()
+        };
+        let first = held(&[set("ship")]).unwrap();
+        assert_eq!(first.before, None);
+        let second = held(&[set("ship"), set("lint")]).unwrap();
+        assert_eq!(
+            (second.objective.as_str(), second.before),
+            ("lint", first.at)
         );
     }
 

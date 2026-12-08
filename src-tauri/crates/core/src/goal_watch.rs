@@ -340,6 +340,14 @@ impl Watch {
                 let mut spent = Spent::default();
                 desk.change(conversation, &sent.generation, |goal| {
                     spent = spent_of(goal);
+                    let later = goal.native.as_ref().is_some_and(|native| {
+                        native.asked && sent.at.is_some_and(|at| at != native.at)
+                    });
+                    if later {
+                        // A later request of the goal's waits on its own
+                        // answer: this one is known live, not kept.
+                        return;
+                    }
                     let at = goal.native.as_ref().map_or_else(now_ms, |native| native.at);
                     goal.native = Some(NativeSetting {
                         setting,
@@ -532,6 +540,12 @@ impl Watch {
             desk.change(conversation, &kept.generation, |goal| {
                 goal.tokens_used = goal.tokens_used.saturating_add(spent.tokens);
                 goal.seconds_used = goal.seconds_used.saturating_add(spent.seconds);
+                // A setting asked for and not yet answered begins after
+                // this turn, which it waited behind.
+                if let Some(native) = goal.native.as_mut().filter(|native| native.asked) {
+                    native.tokens_before = native.tokens_before.saturating_add(spent.tokens);
+                    native.seconds_before = native.seconds_before.saturating_add(spent.seconds);
+                }
                 goal.updated_at = crate::api::now_secs();
             })
             .map(|_| ())
@@ -781,9 +795,16 @@ fn caught_up(goal: &mut Goal, held: &Held, setting: Option<u64>) {
 }
 
 /// Whether `gone`, Chord's goal that went, went after `held`, the
-/// harness's `setting`: that setting is one Chord's goal ran or one from
+/// harness's `setting`: that setting is one Chord's goal ran, the first
+/// since a request of Chord's it had no answer to as it went, or one from
 /// before it went.
 fn went_after(gone: &GoalGone, held: &Held, setting: Option<u64>) -> bool {
+    if let (Some(asked), Some(at)) = (gone.asked_at, held.at) {
+        let first_since = at >= asked && held.before.is_none_or(|before| before < asked);
+        if first_since && held.objective == gone.objective {
+            return true;
+        }
+    }
     match (gone.setting, setting) {
         (Some(ran), Some(setting)) => setting <= ran,
         _ => held.at.is_none_or(|at| at <= gone.at),
