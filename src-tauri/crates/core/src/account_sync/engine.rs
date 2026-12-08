@@ -2509,7 +2509,7 @@ impl Engine {
                 save |= locked.state.removed_streams.remove(&id);
             }
             if page.next_since > locked.state.feed {
-                locked.state.feed = page.next_since;
+                locked.state.read_feed_to(page.next_since);
                 save = true;
             }
             if save {
@@ -2683,7 +2683,7 @@ impl Engine {
         self.merge_listing(&listing, now, pulled)?;
         if move_feed {
             let mut locked = self.folder.lock()?;
-            locked.state.feed = listing.feed;
+            locked.state.listed_to(listing.feed);
             locked.save()?;
         }
         Ok(())
@@ -2740,8 +2740,10 @@ impl Engine {
     /// Takes in what an older build left alone, once the records are set
     /// up: lays each mirror over this machine again, so a value an older
     /// build did not take is taken once this one does, and lists again
-    /// each kind passed over for a schema this build reads. The feed
-    /// position stays where it is.
+    /// each kind passed over for a schema this build reads and each kind
+    /// the feed was not read for, every kind when a build that does not
+    /// say what it read moved the feed: see [`State::kinds_unread`]. The
+    /// feed position stays where it is.
     pub fn catch_up(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
         let readable: Vec<&'static Kind> = {
@@ -2791,13 +2793,22 @@ impl Engine {
             }
         }
         let state = self.folder.peek()?;
-        let readable: Vec<&'static Kind> = readable
-            .into_iter()
+        let unread = state.kinds_unread();
+        let listed: Vec<&'static Kind> = KINDS
+            .iter()
+            .filter(|kind| readable.contains(kind) || unread.contains(kind))
             .filter(|kind| switched_on(&state, kind.part))
             .collect();
-        if !readable.is_empty() {
-            let listing = self.list_kinds(&readable, &mut pulled.skipped)?;
+        if !listed.is_empty() {
+            let listing = self.list_kinds(&listed, &mut pulled.skipped)?;
             self.merge_listing(&listing, now, &mut pulled)?;
+        }
+        if !unread.is_empty() {
+            let mut locked = self.folder.lock()?;
+            if locked.state.feed == state.feed {
+                locked.state.listed_all();
+                locked.save()?;
+            }
         }
         Ok(pulled)
     }
