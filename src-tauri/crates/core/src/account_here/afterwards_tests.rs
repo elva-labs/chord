@@ -1453,13 +1453,14 @@ fn a_move_worker_that_fails_to_start_takes_in_no_feed() {
 fn a_move_worker_that_panics_before_its_first_stage_takes_in_no_feed() {
     let moved = Moved::new("panic-before-stage");
     let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let once = panicked.clone();
+    let died = panicked.clone();
+    // Every worker dies, so that a later look, which the watch may make
+    // before or after the tick, leaves the move unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if !once.swap(true, Ordering::SeqCst) {
-                panic!("the move worker dies before its first stage");
-            }
+            died.store(true, Ordering::SeqCst);
+            panic!("the move worker dies before its first stage");
         }),
     );
     let took = moved_past_the_grace(&moved, &[TOKEN]);
@@ -1482,10 +1483,13 @@ fn a_batch_that_leaves_a_later_move_unhandled_takes_in_no_feed() {
     let moved = Moved::new("later-move");
     let calls = Arc::new(AtomicU64::new(0));
     let counted = calls.clone();
+    // Every move after the first dies, so that a later look, which the
+    // watch may make before or after the tick, leaves the second move
+    // unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            if counted.fetch_add(1, Ordering::SeqCst) >= 1 {
                 panic!("the move worker dies on the second move");
             }
         }),
