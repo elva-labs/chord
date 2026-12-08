@@ -70,8 +70,9 @@ them again in `/hooks`. Installing only adds at the end and moves none.
 
 For Antigravity CLI, which reads hooks only from a global file, a set
 named `chord` in `~/.gemini/config/hooks.json`, and in the same file under
-each account's home that has been signed in, since an account is a home of
-its own on macOS, written while any project has the hooks and taken out of
+each account's home that has been signed in or had a session started under
+it, since an account is a home of its own on macOS, written while any
+project has the hooks and taken out of
 each once none has: one when a new conversation
 gets its first prompt, which logs it, notes the conversation's id and
 gives a session under a workflow its instructions; one before each call
@@ -168,7 +169,8 @@ every account in the settings as well as the harness's own, so a session
 under any of them has the tools; Codex in the project's
 `.codex/config.toml`, kept out of the repository like the hooks file;
 Antigravity CLI in `~/.gemini/config/mcp_config.json`, and the same file
-under each signed-in account's home, with no limit on how long a call may
+under each account's home that is signed in or has had a session started
+under it, with no limit on how long a call may
 take, since `agy` gives up after three minutes and a
 wait lasts up to half an hour. Such
 a file is the harness's own: the core changes its one entry and writes the

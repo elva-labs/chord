@@ -904,11 +904,12 @@ in; a session in a terminal asks for it there.
 The commands the agent runs still run as the user's. Chord gives the
 session a zsh startup folder of its own, through `ZDOTDIR`, whose `.zshenv`
 sets `HOME` back to the user's home and `ZDOTDIR` back to what it was, then
-reads the user's own startup files. Antigravity CLI runs each command
-through the user's shell, so where that is zsh, as it is on macOS by
-default, a command has the user's home: their git identity, `gh` login, SSH
-configuration, package managers' settings and every other dotfile, as under
-Default. Chord's tool server and hooks are told the user's home too, and
+reads the user's own startup files. Antigravity CLI runs each command in
+`/bin/zsh`, whatever the user's shell, so a command has the user's home:
+their git identity, `gh` login, SSH configuration, package managers'
+settings and every other dotfile, as under Default. A command run in
+Antigravity CLI's sandbox cannot write under the user's home, under an
+account as under Default. Chord's tool server and hooks are told the user's home too, and
 find Chord's files by it. What the account does not share with the user's
 home:
 
@@ -916,12 +917,14 @@ home:
   tool permission among them, and its MCP servers, hooks, agents, skills
   and plugins, all read from `.gemini` under the account's home. Chord
   writes its own hooks and tool server there once the account is signed
-  in, as [hooks](../hooks.md) describes; anything else of the user's is
+  in, and again as a session starts under it, as [hooks](../hooks.md)
+  describes; anything else of the user's is
   copied or linked in by hand. Whether a folder is trusted is read from the
   user's own settings, as under Default.
-- What Antigravity CLI starts other than through zsh. An MCP server or hook
-  of the account's runs with the account's home, and so does every command
-  where the user's shell is not zsh.
+- What Antigravity CLI starts other than through zsh. An MCP server or
+  hook, the account's own or one a project's `.agents` folder names, runs
+  with the account's home: one run through `npx` finds the account's empty
+  npm cache, and one that calls `gh` finds no login.
 
 Elsewhere Antigravity CLI runs on the login of the user's own home whatever
 account a project is on, since no run has shown where a second login goes

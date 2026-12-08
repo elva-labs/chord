@@ -523,7 +523,9 @@ runs, as [accounts](reference/settings.md#agent-accounts) describes.
 Elsewhere no account names a directory for it and every session of it runs
 on the login of the user's own home. The past sessions a project lists are
 read from the same directory. The core is given directories rather than names, so a
-session on a remote machine runs under directories on that machine.
+session on a remote machine runs under directories on that machine, and a
+core drops a directory for a harness that no variable moves there, as a
+window on macOS may send one for Antigravity CLI to a Linux machine.
 
 An account holds its directories by harness id, in the core, in the
 settings, on the way to and from the window and in the window, so a harness
@@ -778,8 +780,8 @@ does not print is let through.
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the
 Antigravity app, so Chord keeps its hooks and its server there, and under
-each account's home that has been signed in, as
-[hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
+each account's home that has been signed in or had a session started
+under it, as [hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
 a session Chord did not start, or one it draws as a conversation.
 
 What a terminal session does:
