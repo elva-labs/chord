@@ -388,7 +388,7 @@ the team's run and never joins another as a member.
 
 A session leads one team at a time, and the list offers the teams after
 the first message as well, while the session is at rest; while a turn
-runs, a team says it waits for the turn to end. Picking one then is not
+runs, a team says it can be picked once the turn ends. Picking one then is not
 asked: the session starts again on its conversation as the team's lead,
 and the run begins there. The team's flow beside the list names the
 session as its Lead where the team names no agent for it, and says under
@@ -401,14 +401,18 @@ a team's lead model applies only to a fresh start. The thread says
 `Leads <team> from here` with the time, drawn as the line where a resumed
 run begins, and until the next message the run stands at Plan. Opened, its
 Build step says it already holds the files changed before the team
-joined, until it has built.
+joined, until it has built. The team taken up, or left, is kept for the
+session's conversation, and so are where its run stands and what its
+Build step says, so the window opening again goes on with them; the line
+in the thread is drawn while the window lasts.
 
 While a team leads, the list starts with No agent, and the team in use is
 ticked. Picking another team, an agent or no agent ends the run first.
 While the run is on and not handed over, that is asked once, in the run's
 line above the composer, as End run asks: what is still open, that its
 gates stop holding, and what begins, with End and switch for a team and
-End run otherwise; Cancel keeps everything as it was. The flow of another
+End run otherwise; Cancel keeps everything as it was, and a turn that
+starts meanwhile closes the ask with nothing changed. The flow of another
 team beside the list says the same before it is picked. Once handed over,
 the run ends without asking. A switch begins the next team's run from the
 commit at the switch, so the earlier run's work that is not committed

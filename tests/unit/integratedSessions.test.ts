@@ -5490,6 +5490,59 @@ describe("a team's lead", () => {
     expect(lines(key)).toEqual(["Leads Quick fix from here", "Left Quick fix, leads Ship with checks from here", "Left Ship with checks here"]);
   });
 
+  it("keeps the team it takes up or leaves for its conversation, so a reload goes on with it", async () => {
+    const { key } = await spoken();
+    const { id, token } = byKey(key)!;
+    await leadFromHere(key, "Quick fix");
+    expect(sessions.tokens[id!]).toMatchObject({ token, team: "Quick fix" });
+    expect(starts().at(-1)!.fromHere).toBe(true);
+    (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__.runEnd = async () => true;
+    expect(await leadFromHere(key, null)).toBe(true);
+    expect(byKey(key)!.team).toBeNull();
+    expect(sessions.tokens[id!].token).toBe(token);
+    expect(sessions.tokens[id!].team).toBeUndefined();
+  });
+
+  it("takes the team up from here at the next start where the start after the switch failed", async () => {
+    const { key } = await spoken();
+    await leadFromHere(key, "Quick fix");
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.runEnd = async () => true;
+    const start = core.integratedStart as (options: unknown) => Promise<unknown>;
+    core.integratedStart = async () => {
+      core.integratedStart = start;
+      throw new Error("not signed in");
+    };
+    expect(await leadFromHere(key, "Ship with checks")).toBe(false);
+    expect(byKey(key)!.status).toBe("failed");
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)).toMatchObject({ team: "Ship with checks", fromHere: true });
+    expect(starts().at(-1)!.again).toBeUndefined();
+    // Once a start went through, later ones lead the run it began.
+    fake.end(handleOf(key)!, true);
+    await settled();
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)).toMatchObject({ team: "Ship with checks", again: true });
+  });
+
+  it("still leads the team it led where its run could not be ended", async () => {
+    const { key } = await spoken();
+    await leadFromHere(key, "Quick fix");
+    const { id } = byKey(key)!;
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.runEnd = async () => {
+      throw new Error("the runs cannot be read");
+    };
+    expect(await leadFromHere(key, null)).toBe(false);
+    expect(byKey(key)!.team).toBe("Quick fix");
+    expect(sessions.tokens[id!].team).toBe("Quick fix");
+    await resume(key);
+    await settled();
+    expect(starts().at(-1)).toMatchObject({ team: "Quick fix", again: true });
+  });
+
   it("does not take a team up while a turn runs", async () => {
     const { key, handle } = await spoken();
     send(key, "Keep going");

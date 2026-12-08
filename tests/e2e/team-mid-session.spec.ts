@@ -146,6 +146,7 @@ test("a team picked mid-session leads from there at once, keeping the model and 
   expect(last).toMatchObject({ team: "Ship with checks", token: was.at(-1)!.options!.token });
   expect(last.session).toBeTruthy();
   expect(last.again).toBeUndefined();
+  expect(last.fromHere).toBe(true);
   expect(await ended(page)).toEqual([]);
   await expect(page.getByTestId("gate-end-ask")).toHaveCount(0);
 
@@ -220,7 +221,7 @@ test("switched, the run ends first and the next team leads from there, in one li
   await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(before);
   expect(await ended(page)).toEqual([{ project: PROJECT, token: lead }]);
   const last = (await starts(page)).at(-1)!.options!;
-  expect(last).toMatchObject({ team: "Solo with a review", token: lead });
+  expect(last).toMatchObject({ team: "Solo with a review", token: lead, fromHere: true });
   expect(last.again).toBeUndefined();
 
   await expect(page.getByTestId("team-line").last()).toHaveText(
@@ -285,4 +286,63 @@ test("no agent picked over a team mid-session leaves it, and the teams wait whil
   await openList(page);
   await expect(option(page, "Ship with checks")).toHaveAttribute("aria-disabled", "true");
   await expect(option(page, "Ship with checks")).toContainText("Once this turn ends");
+  await option(page, "Ship with checks").hover();
+  await expect(page.getByTestId("team-preview-note")).toHaveText(["Can be picked once this turn ends."]);
+});
+
+test("a team taken up mid-session is led again after a reload, its Build row still saying what it holds", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  const last = (await starts(page)).at(-1)!.options!;
+  expect(last).toMatchObject({ team: "Ship with checks", again: true, token: lead });
+  expect(last.fromHere).toBeUndefined();
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+  await runIs(page, lead, SHIP);
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Lead writes the plan");
+  await page.getByTestId("gate-line-toggle").click();
+  await expect(page.getByTestId("run-build-before")).toHaveText("Already holds the 3 files changed before the team joined");
+});
+
+test("a team left mid-session stays left after a reload, its ended run not led again", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await chip(page, "agent").click();
+  await option(page, "No agent").click();
+  await expect.poll(async () => (await ended(page)).length).toBe(1);
+  await expect(page.getByTestId("team-line").last()).toHaveText(/^Left Ship with checks here/);
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  const last = (await starts(page)).at(-1)!.options!;
+  expect(last).toMatchObject({ token: lead });
+  expect(last.team).toBeUndefined();
+  expect(last.again).toBeUndefined();
+  // No agent and no team: the agent chip makes way for the plus.
+  await expect(chip(page, "agent")).toHaveCount(0);
+});
+
+test("the switch ask closes once a turn starts, and nothing of the pick is made", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await runIs(page, lead, SHIP, { approved: true });
+  const before = (await starts(page)).length;
+  await chip(page, "agent").click();
+  await option(page, /^Developer/).click();
+  await expect(page.getByTestId("gate-end-ask")).toBeVisible();
+  await page.evaluate(() => {
+    const f = (window as unknown as { __integrated: { calls: Call[]; startTurn: (id: string) => void } }).__integrated;
+    f.startTurn((f.calls.filter((call) => call.method === "start").at(-1) as unknown as { id: string }).id);
+  });
+  await expect(page.getByTestId("gate-end-ask")).toHaveCount(0);
+  expect((await starts(page)).length).toBe(before);
+  expect(await ended(page)).toEqual([]);
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+  const configured = await page.evaluate(
+    () => (window as unknown as { __integrated: { calls: { method: string; settings?: { readsOnly?: boolean } }[] } }).__integrated.calls,
+  );
+  expect(configured.slice(-3).filter((call) => call.method === "configure" && call.settings?.readsOnly === false)).toEqual([]);
 });

@@ -53,7 +53,7 @@ import {
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
 import { earlierAtStart, layEarlier, runFrom } from "$lib/earlier";
-import { beganHere } from "$lib/teamSwitch.svelte";
+import { noneTakenUp, rereadHeld, spokeTo, tookUpHere } from "$lib/teamSwitch.svelte";
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
@@ -260,7 +260,9 @@ export class Link {
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
   /** The run being started takes up the row's team from here, partway
-      through its conversation: the core begins the team's run anew. */
+      through its conversation: the core begins the team's run anew. It
+      stays so until a start goes through, so a start that failed is not
+      taken for one of a run already begun. */
   takesTeamUp = false;
   /** The run behind the row is being started again under the workflow
       just picked. The session counts as ready meanwhile: a message sent
@@ -849,10 +851,10 @@ function runOfStart(
   key: string,
   link: Link,
   starting: Session,
-): { team?: string; again?: boolean; joining?: Joining } {
+): { team?: string; again?: boolean; fromHere?: boolean; joining?: Joining } {
   if (starting.team === null) return joiningOf(key, starting);
   if (!switches.agents) return {};
-  if (link.takesTeamUp) return { team: starting.team };
+  if (link.takesTeamUp) return { team: starting.team, fromHere: true };
   const first = starting.resumedFrom === null && link.conversation.untouched;
   return first ? { team: starting.team } : { team: starting.team, again: true };
 }
@@ -867,7 +869,6 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   const mode = startMode(starting, link);
   starting.modeNamed = mode ?? null;
   const run = runOfStart(key, link, starting);
-  link.takesTeamUp = false;
   // A new session the user started, leading a team from its first start,
   // begins on the model and at the effort the team gives its lead where
   // it gives them. The core decides: it is told which of the model and
@@ -919,6 +920,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(lastChosen === undefined ? {} : { lastChosen }),
   });
   link.busy = false;
+  // A team taken up from here is begun once a start of it went through.
+  link.takesTeamUp = false;
   const row = byKey(key);
   if (row === null) {
     // The row was closed while the agent came up: nothing owns it now.
@@ -1114,11 +1117,15 @@ export function teamTakesNow(key: string): boolean {
  * commit its folder is at, with what is not committed as its change. A
  * run the session led is ended first, which the core does only once its
  * lead is stopped; the sessions its team started keep running, in no
- * run. The model and the effort stay as they are, and a line in the
- * thread says what changed. A conversation nothing was said in goes the
- * way `lead` takes. Answers whether it went.
+ * run. The agent the session worked as is dropped on taking a team up.
+ * The model and the effort stay as they are, a line in the thread says
+ * what changed, and what the row leads is kept for its conversation, so a
+ * reload goes on with it. Where the run could not be ended, the row leads
+ * the team it led. `held` is how many files are not committed where the
+ * team is taken up, as last read. A conversation nothing was said in goes
+ * the way `lead` takes. Answers whether it went.
  */
-export async function leadFromHere(key: string, name: string | null): Promise<boolean> {
+export async function leadFromHere(key: string, name: string | null, held: number | null = null): Promise<boolean> {
   const session = byKey(key);
   if (session === null || session.team === name) return false;
   if (unspoken(session)) {
@@ -1128,11 +1135,24 @@ export async function leadFromHere(key: string, name: string | null): Promise<bo
   const link = links.get(key);
   if (link === undefined || !teamTakesNow(key)) return false;
   const left = session.team;
-  session.team = name;
+  if (name !== null && agentOfRow(key, session.id) !== null) {
+    // Dropped without a word to the run, which is stopped next.
+    pickAgent(key, session.id, null);
+    keepLastAgent("composer", null);
+    link.picked = null;
+  }
+  const leads = (team: string | null) => {
+    session.team = team;
+    link.takesTeamUp = team !== null && team !== left;
+    keepToken(session);
+  };
+  leads(name);
   session.resumedFrom = session.id;
-  link.takesTeamUp = name !== null;
-  if (name !== null) beganHere.add(session.token);
-  else beganHere.delete(session.token);
+  if (name !== null) {
+    tookUpHere(session.token, held);
+    rereadHeld(session.token, session.startIn ?? session.project);
+  }
+  else noneTakenUp(session.token);
   link.conversation.teamLine(teamLineWords(left, name), Date.now());
   const handle = link.handle!;
   link.handle = null;
@@ -1148,12 +1168,18 @@ export async function leadFromHere(key: string, name: string | null): Promise<bo
     // for the stop.
     if (left !== null) {
       await stopping;
-      await core().runEnd(session.project, session.token);
+      try {
+        await core().runEnd(session.project, session.token);
+      } catch (error) {
+        // The run goes on, so the row still leads it.
+        leads(left);
+        noneTakenUp(session.token);
+        throw error;
+      }
     }
     await begin(key, link, session, toldFor(session));
     if (left !== null) void readRun(key);
   } catch (error) {
-    link.takesTeamUp = false;
     startFailed(key, link, error);
     link.after = null;
     upAgain(link, error);
@@ -1803,7 +1829,7 @@ export function send(
   // It went on on another machine: no message of anyone's runs a turn here.
   if (heldHere(session) !== null) return null;
   if (words.trim() === "" && images.length === 0) return null;
-  beganHere.delete(session.token);
+  spokeTo(session.token);
   // A message the harness runs as a command goes alone, as typed: nothing
   // joined ahead of it would leave it a command. What waits to go ahead of
   // a message waits on for the next one that is not a command.

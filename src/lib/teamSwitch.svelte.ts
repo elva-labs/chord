@@ -1,4 +1,3 @@
-import { SvelteSet } from "svelte/reactivity";
 import { core, type RunState, type Team } from "$lib/core";
 import { holds } from "$lib/runSteps";
 
@@ -22,15 +21,104 @@ export interface SwitchAsk {
 /** The pick waiting for the user's word, by session key. */
 export const switchAsks = $state({ of: {} as Record<string, SwitchAsk> });
 
-/** How many files were not committed where a session took a team up, by
-    session key, while its run has not built: what its Build row says the
-    run already holds. */
-export const heldBefore = $state({ of: {} as Record<string, number> });
+const KEY = "chord.teamTakenUp";
+/** How many runs taken up partway through a session are kept at most. */
+const MOST = 100;
 
-/** The leads, by token, whose run began where the session was, until
-    their next message: the run stands at Plan until then, the work from
-    before it not counting as its own begun. */
-export const beganHere = new SvelteSet<string>();
+/** A run a lead took up partway through its session: whether the lead has
+    been sent a message since, and how many files were not committed where
+    it took the team up. */
+interface TakenUp {
+  begun: boolean;
+  held: number;
+  at: number;
+}
+
+function read(): Record<string, TakenUp> {
+  const out: Record<string, TakenUp> = {};
+  try {
+    const raw = localStorage.getItem(KEY);
+    const kept: unknown = raw === null ? null : JSON.parse(raw);
+    if (kept === null || typeof kept !== "object") return out;
+    for (const [token, one] of Object.entries(kept as Record<string, unknown>)) {
+      const { begun, held, at } = (one ?? {}) as Partial<Record<keyof TakenUp, unknown>>;
+      if (typeof begun !== "boolean" || typeof held !== "number" || typeof at !== "number") continue;
+      out[token] = { begun, held, at };
+    }
+  } catch {
+    // A store that cannot be read holds no run taken up.
+  }
+  return out;
+}
+
+/** The runs taken up partway through a session, by their lead's token,
+    kept across restarts: the run stands at Plan until the lead's next
+    message, and its Build row says what it held from before until it has
+    built. */
+const takenUp = $state({ of: read() });
+
+function save() {
+  const newest = Object.entries(takenUp.of)
+    .sort(([, a], [, b]) => b.at - a.at)
+    .slice(0, MOST);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(newest)));
+  } catch {
+    // Non-fatal: what was taken up is known while the window lasts.
+  }
+}
+
+/** The lead took its team up where its session was, with `held` files not
+    committed there, or none known. */
+export function tookUpHere(token: string, held: number | null) {
+  takenUp.of[token] = { begun: true, held: held ?? 0, at: Date.now() };
+  save();
+}
+
+/** How many files were not committed where the lead took its run up, as
+    read again once it did. */
+function heldAt(token: string, held: number) {
+  const one = takenUp.of[token];
+  if (one === undefined || one.held === held) return;
+  one.held = held;
+  save();
+}
+
+/** The lead took its team up in `folder`: how much is not committed there
+    is read again, for files changed while the list was open. */
+export function rereadHeld(token: string, folder: string) {
+  void uncommittedIn(folder).then((count) => {
+    if (count !== null) heldAt(token, count);
+  });
+}
+
+/** The lead was sent a message: its run stands where its record says. */
+export function spokeTo(token: string) {
+  const one = takenUp.of[token];
+  if (one === undefined || !one.begun) return;
+  if (one.held === 0) delete takenUp.of[token];
+  else one.begun = false;
+  save();
+}
+
+/** The lead leads no run it took up partway through its session. */
+export function noneTakenUp(token: string) {
+  if (!(token in takenUp.of)) return;
+  delete takenUp.of[token];
+  save();
+}
+
+/** Whether the lead's run began where its session was and the lead has
+    not been sent a message since. */
+export function beganHere(token: string): boolean {
+  return takenUp.of[token]?.begun === true;
+}
+
+/** How many files were not committed where the lead took its run up:
+    what its Build row says the run already holds, until it has built. */
+export function heldBefore(token: string): number {
+  return takenUp.of[token]?.held ?? 0;
+}
 
 /** How many files are not committed in a folder, or null where git cannot
     say. */

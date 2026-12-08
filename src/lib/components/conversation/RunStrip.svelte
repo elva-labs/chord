@@ -9,7 +9,7 @@
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
   import { STEP_NAMES, trackOf } from "$lib/teamFlow";
   import { teamSummary } from "$lib/teams.svelte";
-  import { linkOf } from "$lib/integrated.svelte";
+  import { linkOf, teamTakesNow } from "$lib/integrated.svelte";
   import { heldBefore, switchAsks } from "$lib/teamSwitch.svelte";
   import RunFollow from "../RunFollow.svelte";
   import TeamFlow from "../TeamFlow.svelte";
@@ -41,7 +41,7 @@
    * said where it was asked. A pick in the composer that leaves a run on
    * and not handed over, for another team, an agent or no agent, is asked
    * here the same way, worded for what was picked, and Cancel keeps all
-   * as it was. A run taken up partway through a session says on its Build
+   * as it was. The ask closes once the session is no longer at rest. A run taken up partway through a session says on its Build
    * row that it already holds the files changed before, until it has
    * built. A running lead that has been spoken to, whose
    * row says it leads a team and which is read to be in no run, says
@@ -363,6 +363,12 @@
     });
   });
 
+  // A pick that changes the team is made only at rest: the ask closes as
+  // a turn starts or the session goes down.
+  $effect(() => {
+    if (asked !== null && !teamTakesNow(sessionKey)) delete switchAsks.of[untrack(() => sessionKey)];
+  });
+
   function cancelSwitch() {
     delete switchAsks.of[sessionKey];
     document.querySelector<HTMLElement>(`[data-testid='composer-input']`)?.focus();
@@ -376,7 +382,7 @@
 
   /** How many files the run held from before the session took its team up,
       until it has built. */
-  let before = $derived(heldBefore.of[sessionKey] ?? 0);
+  let before = $derived(run === null ? 0 : heldBefore(run.run.lead));
 
   async function copySummary(gate: RunGateState) {
     await core().copyText(summary(gate));

@@ -21,7 +21,7 @@
     teamTakesNow,
     workAs,
   } from "$lib/integrated.svelte";
-  import { heldBefore, pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
+  import { pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
   import TeamFlow from "../TeamFlow.svelte";
@@ -1312,10 +1312,12 @@
     }
   });
 
-  /** What a team's preview says picking it does, partway through a session. */
+  /** What a team's preview says picking it does, partway through a
+      session, or while a turn runs, when it can be picked. */
   function notesFor(value: string): string[] {
     const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath));
     if (fresh || team === undefined || team.name === leading) return [];
+    if (!teamsNow) return ["Can be picked once this turn ends."];
     return pickNotes(team, uncommitted, leadRun);
   }
 
@@ -1343,20 +1345,18 @@
       return;
     }
     const key = sessionKey;
-    const count = uncommitted;
-    // The agent the session worked as is dropped on taking a team up, and
-    // one picked on leaving a team is set on the run that starts then.
+    const from = leading;
+    // One picked on leaving a team is set on the run that starts then. A
+    // change of team waits for the session to be at rest, and nothing of
+    // the pick is made where it is not.
     const go = () => {
-      if (team !== null) {
-        if (count !== null && count > 0) heldBefore.of[key] = count;
-        else delete heldBefore.of[key];
-        if (working !== null) workAs(key, null);
-        void leadFromHere(key, team);
-      } else if (leading !== null) {
-        delete heldBefore.of[key];
-        void leadFromHere(key, null);
+      if (team === null && from === null) {
         workAs(key, agent);
-      } else workAs(key, agent);
+        return;
+      }
+      if (!teamTakesNow(key)) return;
+      void leadFromHere(key, team, uncommitted);
+      if (team === null) workAs(key, agent);
     };
     // A run on and not handed over is ended only once the user says so.
     if (leading !== null && leadRun !== null && leadRun.handedOver == null) {
