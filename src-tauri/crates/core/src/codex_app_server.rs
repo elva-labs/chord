@@ -931,6 +931,10 @@ struct Child {
     call: String,
     /// Its task is still told as at work.
     open: bool,
+    /// It works for the session's turn that runs, which started it or set
+    /// it working again: only then are its requests and its own thread's
+    /// word this session's.
+    active: bool,
 }
 
 /// How a subagent's state as Codex gives it ends its task, or None while
@@ -960,6 +964,16 @@ pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
             let state = text(&item["agentsStates"][thread]["status"]);
             Some((thread.to_string(), state))
         })
+        .collect()
+}
+
+/// The subagents a call on them names, by their threads.
+pub(crate) fn receivers(item: &Value) -> Vec<String> {
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread.as_str().map(str::to_string))
         .collect()
 }
 
@@ -1098,11 +1112,12 @@ struct AppServer {
     compacting: HashSet<String>,
     asked: HashMap<String, Asked>,
     /// Codex's own subagents of this thread, by their threads, for as long
-    /// as the session runs.
+    /// as the session runs, whether or not they work for the turn that
+    /// runs.
     children: HashMap<String, Child>,
     /// The role and nickname Codex gave each of its subagents as their
     /// threads started, held until the call that started one names its
-    /// thread.
+    /// thread, or until the turn ends.
     roles: HashMap<String, Named>,
 
     /// The thread's running total, as the agent last said it, and what it
@@ -2619,6 +2634,12 @@ impl AppServer {
         for thread in open {
             self.end_child(&thread, TaskStatus::Lost, None, out);
         }
+        // None of them works for the next turn until that turn sets it
+        // working.
+        for child in self.children.values_mut() {
+            child.active = false;
+        }
+        self.roles.clear();
         self.ended = self.turn.take().or(text(&turn["id"]));
         self.failure = None;
         self.told_signed_out = false;
@@ -2876,6 +2897,19 @@ impl AppServer {
         let Some(call) = item["id"].as_str() else {
             return;
         };
+        // A call of the turn that runs which writes to a subagent, gives it
+        // more to do or resumes it sets it working for this turn.
+        let sets_working = matches!(
+            item["tool"].as_str(),
+            Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
+        );
+        if sets_working && self.turn.is_some() {
+            for thread in receivers(item) {
+                if let Some(child) = self.children.get_mut(&thread) {
+                    child.active = true;
+                }
+            }
+        }
         for (thread, _) in spawned(item) {
             if self.children.contains_key(&thread) {
                 continue;
@@ -2885,6 +2919,7 @@ impl AppServer {
                 Child {
                     call: call.to_string(),
                     open: true,
+                    active: true,
                 },
             );
             let named = self.roles.remove(&thread).unwrap_or_default();
@@ -2934,10 +2969,13 @@ impl AppServer {
     }
 
     /// The call that started the subagent whose thread a message names,
-    /// where it is one of this session's.
+    /// where it is one of this session's that works for the turn that runs.
     fn child_of(&self, params: &Value) -> Option<String> {
         let thread = params["threadId"].as_str()?;
-        self.children.get(thread).map(|child| child.call.clone())
+        self.children
+            .get(thread)
+            .filter(|child| child.active)
+            .map(|child| child.call.clone())
     }
 
     /// A thread started. One whose parent is this session's thread is a
@@ -2976,12 +3014,13 @@ impl AppServer {
     /// What a subagent's own thread says that this session takes: its turn
     /// ending ends its task, and withdraws what it left asking. Nothing
     /// else of its thread is this session's, nor anything of a thread that
-    /// is not its subagent's.
+    /// is not a subagent working for the turn that runs.
     fn child_notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
         let Some(thread) = params["threadId"].as_str().map(str::to_string) else {
             return;
         };
-        if method != "turn/completed" || !self.children.contains_key(&thread) {
+        let active = self.children.get(&thread).is_some_and(|child| child.active);
+        if method != "turn/completed" || !active {
             return;
         }
         let turn = &params["turn"];

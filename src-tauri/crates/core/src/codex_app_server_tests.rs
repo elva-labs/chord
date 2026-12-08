@@ -6123,3 +6123,114 @@ fn a_subagent_s_request_asks_under_the_call_that_started_it() {
         .iter()
         .any(|line| line["id"] == 42 && line["result"]["decision"] == "decline"));
 }
+
+/// The session's thread starting a turn of Codex's own, with no message.
+fn turn_started(id: &str) -> Value {
+    notification(
+        "turn/started",
+        json!({"threadId": THREAD, "turn": {"id": id, "status": "inProgress", "items": []}}),
+    )
+}
+
+/// A request for a command from a subagent's thread.
+fn child_asks(id: i64, thread: &str, turn: Value) -> Value {
+    server_request(
+        id,
+        "item/commandExecution/requestApproval",
+        json!({"threadId": thread, "turnId": turn, "itemId": format!("c-{id}"),
+               "command": "npm test", "availableDecisions": ["accept", "decline"]}),
+    )
+}
+
+#[test]
+fn a_subagent_of_a_turn_that_ended_is_refused_and_unheard_in_the_next() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    events(&mut driver, &[completed("completed")]);
+
+    // Between turns, and in a later one, it asks and is told no.
+    let between = read(&mut driver, child_asks(90, "child-1", json!("old-turn")));
+    assert!(between.events.is_empty(), "{:?}", between.events);
+    assert!(written(&between.writes)
+        .iter()
+        .any(|line| line["id"] == 90 && line["result"]["decision"] == "decline"));
+    read(&mut driver, turn_started("turn-2"));
+    let late = read(&mut driver, child_asks(91, "child-1", json!("old-turn")));
+    assert!(
+        !late
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PermissionAsked { .. })),
+        "late child request leaked: {:?}",
+        late.events
+    );
+    assert!(written(&late.writes)
+        .iter()
+        .any(|line| line["id"] == 91 && line["result"]["decision"] == "decline"));
+
+    // Its thread's word is not this turn's either.
+    let out = events(
+        &mut driver,
+        &[notification(
+            "turn/completed",
+            json!({"threadId": "child-1", "turn": {"id": "old-turn", "status": "failed", "items": [], "error": null}}),
+        )],
+    );
+    assert!(out.is_empty(), "{out:?}");
+}
+
+/// A session whose subagent `child-1` finished in turn 1, in turn 2.
+fn child_of_an_earlier_turn() -> AppServer {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    events(&mut driver, &[completed("completed")]);
+    read(&mut driver, turn_started("turn-2"));
+    driver
+}
+
+#[test]
+fn a_subagent_set_working_again_in_a_later_turn_asks_in_it() {
+    for tool in ["sendInput", "sendMessage", "followupTask", "resumeAgent"] {
+        let mut driver = child_of_an_earlier_turn();
+        events(
+            &mut driver,
+            &[collab("again", tool, json!({"child-1": {}}))],
+        );
+        let reading = read(&mut driver, child_asks(93, "child-1", json!(null)));
+        assert!(
+            reading
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::PermissionAsked { .. })),
+            "{tool}: {:?}",
+            reading.events
+        );
+        assert!(reading.writes.is_empty(), "{tool}");
+    }
+    // Waiting on it or stopping it does not.
+    for tool in ["wait", "closeAgent", "interruptAgent", "listAgents"] {
+        let mut driver = child_of_an_earlier_turn();
+        events(
+            &mut driver,
+            &[collab("again", tool, json!({"child-1": {}}))],
+        );
+        let reading = read(&mut driver, child_asks(94, "child-1", json!(null)));
+        assert!(reading.events.is_empty(), "{tool}: {:?}", reading.events);
+    }
+}
