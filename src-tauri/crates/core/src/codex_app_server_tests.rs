@@ -6807,3 +6807,69 @@ fn a_follow_up_done_by_the_time_its_call_returns_is_a_run_that_ended() {
     let late = read(&mut driver, child_elicits(206, "child-1"));
     assert!(late.events.is_empty(), "{:?}", late.events);
 }
+
+#[test]
+fn work_given_to_a_busy_subagent_is_its_next_run_under_the_call_that_gave_it() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    let mut queued = collab(
+        "msg",
+        "sendMessage",
+        json!({"child-1": {"status": "running"}}),
+    );
+    queued["params"]["item"]["prompt"] = json!("After the scan, check the tests.");
+    assert!(runs(&events(&mut driver, &[queued])).is_empty());
+    let child_turn = |method: &str, id: &str, status: &str| {
+        notification(
+            method,
+            json!({"threadId": "child-1",
+                   "turn": {"id": id, "status": status, "items": [], "error": null}}),
+        )
+    };
+    // Its scan ends under the call that started it.
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/completed", "child-turn-1", "completed")],
+    );
+    assert_eq!(runs(&out), ["end child-1 sp Completed"]);
+    // The work it was given is yet to be taken up, so it may still ask.
+    let asked = read(&mut driver, child_elicits(207, "child-1"));
+    assert!(
+        asked
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::PermissionAsked { .. })),
+        "{:?}",
+        asked.events
+    );
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/started", "child-turn-2", "inProgress")],
+    );
+    assert_eq!(runs(&out), ["start child-1#msg msg child-1"]);
+    assert!(out.iter().any(|e| matches!(e,
+        Event::TaskStarted { prompt: Some(p), .. } if p == "After the scan, check the tests.")));
+    let out = events(
+        &mut driver,
+        &[child_turn("turn/completed", "child-turn-2", "completed")],
+    );
+    assert_eq!(runs(&out), ["end child-1#msg msg Completed"]);
+    // Nothing more was given, so a later state starts no run.
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa",
+            "wait",
+            json!({"child-1": {"status": "completed"}}),
+        )],
+    );
+    assert!(runs(&out).is_empty(), "{out:?}");
+}

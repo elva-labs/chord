@@ -1660,3 +1660,87 @@ fn a_follow_up_done_by_the_time_its_call_returned_reads_back_as_a_run() {
         ]
     );
 }
+
+#[test]
+fn work_given_to_a_busy_subagent_reads_back_as_its_next_run() {
+    let mut queued = collab_item(
+        "msg",
+        "sendMessage",
+        &["child"],
+        json!({"child": {"status": "running"}}),
+        1_000_200,
+    );
+    queued["prompt"] = json!("After the scan, check the tests.");
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "t1",
+                "completed",
+                1000,
+                vec![
+                    collab_item(
+                        "sp",
+                        "spawnAgent",
+                        &["child"],
+                        json!({"child": {"status": "running"}}),
+                        1_000_100,
+                    ),
+                    queued,
+                    collab_item(
+                        "wa",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Scanned."}}),
+                        1_000_300,
+                    ),
+                    collab_item(
+                        "wb",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Tests pass."}}),
+                        1_000_400,
+                    ),
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        runs_of(&history),
+        [
+            json!(["taskStarted", "child", "sp", null, null, 1_000_100]),
+            json!([
+                "taskFinished",
+                "child",
+                "sp",
+                "completed",
+                "Scanned.",
+                1_000_305
+            ]),
+            json!(["taskStarted", "child#msg", "msg", null, null, 1_000_400]),
+            json!([
+                "taskFinished",
+                "child#msg",
+                "msg",
+                "completed",
+                "Tests pass.",
+                1_000_405
+            ]),
+        ]
+    );
+    let prompts: Vec<Value> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .filter(|event| event["type"] == "taskStarted")
+        .map(|event| event["prompt"].clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            json!("Map export"),
+            json!("After the scan, check the tests.")
+        ]
+    );
+}

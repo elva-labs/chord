@@ -948,6 +948,9 @@ struct Child {
     pending: bool,
     /// The call its last run was under, which has nothing more to give it.
     ran_under: Option<String>,
+    /// The call, and what it asked, that gave it more to do while a run of
+    /// its was at work, which its next run takes up.
+    queued: Option<(String, Option<String>)>,
 }
 
 impl Child {
@@ -2693,6 +2696,7 @@ impl AppServer {
         for child in self.children.values_mut() {
             child.active = false;
             child.pending = false;
+            child.queued = None;
         }
         self.roles.clear();
         self.ended = self.turn.take().or(text(&turn["id"]));
@@ -2959,19 +2963,25 @@ impl AppServer {
             item["tool"].as_str(),
             Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
         );
-        // Its next run belongs to that call, while it has none at work. A
-        // subagent this session has not seen start, one of the
-        // conversation's before it was resumed, is taken up as its own.
-        // A call that failed set nothing working.
+        // Its next run belongs to that call: the one to come where it has
+        // none at work, the one after where it has. A subagent this
+        // session has not seen start, one of the conversation's before it
+        // was resumed, is taken up as its own. A call that failed set
+        // nothing working.
         let failed = item["status"] == "failed";
         if sets_working && self.turn.is_some() {
             for thread in receivers(item) {
                 let child = self.known_child(&thread, call);
                 child.active = true;
-                if !child.open && child.ran_under.as_deref() != Some(call) {
+                if child.ran_under.as_deref() == Some(call) {
+                    continue;
+                }
+                if !child.open {
                     child.pending = !failed;
                     child.call = call.to_string();
                     child.prompt = text(&item["prompt"]);
+                } else if !failed && child.queued.is_none() {
+                    child.queued = Some((call.to_string(), text(&item["prompt"])));
                 }
             }
         }
@@ -2990,6 +3000,7 @@ impl AppServer {
                     active: true,
                     pending: false,
                     ran_under: None,
+                    queued: None,
                 },
             );
             self.start_run(&thread, out);
@@ -3055,6 +3066,7 @@ impl AppServer {
                 active: false,
                 pending: false,
                 ran_under: None,
+                queued: None,
             });
         if let Some(named) = named {
             child.named = named;
@@ -3088,7 +3100,8 @@ impl AppServer {
     }
 
     /// Ends a subagent's run, once, and withdraws what it left asking,
-    /// whichever of its turns asked it.
+    /// whichever of its turns asked it. What it was given while the run was
+    /// at work is the more to do its next run takes up.
     fn end_child(
         &mut self,
         thread: &str,
@@ -3113,6 +3126,11 @@ impl AppServer {
             summary: summary.filter(|summary| !summary.trim().is_empty()),
             reports: false,
         });
+        if let Some((call, prompt)) = child.queued.take() {
+            child.pending = true;
+            child.call = call;
+            child.prompt = prompt;
+        }
     }
 
     /// The call that set working the subagent whose thread a message

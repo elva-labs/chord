@@ -575,6 +575,9 @@ struct Child {
     /// A call that did not fail gave it more to do since its last run,
     /// which no run has taken up yet.
     pending: bool,
+    /// The call, and what it asked, that gave it more to do while its run
+    /// was at work, which its next run takes up.
+    queued: Option<(String, Option<String>)>,
 }
 
 /// The subagents one turn's calls tell of, by their threads, followed as
@@ -602,11 +605,14 @@ impl Children {
                     runs: vec![thread],
                     open: false,
                     pending: false,
+                    queued: None,
                 });
                 if !child.open {
                     child.pending = !failed;
                     child.call = call.to_string();
                     child.prompt.clone_from(&prompt);
+                } else if !failed && child.call != call && child.queued.is_none() {
+                    child.queued = Some((call.to_string(), prompt.clone()));
                 }
             }
         }
@@ -622,6 +628,7 @@ impl Children {
                     runs: vec![],
                     open: false,
                     pending: false,
+                    queued: None,
                 },
             );
             self.start(&thread, started, out);
@@ -650,6 +657,7 @@ impl Children {
                     runs: vec![thread.clone()],
                     open: false,
                     pending: false,
+                    queued: None,
                 });
                 self.start(thread, started, out);
             }
@@ -709,6 +717,11 @@ impl Children {
                 reports: false,
             }),
         });
+        if let Some((call, prompt)) = child.queued.take() {
+            child.pending = true;
+            child.call = call;
+            child.prompt = prompt;
+        }
     }
 
     /// Ends what the turn left at work, as it ended.
