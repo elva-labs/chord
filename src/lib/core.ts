@@ -474,6 +474,10 @@ export interface IntegratedStartOptions {
       goes on, an ended one holding again, and one no longer kept begins
       with the team as in use. */
   again?: boolean;
+  /** The lead takes `team` up partway through its conversation: its run
+      begins anew from the commit its folder is at, what is not committed
+      counting as its change, and whatever run it had is removed. */
+  fromHere?: boolean;
   /** Which of `model` and `effort` are only the user's last choice for
       the agent: a lead's first start with a team takes the team's
       instead, where the team gives one. */

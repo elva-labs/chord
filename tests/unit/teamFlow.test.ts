@@ -33,6 +33,11 @@ describe("a team's flow", () => {
     expect(flow.rows[2].touches).toEqual(["infra/**"]);
   });
 
+  it("names the session it is picked in on the Lead row where no agent leads", () => {
+    expect(flowOf(SHIP, true).rows[0].who).toBe("This session");
+    expect(flowOf({ ...SHIP, lead: { agent: "Developer" } }, true).rows[0].who).toBe("Developer");
+  });
+
   it("names the members with no step as the ones the lead can also call", () => {
     expect(flowOf(SHIP).also).toEqual(["Researcher", "Tester"]);
   });
