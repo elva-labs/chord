@@ -794,7 +794,9 @@ fn conversation(
     if !turn.iter().any(|event| event["type"] == "turnStarted") {
         complaints.push(format!("{who}: its turn ended with no start"));
     }
-    if harness.caps().goals == Some(crate::goals::GoalEngine::Chord) {
+    // Chord's judge may run the goal of any harness with goals: one
+    // whose own goals are off falls back to it.
+    if harness.caps().goals.is_some() {
         complaints.extend(judgeable(&who, ready.last().unwrap(), &turn));
     }
     stop(&sessions, &started.id).unwrap();
@@ -825,8 +827,9 @@ fn conversation(
     complaints
 }
 
-/// What keeps Chord's goal loop from judging a turn of a harness whose
-/// goals Chord's judge runs, or from sending the session on after it:
+/// What keeps Chord's goal loop from judging a turn of a harness with
+/// goals, which Chord's judge may run, or from sending the session on
+/// after it:
 /// the conversation it is `ready` under, the session's activity the
 /// turn's end says, and the text the `turn` ended with, told whole.
 fn judgeable(who: &str, ready: &serde_json::Value, turn: &[serde_json::Value]) -> Vec<String> {
