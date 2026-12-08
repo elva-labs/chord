@@ -164,6 +164,9 @@ async function waitForPort(port: number, ms: number) {
     fake agents go on PATH here; elsewhere the fake login shell puts them
     there, and HOME is where both agents' indexes are looked for.
 
+    The remote's `serve` runs inline, ending with its connection, so no
+    daemon outlives a run and two worktrees' runs never share one.
+
     HOME alone: `home_directory()` reads it before USERPROFILE, and moving
     USERPROFILE off the real profile stops WebView2 opening its debugging
     port at all, which is the one thing this tier cannot do without. */
@@ -174,12 +177,14 @@ function environment(home: string, bin: string): NodeJS.ProcessEnv {
         HOME: home,
         PATH: `${bin};${process.env.PATH ?? ""}`,
         CHORD_REMOTE_COMMAND: `${DAEMON} serve`,
+        CHORD_REMOTE_INLINE: "1",
       }
     : {
         ...process.env,
         HOME: home,
         SHELL: join(bin, "login-shell"),
         CHORD_REMOTE_COMMAND: `${DAEMON} serve`,
+        CHORD_REMOTE_INLINE: "1",
         // WebKitGTK's compositor has no GPU to talk to under Xvfb.
         WEBKIT_DISABLE_COMPOSITING_MODE: "1",
         WEBKIT_DISABLE_DMABUF_RENDERER: "1",

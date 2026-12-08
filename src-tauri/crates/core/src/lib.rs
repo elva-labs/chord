@@ -88,6 +88,8 @@ pub mod codex_records;
 pub mod codex_rollout;
 pub mod continue_work;
 pub mod cwd;
+#[cfg(unix)]
+pub mod daemon;
 pub mod document_images;
 pub mod env;
 pub mod events;

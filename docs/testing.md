@@ -187,6 +187,14 @@ when asked walks the real road against `sshd` on the local machine. See
 [remote](remote.md). What runs on which machines in CI is in
 [CI and releases](release.md).
 
+The daemon that outlives its connection is tested through `serve` with the
+real binary, each test with a daemon of its own in a scratch home, stopped
+with `chord-remote stop` at the test's end whatever happened. A test that
+waits for the daemon to end waits on the lock the daemon holds for its life,
+and the idle limit is set in seconds through `CHORD_REMOTE_IDLE_SECONDS` and
+`CHORD_REMOTE_EMPTY_SECONDS`. The other daemon tests and the driver tier
+set `CHORD_REMOTE_INLINE`, so their daemon ends with its connection.
+
 ## After an Antigravity CLI upgrade
 
 The Rust tests hold the ACP driver to the protocol's published schema and to a
