@@ -239,6 +239,36 @@ test.describe("Codex's own subagents", () => {
     expect(errors).toEqual([]);
   });
 
+  test("an open subagent's conversation is read again through its later runs", async ({ page }) => {
+    await working(page);
+    await childThread(page, "child-map", MAP);
+    await spawn(page, "child-map", MAP, "explorer");
+    const reads = () =>
+      agent(page, `return f.calls.filter((c) => c.method === "history" && c.options.session === "child-map").length;`) as Promise<number>;
+    await row(page, MAP).click();
+    await expect(view(page)).toBeVisible();
+    await page.mouse.move(900, 500);
+    await expect.poll(reads).toBe(1);
+    await agent(page, `f.finishTask("int-1", "child-map", "completed", "found", { reports: false });`);
+    await expect.poll(reads).toBe(2);
+    await page.waitForTimeout(4500);
+    expect(await reads()).toBe(2);
+
+    // Codex sets it working again under a call of its own, with the view still open.
+    await agent(
+      page,
+      `const call = f.startTool("int-1", "sendInput", { act: "message", subagents: ["child-map"], prompt: "Look at the dates too" }, { kind: "subagents" });
+       f.finishTool("int-1", call, "");
+       f.task("int-1", call, { task: "run-2", thread: "child-map", role: "explorer", prompt: "Look at the dates too" });`,
+    );
+    await expect.poll(reads, { timeout: 10_000 }).toBeGreaterThan(2);
+    await agent(page, `f.finishTask("int-1", "run-2", "completed", "dates", { reports: false });`);
+    await page.waitForTimeout(500);
+    const ended = await reads();
+    await page.waitForTimeout(4500);
+    expect(await reads()).toBe(ended);
+  });
+
   for (const appearance of ["light", "dark"] as const) {
     test(`an opened subagent in ${appearance}`, async ({ page }) => {
       await working(page);

@@ -29,13 +29,16 @@
   let failed = $state<string | null>(null);
   let read = $state(false);
 
-  /** The subagent as its session's conversation has it now: null once it
-      has left the rows. */
-  let subagent = $derived.by(() => {
+  /** The runs the session's conversation has for this subagent's thread
+      now, the one that started it and the later ones that set it working
+      again; none once they have left the rows. */
+  let runs = $derived.by(() => {
     const link = linkOf(session.key);
-    return link === null ? null : (subagentsOf(link.conversation).find((one) => one.call === open.call) ?? null);
+    return link === null
+      ? []
+      : subagentsOf(link.conversation).filter((one) => one.thread === open.thread || one.call === open.call);
   });
-  let running = $derived(subagent?.state === "running" || subagent?.state === "asking");
+  let running = $derived(runs.some((one) => one.state === "running" || one.state === "asking"));
   let parent = $derived(shownName(session));
 
   const reader = threadReader(
