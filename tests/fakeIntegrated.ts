@@ -217,6 +217,8 @@ export interface FakeIntegrated {
     settings: { model?: string; mode?: string; effort?: string; readsOnly?: boolean },
   ): IntegratedRunsOn;
   snapshot(id: string): IntegratedSnapshot;
+  /** Whether a session is here, as the core's integrated sessions hold it. */
+  holds(id: string): boolean;
   /** What the agent wrote down of a conversation, as the core reads it
       back: the messages it took, its turns with the model each ran on,
       and what it said and did in whole, each with when; nothing of what
@@ -548,6 +550,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     coldAfterMinutes: 58,
     startedColdAfterMinutes: 4,
     carries: true,
+    goals: "native",
+    goalBudget: false,
   };
   const CODEX_CAPS: HarnessCaps = {
     ...CAPS,
@@ -582,6 +586,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     coldAfterMinutes: 58,
     startedColdAfterMinutes: null,
     carries: true,
+    goals: "native",
+    goalBudget: true,
   };
   /** Antigravity CLI, which mints its own conversation's id, which Chord's
       hooks tell it in a terminal, and runs as a conversation over ACP. */
@@ -621,6 +627,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     coldAfterMinutes: null,
     startedColdAfterMinutes: null,
     carries: false,
+    goals: "chord",
+    goalBudget: false,
   };
 
   /** A permission mode as the core describes it, kept under its own id. */
@@ -1256,6 +1264,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (settings.readsOnly !== undefined && settings.readsOnly !== session.readsOnly)
         fake.emit(id, { type: "readsOnly", on: settings.readsOnly });
       return { ...session.settings, readsOnly: session.readsOnly };
+    },
+
+    holds(id) {
+      return sessions.has(id);
     },
 
     snapshot(id) {

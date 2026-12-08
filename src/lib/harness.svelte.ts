@@ -129,6 +129,8 @@ const UNDESCRIBED: HarnessCaps = {
   coldAfterMinutes: null,
   startedColdAfterMinutes: null,
   carries: false,
+  goals: null,
+  goalBudget: false,
 };
 
 /** What a harness can do, as the core describes it, which is what the

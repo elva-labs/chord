@@ -58,7 +58,9 @@
       "asksBeforeStart": false,
       "coldAfterMinutes": 58,
       "startedColdAfterMinutes": 4,
-      "carries": true
+      "carries": true,
+      "goals": "native",
+      "goalBudget": false
     },
     "modes": [
       {
@@ -223,7 +225,9 @@
       "asksBeforeStart": true,
       "coldAfterMinutes": 58,
       "startedColdAfterMinutes": null,
-      "carries": true
+      "carries": true,
+      "goals": "native",
+      "goalBudget": true
     },
     "modes": [
       {
@@ -351,7 +355,9 @@
       "asksBeforeStart": false,
       "coldAfterMinutes": null,
       "startedColdAfterMinutes": null,
-      "carries": false
+      "carries": false,
+      "goals": "chord",
+      "goalBudget": false
     },
     "modes": [
       {

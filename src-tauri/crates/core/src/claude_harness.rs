@@ -138,6 +138,8 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         cold_after_minutes: Some(58),
         started_cold_after_minutes: Some(4),
         carries: true,
+        goals: Some(crate::goals::GoalEngine::Native),
+        goal_budget: false,
     },
     modes: Cow::Borrowed(CLAUDE_CODE_MODES),
 };

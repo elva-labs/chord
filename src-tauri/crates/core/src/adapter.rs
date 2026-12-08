@@ -143,6 +143,14 @@ pub struct Caps {
     /// continue there. Said in the description because the window decides by
     /// the description alone; a test holds it to [`Harness::carry`].
     pub carries: bool,
+    /// Who runs a session's goal: the harness's own goals, or Chord's
+    /// judge. None for a harness whose sessions take no goal, one with no
+    /// conversation. Said in the description because the window decides by
+    /// the description alone; a test holds a native one to
+    /// [`Harness::goals`].
+    pub goals: Option<crate::goals::GoalEngine>,
+    /// A goal can be given a budget of tokens, which the harness keeps.
+    pub goal_budget: bool,
 }
 
 impl Caps {
@@ -184,6 +192,8 @@ impl Caps {
         cold_after_minutes: None,
         started_cold_after_minutes: None,
         carries: false,
+        goals: None,
+        goal_budget: false,
     };
 }
 
@@ -890,6 +900,12 @@ pub trait Harness: Send + Sync {
     /// How a conversation of the harness's is taken out and placed on another
     /// machine, for a harness that carries conversations across machines.
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
+        None
+    }
+
+    /// How the harness runs a session's goal with goals of its own, for a
+    /// harness whose caps say it runs them natively.
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
         None
     }
 
@@ -1651,6 +1667,10 @@ impl Harness for ClaudeCode {
         Some(self)
     }
 
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        Some(&crate::goals::NATIVE)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         Some(claude_signed_in(ctx.home, ctx.vars, ctx.keychain))
     }
@@ -1821,6 +1841,10 @@ fn own_default<'a>(ctx: &LaunchCtx<'a>) -> LaunchCtx<'a> {
 impl Harness for Codex {
     fn carry(&self) -> Option<&dyn crate::carry::Carry> {
         Some(self)
+    }
+
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        Some(&crate::goals::NATIVE)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {

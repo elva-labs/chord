@@ -39,6 +39,8 @@ export const NO_CAPS: HarnessCaps = {
   coldAfterMinutes: null,
   startedColdAfterMinutes: null,
   carries: false,
+  goals: null,
+  goalBudget: false,
 };
 
 /** A harness the window has never heard of, as a core might describe it:

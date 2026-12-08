@@ -1899,6 +1899,116 @@ async fn session_store_update(
     .await
 }
 
+/// A request about a conversation's goal, carried out by the core that owns
+/// `project`. The integrated `session` running the conversation, where one
+/// is, goes to that core by its own id there.
+fn goal_request(
+    core: Arc<Core>,
+    remotes: Arc<Remotes>,
+    project: &str,
+    method: &'static str,
+    mut params: Value,
+) -> Result<Value, String> {
+    match route(project) {
+        Route::Local(_) => {
+            let conversation = params["conversation"].as_str().unwrap_or_default();
+            let harness = params["harness"].as_str().unwrap_or_default();
+            let session = params["session"].as_str();
+            let generation = params["generation"].as_str().unwrap_or_default();
+            match method {
+                "goal_set" => value(core.goal_set(
+                    conversation,
+                    harness,
+                    session,
+                    params["objective"].as_str().unwrap_or_default(),
+                    params["budget"].as_u64(),
+                )?),
+                "goal_clear" => {
+                    value(core.goal_clear(conversation, harness, session, generation)?)
+                }
+                "goal_pause" => {
+                    value(core.goal_pause(conversation, harness, session, generation)?)
+                }
+                _ => value(core.goal_resume(conversation, harness, session, generation)?),
+            }
+        }
+        Route::Remote { host, .. } => {
+            if let Some(session) = params["session"].as_str() {
+                if let Route::Remote { rest, .. } = route(session) {
+                    params["session"] = Value::String(rest);
+                }
+            }
+            remotes.connection(&host)?.call(method, params)
+        }
+    }
+}
+
+/// Sets the goal of a conversation, in place of any it had.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn goal_set(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    harness: String,
+    session: Option<String>,
+    objective: String,
+    budget: Option<u64>,
+) -> Result<Value, String> {
+    let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "objective": objective, "budget": budget });
+    blocking(move || goal_request(core, remotes, &project, "goal_set", params)).await
+}
+
+/// Clears the goal of a conversation, the setting of it `generation` names.
+#[tauri::command]
+async fn goal_clear(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    harness: String,
+    session: Option<String>,
+    generation: String,
+) -> Result<Value, String> {
+    let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
+    blocking(move || goal_request(core, remotes, &project, "goal_clear", params)).await
+}
+
+/// Pauses the goal of a conversation: no more goal turns after the running one, the setting of it `generation` names.
+#[tauri::command]
+async fn goal_pause(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    harness: String,
+    session: Option<String>,
+    generation: String,
+) -> Result<Value, String> {
+    let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
+    blocking(move || goal_request(core, remotes, &project, "goal_pause", params)).await
+}
+
+/// Resumes the goal of a conversation, the setting of it `generation` names.
+#[tauri::command]
+async fn goal_resume(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    conversation: String,
+    harness: String,
+    session: Option<String>,
+    generation: String,
+) -> Result<Value, String> {
+    let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
+    blocking(move || goal_request(core, remotes, &project, "goal_resume", params)).await
+}
+
 /// Adds an entry to a session's usage log, where its project is. For a
 /// turn of a Claude Code session in a terminal, `transcript` names its
 /// conversation in the project, whose last turn the core reads the tokens
@@ -3760,6 +3870,10 @@ pub fn run() {
             session_store_get,
             session_store_hand_over,
             session_store_update,
+            goal_set,
+            goal_clear,
+            goal_pause,
+            goal_resume,
             usage_log,
             going_on,
             file_info,

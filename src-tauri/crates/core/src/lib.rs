@@ -91,6 +91,7 @@ pub mod executable;
 pub mod files;
 pub mod foreign_db;
 pub mod git;
+pub mod goals;
 pub mod going_on;
 #[cfg(test)]
 mod harness_conformance;

@@ -556,6 +556,33 @@ struct SessionStoreUpdateParams {
     base_version: Option<u64>,
 }
 
+/// A request about a conversation's goal: the conversation, the harness it
+/// runs on and the integrated session running it, where one is, with the
+/// objective and budget a set gives, and the setting of the goal a clear,
+/// pause or resume is for.
+#[derive(Deserialize)]
+struct GoalParams {
+    conversation: String,
+    harness: String,
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    generation: Option<String>,
+    #[serde(default)]
+    objective: String,
+    #[serde(default)]
+    budget: Option<u64>,
+}
+
+impl GoalParams {
+    /// The setting of the goal a request about an existing goal is for.
+    fn generation(&self) -> Result<&str, String> {
+        self.generation
+            .as_deref()
+            .ok_or_else(|| "name the setting of the goal the request is for".to_string())
+    }
+}
+
 #[derive(Deserialize)]
 struct ProjectParams {
     project: PathBuf,
@@ -1241,6 +1268,43 @@ pub fn dispatch(
         "session_store_update" => {
             let p: SessionStoreUpdateParams = parse(params)?;
             value(core.session_store_update(&p.change, p.base_version)?)
+        }
+        "goal_set" => {
+            let p: GoalParams = parse(params)?;
+            value(core.goal_set(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                &p.objective,
+                p.budget,
+            )?)
+        }
+        "goal_clear" => {
+            let p: GoalParams = parse(params)?;
+            value(core.goal_clear(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
+        }
+        "goal_pause" => {
+            let p: GoalParams = parse(params)?;
+            value(core.goal_pause(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
+        }
+        "goal_resume" => {
+            let p: GoalParams = parse(params)?;
+            value(core.goal_resume(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
         }
         "run_end" => {
             let p: RunParams = parse(params)?;
@@ -2479,5 +2543,153 @@ mod tests {
         assert_eq!(conflict["entry"]["id"], json!("s2"));
         assert_eq!(conflict["entry"]["version"], json!(2));
         assert_eq!(conflict["entry"]["tombstonedIn"], json!(["/srv/app"]));
+    }
+
+    #[test]
+    fn goals_dispatch_set_pause_resume_and_clear_through_their_engine() {
+        let home = crate::scratch::Scratch::new("protocol-goals");
+        let recorder = Arc::new(Recorder::default());
+        let core = Core::in_home(
+            Arc::clone(&recorder) as Arc<dyn crate::events::Sink>,
+            home.path().to_path_buf(),
+        );
+        let goal = |method: &str, params: Value| dispatch(&core, method, params, no_output);
+        let told = || {
+            std::mem::take(&mut *recorder.events.lock().unwrap())
+                .into_iter()
+                .filter(|(event, _)| event.starts_with("goal_"))
+                .collect::<Vec<_>>()
+        };
+        let conversation = "protocol-goal-codex";
+
+        // A goal is kept in the store, which must be there first.
+        assert!(goal(
+            "goal_set",
+            json!({ "objective": "ship", "conversation": conversation, "harness": "codex" })
+        )
+        .is_err());
+        dispatch(
+            &core,
+            "session_store_hand_over",
+            json!({ "held": {} }),
+            no_output,
+        )
+        .unwrap();
+        told();
+
+        let set = goal(
+            "goal_set",
+            json!({ "conversation": conversation, "harness": "codex",
+                    "objective": "  make the tests pass ", "budget": 50000 }),
+        )
+        .unwrap();
+        assert_eq!(set["objective"], json!("make the tests pass"));
+        assert_eq!(set["status"], json!("active"));
+        assert_eq!(set["origin"], json!("user"));
+        assert_eq!(set["engine"], json!("native"));
+        assert_eq!(set["budget"], json!(50000));
+        assert_eq!(set["tries"], json!(0));
+        assert_eq!(set["paused"], json!(false));
+        let events = told();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, crate::goals::GOAL_CHANGED);
+        assert_eq!(events[0].1["conversation"], json!(conversation));
+        assert_eq!(events[0].1["goal"], set);
+        let stored = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(stored["data"]["goals"][conversation], set);
+
+        // A request about the goal names the setting of it it is for.
+        let unnamed = json!({ "conversation": conversation, "harness": "codex" });
+        assert!(goal("goal_pause", unnamed).is_err());
+        let codex = json!({ "conversation": conversation, "harness": "codex",
+                            "generation": set["generation"] });
+        let paused = goal("goal_pause", codex.clone()).unwrap();
+        assert_eq!(paused["paused"], json!(true));
+        assert_eq!(told().len(), 1);
+        // Pausing a paused goal changes nothing and tells nothing.
+        assert_eq!(goal("goal_pause", codex.clone()).unwrap(), paused);
+        assert!(told().is_empty());
+        let resumed = goal("goal_resume", codex.clone()).unwrap();
+        assert_eq!(resumed["paused"], json!(false));
+        assert_eq!(told().len(), 1);
+
+        assert_eq!(goal("goal_clear", codex.clone()).unwrap(), json!(true));
+        let events = told();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, crate::goals::GOAL_CLEARED);
+        assert_eq!(events[0].1, json!({ "conversation": conversation }));
+        assert_eq!(goal("goal_clear", codex.clone()).unwrap(), json!(false));
+        assert!(goal("goal_pause", codex.clone()).is_err());
+        assert!(goal("goal_resume", codex.clone()).is_err());
+
+        // A clear made for a goal since set again leaves the new one.
+        let again = goal(
+            "goal_set",
+            json!({ "conversation": conversation, "harness": "codex", "objective": "ship" }),
+        )
+        .unwrap();
+        told();
+        assert!(goal("goal_clear", codex).is_err());
+        assert!(told().is_empty());
+        let stored = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(stored["data"]["goals"][conversation], again);
+
+        // The stub stands in for Codex's own goals and took each request.
+        let asked: Vec<crate::goals::Ask> = crate::goals::NATIVE
+            .asked(conversation)
+            .iter()
+            .map(|recorded| recorded.ask)
+            .collect();
+        use crate::goals::Ask;
+        assert_eq!(
+            asked,
+            [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear, Ask::Set]
+        );
+        let first = &crate::goals::NATIVE.asked(conversation)[0];
+        assert_eq!(first.harness, "codex");
+        assert_eq!(first.session, None);
+        assert_eq!(
+            Some(&first.generation),
+            set["generation"].as_str().map(str::to_string).as_ref()
+        );
+        assert_eq!(first.objective, "make the tests pass");
+    }
+
+    #[test]
+    fn a_goal_is_run_by_whom_its_harness_says_and_has_a_budget_only_where_it_keeps_one() {
+        let home = crate::scratch::Scratch::new("protocol-goal-engines");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.path().to_path_buf());
+        dispatch(
+            &core,
+            "session_store_hand_over",
+            json!({ "held": {} }),
+            no_output,
+        )
+        .unwrap();
+        let set = |harness: &str, budget: Option<u64>| {
+            dispatch(
+                &core,
+                "goal_set",
+                json!({ "conversation": format!("protocol-engine-{harness}"), "harness": harness,
+                        "objective": "ship", "budget": budget }),
+                no_output,
+            )
+        };
+        assert_eq!(set("claude-code", None).unwrap()["engine"], json!("native"));
+        assert_eq!(set("antigravity", None).unwrap()["engine"], json!("chord"));
+        let refused = set("claude-code", Some(1000)).unwrap_err();
+        assert_eq!(refused, "Claude Code keeps no budget for a goal");
+        assert!(set("antigravity", Some(1000)).is_err());
+        assert!(set("nothing-such", None).is_err());
+        assert!(dispatch(
+            &core,
+            "goal_set",
+            json!({ "conversation": "protocol-goal-empty", "harness": "codex", "objective": "  " }),
+            no_output,
+        )
+        .is_err());
+        // Setting again replaces the goal.
+        assert_eq!(set("codex", None).unwrap()["budget"], Value::Null);
+        assert_eq!(set("codex", Some(9)).unwrap()["budget"], json!(9));
     }
 }
