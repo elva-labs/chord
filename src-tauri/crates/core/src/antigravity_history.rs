@@ -370,6 +370,7 @@ impl Reader {
             total_cost_usd: None,
             duration_ms: None,
             usage: None,
+            activity: None,
         });
     }
 
@@ -430,6 +431,7 @@ impl Reader {
             error: None,
             text: Some(text),
             images: vec![],
+            goal: false,
         });
         self.begin(vec![id]);
     }

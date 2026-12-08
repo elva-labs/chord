@@ -146,6 +146,7 @@
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
+  import { closeSubagentThread, openSubagentThread, openThreadOf, subagentThread } from "$lib/subagentThread.svelte";
   import Plain from "$lib/components/conversation/Plain.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import { markLabel, marksOf, shownMarks } from "$lib/pluginMarks.svelte";
@@ -1148,7 +1149,7 @@
       out.push(row);
       if (!row.id.startsWith("session:")) continue;
       const key = row.id.slice("session:".length);
-      for (const one of subGroups.get(key) ?? []) out.push({ id: subId(key, one.call), run: () => openSubagent(key, one.call) });
+      for (const one of subGroups.get(key) ?? []) out.push({ id: subId(key, one.call), run: () => openSubagent(key, one) });
     }
     return out;
   });
@@ -1231,11 +1232,19 @@
     );
   }
 
-  /** Picking a subagent's row opens its session at the call that started
-      it, the call open and marked. */
-  function openSubagent(key: string, call: string) {
+  /** Picking a subagent's row opens its own conversation where it has
+      one, read only over its session's; else its session at the call that
+      started it, the call open and marked. */
+  function openSubagent(key: string, one: Subagent) {
+    const session = byKey(key);
+    const thread = session !== null && capsOf(session.agent).subagentThreads ? one.thread : null;
+    closeElsewhere();
     if (!goTo(key)) return;
-    showCall(key, call);
+    if (thread !== null) openSubagentThread({ key, call: one.call, thread });
+    else {
+      closeSubagentThread();
+      showCall(key, one.call);
+    }
     focusPane("agent");
   }
 
@@ -1504,6 +1513,7 @@
       one under another project brings that project forward first. */
   function choose(key: string) {
     closeElsewhere();
+    closeSubagentThread();
     if (!goTo(key)) return;
     focusPane("agent");
   }
@@ -2088,7 +2098,7 @@
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
-    class:on={sessions.active === session.key}
+    class:on={sessions.active === session.key && openThreadOf(session.key) === null}
     class:cursor={current === `session:${session.key}`}
     class:starter={kids.length > 0}
     data-row="session:{session.key}"
@@ -2344,6 +2354,7 @@
         {@const over = one.state !== "running" && one.state !== "asking"}
         <div
           class="session sub"
+          class:on={subagentThread.open?.key === owner.key && subagentThread.open.call === one.call}
           class:first={index === 0}
           class:over
           class:cursor={current === id}
@@ -2356,7 +2367,7 @@
           <button
             class="row sub-row"
             tabindex="-1"
-            onclick={() => openSubagent(owner.key, one.call)}
+            onclick={() => openSubagent(owner.key, one)}
             title={one.about === null ? undefined : shown(one.about)}
             aria-label={subagentSaid(one)}
             data-testid="subagent-row"

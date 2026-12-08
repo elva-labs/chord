@@ -20,6 +20,10 @@
 //! mode go with the next turn, so a change of any is settled here without
 //! asking the agent.
 //!
+//! A thread's goal is Codex's own: Chord's goal engine for Codex sets,
+//! clears, pauses and resumes it through the running session, and the
+//! session tells what Codex has of it as it changes and on a resume.
+//!
 //! Everything leaves as the agent-neutral events of the integrated
 //! sessions; nothing Codex-shaped goes past this file.
 
@@ -36,11 +40,13 @@ use crate::adapter::{
 };
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
+use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
-    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, ToolKind, Usage,
+    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, TaskKind,
+    TaskStatus, ToolKind, Usage,
 };
 use crate::version::numbers;
 
@@ -349,6 +355,10 @@ impl Protocol for CodexAppServer {
         "codex"
     }
 
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        Some(&CODEX_GOALS)
+    }
+
     fn command(&self, launch: &Launch) -> Result<Prepared, String> {
         let binary = find_on_path(launch.env, "codex").ok_or_else(|| {
             "codex was not found on your PATH. Install Codex CLI, or check that it is on \
@@ -495,6 +505,141 @@ enum Sent {
     /// The turn the agent goes on in from a command it offered, with the
     /// changes of settings it carries.
     Offered(Next),
+    /// A request about the thread's goal, whose answer the core waits for
+    /// under the id `key`: a clear that the setting in `then` follows
+    /// where one is, or the request whose answer is the core's, `after` a
+    /// clear Codex carried out where it is a setting that follows one.
+    /// Only the answer to a clear alone names no goal.
+    Goal {
+        key: i64,
+        then: Option<Value>,
+        after: bool,
+        clear: bool,
+    },
+    /// A read of the thread's goal on a resume, which nothing waits on.
+    GoalRead,
+}
+
+/// Who Chord says a change to a thread's goal comes from.
+const GOAL_ORIGIN: &str = "user";
+
+/// The number of the goal reports and answers read from every Codex here,
+/// so one read later is numbered higher in any session.
+static GOAL_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of a goal report or answer read now.
+fn goal_order() -> u64 {
+    GOAL_ORDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Codex's word for where `goal` stands. A goal Chord stopped after its
+/// tries, or whose standing this version does not know, is paused there,
+/// so that Codex does not go on with it.
+fn codex_status(goal: &Goal) -> &'static str {
+    if goal.paused {
+        return "paused";
+    }
+    match goal.status {
+        GoalStatus::Active => "active",
+        GoalStatus::Met => "complete",
+        GoalStatus::Stuck => "blocked",
+        GoalStatus::BudgetSpent => "budgetLimited",
+        GoalStatus::WaitsForLimit => "usageLimited",
+        GoalStatus::Stopped | GoalStatus::Other(_) => "paused",
+    }
+}
+
+/// A thread's goal as Codex tells it, in Chord's words. Codex's paused
+/// is Chord's own pause; a standing it names that is not known here is
+/// kept as it was named. None for no goal, or one with no objective.
+pub(crate) fn heard_goal(goal: &Value) -> Option<Heard> {
+    let objective = text(&goal["objective"]).filter(|o| !o.trim().is_empty())?;
+    let (status, paused) = match goal["status"].as_str().unwrap_or_default() {
+        "active" => (GoalStatus::Active, false),
+        "paused" => (GoalStatus::Active, true),
+        "blocked" => (GoalStatus::Stuck, false),
+        "usageLimited" => (GoalStatus::WaitsForLimit, false),
+        "budgetLimited" => (GoalStatus::BudgetSpent, false),
+        "complete" => (GoalStatus::Met, false),
+        other => (GoalStatus::Other(other.to_string()), false),
+    };
+    let number = |key: &str| goal[key].as_u64().unwrap_or_default();
+    Some(Heard {
+        objective,
+        status,
+        paused,
+        budget: goal["tokenBudget"].as_u64(),
+        tokens_used: number("tokensUsed"),
+        seconds_used: number("timeUsedSeconds"),
+        set_at: number("createdAt"),
+        updated_at: number("updatedAt"),
+    })
+}
+
+/// Codex's own goals, as Chord's engine for them: each request goes to
+/// the thread through the integrated session running it, so a goal is set
+/// only in a session running in Chord. Codex answers with the goal as it
+/// has it, which Chord keeps.
+pub struct CodexGoals;
+
+pub static CODEX_GOALS: CodexGoals = CodexGoals;
+
+impl CodexGoals {
+    /// The integrated session a request goes through: the one named, and
+    /// on the conversation the request is about.
+    fn session<'a>(target: &crate::goals::Target<'a>) -> Result<&'a str, String> {
+        let session = target
+            .session
+            .ok_or("Codex takes a goal in a session running in Chord")?;
+        let conversation = crate::integrated::conversation(target.sessions, session)?;
+        if conversation != target.conversation {
+            return Err(format!("the session {session} is on another conversation"));
+        }
+        Ok(session)
+    }
+}
+
+impl crate::goals::Engine for CodexGoals {
+    fn admit(&self, target: &crate::goals::Target) -> Result<GoalEngine, String> {
+        Self::session(target)?;
+        Ok(GoalEngine::Native)
+    }
+
+    fn ask(&self, target: &crate::goals::Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
+        let session = Self::session(target)?;
+        let control = Control::Goal {
+            ask,
+            goal: Box::new(goal.clone()),
+        };
+        let reply = crate::integrated::control_outcome(target.sessions, session, &control)
+            .map_err(|failed| Refusal {
+                reason: failed.error,
+                unsettled: failed.unknown,
+                replaced: None,
+            })?;
+        if let Some(partly) = reply["unsettled"].as_str() {
+            return Err(Refusal::unsettled(partly));
+        }
+        if let Some(order) = reply["order"].as_u64() {
+            target.lanes.answered(target.conversation, order);
+        }
+        // Put back with nothing spent, what was spent on it is carried.
+        let mut taken = match ask {
+            Ask::Restore => goal.carried(),
+            _ => goal.clone(),
+        };
+        if ask != Ask::Clear {
+            let heard: Heard = serde_json::from_value(reply["goal"].clone())
+                .map_err(|_| Refusal::unsettled("Codex answered with no goal it names"))?;
+            // A pause or resume is carried out on whatever goal the thread
+            // has, which may be one set in Codex's own terminal since.
+            if matches!(ask, Ask::Pause | Ask::Resume) && !goal.is(&heard) {
+                return Err(Refusal::replaced(Goal::of_harness(&heard)));
+            }
+            taken.hear(&heard);
+        }
+        Ok(taken)
+    }
 }
 
 /// The turn the agent goes on in from a command it offered, from its
@@ -618,6 +763,9 @@ struct Asked {
     /// The id the answer goes back under, as the server gave it.
     id: Value,
     turn: Option<String>,
+    /// The thread of the subagent of the session's thread that asked it,
+    /// for one a subagent asked.
+    child: Option<String>,
     asking: Asking,
 }
 
@@ -920,6 +1068,127 @@ impl Tokens {
     }
 }
 
+/// A subagent Codex started from this session's thread: a thread of its
+/// own, with `parentThreadId` naming this one.
+#[derive(Debug, Clone)]
+struct Child {
+    /// The call that set it working last, which its run's task and its
+    /// requests name: the start, or a later call that gave it more to do.
+    call: String,
+    /// What that call asked of it, which the next run it starts takes.
+    prompt: Option<String>,
+    /// The tasks of the runs of work it has started, the last its latest.
+    runs: Vec<String>,
+    /// What Codex calls it.
+    named: Named,
+    /// Its last run's task is still told as at work.
+    open: bool,
+    /// It works for the session's turn that runs, which started it or set
+    /// it working again: only then are its own thread's turns this
+    /// session's.
+    active: bool,
+    /// A call has given it more to do since its last run ended, which no
+    /// run has taken up yet.
+    pending: bool,
+    /// The call its last run was under, which has nothing more to give it.
+    ran_under: Option<String>,
+    /// The call, and what it asked, that gave it more to do while a run of
+    /// its was at work, which its next run takes up.
+    queued: Option<(String, Option<String>)>,
+}
+
+impl Child {
+    /// It may ask the user: while it works for the turn that runs and has
+    /// a run at work, or more to do that a run is yet to take up.
+    fn may_ask(&self) -> bool {
+        self.active && (self.open || self.pending)
+    }
+}
+
+/// How a subagent's state as Codex gives it ends its task, or None while
+/// it is still at work.
+pub(crate) fn child_ended(status: &str) -> Option<TaskStatus> {
+    match status {
+        "completed" => Some(TaskStatus::Completed),
+        "errored" => Some(TaskStatus::Failed),
+        "interrupted" | "shutdown" => Some(TaskStatus::Stopped),
+        "notFound" => Some(TaskStatus::Lost),
+        _ => None,
+    }
+}
+
+/// The subagents a `spawnAgent` item started, by their threads, with the
+/// state Codex gives each where it gives one.
+pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
+    if item["type"] != "collabAgentToolCall" || item["tool"] != "spawnAgent" {
+        return vec![];
+    }
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| {
+            let thread = thread.as_str()?;
+            let state = text(&item["agentsStates"][thread]["status"]);
+            Some((thread.to_string(), state))
+        })
+        .collect()
+}
+
+/// The task of a subagent's next run, under `call`, after the runs it has
+/// had: its first run's is its thread, and a later one's its thread and
+/// the call, `thread#call`, with how many runs it has had to tell apart
+/// two under one call, `thread#call#3`.
+pub(crate) fn run_task(thread: &str, call: &str, runs: &[String]) -> String {
+    if runs.is_empty() {
+        return thread.to_string();
+    }
+    let task = format!("{thread}#{call}");
+    if runs.contains(&task) {
+        format!("{task}#{}", runs.len() + 1)
+    } else {
+        task
+    }
+}
+
+/// Whether a subagent's state as Codex gives it says it is at work.
+pub(crate) fn child_working(status: &str) -> bool {
+    matches!(status, "pendingInit" | "running")
+}
+
+/// The act a call of Codex's on its subagents is, as a `subagents` step
+/// says it, for each call Codex makes on them other than starting one.
+pub(crate) fn subagents_act(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "wait" => "wait",
+        "sendInput" | "sendMessage" => "message",
+        "followupTask" => "followup",
+        "interruptAgent" => "interrupt",
+        "closeAgent" => "stop",
+        "resumeAgent" => "resume",
+        "listAgents" => "list",
+        _ => return None,
+    })
+}
+
+/// The subagents a call on them names, by their threads.
+pub(crate) fn receivers(item: &Value) -> Vec<String> {
+    item["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| thread.as_str().map(str::to_string))
+        .collect()
+}
+
+/// What Codex calls one of its subagents: its role, such as `explorer`,
+/// and the nickname it gave it.
+#[derive(Debug, Clone, Default)]
+struct Named {
+    role: Option<String>,
+    nickname: Option<String>,
+}
+
 /// A tool call as an item began it, until it completes.
 #[derive(Debug, Clone)]
 struct Call {
@@ -1046,6 +1315,14 @@ struct AppServer {
     /// Compaction items started and not yet completed.
     compacting: HashSet<String>,
     asked: HashMap<String, Asked>,
+    /// Codex's own subagents of this thread, by their threads, for as long
+    /// as the session runs, whether or not they work for the turn that
+    /// runs.
+    children: HashMap<String, Child>,
+    /// The role and nickname Codex gave each of its subagents as their
+    /// threads started, held until the call that started one names its
+    /// thread, or until the turn ends.
+    roles: HashMap<String, Named>,
 
     /// The thread's running total, as the agent last said it, and what it
     /// was when the turn began.
@@ -1487,11 +1764,30 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
             ToolKind::Other,
             item["arguments"].clone(),
         ),
-        "collabAgentToolCall" => (
-            text(&item["tool"]).unwrap_or_else(|| kind.to_string()),
+        // Starting a subagent is the call its subagent belongs to; Codex's
+        // other calls on its subagents, waiting on them, writing to them,
+        // giving them more to do, stopping and listing them, are steps of
+        // their own.
+        "collabAgentToolCall" if item["tool"] == "spawnAgent" => (
+            "spawnAgent".to_string(),
             ToolKind::Agent,
-            json!({ "prompt": item["prompt"], "model": item["model"] }),
+            json!({
+                "prompt": item["prompt"],
+                "model": item["model"],
+                "effort": item["reasoningEffort"],
+            }),
         ),
+        "collabAgentToolCall" => {
+            let tool = text(&item["tool"]).unwrap_or_else(|| kind.to_string());
+            let Some(act) = subagents_act(&tool) else {
+                return Some((tool, ToolKind::Other, json!({ "prompt": item["prompt"] })));
+            };
+            (
+                tool,
+                ToolKind::Subagents,
+                json!({ "act": act, "subagents": item["receiverThreadIds"], "prompt": item["prompt"] }),
+            )
+        }
         "webSearch" => (
             kind.to_string(),
             ToolKind::Web,
@@ -1682,6 +1978,8 @@ impl AppServer {
             streamed: HashSet::new(),
             compacting: HashSet::new(),
             asked: HashMap::new(),
+            children: HashMap::new(),
+            roles: HashMap::new(),
             total: None,
             base: None,
             lasts: Tokens::default(),
@@ -2051,6 +2349,13 @@ impl AppServer {
             .or(self.start_mode.clone());
         self.reviewer_reported(&started["approvalsReviewer"], out);
         self.ready = true;
+        // A resumed thread may have a goal, Chord's or one set in Codex's
+        // own terminal, or none where Chord kept one.
+        if self.resume.is_some() {
+            let params = json!({ "threadId": thread });
+            let (read, _) = self.request(Sent::GoalRead, "thread/goal/get", params);
+            out.writes.push(read);
+        }
         out.events.push(Event::Ready {
             session_id: thread,
             model: self.model.clone(),
@@ -2231,6 +2536,7 @@ impl AppServer {
                             total_cost_usd: None,
                             duration_ms: None,
                             usage: None,
+                            activity: None,
                         });
                     } else {
                         out.events.push(Event::Notice {
@@ -2284,6 +2590,56 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
+            Sent::Goal {
+                key,
+                then,
+                after,
+                clear,
+            } => match (reply, then) {
+                (Ok(_), Some(params)) => {
+                    let then = Sent::Goal {
+                        key,
+                        then: None,
+                        after: true,
+                        clear: false,
+                    };
+                    let (line, _) = self.request(then, "thread/goal/set", params);
+                    out.writes.push(line);
+                }
+                // A clear answers with no goal. Any other request Codex
+                // took and answered with no goal it can be read as may
+                // have changed the thread's goal all the same.
+                (Ok(result), None) => {
+                    let order = goal_order();
+                    let reply = if clear {
+                        json!({ "goal": null, "order": order })
+                    } else {
+                        heard_goal(&result["goal"])
+                            .and_then(|heard| serde_json::to_value(heard).ok())
+                            .map_or_else(
+                                || json!({ "unsettled": "Codex answered with no goal it names" }),
+                                |goal| json!({ "goal": goal, "order": order }),
+                            )
+                    };
+                    out.replies.push((key.to_string(), Ok(reply)));
+                }
+                // A setting refused after Codex cleared the thread's goal
+                // leaves it with none.
+                (Err(error), _) if after => out
+                    .replies
+                    .push((key.to_string(), Ok(json!({ "unsettled": error })))),
+                (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
+            },
+            Sent::GoalRead => {
+                // A Codex with no goals, or a read that fails, tells nothing.
+                if let (Ok(result), Some(thread)) = (&reply, self.own_thread()) {
+                    out.events.push(Event::GoalReport {
+                        conversation: thread.to_string(),
+                        goal: heard_goal(&result["goal"]),
+                        order: goal_order(),
+                    });
+                }
+            }
         }
     }
 
@@ -2384,6 +2740,7 @@ impl AppServer {
                         total_cost_usd: None,
                         duration_ms: None,
                         usage: None,
+                        activity: None,
                     });
                 }
             }
@@ -2520,20 +2877,31 @@ impl AppServer {
             _ => (self.lasts != Tokens::default()).then(|| self.lasts.usage()),
         };
         // What the turn left waiting for an answer is answered no, so the
-        // agent is not left holding it, and withdrawn.
+        // agent is not left holding it, and withdrawn, its subagents' too.
         let ended = text(&turn["id"]);
-        let left: Vec<String> = self
-            .asked
+        self.withdraw(
+            |asked| asked.child.is_some() || asked.turn.is_none() || asked.turn == ended,
+            out,
+        );
+        // Its subagents go with the turn: one Codex has not said ended
+        // ends with no word of how.
+        let open: Vec<String> = self
+            .children
             .iter()
-            .filter(|(_, asked)| asked.turn.is_none() || asked.turn == ended)
-            .map(|(key, _)| key.clone())
+            .filter(|(_, child)| child.open)
+            .map(|(thread, _)| thread.clone())
             .collect();
-        for key in left {
-            let asked = self.asked.remove(&key).expect("listed above");
-            out.writes
-                .push(json!({ "id": asked.id, "result": asked.refusal() }).to_string());
-            out.events.push(Event::Withdrawn { request: key });
+        for thread in open {
+            self.end_child(&thread, TaskStatus::Lost, None, out);
         }
+        // None of them works for the next turn until that turn sets it
+        // working.
+        for child in self.children.values_mut() {
+            child.active = false;
+            child.pending = false;
+            child.queued = None;
+        }
+        self.roles.clear();
         self.ended = self.turn.take().or(text(&turn["id"]));
         self.failure = None;
         self.told_signed_out = false;
@@ -2555,6 +2923,7 @@ impl AppServer {
             total_cost_usd: None,
             duration_ms: turn["durationMs"].as_u64(),
             usage,
+            activity: None,
         };
         let answers = std::mem::take(&mut self.answers);
         let went_on = std::mem::take(&mut self.going_on);
@@ -2733,6 +3102,7 @@ impl AppServer {
             return;
         }
         self.start_call(id, item, out);
+        self.follow_children(item, out);
     }
 
     fn item_completed(&mut self, item: &Value, out: &mut Reading) {
@@ -2775,7 +3145,288 @@ impl AppServer {
                     truncated: false,
                     changes,
                 });
+                self.follow_children(item, out);
             }
+        }
+    }
+
+    /// Follows Codex's subagents through its calls on them: a start that
+    /// names its subagent's thread starts that subagent's first run, a call
+    /// that gives a finished subagent's state as at work starts another,
+    /// and any call that gives a subagent's state as ended ends its run.
+    fn follow_children(&mut self, item: &Value, out: &mut Reading) {
+        if item["type"] != "collabAgentToolCall" {
+            return;
+        }
+        let Some(call) = item["id"].as_str() else {
+            return;
+        };
+        // A call of the turn that runs which writes to a subagent, gives it
+        // more to do or resumes it sets it working for this turn.
+        let sets_working = matches!(
+            item["tool"].as_str(),
+            Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
+        );
+        // Its next run belongs to that call: the one to come where it has
+        // none at work, the one after where it has. A subagent this
+        // session has not seen start, one of the conversation's before it
+        // was resumed, is taken up as its own. A call that failed set
+        // nothing working.
+        let failed = item["status"] == "failed";
+        if sets_working && self.turn.is_some() {
+            for thread in receivers(item) {
+                let child = self.known_child(&thread, call);
+                child.active = true;
+                if child.ran_under.as_deref() == Some(call) {
+                    continue;
+                }
+                if !child.open {
+                    child.pending = !failed;
+                    child.call = call.to_string();
+                    child.prompt = text(&item["prompt"]);
+                } else if !failed && child.queued.is_none() {
+                    child.queued = Some((call.to_string(), text(&item["prompt"])));
+                }
+            }
+        }
+        for (thread, _) in spawned(item) {
+            if self.children.contains_key(&thread) {
+                continue;
+            }
+            self.children.insert(
+                thread.clone(),
+                Child {
+                    call: call.to_string(),
+                    prompt: text(&item["prompt"]),
+                    runs: Vec::new(),
+                    named: self.roles.remove(&thread).unwrap_or_default(),
+                    open: false,
+                    active: true,
+                    pending: false,
+                    ran_under: None,
+                    queued: None,
+                },
+            );
+            self.start_run(&thread, out);
+        }
+        let states: Vec<(String, String, Option<String>)> = item["agentsStates"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(thread, state)| {
+                let status = state["status"].as_str()?.to_string();
+                Some((thread.clone(), status, text(&state["message"])))
+            })
+            .collect();
+        for (thread, status, summary) in states {
+            if let Some(ended) = child_ended(&status) {
+                // More to do it has already done, by the time the call
+                // that gave it returned, is a run that ended.
+                if !failed
+                    && self
+                        .children
+                        .get(&thread)
+                        .is_some_and(|c| !c.open && c.pending)
+                {
+                    self.start_run(&thread, out);
+                }
+                self.end_child(&thread, ended, summary, out);
+                continue;
+            }
+            // One at work again after its run ended starts a run of this
+            // turn's, under the call that says so where no call of this
+            // turn has set it working.
+            if !child_working(&status) || self.turn.is_none() {
+                continue;
+            }
+            let child = self.known_child(&thread, call);
+            if child.open {
+                continue;
+            }
+            if !child.active {
+                child.active = true;
+                child.call = call.to_string();
+                child.prompt = text(&item["prompt"]);
+            }
+            self.start_run(&thread, out);
+        }
+    }
+
+    /// The subagent of a thread a call of this session's thread names,
+    /// taken up under that call where this session has not seen it start:
+    /// one of the conversation's from before it was resumed, which has had
+    /// its first run.
+    fn known_child(&mut self, thread: &str, call: &str) -> &mut Child {
+        let named = self.roles.remove(thread);
+        let child = self
+            .children
+            .entry(thread.to_string())
+            .or_insert_with(|| Child {
+                call: call.to_string(),
+                prompt: None,
+                runs: vec![thread.to_string()],
+                named: Named::default(),
+                open: false,
+                active: false,
+                pending: false,
+                ran_under: None,
+                queued: None,
+            });
+        if let Some(named) = named {
+            child.named = named;
+        }
+        child
+    }
+
+    /// Starts a run of work of a subagent's, as a task of its own under the
+    /// call that set it working.
+    fn start_run(&mut self, thread: &str, out: &mut Reading) {
+        let Some(child) = self.children.get_mut(thread).filter(|child| !child.open) else {
+            return;
+        };
+        child.open = true;
+        child.pending = false;
+        child.ran_under = Some(child.call.clone());
+        let task = run_task(thread, &child.call, &child.runs);
+        child.runs.push(task.clone());
+        out.events.push(Event::TaskStarted {
+            task,
+            call: Some(child.call.clone()),
+            kind: TaskKind::Agent,
+            description: None,
+            prompt: child.prompt.take(),
+            background: true,
+            ambient: false,
+            role: child.named.role.clone(),
+            nickname: child.named.nickname.clone(),
+            thread: Some(thread.to_string()),
+        });
+    }
+
+    /// Ends a subagent's run, once, and withdraws what it left asking,
+    /// whichever of its turns asked it. What it was given while the run was
+    /// at work is the more to do its next run takes up.
+    fn end_child(
+        &mut self,
+        thread: &str,
+        status: TaskStatus,
+        summary: Option<String>,
+        out: &mut Reading,
+    ) {
+        self.withdraw(|asked| asked.child.as_deref() == Some(thread), out);
+        let Some(child) = self.children.get_mut(thread).filter(|child| child.open) else {
+            return;
+        };
+        child.open = false;
+        child.pending = false;
+        out.events.push(Event::TaskFinished {
+            task: child
+                .runs
+                .last()
+                .cloned()
+                .unwrap_or_else(|| thread.to_string()),
+            call: Some(child.call.clone()),
+            status,
+            summary: summary.filter(|summary| !summary.trim().is_empty()),
+            reports: false,
+        });
+        if let Some((call, prompt)) = child.queued.take() {
+            child.pending = true;
+            child.call = call;
+            child.prompt = prompt;
+        }
+    }
+
+    /// The call that set working the subagent whose thread a message
+    /// names, where it is one of this session's that may ask now.
+    fn child_of(&self, params: &Value) -> Option<String> {
+        let thread = params["threadId"].as_str()?;
+        self.children
+            .get(thread)
+            .filter(|child| child.may_ask())
+            .map(|child| child.call.clone())
+    }
+
+    /// A thread started. One whose parent is this session's thread is a
+    /// subagent of it, whose role and nickname its task takes.
+    fn thread_started(&mut self, thread: &Value, out: &mut Reading) {
+        let (Some(id), Some(parent)) = (thread["id"].as_str(), thread["parentThreadId"].as_str())
+        else {
+            return;
+        };
+        if self.own_thread() != Some(parent) {
+            return;
+        }
+        let said = |key: &str| text(&thread[key]).filter(|said| !said.trim().is_empty());
+        let named = Named {
+            role: said("agentRole"),
+            nickname: said("agentNickname"),
+        };
+        if named.role.is_none() && named.nickname.is_none() {
+            return;
+        }
+        match self.children.get_mut(id) {
+            Some(child) => {
+                child.named = named.clone();
+                out.events.push(Event::TaskProgress {
+                    task: child.runs.last().cloned().unwrap_or_else(|| id.to_string()),
+                    call: Some(child.call.clone()),
+                    tool: None,
+                    description: None,
+                    role: named.role,
+                    nickname: named.nickname,
+                })
+            }
+            None => {
+                self.roles.insert(id.to_string(), named);
+            }
+        }
+    }
+
+    /// What a subagent's own thread says that this session takes: its turn
+    /// starting starts a run where none is at work, and its turn ending
+    /// ends its run's task and withdraws what it left asking. Nothing
+    /// else of its thread is this session's, nor anything of a thread that
+    /// is not a subagent working for the turn that runs.
+    fn child_notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
+        let Some(thread) = params["threadId"].as_str().map(str::to_string) else {
+            return;
+        };
+        let active = self.children.get(&thread).is_some_and(|child| child.active);
+        if !active {
+            return;
+        }
+        // Its thread's turn starting again is a run of its own.
+        if method == "turn/started" {
+            self.start_run(&thread, out);
+            return;
+        }
+        if method != "turn/completed" {
+            return;
+        }
+        let turn = &params["turn"];
+        let status = match turn["status"].as_str() {
+            Some("completed") => TaskStatus::Completed,
+            Some("interrupted") => TaskStatus::Stopped,
+            _ => TaskStatus::Failed,
+        };
+        self.end_child(&thread, status, text(&turn["error"]["message"]), out);
+    }
+
+    /// Answers no to the requests `which` picks, so the agent is not left
+    /// holding them, and withdraws them.
+    fn withdraw(&mut self, which: impl Fn(&Asked) -> bool, out: &mut Reading) {
+        let left: Vec<String> = self
+            .asked
+            .iter()
+            .filter(|(_, asked)| which(asked))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in left {
+            let asked = self.asked.remove(&key).expect("listed above");
+            out.writes
+                .push(json!({ "id": asked.id, "result": asked.refusal() }).to_string());
+            out.events.push(Event::Withdrawn { request: key });
         }
     }
 
@@ -2902,6 +3553,7 @@ impl AppServer {
     fn notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
         match method {
             "turn/started" => self.turn_started(params, out),
+            "thread/started" => self.thread_started(&params["thread"], out),
             "turn/completed" => self.turn_completed(params, out),
             "item/started" => self.item_started(&params["item"], text(&params["turnId"]), out),
             "item/completed" => self.item_completed(&params["item"], out),
@@ -3145,15 +3797,45 @@ impl AppServer {
                 self.notice(NoticeLevel::Warning, Some(message), out);
             }
             "account/rateLimits/updated" => self.rate_limits_updated(&params["rateLimits"], out),
+            "thread/goal/updated" => {
+                if let (Some(thread), Some(goal)) = (self.own_thread(), heard_goal(&params["goal"]))
+                {
+                    out.events.push(Event::GoalReport {
+                        conversation: thread.to_string(),
+                        goal: Some(goal),
+                        order: goal_order(),
+                    });
+                }
+            }
+            "thread/goal/cleared" => {
+                if let Some(thread) = self.own_thread() {
+                    out.events.push(Event::GoalReport {
+                        conversation: thread.to_string(),
+                        goal: None,
+                        order: goal_order(),
+                    });
+                }
+            }
             _ => {}
         }
     }
 
     /// A request from the server: a permission or a question to ask, or
     /// something this side does not do, which is answered as such.
-    fn asked_of(&mut self, id: &Value, method: &str, params: &Value, out: &mut Reading) {
+    /// A request of this session's thread, or with `child` the call that
+    /// started the subagent whose thread asks, which the request names as
+    /// its parent and no call in it, since its calls are not this thread's.
+    fn asked_of(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        child: Option<String>,
+        out: &mut Reading,
+    ) {
         let key = request_key(id);
-        let call = text(&params["itemId"]);
+        let call = text(&params["itemId"]).filter(|_| child.is_none());
+        let by = child.as_ref().and_then(|_| text(&params["threadId"]));
         let turn = text(&params["turnId"]);
         let open_input = call
             .as_ref()
@@ -3252,7 +3934,7 @@ impl AppServer {
                 out.events.push(Event::QuestionAsked {
                     request: key.clone(),
                     call,
-                    parent: None,
+                    parent: child.clone(),
                     questions,
                 });
                 self.asked.insert(
@@ -3260,6 +3942,7 @@ impl AppServer {
                     Asked {
                         id: id.clone(),
                         turn,
+                        child: by.clone(),
                         asking: Asking::Question { ids, options },
                     },
                 );
@@ -3287,6 +3970,7 @@ impl AppServer {
                     .filter(|(_, open)| open.kind == ToolKind::Mcp && open.name == name)
                     .collect();
                 let call = match named.as_slice() {
+                    _ if child.is_some() => None,
                     [(call, _)] => Some((*call).clone()),
                     _ => {
                         let same: Vec<&String> = named
@@ -3306,7 +3990,8 @@ impl AppServer {
                 // the thread and is not offered.
                 let attached =
                     self.tool_server.is_some() && server == crate::adapter::CODEX_SERVER_KEY;
-                if attached && self.delegates(&tool, &input) {
+                // A subagent's delegating is the user's to allow.
+                if attached && child.is_none() && self.delegates(&tool, &input) {
                     out.writes.push(
                         json!({ "id": id, "result": { "action": "accept", "content": null } })
                             .to_string(),
@@ -3323,6 +4008,7 @@ impl AppServer {
                 let asked = Asked {
                     id: id.clone(),
                     turn,
+                    child: by.clone(),
                     asking: Asking::Mcp {
                         server: server.clone(),
                         tool: tool.clone(),
@@ -3332,7 +4018,7 @@ impl AppServer {
                 out.events.push(Event::PermissionAsked {
                     request: key.clone(),
                     call,
-                    parent: None,
+                    parent: child.clone(),
                     tool: format!("mcp__{server}__{tool}"),
                     requested: None,
                     input,
@@ -3371,12 +4057,13 @@ impl AppServer {
         let asked = Asked {
             id: id.clone(),
             turn,
+            child: by.clone(),
             asking,
         };
         out.events.push(Event::PermissionAsked {
             request: key.clone(),
             call,
-            parent: None,
+            parent: child.clone(),
             tool,
             requested: None,
             input,
@@ -3462,16 +4149,22 @@ impl Driver for AppServer {
         let method = value["method"].as_str();
         let elsewhere = self.another_thread(&value["params"]);
         match (value.get("id"), method) {
-            // Another thread's request, such as a sub-agent's, is not this
+            // One of its own subagents asks as the session does, under the
+            // call that started it. Any other thread's request is not this
             // session's to ask; it is told no rather than left waiting.
-            (Some(id), Some(method)) if elsewhere => out.writes.push(turned_down(id, method)),
-            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], &mut out),
+            (Some(id), Some(method)) if elsewhere => match self.child_of(&value["params"]) {
+                Some(call) => self.asked_of(id, method, &value["params"], Some(call), &mut out),
+                None => out.writes.push(turned_down(id, method)),
+            },
+            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], None, &mut out),
             (Some(id), None) => {
                 if let Some(id) = id.as_i64() {
                     self.answered(id, &value, &mut out);
                 }
             }
-            (None, Some(_)) if elsewhere => {}
+            (None, Some(method)) if elsewhere => {
+                self.child_notified(method, &value["params"], &mut out)
+            }
             (None, Some(method)) => self.notified(method, &value["params"], &mut out),
             (None, None) => {}
         }
@@ -3792,6 +4485,58 @@ impl Driver for AppServer {
                     key: id.to_string(),
                 })
             }
+            Control::Goal { ask, goal } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                let cleared = json!({ "threadId": thread, "origin": GOAL_ORIGIN });
+                let status = codex_status(goal);
+                // Codex keeps what was spent on a goal whose objective is
+                // set again, so a goal set in its place follows a clear.
+                // A goal put back gets only what is left of its budget, as
+                // Codex starts it with nothing spent. Codex takes no budget
+                // of none, so a goal with its budget spent is not put back.
+                let budget = match ask {
+                    Ask::Restore if goal.budget_left() == Some(0) => {
+                        return Err("the goal's budget is spent, so it is not put back".into());
+                    }
+                    Ask::Restore => goal.budget_left(),
+                    _ => goal.budget,
+                };
+                let (method, params, then) = match ask {
+                    Ask::Set | Ask::Restore => (
+                        "thread/goal/clear",
+                        cleared,
+                        Some(json!({
+                            "threadId": thread,
+                            "objective": goal.objective,
+                            "status": status,
+                            "tokenBudget": budget,
+                            "origin": GOAL_ORIGIN,
+                        })),
+                    ),
+                    Ask::Clear => ("thread/goal/clear", cleared, None),
+                    Ask::Pause | Ask::Resume => (
+                        "thread/goal/set",
+                        json!({ "threadId": thread, "status": status, "origin": GOAL_ORIGIN }),
+                        None,
+                    ),
+                };
+                let key = self.next + 1;
+                let sent = Sent::Goal {
+                    key,
+                    then,
+                    after: false,
+                    clear: *ask == Ask::Clear,
+                };
+                let (line, id) = self.request(sent, method, params);
+                Ok(Sending::Request {
+                    line,
+                    key: id.to_string(),
+                })
+            }
         }
     }
 
@@ -3800,6 +4545,10 @@ impl Driver for AppServer {
             if self.sent.remove(&id) == Some(Sent::Compact) {
                 self.compact_asked = false;
             }
+            // A goal set the core no longer waits for is not sent after
+            // the clear before it.
+            self.sent
+                .retain(|_, sent| !matches!(sent, Sent::Goal { key, .. } if *key == id));
         }
     }
 

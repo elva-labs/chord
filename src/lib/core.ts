@@ -68,6 +68,9 @@ export interface HarnessCaps {
   defaultModelOnly: boolean;
   /** Its conversations say what their subagents are doing. */
   knowsSubagents: boolean;
+  /** Its subagents are conversations of their own, each read from its
+      records as any of its conversations is, under the id its task carries. */
+  subagentThreads: boolean;
   /** It names a terminal session in the terminal's title, so a title in its
       records is one the user gave. */
   titleFromTerminal: boolean;
@@ -434,6 +437,10 @@ export interface IntegratedStartOptions {
   effort?: string;
   /** The account's configuration directory, as for `spawn`. */
   configDir?: string;
+  /** The whole account the session runs under, each harness's directory:
+      the account Chord's goal judge runs under when it is another
+      harness than the session's. */
+  account?: AccountDirs;
   /** The Codex profile a Codex session runs under, as for `spawn`. */
   profile?: string;
   /** A workflow's instructions, for a session that follows one, as for
@@ -651,6 +658,7 @@ export type IntegratedToolKind =
   | "web"
   | "mcp"
   | "agent"
+  | "subagents"
   | "other";
 
 export interface IntegratedPlanStep {
@@ -785,6 +793,9 @@ export type IntegratedEventBody =
       error: string | null;
       text: string | null;
       images: IntegratedImage[];
+      /** A command about the session's goal, drawn as a goal line rather
+          than as a message of the user's. */
+      goal?: boolean;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -814,7 +825,9 @@ export type IntegratedEventBody =
       turn may answer several. Empty for a turn the agent began itself. */
   | { type: "turnStarted"; messages: string[] }
   /** `totalCostUsd` is the agent's running total for its process, not the
-      turn's cost; `durationMs` and `usage` are the turn's own. */
+      turn's cost; `durationMs` and `usage` are the turn's own. `activity`
+      is the core's count of what the session took up, which its goal loop
+      uses and the window does not. */
   | {
       type: "turnEnded";
       outcome: "done" | "interrupted" | "failed";
@@ -822,6 +835,7 @@ export type IntegratedEventBody =
       totalCostUsd: number | null;
       durationMs: number | null;
       usage: IntegratedUsage | null;
+      activity?: number;
     }
   /** While a block streams `done` is false and `text` the piece that came;
       once complete `done` is true and `text` the whole block. */
@@ -922,6 +936,15 @@ export type IntegratedEventBody =
       prompt: string | null;
       background: boolean;
       ambient: boolean;
+      /** A subagent's kind as its agent names it, where it says it apart
+          from the call that started it. */
+      role?: string | null;
+      /** The name its agent gave a subagent, where it gives one. */
+      nickname?: string | null;
+      /** The conversation of its own a subagent works in, where it has
+          one. Each run of work in it is a task of its own, under the call
+          that set it working; the first run's task is the thread. */
+      thread?: string | null;
     }
   | {
       type: "taskProgress";
@@ -929,6 +952,9 @@ export type IntegratedEventBody =
       call: string | null;
       tool: string | null;
       description: string | null;
+      /** Its kind and name, where the agent has only now said them. */
+      role?: string | null;
+      nickname?: string | null;
     }
   /** `lost`: ended without a word of how, by the time the agent's turn or
       its work as a whole was over. `reports`: the agent reports it in a
@@ -942,6 +968,14 @@ export type IntegratedEventBody =
       reports: boolean;
     }
   | { type: "compacting" }
+  /** What the agent said of the session's goal, drawn as a goal line in
+      place of the lines that carried it. */
+  | { type: "goal"; said: GoalSaid; command?: string; setting?: number }
+  /** What an agent that keeps its own goal, as Codex does, has of it, in
+      the order it told it. The core keeps it with the conversation's goal
+      and holds it back from the window; one reaches the window only from a
+      core without a session store. */
+  | { type: "goalReport"; conversation: string; goal: Record<string, unknown> | null; order: number }
   /** `asked` when the user or the window asked for it, `full` when the
       context window was full. */
   | {
@@ -3182,6 +3216,45 @@ export interface SessionGoal {
 /** The conversation a goal request is about: the project it runs in, which
     names the core that keeps its goal, its harness, and the integrated
     session running it where one is. */
+/** What a session said of its goal, in its harness's own words. `holds`
+    comes as a session starts: the last its harness's record says of the
+    goal, and when, in seconds since the epoch. */
+export type GoalSaid =
+  | { kind: "set"; objective: string }
+  | { kind: "refused"; objective: string; reason: string }
+  | { kind: "cleared"; objective: string | null }
+  | { kind: "shown"; text: string }
+  | { kind: "notMet"; objective: string; reason: string }
+  | {
+      kind: "met";
+      objective: string;
+      reason: string;
+      iterations: number | null;
+      tokens: number | null;
+      seconds: number | null;
+    }
+  | {
+      kind: "failed";
+      objective: string;
+      reason: string;
+      iterations: number | null;
+      tokens: number | null;
+      seconds: number | null;
+    }
+  | { kind: "holds"; held: GoalHeld | null; readable: boolean; takes: boolean };
+
+/** A harness's last setting of a goal as its record keeps it: when it was
+    set, in milliseconds since the epoch, the checks that found it not met
+    since and the last one's reason, and what ended it and when. */
+export interface GoalHeld {
+  objective: string;
+  at: number | null;
+  checks: number;
+  check: string | null;
+  ended: GoalSaid | null;
+  endedAt: number | null;
+}
+
 export interface GoalTarget {
   project: string;
   conversation: string;

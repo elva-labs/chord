@@ -351,7 +351,7 @@ fn version_in(text: &str) -> Option<String> {
 /// presence is asked for, never its secret, so the system does not ask the
 /// user for leave.
 #[cfg(target_os = "macos")]
-fn keychain_holds(service: &str) -> bool {
+pub(crate) fn keychain_holds(service: &str) -> bool {
     let mut command = Command::new("/usr/bin/security");
     command
         .args(["find-generic-password", "-s", service])
@@ -360,7 +360,7 @@ fn keychain_holds(service: &str) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn keychain_holds(_service: &str) -> bool {
+pub(crate) fn keychain_holds(_service: &str) -> bool {
     false
 }
 

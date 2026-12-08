@@ -66,7 +66,7 @@ Sessions already open move to the new way once they are at rest, with their conv
 
 ## Subagents on the rail
 
-A Claude Code session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
+A Claude Code or Codex session in Chord shows its subagents under its row while they run, each with what it was asked to do and its state. A Codex subagent's row opens its own conversation, read only, with Esc to go back. See [subagents on the rail](reference/sessions.md#subagents-on-the-rail).
 
 ## Names
 
@@ -86,7 +86,7 @@ A Claude Code, Codex or Antigravity CLI conversation that is large and has gone 
 
 ## Goals
 
-A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. See [goals](reference/sessions.md#goals).
+A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. Chord's judge checks after each turn with a small model on a harness the user is signed in to, and sends the session on until the goal is met, up to five tries in a row; it runs every Antigravity CLI goal, and a `/goal` typed in `agy`'s own terminal is `agy`'s and not one Chord keeps. See [goals](reference/sessions.md#goals).
 
 Once a conversation has begun, Goal under the composer's plus, or `/goal` with the objective after it, opens a small form above the composer for every harness that runs goals. Where the harness keeps a budget of tokens for a goal, the form takes one too, and the line measures what is spent against it. Set, the goal is one quiet line in that place: the objective and the tokens and time spent on it, or a word for where it stands, such as Paused, Met, Stuck, Stopped after 5 tries or Budget spent, with Resume, Raise budget or Clear beside it where they apply. A session that leads a team's run shows the run and the goal in one box, the run on top. Opened, it shows the objective whole, who checks it, the last check that found it not met, the tries in a row, and Edit, Pause or Resume, and Clear goal. The thread marks where the goal was set, paused, resumed, met, stopped or cleared, and folds each turn's checks into one line that opens on them. A goal met or stopped short says so on its row until the session is read. See [the goal line](reference/sessions.md#the-goal-line).
 

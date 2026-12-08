@@ -117,6 +117,7 @@ pub const CODEX_HARNESS: Description = Description {
     ]),
     model_list_complete: true,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[Cow::Borrowed("gpt-6-luna"), Cow::Borrowed("gpt-5.6-luna")]),
     profiles: ProfileWords {
         noun: Cow::Borrowed("Codex profile"),
         file: Cow::Borrowed("{name}.config.toml"),
@@ -141,7 +142,8 @@ pub const CODEX_HARNESS: Description = Description {
         has_profiles: true,
         lists_models: true,
         default_model_only: true,
-        knows_subagents: false,
+        knows_subagents: true,
+        subagent_threads: true,
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: true,

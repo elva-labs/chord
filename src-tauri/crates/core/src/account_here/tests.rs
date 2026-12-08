@@ -1867,3 +1867,58 @@ fn a_cancelled_export_leaves_no_file() {
     assert_eq!(exported, None);
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
+
+/// The version the account holds for device 2.
+fn held_version(world: &World) -> String {
+    world.server.state().devices[&id(2)].chord_version.clone()
+}
+
+fn updates_sent(world: &World) -> usize {
+    world
+        .server
+        .state()
+        .calls
+        .iter()
+        .filter(|(method, path)| {
+            *method == crate::account_signin::http::Method::Patch && path == "devices/me"
+        })
+        .count()
+}
+
+#[test]
+fn the_running_version_is_sent_once_the_account_is_ready() {
+    let world = World::new(true);
+    world.serve_keys();
+    world.register(2);
+    assert_ne!(held_version(&world), account_api::CHORD_VERSION);
+    world.here.inner().watch();
+    world.running();
+    until("the version sent", || {
+        held_version(&world) == account_api::CHORD_VERSION
+    });
+    until("the check done", || world.here.inner().slot().version.done);
+    assert_eq!(updates_sent(&world), 1);
+}
+
+#[test]
+fn a_version_that_could_not_be_sent_waits_for_a_later_pass() {
+    let world = World::new(true);
+    world.serve_keys();
+    world.register(2);
+    world.offline(true);
+    world.here.inner().watch();
+    world.here.inner().resume().unwrap();
+    until("the check failed", || {
+        let slot = world.here.inner().slot();
+        slot.version.failed_at.is_some() && !slot.version.checking
+    });
+    assert_ne!(held_version(&world), account_api::CHORD_VERSION);
+    assert!(!world.here.inner().slot().version.done);
+    world.offline(false);
+    until("the version sent", || {
+        world.clock.advance(FIRST_BACKOFF_MS);
+        world.here.inner().poke();
+        held_version(&world) == account_api::CHORD_VERSION
+    });
+    assert_eq!(updates_sent(&world), 1);
+}

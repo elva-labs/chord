@@ -1240,9 +1240,13 @@ fn restart_retries_persisted_pending_delete_stream() {
     assert!(w.server.state().transcripts[&first_stream]
         .removed_at
         .is_none());
+    // The journal itself, not `pending_delete_streams`, which leaves out a
+    // stream while another pass holds its stripe to probe or claim it.
     assert!(old_engine
-        .pending_delete_streams()
+        .folder()
+        .peek()
         .unwrap()
+        .pending_delete_streams
         .contains(&first_stream));
 
     // Simulate a full process restart (brand-new AccountHere, no open sessions
@@ -1266,7 +1270,12 @@ fn restart_retries_persisted_pending_delete_stream() {
     );
     let new_engine = restarted.inner().slot().engine.clone().unwrap();
     until("pending delete journal cleared", || {
-        new_engine.pending_delete_streams().unwrap().is_empty()
+        new_engine
+            .folder()
+            .peek()
+            .unwrap()
+            .pending_delete_streams
+            .is_empty()
     });
     assert!(w.server.state().transcripts[&second_stream]
         .removed_at

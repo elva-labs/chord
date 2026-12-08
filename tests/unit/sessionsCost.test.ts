@@ -67,23 +67,47 @@ function stage(projects: number) {
   }
 }
 
-/** How long the pane takes to follow one row starting or ending a turn:
-    the median of a few. */
+const SCANNERS = ["filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every", "map", "forEach", "reduce", "indexOf", "includes"] as const;
+
+/** The work the pane does to follow one row starting or ending a turn: the
+    elements the array methods visit and the elements measured, summed over a
+    few turns. Counting work instead of time gives the same number on a busy
+    machine as on an idle one. */
 function turn(): number {
   render(SessionsPane);
   flushSync();
   const row = sessions.all[sessions.all.length - 4];
-  const took: number[] = [];
-  for (let i = 0; i < 7; i++) {
-    const from = performance.now();
-    row.working = !row.working;
-    row.changedAt = Date.now() + i;
-    row.activeAt = row.changedAt;
-    flushSync();
-    took.push(performance.now() - from);
+  let work = 0;
+  const original = new Map<string, unknown>();
+  for (const name of SCANNERS) {
+    const method = Array.prototype[name] as (...args: unknown[]) => unknown;
+    original.set(name, method);
+    Object.defineProperty(Array.prototype, name, {
+      configurable: true,
+      writable: true,
+      value: function (this: unknown[], ...args: unknown[]) {
+        work += this.length;
+        return method.apply(this, args);
+      },
+    });
   }
-  cleanup();
-  return took.sort((a, b) => a - b)[3];
+  const measured = vi.spyOn(Element.prototype, "getBoundingClientRect");
+  try {
+    for (let i = 0; i < 5; i++) {
+      row.working = !row.working;
+      row.changedAt = Date.now() + i;
+      row.activeAt = row.changedAt;
+      flushSync();
+    }
+    work += measured.mock.calls.length;
+  } finally {
+    measured.mockRestore();
+    for (const name of SCANNERS) {
+      Object.defineProperty(Array.prototype, name, { configurable: true, writable: true, value: original.get(name) });
+    }
+    cleanup();
+  }
+  return work;
 }
 
 afterEach(() => {
@@ -119,14 +143,16 @@ describe("the sessions pane's cost", () => {
   });
 
   // A row changing redraws what it changes, and works out where each row
-  // stands once for all of them: four times the rows cost about four times
-  // as much, not sixteen or sixty-four.
+  // stands once for all of them: four times the rows cost at most about four
+  // times the work, not sixteen. The work is counted, so the bound does not
+  // depend on how busy the machine is: it measures about 3 and a quadratic
+  // step in the pane measures about 12.
   it("grows with the rows, not with their square", () => {
     applyDetect({ id: "claude-code", path: "/usr/local/bin/claude", caps: null, fromLoginShell: true }, true);
     stage(12);
     const few = turn();
     stage(48);
     const many = turn();
-    expect(many / few).toBeLessThan(8);
+    expect(many / few).toBeLessThan(6);
   }, 300_000);
 });

@@ -82,6 +82,10 @@ pub struct Caps {
     pub default_model_only: bool,
     /// Its conversations say what their subagents are doing.
     pub knows_subagents: bool,
+    /// Its subagents are conversations of their own, each read from its
+    /// records as any of its conversations is, under the id its task
+    /// carries.
+    pub subagent_threads: bool,
     /// It names a terminal session in the terminal's title, so a title in
     /// its records is one the user gave.
     pub title_from_terminal: bool,
@@ -170,6 +174,7 @@ impl Caps {
         lists_models: false,
         default_model_only: false,
         knows_subagents: false,
+        subagent_threads: false,
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
@@ -247,6 +252,10 @@ pub struct Description {
     pub model_list_complete: bool,
     /// The prefix preceding a model family in a reported model name.
     pub model_prefix: Cow<'static, str>,
+    /// Its small models for one-shot work such as Chord's judge, most
+    /// preferred first. Empty for a harness that runs none.
+    #[serde(skip)]
+    pub judge_models: Cow<'static, [Cow<'static, str>]>,
     /// What the window calls its profiles, for a harness that has them.
     pub profiles: ProfileWords,
     /// The start tool's `agent` argument takes its id for the harness, as
@@ -905,6 +914,12 @@ pub trait Harness: Send + Sync {
     /// How the harness runs a session's goal with goals of its own, for a
     /// harness whose caps say it runs them natively.
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        None
+    }
+
+    /// How the harness answers Chord's judge in one run on its smallest
+    /// model, for a harness that judges goals. See [`crate::judge`].
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
         None
     }
 
@@ -1667,7 +1682,11 @@ impl Harness for ClaudeCode {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        Some(&crate::claude_goals::GOALS)
+    }
+
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::claude_judge::CLAUDE_CODE_JUDGE)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -1843,7 +1862,11 @@ impl Harness for Codex {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        self.integrated()?.goals()
+    }
+
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::codex_judge::CODEX_JUDGE)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -1988,6 +2011,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[]),
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),

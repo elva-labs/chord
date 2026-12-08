@@ -1610,6 +1610,7 @@ impl AcpDriver {
             total_cost_usd: self.cost,
             duration_ms: Some(turn.since.elapsed().as_millis() as u64),
             usage: turn.usage,
+            activity: None,
         });
         // The message the turn was stopped for goes back to the core, which
         // sends it as the next turn's unless it gave up on it meanwhile.
@@ -2881,6 +2882,7 @@ impl Driver for AcpDriver {
             Control::RewindFiles { .. } | Control::Revert { .. } => {
                 Err(format!("{label} cannot go back through Chord"))
             }
+            Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
         }
     }
 
