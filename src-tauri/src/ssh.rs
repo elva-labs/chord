@@ -555,9 +555,53 @@ pub fn run(target: &str, script: &str, stdin: Option<&[u8]>) -> Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Makes sure a host the user's own ssh reaches has the daemon, at the
-/// version of this app, putting it there over the connection if it does
-/// not, and has it move over an install made under the app's earlier name.
+/// Whether a daemon at `theirs` is older than this app's `ours`, by
+/// semantic version order: a pre-release comes before its release, and
+/// pre-release parts compare as numbers when both are. A version that
+/// cannot be read, `missing` among them, is older.
+fn older(theirs: &str, ours: &str) -> bool {
+    fn parts(version: &str) -> Option<([u64; 3], Option<Vec<&str>>)> {
+        let version = version.split('+').next()?;
+        let (core, pre) = match version.split_once('-') {
+            Some((core, pre)) => (core, Some(pre.split('.').collect())),
+            None => (version, None),
+        };
+        let mut numbers = core.split('.').map(|part| part.parse::<u64>().ok());
+        let parsed = [numbers.next()??, numbers.next()??, numbers.next()??];
+        numbers.next().is_none().then_some((parsed, pre))
+    }
+    fn before(a: &[&str], b: &[&str]) -> bool {
+        for (x, y) in a.iter().zip(b) {
+            let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            };
+            if order != std::cmp::Ordering::Equal {
+                return order.is_lt();
+            }
+        }
+        a.len() < b.len()
+    }
+    let (Some((theirs, their_pre)), Some((ours, our_pre))) = (parts(theirs), parts(ours)) else {
+        return parts(theirs).is_none();
+    };
+    if theirs != ours {
+        return theirs < ours;
+    }
+    match (their_pre, our_pre) {
+        (Some(a), Some(b)) => before(&a, &b),
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Makes sure a host the user's own ssh reaches has the daemon, at this
+/// app's version or newer, putting this app's there over the connection
+/// when it is missing or older. A newer one stays, since another app may
+/// have put it there and the protocol range lets them talk. It has the
+/// daemon move over an install made under the app's earlier name.
 /// Says which build the machine needs when there is none to send.
 pub fn ensure_daemon(target: &str, resources: Option<&Path>) -> Result<(), String> {
     let probe = format!(
@@ -567,7 +611,7 @@ pub fn ensure_daemon(target: &str, resources: Option<&Path>) -> Result<(), Strin
     let mut lines = said.lines();
     let version = lines.next().unwrap_or("missing");
     let uname = lines.next().unwrap_or("");
-    if version == env!("CARGO_PKG_VERSION") {
+    if !older(version, env!("CARGO_PKG_VERSION")) {
         return Ok(());
     }
     let build = daemon_target(uname)
@@ -589,6 +633,23 @@ mod tests {
     use super::*;
     use chord_core::scratch::Scratch;
     use std::cell::Cell;
+
+    #[test]
+    fn only_a_missing_or_older_daemon_is_replaced() {
+        assert!(older("missing", "1.0.0"));
+        assert!(older("", "1.0.0"));
+        assert!(older("0.9.9", "1.0.0"));
+        assert!(older("1.0.0-beta.20", "1.0.0"));
+        assert!(older("1.0.0-beta.9", "1.0.0-beta.20"));
+        assert!(older("1.0.0-alpha.3", "1.0.0-beta.1"));
+        assert!(older("1.0.0-beta", "1.0.0-beta.1"));
+        assert!(!older("1.0.0", "1.0.0"));
+        assert!(!older("1.0.0-beta.20", "1.0.0-beta.20"));
+        assert!(!older("1.0.0-beta.21", "1.0.0-beta.20"));
+        assert!(!older("1.0.0", "1.0.0-beta.20"));
+        assert!(!older("1.1.0", "1.0.5"));
+        assert!(!older("1.0.0+build.7", "1.0.0"));
+    }
 
     // The check is a subprocess; thirty projects asking is one.
     #[test]

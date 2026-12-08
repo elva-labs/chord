@@ -68,6 +68,37 @@ fn answers_requests_by_id_and_ends_with_its_stdin() {
     assert!(status.success());
 }
 
+#[test]
+fn a_hello_agrees_a_protocol_or_says_which_side_to_update() {
+    use chord_core::protocol::{PROTOCOL, PROTOCOL_OLDEST};
+    let home = Scratch::new("serve-hello");
+    let mut child = daemon(&home);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    let hello = |id: u32, oldest: u32, newest: u32| {
+        format!(
+            r#"{{"id":{id},"method":"hello","params":{{"client":"c","label":"test","protocol":[{oldest},{newest}]}}}}"#
+        )
+    };
+    writeln!(stdin, "{}", hello(1, PROTOCOL_OLDEST, PROTOCOL + 3)).unwrap();
+    writeln!(stdin, "{}", hello(2, PROTOCOL + 1, PROTOCOL + 3)).unwrap();
+
+    let mut answers = std::collections::HashMap::new();
+    while answers.len() < 2 {
+        let line = lines.next().expect("an answer").unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        answers.insert(value["id"].as_u64().unwrap(), value);
+    }
+    assert_eq!(answers[&1]["result"]["protocol"], PROTOCOL);
+    assert_eq!(answers[&1]["result"]["version"], env!("CARGO_PKG_VERSION"));
+    let refused = answers[&2]["error"].as_str().unwrap();
+    assert!(refused.ends_with("update chord-remote there"), "{refused}");
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[test]
 fn streams_a_shell_s_output_and_its_end() {

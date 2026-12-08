@@ -80,12 +80,13 @@ Moving between them is `brew uninstall --cask` of one and
 `brew install --cask` of the other, which leaves settings and state where
 they are. The same holds for the two daemon formulas.
 
-The suffix is part of the version wherever versions are compared: the
-desktop refuses a daemon at `1.0.0` when it is at `1.0.0-beta.1`. The app
-carries its own daemons, so this only matters on a machine where the
-daemon was installed by hand, which follows the beta through the beta
-formula or through the install script with
-`CHORD_VERSION=v1.0.0-beta.1`.
+The suffix is part of the version wherever versions are compared, in the
+order semantic versioning gives: `1.0.0-beta.1` comes before `1.0.0`. The
+desktop puts its own daemon on a machine its ssh reaches when the one there
+is older, so a pre-release app leaves a stable daemon of the same number in
+place and talks to it across the protocol range. A daemon installed by hand
+follows the beta through the beta formula or through the install script
+with `CHORD_VERSION=v1.0.0-beta.1`.
 
 A pre-release runs on the settings and state of the stable version and
 hands them back to it, so a change to either follows three rules. Settings
@@ -100,6 +101,23 @@ tag and is tagged there.
 A manual run of the workflow from a branch whose version carries a suffix
 builds the pre-release bundles as artifacts, which is how a change to this
 is tried out without a tag.
+
+## The protocol between the desktop and the daemon
+
+The desktop and the daemon each speak a range of protocol numbers, the
+newest and the oldest, and use the highest both speak, as
+[remote](remote.md#versions) describes. The number is the protocol's own,
+not the app's version, and changes by these rules:
+
+- Adding a method, an event, or an optional field to a request or an answer
+  leaves the number as it is. Every caller of a method a peer may not have
+  reads the error for an unknown method as "not there" and goes on without
+  it.
+- Changing what a method, an event or a field means or how it is shaped,
+  or removing one, raises the number. The side that knows both numbers
+  speaks the older one to a peer that knows only that.
+- Each release speaks at least the newest number of the release before it,
+  so an app and a daemon a release apart always connect.
 
 ## Signing
 
