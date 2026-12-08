@@ -1915,7 +1915,11 @@ impl Core {
     /// lead of a team's run that begins before its first turn, so the
     /// run's holds are on from then. Given no `instructions`, it is told
     /// the team's members and gates in their place, and unless the team
-    /// says otherwise it reads only and delegates only. A later start of
+    /// says otherwise it reads only and delegates only. A conversation
+    /// taken up with `team` and without `again` takes the team up from
+    /// there: its run begins anew from the commit the folder is at, what is
+    /// not committed counting as its change, and whatever run the lead had
+    /// is removed. A later start of
     /// the lead needs no `team`: its run holds on, and it is told the team
     /// the run began with. With `again`, a lead whose row says it leads
     /// `team` is started again as the lead of the run its token has kept:
@@ -2554,7 +2558,10 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&self.registry, home, lead, &team, folder)?;
+            // A lead that takes the team up partway through its
+            // conversation begins its run anew from here.
+            let from_here = run.session.is_some();
+            crate::run::begin(&self.registry, home, lead, &team, folder, from_here)?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -6053,6 +6060,110 @@ pub(crate) mod tests {
         }
         assert!(core.run_end("lead").unwrap());
         assert!(crate::run::state(home.path(), "lead").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_lead_taking_a_team_up_partway_begins_its_run_from_here_and_a_switch_begins_another() {
+        use crate::run::tests::{commit, started, write};
+        let (home, dir) = started("api-from-here", crate::team::QUICK_FIX, &[]);
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(home.path())
+        };
+        let resumed = |team: &str| Run {
+            agent: "claude-code".into(),
+            project: dir.path().to_path_buf(),
+            cwd: None,
+            session: Some("conversation".into()),
+            token: Some("lead".into()),
+            model: Some("sonnet".into()),
+            mode: None,
+            effort: Some("high".into()),
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: Some(team.into()),
+            again: false,
+            last_chosen: LastChosen::default(),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+        };
+        crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
+        // Work the session did as an agent, one commit and one file not
+        // committed, before the team is taken up.
+        write(&dir, "src/lib.rs", "pub fn lib() {}\n");
+        commit(&dir);
+        let at_pick = crate::git::head(&dir);
+        write(&dir, "src/main.rs", "fn main() { work() }\n");
+        crate::run::end(home.path(), "lead").unwrap();
+        let joined = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.engage(&joined, dir.path(), Some("conversation"))
+            .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(
+            state.run.base, at_pick,
+            "it counts from the commit at the pick"
+        );
+        assert_eq!(state.plan, None, "nothing of the run before is taken over");
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/main.rs".to_string()],
+            "what was not committed is its change"
+        );
+        // The lead keeps the model and effort it ran at, and is told the team.
+        let mut lead = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.tell_lead(&mut lead).unwrap();
+        assert_eq!(lead.model.as_deref(), Some("sonnet"));
+        assert_eq!(lead.effort.as_deref(), Some("high"));
+        assert!(lead
+            .instructions
+            .as_deref()
+            .is_some_and(|told| told.starts_with("You lead the Chord team \"Ship with checks\".")));
+        // A switch ends that run and begins the next from the commit at the
+        // switch, the earlier run's work not committed counting in its change.
+        crate::run::plan(home.path(), "lead", "Build it.", &[]).unwrap();
+        commit(&dir);
+        let at_switch = crate::git::head(&dir);
+        write(&dir, "src/more.rs", "fn more() {}\n");
+        assert!(core.run_end("lead").unwrap());
+        core.engage(
+            &resumed(crate::team::QUICK_FIX),
+            dir.path(),
+            Some("conversation"),
+        )
+        .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert_eq!(state.run.base, at_switch);
+        assert_eq!(state.plan, None);
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/more.rs".to_string()]
+        );
+        // A fresh conversation started with the team its run has goes on
+        // with that run, as before.
+        crate::run::plan(home.path(), "lead", "Keep it.", &[]).unwrap();
+        let first = Run {
+            session: None,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&first, dir.path(), None).unwrap();
+        let kept = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert!(kept.plan.is_some());
     }
 
     #[test]
