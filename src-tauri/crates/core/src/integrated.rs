@@ -446,12 +446,14 @@ pub enum Event {
     },
     /// What an agent that runs goals of its own has of the conversation's
     /// goal, as it told it on a change and on a resume; None where it has
-    /// none. `conversation` is the
-    /// agent's id for the conversation. The core keeps it with the goal
-    /// and tells the window of the goal, not of this.
+    /// none. `conversation` is the agent's id for the conversation, and
+    /// `order` numbers it among the agent's goal reports and answers in
+    /// the order they were read. The core keeps it with the goal and tells
+    /// the window of the goal, not of this.
     Goal {
         conversation: String,
         goal: Option<crate::goals::Heard>,
+        order: u64,
     },
     /// The turn that ends next was refused by the account's own usage
     /// limit, as the agent itself names the refusal, and by nothing else:
@@ -1168,7 +1170,8 @@ pub enum Control {
     /// carried out, or for a clear the goal that goes. A set takes the
     /// place of any goal the agent had, with nothing spent on it. The
     /// reply is the goal as the agent then has it, as a
-    /// [`crate::goals::Heard`], or null once cleared.
+    /// [`crate::goals::Heard`], or null once cleared, under `goal`, with
+    /// its `order` among the agent's goal reports.
     Goal {
         ask: crate::goals::Ask,
         goal: Box<crate::goals::Goal>,

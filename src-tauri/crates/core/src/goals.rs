@@ -17,9 +17,10 @@
 //!
 //! A harness that runs goals of its own also tells what it has of the
 //! goal, as [`Heard`]: its work's standing and what it spent, and a goal
-//! the user set in its own terminal. What it tells while a request for the
-//! conversation is carried out is passed over, since the request's answer
-//! says the same and a report from before it would undo it.
+//! the user set in its own terminal. Each report and each request's answer
+//! is numbered in the order the harness's output was read, so a report read
+//! before an answer Chord kept is passed over, and one read after it is
+//! kept, however late it is carried out.
 //!
 //! Chord caps goal work at [`MOST_TRIES`] tries in a row without a message
 //! from the user. A try is each time the goal was found not met and work
@@ -400,6 +401,9 @@ pub struct Target<'a> {
     pub harness: &'a str,
     pub session: Option<&'a str>,
     pub sessions: &'a crate::integrated::Sessions,
+    /// Where an engine whose answers are numbered as its reports are says
+    /// which it answered with.
+    pub lanes: &'a Lanes,
 }
 
 /// What runs a session's goal: a harness's own goals, or Chord's judge.
@@ -535,47 +539,39 @@ pub fn undoing(ask: Ask) -> Ask {
 
 /// Goal work in order, one conversation at a time: what is done for a
 /// conversation waits for what is being done for it, and work for other
-/// conversations goes on beside it. Each request is counted as it begins
-/// and as it ends, so that what a harness told of its goal is known to
-/// have come before, while or after one.
+/// conversations goes on beside it. It also holds, per conversation, the
+/// number of the latest of a harness's reports or answers Chord took, so
+/// that one read before it does not undo it.
 #[derive(Default)]
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    asked: Mutex<HashMap<String, u64>>,
+    heard: Mutex<HashMap<String, u64>>,
 }
 
 impl Lanes {
-    /// Runs `work`, a request for `conversation`, as [`Lanes::run`] does,
-    /// counted as it begins and as it ends.
-    pub fn ask<R>(&self, conversation: &str, work: impl FnOnce() -> R) -> R {
+    /// Says that the goal of `conversation` was taken as the harness had it
+    /// once it told `order`.
+    pub fn answered(&self, conversation: &str, order: u64) {
+        let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        let latest = heard.entry(conversation.to_string()).or_default();
+        *latest = (*latest).max(order);
+    }
+
+    /// Runs `work` for what a harness told of `conversation`'s goal as
+    /// `order`, as [`Lanes::run`] does, unless what Chord took of it since
+    /// was told later. None where it was.
+    pub fn hear<R>(&self, conversation: &str, order: u64, work: impl FnOnce() -> R) -> Option<R> {
         self.run(conversation, || {
-            self.count(conversation);
-            let done = work();
-            self.count(conversation);
-            done
+            {
+                let mut heard = self.heard.lock().unwrap_or_else(|p| p.into_inner());
+                let latest = heard.entry(conversation.to_string()).or_default();
+                if order <= *latest {
+                    return None;
+                }
+                *latest = order;
+            }
+            Some(work())
         })
-    }
-
-    /// Where the count of requests for `conversation` stands now, without
-    /// waiting for one being carried out.
-    pub fn stamp(&self, conversation: &str) -> u64 {
-        let asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        asked.get(conversation).copied().unwrap_or_default()
-    }
-
-    /// Runs `work` for what a harness told of `conversation`'s goal when
-    /// the count stood at `stamp`, as [`Lanes::run`] does, unless a request
-    /// began or ended since. None where one did.
-    pub fn heard<R>(&self, conversation: &str, stamp: u64, work: impl FnOnce() -> R) -> Option<R> {
-        self.run(conversation, || {
-            (self.stamp(conversation) == stamp).then(work)
-        })
-    }
-
-    fn count(&self, conversation: &str) {
-        let mut asked = self.asked.lock().unwrap_or_else(|p| p.into_inner());
-        let count = asked.entry(conversation.to_string()).or_default();
-        *count = count.wrapping_add(1);
     }
 
     /// Runs `work` once nothing else runs for `conversation`.
@@ -847,11 +843,13 @@ mod tests {
         let stub = Stub::new(GoalEngine::Native);
         let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();
         let sessions = crate::integrated::Sessions::default();
+        let lanes = Lanes::default();
         let target = |conversation| Target {
             conversation,
             harness: "codex",
             session: Some("s1"),
             sessions: &sessions,
+            lanes: &lanes,
         };
         assert_eq!(stub.admit(&target("c1")), Ok(GoalEngine::Native));
         assert_eq!(
@@ -981,20 +979,22 @@ mod tests {
     }
 
     #[test]
-    fn what_a_harness_told_around_a_request_is_passed_over() {
+    fn goal_news_told_before_what_chord_took_is_passed_over() {
         let lanes = Lanes::default();
-        let before = lanes.stamp("c1");
-        assert_eq!(lanes.heard("c1", before, || 1), Some(1));
-        // Told while a request is carried out, or before it began.
-        let during = lanes.ask("c1", || lanes.stamp("c1"));
-        assert_eq!(lanes.heard("c1", during, || 2), None);
-        assert_eq!(lanes.heard("c1", before, || 3), None);
-        // Told after it ended.
-        let after = lanes.stamp("c1");
-        assert_eq!(lanes.heard("c1", after, || 4), Some(4));
-        // A request for another conversation changes nothing here.
-        lanes.ask("c2", || ());
-        assert_eq!(lanes.heard("c1", after, || 5), Some(5));
+        assert_eq!(lanes.hear("c1", 1, || 1), Some(1));
+        // A request's answer read as 5: a report read before it, an echo
+        // of the request or older news, is passed over, however late it
+        // comes; one read after it is kept.
+        lanes.answered("c1", 5);
+        assert_eq!(lanes.hear("c1", 4, || 2), None);
+        assert_eq!(lanes.hear("c1", 6, || 3), Some(3));
+        // As is one read before the one last kept.
+        assert_eq!(lanes.hear("c1", 6, || 4), None);
+        // An answer read before what was kept changes nothing.
+        lanes.answered("c1", 2);
+        assert_eq!(lanes.hear("c1", 7, || 5), Some(5));
+        // Another conversation's numbers are its own.
+        assert_eq!(lanes.hear("c2", 3, || 6), Some(6));
         assert_eq!(lanes.busy(), 0);
     }
 

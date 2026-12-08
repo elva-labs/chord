@@ -4399,6 +4399,102 @@ fn a_resumed_thread_with_no_goal_clears_the_one_chord_kept() {
 }
 
 #[test]
+fn what_codex_tells_of_a_goal_right_after_an_answer_is_kept_and_older_news_is_not() {
+    use crate::goals::{GoalOrigin, GoalStatus, Kept};
+    let ship = |status, used| codex_goal("ship", status, None, (used, 0), (1000, 1000 + used));
+    let terminal = codex_goal("from the terminal", "active", None, (0, 0), (2000, 2000));
+    let again = |status| codex_goal("again", status, None, (0, 0), (3000, 3000));
+    let scenario = [
+        ready_scenario(),
+        // A set, and Codex finds the goal met at once.
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&ship("active", 0)),
+        goal_updated(&ship("active", 0)),
+        goal_updated(&ship("complete", 40)),
+        // A clear, and a goal set in the terminal at once.
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        notify(
+            "thread/goal/cleared",
+            &format!(r#"{{"threadId":"{THREAD}"}}"#),
+        ),
+        goal_updated(&terminal),
+        // A pause, and the goal cleared in the terminal at once.
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&terminal.replace(r#""active""#, r#""paused""#)),
+        notify(
+            "thread/goal/cleared",
+            &format!(r#"{{"threadId":"{THREAD}"}}"#),
+        ),
+        // A set, with older news of the terminal's goal before its answer.
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        goal_updated(&terminal),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&again("active")),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "status":"paused""#.into(),
+        goal_answer(&again("paused")),
+        // A resume, and the goal met at once.
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "status":"active""#.into(),
+        goal_answer(&again("active")),
+        goal_updated(&again("complete")),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-races");
+    let h = goal_session(&core, "goal-races", &scenario, |_| {});
+    h.until_type("ready");
+
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+        .unwrap();
+    let met = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    assert_eq!(
+        (met.generation.as_str(), met.tokens_used),
+        (set.generation.as_str(), 40)
+    );
+
+    assert!(core
+        .goal_clear(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap());
+    let adopted = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.objective == "from the terminal")
+    })
+    .unwrap();
+    assert_eq!(adopted.origin, Kept::Known(GoalOrigin::Harness));
+
+    let paused = core
+        .goal_pause(THREAD, "codex", Some(&h.id), &adopted.generation)
+        .unwrap();
+    assert!(paused.paused);
+    assert_eq!(kept_until(&core, |goal| goal.is_none()), None);
+
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "again", None)
+        .unwrap();
+    core.goal_pause(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap();
+    core.goal_resume(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap();
+    let met = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    // The older news never took the place of Chord's goal.
+    assert_eq!(met.generation, set.generation);
+    assert_eq!(met.origin, Kept::Known(GoalOrigin::User));
+    assert_eq!(met.objective, "again");
+    h.stop();
+}
+
+#[test]
 fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
     let scenario = [
         ready_scenario(),

@@ -5767,6 +5767,49 @@ fn heard_as(status: GoalStatus, paused: bool) -> Heard {
 
 /// Asks the driver about the goal, and hands back the line it wrote and
 /// the key its answer comes under.
+/// The goal answers in `replies`, each checked for its number among the
+/// goal reports, which is then left out.
+fn goal_answers(
+    replies: Vec<(String, Result<Value, String>)>,
+) -> Vec<(String, Result<Value, String>)> {
+    replies
+        .into_iter()
+        .map(|(key, reply)| {
+            let reply = reply.map(|reply| {
+                assert!(
+                    reply["order"].as_u64().is_some_and(|order| order > 0),
+                    "{reply}"
+                );
+                reply["goal"].clone()
+            });
+            (key, reply)
+        })
+        .collect()
+}
+
+/// `told` with each goal report's number left out, once checked to rise.
+fn unordered(told: Vec<Event>) -> Vec<Event> {
+    let mut last = 0;
+    told.into_iter()
+        .map(|event| match event {
+            Event::Goal {
+                conversation,
+                goal,
+                order,
+            } => {
+                assert!(order > last, "{order} after {last}");
+                last = order;
+                Event::Goal {
+                    conversation,
+                    goal,
+                    order: 0,
+                }
+            }
+            other => other,
+        })
+        .collect()
+}
+
 fn goal_request(driver: &mut AppServer, ask: Ask, goal: &Goal) -> (Value, String) {
     let control = Control::Goal {
         ask,
@@ -5838,7 +5881,7 @@ fn a_goal_request_goes_to_the_thread_as_codex_spells_it() {
         &mut driver,
         json!({"id": set[0]["id"], "result": {"goal": codex_goal("active")}}),
     );
-    assert_eq!(reading.replies, [(key, Ok(answer("active")))]);
+    assert_eq!(goal_answers(reading.replies), [(key, Ok(answer("active")))]);
 
     // Pause and Resume set Codex's standing alone.
     let paused = Goal {
@@ -5859,7 +5902,7 @@ fn a_goal_request_goes_to_the_thread_as_codex_spells_it() {
             &mut driver,
             json!({"id": line["id"], "result": {"goal": codex_goal(status)}}),
         );
-        assert_eq!(reading.replies, [(key, Ok(answer(status)))]);
+        assert_eq!(goal_answers(reading.replies), [(key, Ok(answer(status)))]);
     }
 
     // A goal Chord stopped, or met, keeps Codex from going on with it.
@@ -5883,7 +5926,7 @@ fn a_goal_request_goes_to_the_thread_as_codex_spells_it() {
         json!({"id": clear["id"], "result": {"cleared": true}}),
     );
     assert!(reading.writes.is_empty());
-    assert_eq!(reading.replies, [(key, Ok(Value::Null))]);
+    assert_eq!(goal_answers(reading.replies), [(key, Ok(Value::Null))]);
 }
 
 #[test]
@@ -5933,7 +5976,7 @@ fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
 fn codex_tells_its_goal_as_it_changes_and_never_another_thread_s() {
     let mut driver = ready();
     assert_eq!(
-        events(
+        unordered(events(
             &mut driver,
             &[
                 notification(
@@ -5947,15 +5990,17 @@ fn codex_tells_its_goal_as_it_changes_and_never_another_thread_s() {
                 ),
                 notification("thread/goal/cleared", json!({"threadId": "sub-agent"})),
             ]
-        ),
+        )),
         [
             Event::Goal {
                 conversation: THREAD.into(),
                 goal: Some(heard_as(GoalStatus::Stuck, false)),
+                order: 0,
             },
             Event::Goal {
                 conversation: THREAD.into(),
                 goal: None,
+                order: 0,
             },
         ]
     );
@@ -5977,6 +6022,7 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
             vec![Event::Goal {
                 conversation: THREAD.into(),
                 goal: Some(heard_as(GoalStatus::Active, true)),
+                order: 0,
             }],
         ),
         (
@@ -5984,6 +6030,7 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
             vec![Event::Goal {
                 conversation: THREAD.into(),
                 goal: None,
+                order: 0,
             }],
         ),
         // A Codex with no goals tells nothing.
@@ -6004,7 +6051,7 @@ fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
         assert_eq!(read_goal["params"], json!({"threadId": THREAD}));
         let mut answer = answer;
         answer["id"] = read_goal["id"].clone();
-        assert_eq!(read(&mut driver, answer).events, told);
+        assert_eq!(unordered(read(&mut driver, answer).events), told);
     }
 }
 

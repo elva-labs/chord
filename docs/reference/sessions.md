@@ -1903,8 +1903,10 @@ was set or changed in Codex's own terminal: it takes the kept goal's place
 as a fresh setting, with what Codex spent on it and none of Chord's tries,
 shows as set by the harness, and a request made for the goal before it is
 refused. A goal Chord kept that the thread no longer has is cleared, and
-Chord's own goal takes what Codex spent on it meanwhile. What Codex tells while one of Chord's requests about the goal
-is carried out is passed over, since the request's answer says the same.
+Chord's own goal takes what Codex spent on it meanwhile. Codex's news of the goal is taken in the order Codex told it:
+what it told before the answer to one of Chord's requests is passed over,
+and what it told after, such as the goal met or changed in the terminal a
+moment later, is kept once that answer is.
 
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused

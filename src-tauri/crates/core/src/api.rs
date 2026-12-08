@@ -115,8 +115,7 @@ struct GoalUndo<'a> {
 }
 
 /// What an integrated session's agent told of its own goal: the
-/// conversation, where the count of goal requests for it stood when told,
-/// and the goal, None for none.
+/// conversation, the order it was told in, and the goal, None for none.
 type GoalHeard = (String, u64, Option<crate::goals::Heard>);
 
 /// A sink for an integrated session of a harness that runs goals of its
@@ -127,7 +126,6 @@ type GoalHeard = (String, u64, Option<crate::goals::Heard>);
 /// `sink`.
 struct GoalTap {
     sink: Arc<dyn Sink>,
-    lanes: Arc<crate::goals::Lanes>,
     heard: std::sync::mpsc::Sender<GoalHeard>,
 }
 
@@ -140,11 +138,13 @@ impl Sink for GoalTap {
         let Some(conversation) = payload["conversation"].as_str().filter(|c| !c.is_empty()) else {
             return;
         };
-        let Ok(goal) = serde_json::from_value(payload["goal"].clone()) else {
+        let (Ok(goal), Some(order)) = (
+            serde_json::from_value(payload["goal"].clone()),
+            payload["order"].as_u64(),
+        ) else {
             return;
         };
-        let stamp = self.lanes.stamp(conversation);
-        let _ = self.heard.send((conversation.to_string(), stamp, goal));
+        let _ = self.heard.send((conversation.to_string(), order, goal));
     }
 }
 
@@ -790,7 +790,7 @@ impl Core {
         let wanted = caps.goals.unwrap_or_default();
         crate::goals::Goal::new(objective, budget, wanted, 0)?;
         let store = self.goal_store()?;
-        self.goal_lanes.ask(conversation, || {
+        self.goal_lanes.run(conversation, || {
             let first = crate::goals::engine_for(adapter, &wanted.into())
                 .ok_or("no engine runs this goal")?;
             let runs = match first.admit(&target)? {
@@ -858,7 +858,7 @@ impl Core {
     ) -> Result<bool, String> {
         let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
-        self.goal_lanes.ask(conversation, || {
+        self.goal_lanes.run(conversation, || {
             let Some(goal) = store.goal(conversation)? else {
                 return Ok(false);
             };
@@ -996,6 +996,7 @@ impl Core {
                 harness,
                 session,
                 sessions: &self.integrated,
+                lanes: &self.goal_lanes,
             },
         ))
     }
@@ -1108,7 +1109,7 @@ impl Core {
         let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
-        self.goal_lanes.ask(conversation, || {
+        self.goal_lanes.run(conversation, || {
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();
@@ -1151,29 +1152,28 @@ impl Core {
         };
         let lanes = Arc::clone(&self.goal_lanes);
         let (heard, hearing) = std::sync::mpsc::channel::<GoalHeard>();
-        let keeping = Arc::clone(&lanes);
         // Ends once the session's sink, the tap, is gone.
         std::thread::spawn(move || {
-            for (conversation, stamp, goal) in hearing {
-                Self::goal_heard(&keeping, &store, &conversation, stamp, goal.as_ref());
+            for (conversation, order, goal) in hearing {
+                Self::goal_heard(&lanes, &store, &conversation, order, goal.as_ref());
             }
         });
-        Arc::new(GoalTap { sink, lanes, heard })
+        Arc::new(GoalTap { sink, heard })
     }
 
     /// Keeps what an agent told of `conversation`'s goal, `heard`, with the
-    /// goal kept, unless a goal request began or ended since it was told
-    /// at `stamp`: that request's answer is the goal as the agent has it.
+    /// goal kept, unless what Chord took of the goal since, as a request's
+    /// answer or another report, was told after it, as `order`.
     /// A store that cannot keep it leaves the goal as it was, to be told
     /// again on the agent's next change or resume.
     fn goal_heard(
         lanes: &crate::goals::Lanes,
         store: &crate::session_store::SessionStore,
         conversation: &str,
-        stamp: u64,
+        order: u64,
         heard: Option<&crate::goals::Heard>,
     ) {
-        let _ = lanes.heard(conversation, stamp, || {
+        let _ = lanes.hear(conversation, order, || {
             store.edit_goal(conversation, |kept| Ok(crate::goals::heard(kept, heard)))
         });
     }

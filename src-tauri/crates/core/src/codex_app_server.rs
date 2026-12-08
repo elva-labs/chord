@@ -518,6 +518,15 @@ enum Sent {
 /// Who Chord says a change to a thread's goal comes from.
 const GOAL_ORIGIN: &str = "user";
 
+/// The number of the goal reports and answers read from every Codex here,
+/// so one read later is numbered higher in any session.
+static GOAL_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of a goal report or answer read now.
+fn goal_order() -> u64 {
+    GOAL_ORDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
 /// Codex's word for where `goal` stands. A goal Chord stopped after its
 /// tries, or whose standing this version does not know, is paused there,
 /// so that Codex does not go on with it.
@@ -598,10 +607,13 @@ impl crate::goals::Engine for CodexGoals {
             goal: Box::new(goal.clone()),
         };
         let reply = crate::integrated::control(target.sessions, session, &control)?;
+        if let Some(order) = reply["order"].as_u64() {
+            target.lanes.answered(target.conversation, order);
+        }
         let mut taken = goal.clone();
         if ask != Ask::Clear {
-            let heard: Heard =
-                serde_json::from_value(reply).map_err(|_| "Codex answered with no goal")?;
+            let heard: Heard = serde_json::from_value(reply["goal"].clone())
+                .map_err(|_| "Codex answered with no goal")?;
             taken.hear(&heard);
         }
         Ok(taken)
@@ -2409,13 +2421,15 @@ impl AppServer {
                     out.writes.push(line);
                 }
                 (Ok(result), None) => {
+                    let order = goal_order();
                     let goal = match &result["goal"] {
                         Value::Object(_) => heard_goal(&result["goal"])
                             .and_then(|heard| serde_json::to_value(heard).ok())
                             .ok_or_else(|| "Codex answered with a goal it did not name".into()),
                         _ => Ok(Value::Null),
                     };
-                    out.replies.push((key.to_string(), goal));
+                    let reply = goal.map(|goal| json!({ "goal": goal, "order": order }));
+                    out.replies.push((key.to_string(), reply));
                 }
                 (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
             },
@@ -2425,6 +2439,7 @@ impl AppServer {
                     out.events.push(Event::Goal {
                         conversation: thread.to_string(),
                         goal: heard_goal(&result["goal"]),
+                        order: goal_order(),
                     });
                 }
             }
@@ -3295,6 +3310,7 @@ impl AppServer {
                     out.events.push(Event::Goal {
                         conversation: thread.to_string(),
                         goal: Some(goal),
+                        order: goal_order(),
                     });
                 }
             }
@@ -3303,6 +3319,7 @@ impl AppServer {
                     out.events.push(Event::Goal {
                         conversation: thread.to_string(),
                         goal: None,
+                        order: goal_order(),
                     });
                 }
             }
