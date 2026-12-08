@@ -402,8 +402,21 @@ impl State {
     /// Notes that every kind this build knows was taken in up to the
     /// position kept.
     pub fn listed_all(&mut self) {
+        let every: Vec<&'static Kind> = KINDS.iter().collect();
+        self.read_kinds(&every);
+    }
+
+    /// Notes that `kinds` were taken in up to the position kept, beside
+    /// those already read up to it.
+    pub fn read_kinds(&mut self, kinds: &[&'static Kind]) {
+        let unread = self.kinds_unread();
+        let kinds = KINDS
+            .iter()
+            .filter(|kind| !unread.contains(kind) || kinds.contains(kind))
+            .map(|kind| kind.kind.to_string())
+            .collect();
         self.kinds_read = Some(KindsRead {
-            kinds: KINDS.iter().map(|kind| kind.kind.to_string()).collect(),
+            kinds,
             feed: self.feed,
         });
     }
