@@ -431,6 +431,7 @@ impl Reader {
             error: None,
             text: Some(text),
             images: vec![],
+            goal: false,
         });
         self.begin(vec![id]);
     }

@@ -26,29 +26,18 @@ pub(super) struct CoreSeat {
     pub(super) home: Option<PathBuf>,
 }
 
-/// Makes `change` to the goal of `conversation` while it is the setting
-/// `generation` names, in its lane, so it waits for any request for it
-/// being carried out. A try owed to the goal is counted first, in the
-/// store's write. None where the goal was since cleared or set again.
-pub(super) fn reported(
-    store: &SessionStore,
-    lanes: &Lanes,
-    conversation: &str,
-    generation: &str,
-    change: impl FnOnce(&mut Goal),
-) -> Result<Option<Goal>, String> {
-    lanes.run(conversation, || {
-        let mut reported = None;
-        store.edit_goal(conversation, |kept| match kept {
-            Some(mut kept) if kept.generation == generation => {
-                change(&mut kept);
-                reported = Some(kept.clone());
-                Ok(Some(kept))
-            }
-            kept => Ok(kept),
-        })?;
-        Ok(reported)
-    })
+/// What goal work is carried out with, keeping goals in `store`, in
+/// order per conversation by `lanes`.
+fn desk(
+    store: &Arc<SessionStore>,
+    lanes: &Arc<Lanes>,
+    sessions: &Arc<crate::integrated::Sessions>,
+) -> crate::goal_watch::Desk {
+    crate::goal_watch::Desk {
+        lanes: Arc::clone(lanes),
+        store: Arc::clone(store),
+        sessions: Arc::clone(sessions),
+    }
 }
 
 impl CoreSeat {
@@ -87,9 +76,7 @@ impl Seat for CoreSeat {
         change: &mut dyn FnMut(&mut Goal),
     ) -> Result<Option<Goal>, String> {
         let store = self.store.as_ref().ok_or("no home directory")?;
-        reported(store, &self.lanes, conversation, generation, |goal| {
-            change(goal)
-        })
+        desk(store, &self.lanes, &self.integrated).report(conversation, generation, change)
     }
 
     fn waits(&self, session: &str, conversation: &str) -> Option<Wait> {
@@ -311,12 +298,21 @@ mod tests {
     use crate::scratch::Scratch;
 
     /// A store with a goal Chord runs for `c1`.
-    fn store_with(name: &str, change: impl FnOnce(&mut Goal)) -> (Scratch, SessionStore, Goal) {
+    /// A desk keeping goals in `store`, in order by `lanes`, for a turn's
+    /// report.
+    fn reported(store: &Arc<SessionStore>, lanes: &Arc<Lanes>) -> crate::goal_watch::Desk {
+        desk(store, lanes, &Arc::default())
+    }
+
+    fn store_with(
+        name: &str,
+        change: impl FnOnce(&mut Goal),
+    ) -> (Scratch, Arc<SessionStore>, Goal) {
         let home = Scratch::new(name);
-        let store = SessionStore::new(
+        let store = Arc::new(SessionStore::new(
             home.path(),
             Arc::new(crate::events::testing::Recorder::default()),
-        );
+        ));
         store
             .hand_over(crate::session_store::SessionData::default())
             .unwrap();
@@ -695,22 +691,15 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(&staging).unwrap();
 
-        let restarted = SessionStore::new(
+        let restarted = Arc::new(SessionStore::new(
             home.path(),
             Arc::new(crate::events::testing::Recorder::default()),
-        );
+        ));
         assert_eq!(restarted.goal("c1").unwrap().unwrap().tries, 3);
-        let usage = reported(
-            &restarted,
-            &Lanes::default(),
-            "c1",
-            &goal.generation,
-            |goal| {
-                goal.tokens_used += 10;
-            },
-        )
-        .unwrap()
-        .unwrap();
+        let usage = reported(&restarted, &Arc::default())
+            .report("c1", &goal.generation, |goal| goal.tokens_used += 10)
+            .unwrap()
+            .unwrap();
         assert_eq!((usage.tries, usage.tokens_used), (3, 10));
         assert_eq!(written_tries(&restarted), 3);
         assert!(owed(&restarted).is_none());
@@ -722,15 +711,14 @@ mod tests {
     #[test]
     fn a_report_counts_the_owed_try_before_its_own_change() {
         let (_home, store, goal) = store_with("goal-report-owed", |goal| goal.tries = 2);
-        let lanes = Lanes::default();
+        let lanes = Arc::default();
         let staging = unwritable(&store);
         line(&store, &goal, &mut 0).unwrap();
         std::fs::remove_dir_all(&staging).unwrap();
-        let usage = reported(&store, &lanes, "c1", &goal.generation, |goal| {
-            goal.tokens_used += 10;
-        })
-        .unwrap()
-        .unwrap();
+        let usage = reported(&store, &lanes)
+            .report("c1", &goal.generation, |goal| goal.tokens_used += 10)
+            .unwrap()
+            .unwrap();
         assert_eq!((usage.tries, usage.tokens_used), (3, 10));
         assert!(owed(&store).is_none());
 
@@ -739,7 +727,8 @@ mod tests {
         let staging = unwritable(&store);
         line(&store, &goal, &mut 0).unwrap();
         std::fs::remove_dir_all(&staging).unwrap();
-        let wrote = reported(&store, &lanes, "c1", &goal.generation, Goal::user_wrote)
+        let wrote = reported(&store, &lanes)
+            .report("c1", &goal.generation, Goal::user_wrote)
             .unwrap()
             .unwrap();
         assert_eq!(wrote.tries, 0);
