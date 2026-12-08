@@ -1883,21 +1883,49 @@ made and no turn is started for a goal they run.
 
 Claude Code runs a goal through its own `/goal` command, which Chord sends
 the session as a message: `/goal <objective>` to set it, which starts a
-turn, and `/goal clear` to clear it. Pause clears it in the session once
-the running turn ends and Chord keeps it; Resume sets it there again. A
-goal set while the conversation has no session running is set once its
-session starts. Claude Code checks the goal with a small model each time
-the agent would stop: a check that finds it not met says why and sends
-the agent on, and its transcript records each check, with the tokens and
-time a met goal took. Chord keeps the goal by what the session says of
-it: each check not met, a met or impossible goal, a goal typed in the
-session or cleared there, and, as a session starts, the last its
-transcript records, so a resume, a restart of Chord or a change made in
-Claude Code's own terminal is taken up. After the fifth try Chord stops
-the turn and clears the goal in the session, before Claude Code's own
-limit on its hook is reached. Where Claude Code will not take a goal, as
-in a folder that is not trusted or where hooks are off for the user, the
-goal goes to Chord's judge, which runs it from then on.
+turn, and `/goal clear` to clear it. A command sent while a turn runs
+waits for that turn to end. Pause clears it in the session that way and
+Chord keeps it; Resume sets it there again. A goal set while the
+conversation has no session running is set once its session starts. Only
+a session whose Claude Code offers `/goal`, as it says when it starts, is
+sent one: 2.1.336 and 2.1.337 are checked. On a version without it the
+goal goes to Chord's judge, and the session's chat goes on as ever.
+
+Claude Code checks the goal with a small model each time the agent would
+stop: a check that finds it not met says why and sends the agent on in
+the same turn, and its transcript records each check, with the checks,
+output tokens and time a met or impossible goal took. Chord keeps the goal
+by what the session says of it. Each line names which of the session's
+settings of the goal it is about, so a line about a setting since
+replaced, even one with the same objective, changes nothing. Claude
+Code's answers to the commands Chord sent change nothing in what Chord
+keeps, however late they come; the answers to a `/goal` the user typed
+in the session are the user's own: a goal set is a new goal of Claude
+Code's, a goal cleared goes, and a goal refused is kept and goes to
+Chord's judge. A command of Chord's the session dropped leaves a goal it
+was to set paused, and a clear is sent once more. A met or impossible
+goal ends with what Claude Code counted for its setting added to what the
+goal spent before it, as across a pause. The transcript is read for that
+at each turn's end, a few times more shortly after it while the goal goes
+on, and as the agent goes idle.
+
+As a session starts, Chord and Claude Code's transcript are made to
+agree by which changed the goal last, Claude Code on a tie: a goal set in
+Claude Code since, ended or not, is kept with its last check; one cleared
+there since goes; one met or found impossible ends so; Chord's goal is set
+in the session where the transcript holds none or an older one; one Chord
+paused or stopped is cleared there. A transcript that is there and cannot
+be read changes nothing. A goal cleared from the window while no session
+ran is not known to Claude Code, which still holds it, so the session's
+start takes it up again.
+
+After the fifth try Chord stops the turn and clears the goal in the
+session, before Claude Code's own limit of nine checks in a row is
+reached. That holds for a goal paused while the running turn still works
+on it, until the session answers the pause's clear. Where Claude Code
+will not take a goal, as in a folder that is not trusted or where hooks
+are off for the user, the goal goes to Chord's judge, which runs it from
+then on.
 
 The `/goal` messages, Claude Code's answers to them and the goal's
 checks are not drawn as messages of the user's or the agent's, in the
@@ -1912,15 +1940,18 @@ turn finish and starts no more turns for the goal until Resume, which
 also counts the tries afresh. There is no way to mark a goal met by hand.
 
 Requests for one conversation's goal are carried out one at a time, in
-order. A clear, pause or resume names the setting of the goal the window
-saw, and one made for a goal since set again, from this window or
-another, is refused before any engine is asked. A request the store then
-cannot keep leaves the engines with the goal the store keeps: the
-request is taken back, or, where another Chord on the same store set the
-goal again or cleared it meanwhile, the engine is given that goal or
-none. A goal kept by a later version of Chord keeps
-what this version does not know of it, and one run by an engine this
-version does not know can be cleared but not paused or resumed.
+order. A request that names a session is refused, with nothing sent,
+where that session is not here, is not ready, or runs another harness or
+another conversation than the request names. A clear, pause or resume
+names the setting of the goal the window saw, and one made for a goal
+since set again, from this window or another, is refused before any
+engine is asked. A request the store then cannot keep leaves the engines
+with the goal the store keeps: the request is taken back, or, where
+another Chord on the same store set the goal again or cleared it
+meanwhile, the engine is given that goal or none. A goal kept by a later
+version of Chord keeps what this version does not know of it, and one run
+by an engine this version does not know can be cleared but not paused or
+resumed.
 
 ## Usage log
 
