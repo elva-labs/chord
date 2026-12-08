@@ -138,7 +138,7 @@ impl Seat for CoreSeat {
         waits_on_members.then(|| Wait::Blocked("it waits on the sessions it started".into()))
     }
 
-    fn limit_spent(&self, session: &str) -> Option<Option<u64>> {
+    fn limit_spent(&self, session: &str) -> bool {
         self.limits.spent(session, self.now())
     }
 

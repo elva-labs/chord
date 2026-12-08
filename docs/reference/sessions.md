@@ -1922,19 +1922,21 @@ A turn that fails, or a line of Chord's the session refuses, which drops
 it with no turn, leaves nothing running for the goal. While the goal is
 active and not paused, the error is kept as its last check, saying that
 the goal goes on with the user's next message, and a continue line
-refused gives its try back. Where Chord's latest reading of the
-account's usage limits then has a window used up and not yet reset, the
-goal waits for the limit instead, and the next turn that ends done takes
-it up again.
+refused gives its try back. A session that ends during a goal's turn
+fails that turn, and it is kept the same way. Where Chord's reading of
+the account's usage limits, as it held them when the turn failed or the
+line was refused, has the account's own session or week used up and not
+yet reset, the goal waits for the limit instead, and the next turn that
+ends done takes it up again. A week of one model's alone used up does
+not count, since the session may run on another.
 
-A verdict is
-taken up only while the turn judged is still the last: one that comes
-after the user wrote or another turn started is dropped, and that turn is
-judged in its place. The session counts what it takes up, each message or
-command of the user's the moment it is taken and each turn as it starts,
-and a turn's end says the count it ended at; the turn is still the last
-while the count is still that, whether or not Chord has yet heard of what
-moved it on.
+A verdict is taken up only while the turn judged is still the last: one
+that comes after the user wrote or another turn started is dropped, and
+that turn is judged in its place. The session counts what it takes up,
+each message or command of the user's the moment it is taken and each
+turn as it starts, and a turn's end says the count it ended at; the turn
+is still the last while the count is still that, whether or not Chord
+has yet heard of what moved it on.
 
 A turn, or a goal's start, held back by a session still at work or a gate
 open is kept and taken up once that clears: when another session's turn

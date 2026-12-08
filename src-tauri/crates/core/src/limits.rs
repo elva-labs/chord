@@ -958,30 +958,24 @@ impl Limits {
     }
 
     /// Whether a window of the account integrated session `session` runs
-    /// under is used up, as its figures held say, at `now`: Some with the
-    /// latest of when they reset, where every one says. None where none
-    /// is, a window whose reset has passed among them, or the session is
-    /// not one tapped.
-    pub fn spent(&self, session: &str, now: u64) -> Option<Option<u64>> {
+    /// under is used up at `now`, as its figures held say: the account's
+    /// own session or week, not a week of one model's, and not one whose
+    /// reset has passed. False where the session is not one tapped.
+    pub fn spent(&self, session: &str, now: u64) -> bool {
         let state = self.state();
-        let key = state.sessions.get(session)?;
-        let figures = state.accounts.get(key)?.figures.as_ref()?;
-        let spent: Vec<Option<u64>> = figures
-            .windows
-            .iter()
-            .filter(|window| window.percent >= 100.0)
-            .map(|window| window.resets_at)
-            .filter(|resets| resets.is_none_or(|at| at > now))
-            .collect();
-        if spent.is_empty() {
-            return None;
-        }
-        Some(
-            spent
-                .into_iter()
-                .collect::<Option<Vec<u64>>>()
-                .and_then(|at| at.into_iter().max()),
-        )
+        let Some(figures) = state
+            .sessions
+            .get(session)
+            .and_then(|key| state.accounts.get(key))
+            .and_then(|account| account.figures.as_ref())
+        else {
+            return false;
+        };
+        figures.windows.iter().any(|window| {
+            window.model.is_none()
+                && window.percent >= 100.0
+                && window.resets_at.is_none_or(|at| at > now)
+        })
     }
 
     /// Reads the account's limits with `read` where a read is due, and

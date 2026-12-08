@@ -28,7 +28,7 @@ struct StandIn {
     /// The ids of the lines sent, in order.
     messages: Mutex<Vec<String>>,
     /// What the account's limits say, for [`Seat::limit_spent`].
-    spent: Mutex<Option<Option<u64>>>,
+    spent: Mutex<bool>,
 }
 
 impl StandIn {
@@ -167,7 +167,7 @@ impl Seat for StandIn {
         Ok(after)
     }
 
-    fn limit_spent(&self, _session: &str) -> Option<Option<u64>> {
+    fn limit_spent(&self, _session: &str) -> bool {
         *self.spent.lock().unwrap()
     }
 
@@ -497,7 +497,7 @@ fn a_goal_turn_that_fails_keeps_its_try_and_says_why() {
 #[test]
 fn a_turn_that_fails_once_the_limit_is_used_up_waits_for_it() {
     let seat = StandIn::with(judged_goal());
-    *seat.spent.lock().unwrap() = Some(Some(5_000));
+    *seat.spent.lock().unwrap() = true;
     let goals = GoalLoop::new(seat.clone());
     ready(&goals);
     failed_turn(&goals, "⚠ You have reached your quota.");
@@ -511,10 +511,44 @@ fn a_turn_that_fails_once_the_limit_is_used_up_waits_for_it() {
     assert_eq!(seat.judged(), 0);
 
     // The next turn that ends done takes it up again.
-    *seat.spent.lock().unwrap() = None;
+    *seat.spent.lock().unwrap() = false;
     seat.answer(Verdict::Met, "done");
     turn(&goals, "Done.", "done");
     assert_eq!(seat.kept().status, GoalStatus::Met);
+}
+
+#[test]
+fn a_session_that_ends_mid_turn_records_the_failure_whenever_its_end_is_heard() {
+    for _ in 0..20 {
+        let seat = StandIn::with(judged_goal());
+        *seat.spent.lock().unwrap() = true;
+        let goals = GoalLoop::new(seat.clone());
+        ready(&goals);
+        hear(
+            &goals,
+            json!({"id": "int-1", "type": "turnStarted", "messages": []}),
+        );
+        let work = goals.hear(
+            &json!({"id": "int-1", "type": "turnEnded", "outcome": "failed",
+                                      "error": "the agent ended during the turn", "usage": null,
+                                      "activity": seat.activity("int-1")}),
+        );
+        assert!(goals
+            .hear(&json!({"id": "int-1", "type": "ended"}))
+            .is_none());
+        // The limits read when the turn failed hold, whatever they say after.
+        *seat.spent.lock().unwrap() = false;
+        work.unwrap().join().unwrap();
+
+        let kept = seat.kept();
+        assert_eq!(kept.status, GoalStatus::WaitsForLimit);
+        assert!(kept
+            .last_check
+            .unwrap()
+            .reason
+            .starts_with("The goal's turn failed: the agent ended during the turn."));
+        assert!(goals.heard().is_empty(), "the ended session is forgotten");
+    }
 }
 
 #[test]

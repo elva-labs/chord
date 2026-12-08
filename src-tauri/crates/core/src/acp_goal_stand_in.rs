@@ -34,7 +34,7 @@ struct AgySeat {
     reports: Mutex<usize>,
     gate: Mutex<bool>,
     /// What the account's limits say, for [`Seat::limit_spent`].
-    spent: Mutex<Option<Option<u64>>>,
+    spent: Mutex<bool>,
 }
 
 impl AgySeat {
@@ -157,7 +157,7 @@ impl Seat for AgySeat {
         Ok(after)
     }
 
-    fn limit_spent(&self, _session: &str) -> Option<Option<u64>> {
+    fn limit_spent(&self, _session: &str) -> bool {
         *self.spent.lock().unwrap()
     }
 }
@@ -413,7 +413,7 @@ fn an_agy_goal_turn_failed_in_words_is_not_judged_and_waits_for_the_limit() {
     .join("\n");
     let seat = AgySeat::with(Some(judged_goal()));
     seat.answer(Verdict::NotMet, "the parser test fails");
-    *seat.spent.lock().unwrap() = Some(Some(2_000_000_000));
+    *seat.spent.lock().unwrap() = true;
     let (h, goals) = begin_with_goals("goal-failed", &scenario, &seat);
     h.until_type("ready");
     assert!(goals.start(&h.id, SESSION, &seat.kept()));
