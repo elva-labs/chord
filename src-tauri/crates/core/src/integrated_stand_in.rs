@@ -89,6 +89,7 @@ while IFS= read -r step || [ -n "$step" ]; do
       printf '","tool_use_id":"%s"}]},"parent_tool_use_id":null}\n' "$1" ;;
     "spawn") sleep 300 & echo $! > "$dir/child" ;;
     "deaf") (trap '' TERM; exec sleep 300) & echo $! > "$dir/child" ;;
+    "record "*) printf '%s\n' "${step#record }" >> "$FAKE_CLAUDE_TRANSCRIPT" ;;
     "await "*) while [ ! -e "$dir/${step#await }" ]; do sleep 0.05; done ;;
     "drain") while IFS= read -r got <&3; do printf '%s\n' "$got" >> "$dir/stdin"; done ;;
     "linger")
@@ -208,6 +209,20 @@ fn start_in(
     sessions: Arc<Sessions>,
     adjust: impl FnOnce(&mut Launch),
 ) -> Harness {
+    start_tapped(name, scenario, sessions, false, |sink| sink, adjust)
+}
+
+/// [`start_in`], with what the session says going to the sink `tap` makes
+/// of the recorder's. With `records`, the agent's configuration folder is
+/// one of the scenario's, whose transcript its `record` steps write.
+fn start_tapped(
+    name: &str,
+    scenario: &str,
+    sessions: Arc<Sessions>,
+    records: bool,
+    tap: impl FnOnce(Arc<dyn crate::events::Sink>) -> Arc<dyn crate::events::Sink>,
+    adjust: impl FnOnce(&mut Launch),
+) -> Harness {
     let dir = Scratch::new(&format!("integrated-{name}"));
     let claude = dir.join("claude");
     crate::executable::write(&claude, STAND_IN).unwrap();
@@ -226,6 +241,21 @@ fn start_in(
         ("CHORD_SESSION".to_string(), "the-parent".to_string()),
         ("KEEP_ME".to_string(), "yes".to_string()),
     ]);
+    let config = dir.join("config");
+    let mut vars = vars;
+    if records {
+        let folder = config
+            .join("projects")
+            .join(crate::claude_records::mangle(&dir));
+        std::fs::create_dir_all(&folder).unwrap();
+        vars.insert(
+            "FAKE_CLAUDE_TRANSCRIPT".to_string(),
+            folder
+                .join(format!("session-{name}.jsonl"))
+                .to_string_lossy()
+                .to_string(),
+        );
+    }
     let recorder = Arc::new(Recorder::default());
     let session = format!("session-{name}");
     let mut launch = Launch {
@@ -248,9 +278,12 @@ fn start_in(
         home: None,
         start: &crate::adapter::NO_START,
     };
+    if records {
+        launch.config_dir = Some(&config);
+    }
     adjust(&mut launch);
     let started = super::start(
-        recorder.clone(),
+        tap(recorder.clone()),
         Arc::clone(&sessions),
         &CLAUDE_STREAM,
         &launch,
@@ -2555,4 +2588,274 @@ fn a_command_the_user_stops_ends_with_everything_it_started_and_says_so_to_the_a
         "{content}"
     );
     assert_eq!(h.stop()["clean"], true);
+}
+
+/// The opening of an agent that offers the goal command.
+const READY_WITH_GOALS: &str = r#"expect "subtype":"initialize"
+reply {"type":"control_response","response":{"subtype":"success","request_id":"@ID@","response":{"account":{"apiProvider":"firstParty","subscriptionType":"pro"},"current_permission_mode":"default","claude_code_version":"2.1.336","models":[{"value":"haiku","displayName":"Haiku"}],"commands":[{"name":"compact","description":"Compact","argumentHint":""},{"name":"goal","description":"Set a goal","argumentHint":"[condition]"}]}}}
+expect "subtype":"get_settings"
+reply {"type":"control_response","response":{"subtype":"success","request_id":"@ID@","response":{"applied":{"effort":"high"}}}}"#;
+
+/// The agent's own answer to a goal command, as 2.1.336 gives it.
+fn goal_answer(said: &str) -> String {
+    format!(
+        r#"say {{"type":"assistant","message":{{"id":"{}","model":"<synthetic>","role":"assistant","type":"message","content":[{{"type":"text","text":"{said}"}}]}},"parent_tool_use_id":null}}"#,
+        uuid::Uuid::new_v4()
+    )
+}
+
+/// A record of the goal in the transcript, as 2.1.336 writes one.
+fn goal_record(status: &str) -> String {
+    format!(
+        r#"record {{"type":"attachment","uuid":"{}","timestamp":"2099-01-01T00:00:00.000Z","attachment":{{"type":"goal_status",{status}}}}}"#,
+        uuid::Uuid::new_v4()
+    )
+}
+
+/// A check of the goal `ship` found not met, as the Stop hook feeds it
+/// back, and the agent going on.
+const NOT_MET: &str = r#"say {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[ship]: not yet"}]},"parent_tool_use_id":null,"isSynthetic":true}"#;
+const GOES_ON: &str = r#"say {"type":"assistant","message":{"id":"w1","content":[{"type":"text","text":"working on it"}]},"parent_tool_use_id":null}"#;
+
+/// A core keeping goals in a store of its own, and a session of the
+/// stand-in started on it whose goal it watches, as the core's own start
+/// does.
+fn goal_session(name: &str, scenario: &str) -> (Scratch, Arc<crate::api::Core>, Harness) {
+    let home = Scratch::new(&format!("goal-core-{name}"));
+    let core = Arc::new(crate::api::Core::at_home_with_registry(
+        Arc::new(Recorder::default()),
+        Some(home.to_path_buf()),
+        crate::adapter::test_registry().clone(),
+    ));
+    core.session_store_hand_over(crate::session_store::SessionData::default())
+        .unwrap();
+    let desk = core.goal_desk().unwrap();
+    let conversation = format!("session-{name}");
+    let h = start_tapped(
+        name,
+        scenario,
+        core.integrated_sessions(),
+        true,
+        |sink| {
+            crate::goal_watch::tap(
+                sink,
+                desk,
+                crate::adapter::test_registry().clone(),
+                crate::claude_harness::ID,
+                Some(conversation),
+            )
+        },
+        |_| {},
+    );
+    (home, core, h)
+}
+
+/// Waits until the conversation's goal is as `what` wants it, and hands
+/// it back.
+fn goal_until(
+    core: &crate::api::Core,
+    conversation: &str,
+    what: impl Fn(Option<&crate::goals::Goal>) -> bool,
+) -> Option<crate::goals::Goal> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let goal = core.session_store().unwrap().goal(conversation).unwrap();
+        if what(goal.as_ref()) {
+            return goal;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the goal never came to be: {goal:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Lines a test sent the agent that hold `text`.
+fn sent_holding(h: &Harness, text: &str) -> usize {
+    h.stdin()
+        .iter()
+        .filter(|line| line.to_string().contains(text))
+        .count()
+}
+
+#[test]
+fn a_goal_runs_through_claude_code_s_own_command_to_its_cap_and_on_to_met() {
+    use crate::goals::{GoalStatus, MOST_TRIES};
+    let mut steps = vec![
+        READY_WITH_GOALS.to_string(),
+        // The goal set from the window, which starts its turn.
+        r#"expect "/goal ship""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer("Goal set: ship"),
+        goal_record(r#""met":false,"sentinel":true,"condition":"ship""#),
+    ];
+    // Five tries in a row, then a sixth check: the cap stops the turn and
+    // clears the goal in the session.
+    for _ in 0..MOST_TRIES {
+        steps.push(NOT_MET.to_string());
+        steps.push(GOES_ON.to_string());
+    }
+    steps.extend([
+        NOT_MET.to_string(),
+        r#"expect "subtype":"interrupt""#.to_string(),
+        r#"reply {"type":"control_response","response":{"subtype":"success","request_id":"@ID@","response":{"still_queued":[]}}}"#.to_string(),
+        r#"say {"type":"result","subtype":"error_during_execution","is_error":true,"result":""}"#.to_string(),
+        r#"expect "/goal clear""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer("Goal cleared: ship"),
+        goal_record(r#""met":true,"sentinel":true,"condition":"ship""#),
+        DONE.to_string(),
+        // Resumed: set again, and met in its turn.
+        r#"expect "/goal ship""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer("Goal set: ship"),
+        goal_record(r#""met":false,"sentinel":true,"condition":"ship""#),
+        GOES_ON.to_string(),
+        goal_record(
+            r#""met":true,"condition":"ship","reason":"shipped","iterations":1,"durationMs":6846,"tokens":496"#,
+        ),
+        r#"say {"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":7000,"usage":{"input_tokens":3,"output_tokens":496}}"#.to_string(),
+        "drain".to_string(),
+    ]);
+    let (_home, core, h) = goal_session("goal-cap", &steps.join("\n"));
+    h.until_type("ready");
+    // The session's start found no goal in its transcript.
+    h.until(|event| event["type"] == "goal" && event["said"]["kind"] == "holds");
+    let set = core
+        .goal_set(
+            &h.session,
+            crate::claude_harness::ID,
+            Some(&h.id),
+            "ship",
+            None,
+        )
+        .unwrap();
+    let stopped = goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Stopped)
+    })
+    .unwrap();
+    assert_eq!(
+        (stopped.tries, stopped.generation.as_str()),
+        (MOST_TRIES, set.generation.as_str())
+    );
+    h.until(|event| event["type"] == "goal" && event["said"]["kind"] == "cleared");
+    assert_eq!(sent_holding(&h, "/goal clear"), 1);
+
+    let resumed = core
+        .goal_resume(
+            &h.session,
+            crate::claude_harness::ID,
+            Some(&h.id),
+            &set.generation,
+        )
+        .unwrap();
+    assert_eq!((resumed.status, resumed.tries), (GoalStatus::Active, 0));
+    let met = goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    assert_eq!(met.generation, set.generation);
+    assert!(met.tokens_used >= 496, "{met:?}");
+    assert_eq!(sent_holding(&h, "/goal ship"), 2);
+    h.stop();
+}
+
+#[test]
+fn a_goal_claude_code_refuses_goes_to_chord_s_judge_from_the_window_or_the_composer() {
+    use crate::goals::{GoalEngine, GoalOrigin};
+    let refusal = "/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).";
+    let scenario = [
+        READY_WITH_GOALS.to_string(),
+        r#"expect "/goal ship""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer(refusal),
+        r#"say {"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0}"#
+            .to_string(),
+        r#"expect "/goal typed""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer(refusal),
+        r#"say {"type":"result","subtype":"success","is_error":false,"result":"","num_turns":0}"#
+            .to_string(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let (_home, core, h) = goal_session("goal-refused", &scenario);
+    h.until_type("ready");
+    let set = core
+        .goal_set(
+            &h.session,
+            crate::claude_harness::ID,
+            Some(&h.id),
+            "ship",
+            None,
+        )
+        .unwrap();
+    let judged = goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.engine.known() == Some(GoalEngine::Chord))
+    })
+    .unwrap();
+    assert_eq!(judged.generation, set.generation);
+    // Typed in the composer: kept, and judged.
+    h.send("/goal typed");
+    let typed = goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.objective == "typed")
+    })
+    .unwrap();
+    assert_eq!(
+        (typed.engine.known(), typed.origin.known()),
+        (Some(GoalEngine::Chord), Some(GoalOrigin::Harness))
+    );
+    h.stop();
+}
+
+#[test]
+fn a_claude_code_without_the_goal_command_has_chord_s_judge_run_the_goal() {
+    let ready = READY_WITH_GOALS.replace(
+        r#",{"name":"goal","description":"Set a goal","argumentHint":"[condition]"}"#,
+        "",
+    );
+    let scenario = [
+        ready.as_str(),
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"hello"}]},"parent_tool_use_id":null}"#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let (_home, core, h) = goal_session("goal-unoffered", &scenario);
+    h.until_type("ready");
+    let target = crate::goals::Target {
+        conversation: &h.session,
+        harness: crate::claude_harness::ID,
+        session: Some(&h.id),
+        sessions: Some(&h.sessions),
+    };
+    use crate::goals::Engine;
+    assert_eq!(
+        crate::claude_goals::GOALS.admit(&target).unwrap(),
+        crate::goals::GoalEngine::Chord
+    );
+    let set = core
+        .goal_set(
+            &h.session,
+            crate::claude_harness::ID,
+            Some(&h.id),
+            "ship",
+            None,
+        )
+        .unwrap();
+    assert_eq!(set.engine.known(), Some(crate::goals::GoalEngine::Chord));
+    // Nothing reaches the agent but the user's chat, which goes on.
+    h.send("say hello");
+    h.until_type("turnEnded");
+    assert_eq!(sent_holding(&h, "/goal"), 0);
+    h.stop();
 }

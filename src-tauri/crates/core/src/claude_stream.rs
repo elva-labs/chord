@@ -3537,12 +3537,20 @@ impl Driver for Stream {
 }
 
 #[cfg(test)]
+#[path = "claude_stream_goal_fixtures.rs"]
+mod goal_fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     const M1: &str = "11111111-1111-4111-8111-111111111111";
     const M2: &str = "22222222-2222-4222-8222-222222222222";
     const M3: &str = "33333333-3333-4333-8333-333333333333";
+
+    pub(super) fn stream_for_fixtures() -> Stream {
+        stream()
+    }
 
     fn stream() -> Stream {
         Stream::new(
