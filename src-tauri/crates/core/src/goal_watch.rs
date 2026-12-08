@@ -61,8 +61,9 @@ impl Desk {
         generation: &str,
         change: impl FnOnce(&mut Goal),
     ) -> Result<Option<Goal>, String> {
-        self.lanes
-            .run(conversation, || self.change(conversation, generation, change))
+        self.lanes.run(conversation, || {
+            self.change(conversation, generation, change)
+        })
     }
 
     /// [`Desk::report`] from inside the conversation's lane.
@@ -114,6 +115,29 @@ pub fn tap(
         sink,
         heard: Mutex::new(heard),
     })
+}
+
+/// A watch heard on the caller's thread, for tests.
+#[cfg(test)]
+pub(crate) fn heard_now(
+    desk: Desk,
+    registry: crate::adapter::Registry,
+    harness: &str,
+    conversation: &str,
+) -> impl FnMut(Value) {
+    let mut watch = Watch {
+        desk,
+        registry,
+        harness: harness.to_string(),
+        conversation: Some(conversation.to_string()),
+        live: None,
+        pending: None,
+    };
+    move |payload| {
+        if heeded(&payload) {
+            watch.hear(&payload);
+        }
+    }
 }
 
 struct Tap {
@@ -180,7 +204,9 @@ impl Watch {
             Some("turnEnded") => {
                 self.pending = None;
                 let tokens = payload["usage"]["outputTokens"].as_u64().unwrap_or(0);
-                let seconds = payload["durationMs"].as_u64().map_or(0, |ms| (ms + 500) / 1000);
+                let seconds = payload["durationMs"]
+                    .as_u64()
+                    .map_or(0, |ms| (ms + 500) / 1000);
                 self.spent(tokens, seconds);
             }
             Some("message")
@@ -195,7 +221,10 @@ impl Watch {
 
     /// Runs `work` in the conversation's lane, with the conversation, the
     /// harness and the target, and says what failed where something did.
-    fn run(&self, work: impl FnOnce(&str, &dyn crate::adapter::Harness, &Target) -> Result<(), String>) {
+    fn run(
+        &self,
+        work: impl FnOnce(&str, &dyn crate::adapter::Harness, &Target) -> Result<(), String>,
+    ) {
         let Some(conversation) = self.conversation.as_deref() else {
             return;
         };
@@ -441,7 +470,12 @@ fn native(goal: &Goal) -> bool {
 
 /// Keeps `objective` as the goal of `conversation` the harness set itself,
 /// at `at` or now, in place of any Chord kept.
-fn adopted(desk: &Desk, conversation: &str, objective: &str, at: Option<u64>) -> Result<(), String> {
+fn adopted(
+    desk: &Desk,
+    conversation: &str,
+    objective: &str,
+    at: Option<u64>,
+) -> Result<(), String> {
     let now = crate::api::now_secs();
     let mut goal = Goal::new(objective, None, GoalEngine::Native, at.unwrap_or(now))?;
     goal.origin = GoalOrigin::Harness.into();

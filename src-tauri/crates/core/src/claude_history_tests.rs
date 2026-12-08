@@ -1,5 +1,6 @@
 use super::*;
 use crate::claude_records::directory_for;
+use crate::goals::GoalSaid;
 use crate::integrated::ChangeKind;
 use crate::scratch::Scratch;
 use serde_json::json;
@@ -937,4 +938,78 @@ fn reads_a_turn_the_usage_limit_refused_as_the_live_one_ends() {
             "turn ended Done after None",
         ]
     );
+}
+
+/// A goal set, checked twice and met, as a real session on Claude Code
+/// 2.1.337 records it, trimmed to what is read.
+#[test]
+fn reads_a_goal_s_command_answer_and_checks_as_goal_lines() {
+    let goal = "The file c.txt exists and contains the word three";
+    let entries = [
+        json!({"type":"attachment","uuid":"a1","timestamp":"2026-12-08T10:41:32.580Z","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":goal}}),
+        json!({"type":"user","uuid":"u1","parentUuid":"a1","timestamp":"2026-12-08T10:41:32.589Z","message":{"role":"user","content":format!("<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>{goal}</command-args>")}}),
+        json!({"type":"system","subtype":"local_command","uuid":"s1","parentUuid":"u1","timestamp":"2026-12-08T10:41:32.590Z","isMeta":false,"level":"info","content":format!("<local-command-stdout>Goal set: {goal}</local-command-stdout>"),"commandRun":{"command":"goal","args":goal}}),
+        json!({"type":"user","uuid":"u2","parentUuid":"s1","timestamp":"2026-12-08T10:41:32.591Z","isMeta":true,"message":{"role":"user","content":format!("A session-scoped Stop hook is now active with condition: \"{goal}\".")}}),
+        json!({"type":"assistant","uuid":"m1","parentUuid":"u2","timestamp":"2026-12-08T10:41:34.000Z","message":{"id":"msg_1","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Acknowledged"}]}}),
+        json!({"type":"attachment","uuid":"a2","parentUuid":"m1","timestamp":"2026-12-08T10:41:35.700Z","attachment":{"type":"goal_status","met":false,"condition":goal,"reason":"insufficient evidence in transcript"}}),
+        json!({"type":"user","uuid":"u3","parentUuid":"a2","timestamp":"2026-12-08T10:41:35.715Z","isMeta":true,"message":{"role":"user","content":format!("Stop hook feedback:\n[{goal}]: insufficient evidence in transcript")}}),
+        json!({"type":"assistant","uuid":"m2","parentUuid":"u3","timestamp":"2026-12-08T10:41:40.000Z","message":{"id":"msg_2","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"text","text":"Created c.txt"}]}}),
+        json!({"type":"attachment","uuid":"a3","parentUuid":"m2","timestamp":"2026-12-08T10:41:41.000Z","attachment":{"type":"goal_status","met":true,"condition":goal,"reason":"c.txt holds three","iterations":2,"durationMs":9400,"tokens":997}}),
+        json!({"type":"system","subtype":"turn_duration","uuid":"s2","parentUuid":"a3","timestamp":"2026-12-08T10:41:41.100Z","durationMs":8500}),
+    ];
+    let body: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+    let (_home, path) = transcript("goal", PROJECT, &body);
+    let history = read(&path);
+    let goal_message = history.items.iter().find_map(|said| match &said.event {
+        Event::Message { goal, text, .. } => Some((*goal, text.clone())),
+        _ => None,
+    });
+    assert_eq!(goal_message, Some((true, Some(format!("/goal {goal}")))));
+    let lines: Vec<GoalSaid> = history
+        .items
+        .iter()
+        .filter_map(|said| match &said.event {
+            Event::Goal { said } => Some(said.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            GoalSaid::Set {
+                objective: goal.into()
+            },
+            GoalSaid::NotMet {
+                objective: goal.into(),
+                reason: "insufficient evidence in transcript".into(),
+            },
+            GoalSaid::Met {
+                objective: goal.into(),
+                reason: "c.txt holds three".into(),
+                tokens: Some(997),
+                seconds: Some(9),
+            },
+        ]
+    );
+    // The hooks' words to the agent are none of the thread's.
+    assert!(!said(&history)
+        .iter()
+        .any(|line| line.contains("Stop hook feedback") || line.contains("Goal set")));
+}
+
+/// A goal Claude Code would not take, as it records the refusal.
+#[test]
+fn reads_a_refused_goal_as_refused() {
+    let refused = "/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).";
+    let entries = [
+        json!({"type":"user","uuid":"u1","timestamp":"2026-12-08T10:42:37.918Z","message":{"role":"user","content":"<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>The file e.txt exists</command-args>"}}),
+        json!({"type":"system","subtype":"local_command","uuid":"s1","parentUuid":"u1","timestamp":"2026-12-08T10:42:37.920Z","level":"info","content":format!("<local-command-stdout>{refused}</local-command-stdout>"),"commandRun":{"command":"goal","args":"The file e.txt exists"}}),
+    ];
+    let body: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+    let (_home, path) = transcript("goal-refused", PROJECT, &body);
+    let history = read(&path);
+    assert!(history.items.iter().any(|said| matches!(
+        &said.event,
+        Event::Goal { said: GoalSaid::Refused { objective, .. } } if objective == "The file e.txt exists"
+    )));
 }

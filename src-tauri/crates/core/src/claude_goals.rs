@@ -123,7 +123,11 @@ pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
         return None;
     }
     let objective = status["condition"].as_str()?.trim().to_string();
-    let reason = status["reason"].as_str().unwrap_or_default().trim().to_string();
+    let reason = status["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let met = status["met"] == true;
     let said = if status["sentinel"] == true {
         if met {
@@ -203,7 +207,10 @@ impl Records {
         if file.take(length - from).read_to_end(&mut bytes).is_err() {
             return Vec::new();
         }
-        let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+        let whole = bytes
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |at| at + 1);
         self.read = from + whole as u64;
         let marker = GOAL_STATUS.as_bytes();
         bytes[..whole]
@@ -368,7 +375,8 @@ mod tests {
     #[test]
     fn the_transcript_s_records_say_each_judgment() {
         let at = Some(1_796_726_376);
-        let set = status(json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}));
+        let set =
+            status(json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}));
         assert_eq!(
             record(&set),
             Some((
@@ -378,7 +386,9 @@ mod tests {
                 at
             ))
         );
-        let not_met = status(json!({"type":"goal_status","met":false,"condition":"ship","reason":"insufficient evidence"}));
+        let not_met = status(
+            json!({"type":"goal_status","met":false,"condition":"ship","reason":"insufficient evidence"}),
+        );
         assert_eq!(
             record(&not_met).unwrap().0,
             GoalSaid::NotMet {
@@ -386,7 +396,9 @@ mod tests {
                 reason: "insufficient evidence".into()
             }
         );
-        let met = status(json!({"type":"goal_status","met":true,"condition":"ship","reason":"done","iterations":1,"durationMs":10038,"tokens":997}));
+        let met = status(
+            json!({"type":"goal_status","met":true,"condition":"ship","reason":"done","iterations":1,"durationMs":10038,"tokens":997}),
+        );
         assert_eq!(
             record(&met).unwrap().0,
             GoalSaid::Met {
@@ -396,7 +408,9 @@ mod tests {
                 seconds: Some(10),
             }
         );
-        let failed = status(json!({"type":"goal_status","met":false,"failed":true,"condition":"ship","reason":"only the user can","iterations":3,"durationMs":1,"tokens":5}));
+        let failed = status(
+            json!({"type":"goal_status","met":false,"failed":true,"condition":"ship","reason":"only the user can","iterations":3,"durationMs":1,"tokens":5}),
+        );
         assert_eq!(
             record(&failed).unwrap().0,
             GoalSaid::Failed {
@@ -404,7 +418,8 @@ mod tests {
                 reason: "only the user can".into()
             }
         );
-        let cleared = status(json!({"type":"goal_status","met":true,"sentinel":true,"condition":"ship"}));
+        let cleared =
+            status(json!({"type":"goal_status","met":true,"sentinel":true,"condition":"ship"}));
         assert_eq!(
             record(&cleared).unwrap().0,
             GoalSaid::Cleared {
@@ -428,7 +443,8 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("s1.jsonl");
         let line = |value: Value| format!("{value}\n");
-        let mut written = line(json!({"type":"user","message":{"role":"user","content":"goal_status in words"}}));
+        let mut written =
+            line(json!({"type":"user","message":{"role":"user","content":"goal_status in words"}}));
         written.push_str(&line(status(
             json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}),
         )));
