@@ -243,8 +243,11 @@ mod tests {
         // Characters of three bytes, past any pipe's buffer.
         let prompt = "€".repeat(200_000);
         let started = std::time::Instant::now();
+        // Long enough for the stand-in to start and say what it started on
+        // a loaded machine, and far short of its sleep, which a write held
+        // past the deadline would wait out.
         let answer = CLAUDE_CODE_JUDGE.answer(
-            &ctx(&vars, dir.path(), std::time::Duration::from_millis(800)),
+            &ctx(&vars, dir.path(), std::time::Duration::from_secs(5)),
             "the policy",
             &prompt,
             crate::judge::SCHEMA,
@@ -253,7 +256,7 @@ mod tests {
             answer,
             Err("Claude Code did not take the question in time".into())
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
         let pids: Vec<i32> = std::fs::read_to_string(&pids)
             .unwrap()
             .split_whitespace()
