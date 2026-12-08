@@ -155,6 +155,33 @@ describe("what the window says of a goal", () => {
     expect(goals.spent(goal({ tokensUsed: 1_200_000, secondsUsed: 75 * 60 }))).toBe("1.2M tokens · 1 h 15 min");
   });
 
+  it("reads a budget as the form writes it, and measures what is spent against it", () => {
+    expect(goals.readBudget("")).toBeNull();
+    expect(goals.readBudget(" 200k ")).toBe(200_000);
+    expect(goals.readBudget("1.5M")).toBe(1_500_000);
+    expect(goals.readBudget("120,000")).toBe(120_000);
+    expect(goals.readBudget("0")).toBeUndefined();
+    expect(goals.readBudget("-5")).toBeUndefined();
+    expect(goals.readBudget("lots")).toBeUndefined();
+    for (const budget of [200_000, 3_000_000, 12_345]) expect(goals.readBudget(goals.budgetWritten(budget))).toBe(budget);
+    expect(goals.budgetWritten(undefined)).toBe("");
+    expect(goals.budgetShare(goal())).toBeNull();
+    expect(goals.budgetShare(goal({ budget: 200_000, tokensUsed: 41_000 }))).toBeCloseTo(0.205);
+    expect(goals.budgetShare(goal({ budget: 200_000, tokensUsed: 210_000 }))).toBe(1);
+  });
+
+  it("says a goal's budget where it was set", () => {
+    goals.takeStoredGoals(null, {});
+    changed!({ conversation: "c1", goal: goal({ budget: 200_000 }) });
+    expect(goals.goalLinesOf(PROJECT, "c1")).toMatchObject([{ line: "set", detail: "200k token budget" }]);
+  });
+
+  it("asks for a budget with the goal", async () => {
+    const target = { project: PROJECT, conversation: "c1", harness: "codex" };
+    await goals.setGoal(target, "Ship it", 200_000);
+    expect(asked).toEqual([{ method: "goalSet", args: [target, "Ship it", 200_000] }]);
+  });
+
   it("says why a request was refused, and takes what the core kept", async () => {
     const target = { project: PROJECT, conversation: "c1", harness: "codex" };
     expect(await goals.setGoal(target, "")).toBe("a goal needs an objective");
