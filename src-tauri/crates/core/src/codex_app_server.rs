@@ -996,6 +996,21 @@ pub(crate) fn child_working(status: &str) -> bool {
     matches!(status, "pendingInit" | "running")
 }
 
+/// The act a call of Codex's on its subagents is, as a `subagents` step
+/// says it, for each call Codex makes on them other than starting one.
+pub(crate) fn subagents_act(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "wait" => "wait",
+        "sendInput" | "sendMessage" => "message",
+        "followupTask" => "followup",
+        "interruptAgent" => "interrupt",
+        "closeAgent" => "stop",
+        "resumeAgent" => "resume",
+        "listAgents" => "list",
+        _ => return None,
+    })
+}
+
 /// The subagents a call on them names, by their threads.
 pub(crate) fn receivers(item: &Value) -> Vec<String> {
     item["receiverThreadIds"]
@@ -1590,8 +1605,9 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
             item["arguments"].clone(),
         ),
         // Starting a subagent is the call its subagent belongs to; Codex's
-        // other calls on its subagents, waiting on them, writing to them and
-        // stopping them, are steps of its own.
+        // other calls on its subagents, waiting on them, writing to them,
+        // giving them more to do, stopping and listing them, are steps of
+        // their own.
         "collabAgentToolCall" if item["tool"] == "spawnAgent" => (
             "spawnAgent".to_string(),
             ToolKind::Agent,
@@ -1603,12 +1619,8 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
         ),
         "collabAgentToolCall" => {
             let tool = text(&item["tool"]).unwrap_or_else(|| kind.to_string());
-            let act = match tool.as_str() {
-                "wait" => "wait",
-                "sendInput" => "message",
-                "closeAgent" => "stop",
-                "resumeAgent" => "resume",
-                _ => return Some((tool, ToolKind::Other, json!({ "prompt": item["prompt"] }))),
+            let Some(act) = subagents_act(&tool) else {
+                return Some((tool, ToolKind::Other, json!({ "prompt": item["prompt"] })));
             };
             (
                 tool,

@@ -2678,7 +2678,21 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("item dynamicToolCall", "contentItems", &[]),
     ("item dynamicToolCall", "success", &[]),
     ("item dynamicToolCall", "status", &["failed"]),
-    ("item collabAgentToolCall", "tool", &["spawnAgent"]),
+    (
+        "item collabAgentToolCall",
+        "tool",
+        &[
+            "spawnAgent",
+            "wait",
+            "sendInput",
+            "sendMessage",
+            "followupTask",
+            "interruptAgent",
+            "closeAgent",
+            "resumeAgent",
+            "listAgents",
+        ],
+    ),
     ("item collabAgentToolCall", "prompt", &[]),
     ("item collabAgentToolCall", "model", &[]),
     ("item collabAgentToolCall", "reasoningEffort", &[]),
@@ -6535,5 +6549,42 @@ fn two_runs_under_one_call_are_told_apart() {
             "end child-1#msg msg Completed",
             "start child-1#msg#3 msg child-1"
         ]
+    );
+}
+
+#[test]
+fn each_call_codex_makes_on_its_subagents_is_a_subagents_step_with_its_act() {
+    let acts = [
+        ("wait", "wait"),
+        ("sendInput", "message"),
+        ("sendMessage", "message"),
+        ("followupTask", "followup"),
+        ("interruptAgent", "interrupt"),
+        ("closeAgent", "stop"),
+        ("resumeAgent", "resume"),
+        ("listAgents", "list"),
+    ];
+    for (tool, act) in acts {
+        let item = json!({"type": "collabAgentToolCall", "id": "c", "tool": tool, "status": "completed",
+                          "senderThreadId": THREAD, "receiverThreadIds": ["a", "b"], "prompt": "Go on.",
+                          "model": null, "reasoningEffort": null, "agentsStates": {}});
+        let (name, kind, input) = call_of(&item).expect(tool);
+        assert_eq!((name.as_str(), kind), (tool, ToolKind::Subagents));
+        assert_eq!(
+            input,
+            json!({"act": act, "subagents": ["a", "b"], "prompt": "Go on."}),
+            "{tool}"
+        );
+    }
+    // One Codex adds later is a step of its own, with what it asked.
+    let item = json!({"type": "collabAgentToolCall", "id": "c", "tool": "teleportAgent",
+                      "receiverThreadIds": ["a"], "prompt": "Hop."});
+    assert_eq!(
+        call_of(&item),
+        Some((
+            "teleportAgent".to_string(),
+            ToolKind::Other,
+            json!({"prompt": "Hop."})
+        ))
     );
 }

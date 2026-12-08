@@ -752,8 +752,11 @@ pub enum ToolKind {
     /// Starts a subagent.
     Agent,
     /// Acts on subagents the agent started: its input says the act in
-    /// `act`, one of `wait`, `message`, `stop` or `resume`, names the
-    /// subagents' tasks in `subagents`, and holds any message in `prompt`.
+    /// `act`, names the subagents' threads in `subagents`, and holds any
+    /// message in `prompt`. The acts are `wait` on them, `message` them,
+    /// give them a `followup` task, `interrupt` their work, `stop` them for
+    /// good, `resume` one that was stopped, and `list` them, which names
+    /// none.
     Subagents,
     Other,
 }

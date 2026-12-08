@@ -551,21 +551,31 @@ export function stepTitle(
 }
 
 /** A call on subagents the agent started, by its act: waiting on them,
-    writing to them, stopping or resuming them. */
+    writing to them, giving them a follow-up task, interrupting, stopping
+    or resuming them, or listing them. */
 function subagentsTitle(input: unknown, running: boolean): Phrase {
   const subagents = typeof input === "object" && input !== null ? (input as Record<string, unknown>).subagents : null;
   const named = Array.isArray(subagents) ? subagents.length : 0;
   const them = named > 1 ? plural(named, "subagent") : "a subagent";
-  const say = (now: string, then: string): Phrase => ({ lead: [`${running ? now : then} ${them}`], object: null });
+  const say = (now: string, then: string, after = ""): Phrase => ({
+    lead: [`${running ? now : then} ${them}${after}`],
+    object: null,
+  });
   switch (field(input, "act")) {
     case "wait":
       return say("Waiting on", "Waited on");
     case "message":
       return say("Sending a message to", "Sent a message to");
+    case "followup":
+      return say("Giving", "Gave", " a follow-up task");
+    case "interrupt":
+      return say("Interrupting", "Interrupted");
     case "stop":
       return say("Stopping", "Stopped");
     case "resume":
       return say("Resuming", "Resumed");
+    case "list":
+      return { lead: [running ? "Listing subagents" : "Listed subagents"], object: null };
     default:
       return say("Working with", "Worked with");
   }

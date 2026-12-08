@@ -222,6 +222,21 @@ describe("a step's title", () => {
     expect(stepTitle(call({ tool: "subagents", name: "closeAgent", input: { act: "stop", subagents: ["a"] } })).lead).toEqual([
       "Stopped a subagent",
     ]);
+    expect(stepTitle(call({ tool: "subagents", name: "followupTask", input: { act: "followup", subagents: ["a"] } })).lead).toEqual([
+      "Gave a subagent a follow-up task",
+    ]);
+    expect(
+      stepTitle(call({ tool: "subagents", name: "followupTask", done: false, input: { act: "followup", subagents: ["a", "b"] } })).lead,
+    ).toEqual(["Giving 2 subagents a follow-up task"]);
+    expect(stepTitle(call({ tool: "subagents", name: "interruptAgent", input: { act: "interrupt", subagents: ["a"] } })).lead).toEqual([
+      "Interrupted a subagent",
+    ]);
+    expect(stepTitle(call({ tool: "subagents", name: "listAgents", input: { act: "list", subagents: [] } })).lead).toEqual([
+      "Listed subagents",
+    ]);
+    expect(stepTitle(call({ tool: "subagents", name: "sendMessage", done: false, input: { act: "message", subagents: ["a"] } })).lead).toEqual([
+      "Sending a message to a subagent",
+    ]);
     expect(stepTitle(call({ tool: "mcp", name: "mcp__github__list_issues" }))).toEqual({
       lead: ["Used ", { name: "github" }, "'s"],
       object: "list_issues",
