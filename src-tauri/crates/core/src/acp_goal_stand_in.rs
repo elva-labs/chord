@@ -1,8 +1,11 @@
-//! A goal Chord's judge runs for an Antigravity CLI session, end to end
-//! against the stand-in for `agy acp`: the session is a real integrated
-//! session over ACP, its events go through Chord's goal loop, and the
-//! seat's judge answers what each test gives it. Chord's lines reach `agy`
-//! as `session/prompt`, as a message of the user's does.
+//! A goal Chord's judge runs for an Antigravity CLI session, against the
+//! stand-in for `agy acp`: the session is a real integrated session over
+//! ACP and its events go through Chord's goal loop, while the seat is a
+//! stand-in for the core's. It keeps the goal itself, its judge answers
+//! what each test gives it, and it has no store, lanes or journal of owed
+//! tries; the core's seat, which is the same for every harness, is tested
+//! with the loop. Chord's lines reach `agy` as `session/prompt`, as a
+//! message of the user's does.
 
 use std::collections::VecDeque;
 use std::sync::OnceLock;
@@ -30,6 +33,8 @@ struct AgySeat {
     /// How many times a change was asked of the goal.
     reports: Mutex<usize>,
     gate: Mutex<bool>,
+    /// What the account's limits say, for [`Seat::limit_spent`].
+    spent: Mutex<Option<Option<u64>>>,
 }
 
 impl AgySeat {
@@ -150,6 +155,10 @@ impl Seat for AgySeat {
         .map_err(Refused::No)?;
         *self.goal.lock().unwrap() = Some(after.clone());
         Ok(after)
+    }
+
+    fn limit_spent(&self, _session: &str) -> Option<Option<u64>> {
+        *self.spent.lock().unwrap()
     }
 }
 
@@ -335,7 +344,7 @@ fn a_paused_agy_goal_finishes_its_turn_and_goes_on_only_once_resumed() {
     let reports = seat.reports();
     h.answer("acp-ask-1", Choice::Allow);
     h.until_type("turnEnded");
-    eventually(|| seat.reports() > reports);
+    eventually(|| seat.reports() > reports && goals.settled());
     assert!(seat.judged().is_empty(), "a paused goal is not judged");
     assert_eq!(prompts(&h).len(), 1);
 
@@ -373,7 +382,7 @@ fn an_agy_turn_held_by_an_open_gate_is_judged_once_it_clears() {
     let reports = seat.reports();
     h.answer("acp-ask-1", Choice::Allow);
     h.until_type("turnEnded");
-    eventually(|| seat.reports() > reports);
+    eventually(|| seat.reports() > reports && goals.settled());
     assert!(seat.judged().is_empty(), "not judged at an open gate");
 
     // The gate clears and another session's turn ends: the turn held is
@@ -386,46 +395,88 @@ fn an_agy_turn_held_by_an_open_gate_is_judged_once_it_clears() {
     h.stop();
 }
 
-/// `agy` refuses a prompt by answering it with an error, as for its quota,
-/// which drops the message with no turn; a turn that fails is not judged
-/// either.
+/// `agy` fails a turn in words, as for its quota: a message that begins
+/// with a warning sign and an end with no usage. The turn after a continue
+/// line is not judged, keeps its try, and is the goal's last check; with
+/// the account's limit used up as Chord read it, the goal waits for it.
 #[test]
-fn an_agy_prompt_refused_or_a_turn_failed_is_not_judged() {
+fn an_agy_goal_turn_failed_in_words_is_not_judged_and_waits_for_the_limit() {
     let scenario = [
         opened(),
+        turn(STARTS, "The parser test still fails."),
         prompted(),
-        format!("has {STARTS}"),
-        r#"reply {"jsonrpc":"2.0","id":@ID@,"error":{"code":-32603,"message":"quota exhausted"}}"#
-            .to_string(),
+        format!("has {GOES_ON}"),
+        chunk("agent_message_chunk", "⚠ You have reached the quota limit."),
+        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn"}}"#.to_string(),
+        closed(),
+    ]
+    .join("\n");
+    let seat = AgySeat::with(Some(judged_goal()));
+    seat.answer(Verdict::NotMet, "the parser test fails");
+    *seat.spent.lock().unwrap() = Some(Some(2_000_000_000));
+    let (h, goals) = begin_with_goals("goal-failed", &scenario, &seat);
+    h.until_type("ready");
+    assert!(goals.start(&h.id, SESSION, &seat.kept()));
+    eventually(|| seat.kept().status == GoalStatus::WaitsForLimit && goals.settled());
+
+    let events = h.events();
+    let ended = of_type(&events, "turnEnded");
+    assert_eq!(ended.last().unwrap()["outcome"], "failed");
+    assert_eq!(seat.judged().len(), 1, "the failed turn is not judged");
+    assert_eq!(prompts(&h).len(), 2);
+    let kept = seat.kept();
+    assert_eq!(kept.tries, 1, "agy took the continue line");
+    let reason = kept.last_check.unwrap().reason;
+    assert!(
+        reason.starts_with("The goal's turn failed: ⚠ You have reached the quota limit"),
+        "{reason}"
+    );
+    assert!(reason.contains("usage limit is used up"), "{reason}");
+    h.stop();
+}
+
+/// `agy` refuses a prompt by answering it with an error: the line is
+/// dropped with no turn. A continue line refused gives its try back, and
+/// the refusal is the goal's last check.
+#[test]
+fn an_agy_continue_line_refused_gives_its_try_back_and_says_why() {
+    let scenario = [
+        opened(),
+        turn(STARTS, "The parser test still fails."),
         prompted(),
-        chunk("agent_message_chunk", "Partly"),
+        format!("has {GOES_ON}"),
         r#"reply {"jsonrpc":"2.0","id":@ID@,"error":{"code":-32603,"message":"stream broke"}}"#
             .to_string(),
         closed(),
     ]
     .join("\n");
     let seat = AgySeat::with(Some(judged_goal()));
-    seat.answer(Verdict::NotMet, "never asked");
+    seat.answer(Verdict::NotMet, "the parser test fails");
     let (h, goals) = begin_with_goals("goal-refused", &scenario, &seat);
     h.until_type("ready");
     assert!(goals.start(&h.id, SESSION, &seat.kept()));
-    h.until(|event| event["type"] == "message" && event["state"] == "dropped");
-    let reports = seat.reports();
-    h.send("Go on");
-    let ended = h.until_type("turnEnded");
-    assert_eq!(ended.last().unwrap()["outcome"], "failed");
-    eventually(|| seat.reports() > reports);
-    assert!(seat.judged().is_empty());
-    assert_eq!(prompts(&h).len(), 2);
+    let refused = || {
+        seat.kept()
+            .last_check
+            .is_some_and(|check| check.reason.starts_with("The session refused"))
+    };
+    eventually(|| refused() && goals.settled());
+
     let kept = seat.kept();
     assert_eq!((kept.status, kept.tries), (GoalStatus::Active, 0));
+    let reason = kept.last_check.unwrap().reason;
+    assert!(reason.contains("stream broke"), "{reason}");
+    assert!(reason.ends_with("The goal goes on with your next message."));
+    assert_eq!(seat.judged().len(), 1);
+    assert_eq!(prompts(&h).len(), 2);
     h.stop();
 }
 
-/// A `/goal` the user types goes to `agy` as the prompt it is, which
-/// runs its own goal; Chord keeps none and judges nothing.
+/// A `/goal` that reaches `agy` as a prompt, as one typed in its own
+/// terminal does, is `agy`'s own goal: Chord keeps none and judges
+/// nothing.
 #[test]
-fn a_goal_the_user_types_goes_to_agy_and_chord_keeps_none() {
+fn a_goal_agy_is_prompted_with_is_its_own_and_chord_keeps_none() {
     let scenario = [
         opened(),
         turn("/goal make the tests pass", "Working on the goal."),
