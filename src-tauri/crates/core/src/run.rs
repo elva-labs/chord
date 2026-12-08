@@ -1664,6 +1664,12 @@ fn plan_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<Plan> {
 /// started with any other team, or the same team since changed, ends
 /// the run it had: its record is removed, its members are in no run, and a
 /// run begins with the team as it is now.
+///
+/// With `from_here`, a lead that takes up a team partway through its
+/// conversation, the run always begins anew: whatever run it had, of any
+/// team, ended or not, is removed as above, and the new one counts from
+/// the commit its folder is at now, so what is not committed there is its
+/// change.
 #[cfg(test)]
 pub(crate) fn test_begin(
     home: &Path,
@@ -1677,6 +1683,7 @@ pub(crate) fn test_begin(
         lead,
         team,
         folder,
+        false,
     )
 }
 
@@ -1686,6 +1693,7 @@ pub fn begin(
     lead: &str,
     team: &Team,
     folder: &Path,
+    from_here: bool,
 ) -> Result<Run, String> {
     let lead = lead.trim();
     if lead.is_empty() {
@@ -1695,6 +1703,9 @@ pub fn begin(
     let runs = Runs::open(home)?;
     runs.at_once(|runs| {
         runs.prune()?;
+        if from_here {
+            runs.remove(lead)?;
+        }
         runs.reopen(lead)?;
         if let Some(run) = runs.run(lead)? {
             if run.team == *team {

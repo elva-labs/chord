@@ -7,18 +7,24 @@
    * A team's flow as it reads before it is picked: each step with who does
    * it and the model it starts on, the approvals under the step whose
    * result they approve, and who else the lead can call. It only shows;
-   * the team is changed in Settings.
+   * the team is changed in Settings. Picked in a session already under
+   * way, the Lead row names that session, and lines under the rows say
+   * what picking the team does there.
    */
   interface Props {
     team: Team;
     /** The team's name over the rows. */
     named?: boolean;
+    /** The session it is picked in leads it from where it is. */
+    self?: boolean;
+    /** What picking it does, a line each, under the rows. */
+    notes?: string[];
     testid?: string;
   }
 
-  let { team, named = true, testid = "team-flow" }: Props = $props();
+  let { team, named = true, self = false, notes = [], testid = "team-flow" }: Props = $props();
 
-  let flow = $derived(flowOf(team));
+  let flow = $derived(flowOf(team, self));
 </script>
 
 <div class="flow" data-testid={testid} data-team={team.name}>
@@ -41,6 +47,9 @@
   {#if flow.also.length > 0}
     <p class="also" data-testid="{testid}-also">Can also call {flow.also.join(", ")}</p>
   {/if}
+  {#each notes as note, at (at)}
+    <p class="also note" data-testid="{testid}-note">{note}</p>
+  {/each}
 </div>
 
 <style>
@@ -172,5 +181,16 @@
     border-top: 1px solid var(--divider, var(--rule));
     font-size: 11.5px;
     color: var(--ink-3);
+  }
+
+  .note {
+    margin-top: 8px;
+    padding-top: 7px;
+  }
+
+  .note + .note {
+    margin-top: 3px;
+    padding-top: 0;
+    border-top: 0;
   }
 </style>

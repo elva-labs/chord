@@ -242,6 +242,9 @@ struct Run {
     /// Whether the lead is started again leading `team`, as its row says,
     /// rather than beginning its run: see [`Core::integrated_start`].
     again: bool,
+    /// Whether the lead takes `team` up partway through its conversation,
+    /// beginning its run anew: see [`Core::integrated_start`].
+    from_here: bool,
     /// Which of `model` and `effort` are the user's last choice.
     last_chosen: LastChosen,
     /// What the session that asked for this one says of it, so it joins
@@ -1766,9 +1769,7 @@ impl Core {
         };
         // An account names no directory for a harness that no variable
         // moves, so none is made or given for it.
-        let config_dir = config_dir
-            .filter(|dir| !dir.trim().is_empty())
-            .filter(|_| adapter.describe().takes_account_dir());
+        let config_dir = adapter.describe().account_dir(config_dir);
         let model = model.filter(|model| !model.trim().is_empty());
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
@@ -1915,7 +1916,11 @@ impl Core {
     /// lead of a team's run that begins before its first turn, so the
     /// run's holds are on from then. Given no `instructions`, it is told
     /// the team's members and gates in their place, and unless the team
-    /// says otherwise it reads only and delegates only. A later start of
+    /// says otherwise it reads only and delegates only. With `from_here`,
+    /// a conversation taken up with `team` takes the team up from there:
+    /// its run begins anew from the commit the folder is at, what is not
+    /// committed counting as its change, and whatever run the lead had is
+    /// removed. A later start of
     /// the lead needs no `team`: its run holds on, and it is told the team
     /// the run began with. With `again`, a lead whose row says it leads
     /// `team` is started again as the lead of the run its token has kept:
@@ -1949,6 +1954,7 @@ impl Core {
         plugin_start: Option<&str>,
         team: Option<&str>,
         again: bool,
+        from_here: bool,
         last_chosen: LastChosen,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
@@ -1983,6 +1989,7 @@ impl Core {
                 .filter(|team| !team.is_empty())
                 .map(str::to_string),
             again,
+            from_here,
             last_chosen,
             joining,
             wrap_up_at,
@@ -2068,6 +2075,9 @@ impl Core {
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
+        // An account names no directory for a harness that no variable
+        // moves on this machine, whatever the window that sent it runs on.
+        let config_dir = adapter.describe().account_dir(config_dir);
         let environment = env::environment();
         let opened = project.to_string_lossy().to_string();
         let instructions = instructions.filter(|text| !text.trim().is_empty());
@@ -2081,7 +2091,6 @@ impl Core {
             .session
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
-        let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let model = model.filter(|model| !model.trim().is_empty());
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
@@ -2554,7 +2563,7 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&self.registry, home, lead, &team, folder)?;
+            crate::run::begin(&self.registry, home, lead, &team, folder, run.from_here)?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -4098,8 +4107,12 @@ fn start_mode(
     protocol.resumed_mode(home?, config_dir, env, folder, resumed?)
 }
 
+/// The user's home: the one Chord names to its daemon where the agent it
+/// runs under has another, else the process's own.
 pub fn home_directory() -> Option<PathBuf> {
-    std::env::var_os("HOME")
+    std::env::var_os(crate::adapter::USER_HOME_VAR)
+        .filter(|home| Path::new(home).is_absolute())
+        .or_else(|| std::env::var_os("HOME"))
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
 }
@@ -5266,6 +5279,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                false,
                 Default::default(),
                 None,
                 None,
@@ -5454,6 +5468,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -5845,6 +5860,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     false,
+                    false,
                     Default::default(),
                     None,
                     None,
@@ -5904,6 +5920,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -5975,6 +5992,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: Some(team.into()),
             again: true,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -5987,6 +6005,7 @@ pub(crate) mod tests {
         };
         let first = Run {
             again: false,
+            from_here: false,
             session: None,
             ..again("lead", "quick fix")
         };
@@ -6036,6 +6055,7 @@ pub(crate) mod tests {
         // A start that does not say again is untouched.
         let mut plain = Run {
             again: false,
+            from_here: false,
             ..again("lead", "quick fix")
         };
         assert_eq!(core.lead_again(&mut plain).unwrap(), None);
@@ -6053,6 +6073,150 @@ pub(crate) mod tests {
         }
         assert!(core.run_end("lead").unwrap());
         assert!(crate::run::state(home.path(), "lead").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_lead_taking_a_team_up_partway_begins_its_run_from_here_and_a_switch_begins_another() {
+        use crate::run::tests::{commit, started, write};
+        let (home, dir) = started("api-from-here", crate::team::QUICK_FIX, &[]);
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(home.path())
+        };
+        let resumed = |team: &str| Run {
+            agent: "claude-code".into(),
+            project: dir.path().to_path_buf(),
+            cwd: None,
+            session: Some("conversation".into()),
+            token: Some("lead".into()),
+            model: Some("sonnet".into()),
+            mode: None,
+            effort: Some("high".into()),
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: Some(team.into()),
+            again: false,
+            from_here: true,
+            last_chosen: LastChosen::default(),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+            account: None,
+        };
+        crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
+        // Work the session did as an agent, one commit and one file not
+        // committed, before the team is taken up.
+        write(&dir, "src/lib.rs", "pub fn lib() {}\n");
+        commit(&dir);
+        let at_pick = crate::git::head(&dir);
+        write(&dir, "src/main.rs", "fn main() { work() }\n");
+        crate::run::end(home.path(), "lead").unwrap();
+        let joined = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.engage(&joined, dir.path(), Some("conversation"))
+            .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(
+            state.run.base, at_pick,
+            "it counts from the commit at the pick"
+        );
+        assert_eq!(state.plan, None, "nothing of the run before is taken over");
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/main.rs".to_string()],
+            "what was not committed is its change"
+        );
+        // The lead keeps the model and effort it ran at, and is told the team.
+        let mut lead = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.tell_lead(&mut lead).unwrap();
+        assert_eq!(lead.model.as_deref(), Some("sonnet"));
+        assert_eq!(lead.effort.as_deref(), Some("high"));
+        assert!(lead
+            .instructions
+            .as_deref()
+            .is_some_and(|told| told.starts_with("You lead the Chord team \"Ship with checks\".")));
+        // A switch ends that run and begins the next from the commit at the
+        // switch, the earlier run's work not committed counting in its change.
+        crate::run::plan(home.path(), "lead", "Build it.", &[]).unwrap();
+        commit(&dir);
+        let at_switch = crate::git::head(&dir);
+        write(&dir, "src/more.rs", "fn more() {}\n");
+        assert!(core.run_end("lead").unwrap());
+        core.engage(
+            &resumed(crate::team::QUICK_FIX),
+            dir.path(),
+            Some("conversation"),
+        )
+        .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert_eq!(state.run.base, at_switch);
+        assert_eq!(state.plan, None);
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/more.rs".to_string()]
+        );
+        // A fresh conversation started with the team its run has goes on
+        // with that run, as before.
+        crate::run::plan(home.path(), "lead", "Keep it.", &[]).unwrap();
+        let first = Run {
+            session: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&first, dir.path(), None).unwrap();
+        let kept = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert!(kept.plan.is_some());
+        // So does a conversation taken up with its team not from here,
+        // whether or not it has a session to resume.
+        let resumed_not_here = Run {
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&resumed_not_here, dir.path(), Some("conversation"))
+            .unwrap();
+        let kept = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert!(kept.plan.is_some(), "only from_here begins anew");
+        // A team taken up from here where the session went on from notes,
+        // with no session to resume, begins anew all the same.
+        let from_notes = Run {
+            session: None,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&from_notes, dir.path(), None).unwrap();
+        let anew = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(anew.plan, None, "from_here begins anew without a session");
+        // A lead that leaves its team ends the run, and its next start,
+        // with no team, neither reopens the run nor is told the team.
+        assert!(core.run_end("lead").unwrap());
+        let left = Run {
+            team: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&left, dir.path(), Some("conversation"))
+            .unwrap();
+        let mut told = Run {
+            team: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.tell_lead(&mut told).unwrap();
+        assert_eq!(told.instructions, None, "a lead that left is told no team");
+        assert_eq!(crate::run::lead_of(home.path(), "lead").unwrap(), None);
     }
 
     #[test]
@@ -6089,6 +6253,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: team.map(str::to_string),
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining,
             wrap_up_at: None,
@@ -6295,6 +6460,7 @@ pub(crate) mod tests {
             cwd: None,
             session: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             token: Some("lead".into()),
             model: model.map(str::to_string),
@@ -6462,6 +6628,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                false,
                 Default::default(),
                 None,
                 None,
@@ -6510,6 +6677,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 team,
+                false,
                 false,
                 Default::default(),
                 joining,
@@ -7461,6 +7629,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -7956,6 +8125,102 @@ pub(crate) mod tests {
         );
         assert_eq!(reads(), 1);
         assert_eq!(plan_of(read), Some(dir.to_string_lossy().to_string()));
+    }
+
+    /// A conversation harness that keeps the account directory each start
+    /// is given, and refuses the start once it has. Its description says
+    /// whether a variable moves its directory on the machine running it.
+    struct Remote(&'static adapter::Description);
+    static GIVEN_DIRS: std::sync::Mutex<Vec<(String, Option<String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    const KEPT_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("kept"),
+        dir_var: Cow::Borrowed(""),
+        ..SIGNING_HARNESS
+    };
+    const MOVED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("moved"),
+        dir_var: Cow::Borrowed("HOME"),
+        ..SIGNING_HARNESS
+    };
+
+    impl adapter::Harness for Remote {
+        fn describe(&self) -> &adapter::Description {
+            self.0
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+            Some(&crate::antigravity_acp::ANTIGRAVITY_ACP)
+        }
+        fn start(&self, ctx: &adapter::StartCtx) -> Result<adapter::Start, String> {
+            GIVEN_DIRS
+                .lock()
+                .unwrap()
+                .push((self.0.id.to_string(), ctx.config_dir.map(str::to_string)));
+            Err("recorded".into())
+        }
+    }
+
+    /// A window describes a harness by its own machine, so one whose
+    /// account moves the harness's home may send a directory to a core
+    /// where nothing moves it. That core starts the conversation with none.
+    #[test]
+    fn a_conversation_is_given_an_account_directory_only_where_a_variable_moves_it() {
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(Remote(&KEPT_HARNESS)))
+            .unwrap();
+        registry
+            .register(std::sync::Arc::new(Remote(&MOVED_HARNESS)))
+            .unwrap();
+        let home = Scratch::new("api-integrated-account-dir");
+        let core = core_at_with_registry(&home, registry);
+        for agent in ["kept", "moved"] {
+            let started = core.integrated_start(
+                agent,
+                &home,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("~/.gemini-work"),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                false,
+                Default::default(),
+                None,
+                None,
+                None,
+            );
+            assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
+        }
+        let given = GIVEN_DIRS.lock().unwrap().clone();
+        assert_eq!(
+            given,
+            [
+                ("kept".to_string(), None),
+                ("moved".to_string(), Some("~/.gemini-work".to_string())),
+            ]
+        );
     }
 
     /// The plan a limits event says, where it is one.
@@ -10934,6 +11199,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,

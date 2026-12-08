@@ -36,6 +36,11 @@ use crate::acp::{Acp, Busy, Meta, OwnTools, Profile, ReadsOnly, Trust, Uses};
 /// starts only in a folder the user's own settings for it trust, or whose
 /// project they do, and trusting one from Chord adds it there, as its own
 /// question in a terminal does.
+///
+/// Under an account, which is a home of its own, it runs under that home,
+/// and reads its mode from the settings there. A conversation is not
+/// started under a home with no login, since `agy acp` would ask for a
+/// sign-in with no terminal to ask in.
 pub static ANTIGRAVITY: Profile = Profile {
     name: "antigravity",
     label: "Antigravity CLI",
@@ -71,6 +76,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         trust: crate::antigravity::trust_folder,
     }),
     compact: Some("/compact"),
+    account_home: Some(crate::antigravity::conversation_signed_in),
 };
 
 pub static ANTIGRAVITY_ACP: Acp = Acp::new(&ANTIGRAVITY);

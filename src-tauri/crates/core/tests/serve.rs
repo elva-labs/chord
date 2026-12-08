@@ -422,3 +422,34 @@ fn installer_hook_subcommands_are_dispatched_without_usage_output() {
         assert!(output.stderr.is_empty(), "{command}");
     }
 }
+
+/// A hook of a session under an account's home finds the user's files by
+/// the home Chord names to the daemon, not by the account's `HOME`.
+#[test]
+fn a_hook_under_an_account_s_home_writes_under_the_user_s() {
+    let home = Scratch::new("serve-account-home-user");
+    let account = Scratch::new("serve-account-home-account");
+    let log = home.join("log.jsonl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chord-remote"))
+        .args(["antigravity-start", &*log.to_string_lossy()])
+        .env("HOME", &*account)
+        .env("CHORD_HOME", &*home)
+        .env("CHORD_SESSION", "the-token")
+        .env("ANTIGRAVITY_CONVERSATION_ID", "c1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"conversationId":"c1","rootConversationId":"c1","hookEventName":"SessionStart"}"#,
+        )
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let id = chord_core::antigravity_install::id_path(&home, "the-token");
+    assert_eq!(std::fs::read_to_string(id).unwrap(), "c1\n");
+    assert!(!chord_core::home::dir(&account).exists());
+}

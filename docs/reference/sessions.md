@@ -1219,8 +1219,10 @@ agents by title, with a lock on each that reads only, and typing narrows
 it; a long list shows its first rows and how many more there are. Before
 the first message the list starts with No agent and ends with New agent,
 which opens the settings on a new agent's form. After it, the heading says
-the agent works from the next message, and only the agents are offered,
-since what the conversation was told stays in it. Picking an agent sets
+the agent works from the next message, and the agents are offered with
+the teams under them, starting with No agent while the session leads a
+team; picking a team there, or leaving one, is described in
+[teams](../teams.md#in-the-window). Picking an agent sets
 its model where that is on the session's harness, its effort where it names
 no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent

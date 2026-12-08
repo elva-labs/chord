@@ -211,7 +211,12 @@ fn it_is_described_and_found_by_its_id() {
     assert!(caps.turn_models);
     assert_eq!(caps.send_now, crate::adapter::SendNow::Steers);
     assert_eq!(caps.cold_after_minutes, None);
-    assert!(!adapter.describe().takes_account_dir());
+    // An account is a home of its own on macOS, and moves nothing elsewhere.
+    assert_eq!(
+        adapter.describe().takes_account_dir(),
+        cfg!(target_os = "macos")
+    );
+    assert_eq!(adapter.describe().moves_home(), cfg!(target_os = "macos"));
 }
 
 #[test]
@@ -502,15 +507,46 @@ fn the_first_prompt_follows_and_cannot_be_a_flag() {
     assert_eq!(resumed[1..], args[..]);
 }
 
+/// On macOS a session under an account runs under the account's home,
+/// names the user's to Chord's daemon and gives zsh Chord's startup folder,
+/// which hands the user's home back to the agent's commands. Elsewhere an
+/// account moves nothing. Either way the session is named.
 #[cfg(unix)]
 #[test]
-fn an_account_s_directory_moves_nothing_and_the_session_is_named() {
+fn an_account_s_directory_is_the_home_it_runs_under_and_the_session_is_named() {
     let dir = stand_in("antigravity-account");
     let vars = vars_with_path(&dir);
-    let own = PathBuf::from("/home/ada/.agy-work");
+    let home = dir.join("ada");
+    let account = dir.join("agy-work");
+    let account_text = account.to_string_lossy().into_owned();
+    let settings_file = account.join(".gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(settings_file.parent().unwrap()).unwrap();
+    std::fs::write(&settings_file, r#"{"toolPermission":"strict"}"#).unwrap();
+    let start = Antigravity
+        .start(&StartCtx {
+            home: Some(&home),
+            project: &dir,
+            config_dir: Some(&account_text),
+            vars: &vars,
+            model: None,
+            cache_ttl: None,
+            compact_at: None,
+            profile: None,
+            afresh: false,
+            wrap_up_at: None,
+        })
+        .unwrap();
+    // The tool permission is the account's, under the home it runs under.
+    let permission = AntigravityStart::of(&start).permission;
+    assert_eq!(
+        permission == ToolPermission::Strict,
+        cfg!(target_os = "macos"),
+        "{permission:?}"
+    );
     let ctx = LaunchCtx {
-        config_dir: Some(&own),
+        config_dir: Some(&account),
         token: Some("the-token"),
+        start: &start,
         ..ctx(&dir, &vars)
     };
     let (args, env) = run(Antigravity.launch(&ctx, "s-1").unwrap(), &dir);
@@ -519,7 +555,18 @@ fn an_account_s_directory_moves_nothing_and_the_session_is_named() {
         env.get(crate::adapter::SESSION_VAR).map(String::as_str),
         Some("the-token")
     );
-    assert!(!env.values().any(|value| value.contains(".agy-work")));
+    let named = |key: &str| env.get(key).map(String::as_str);
+    if cfg!(target_os = "macos") {
+        assert_eq!(named("HOME"), Some(&*account.to_string_lossy()));
+        assert_eq!(named("CHORD_HOME"), Some(&*home.to_string_lossy()));
+        assert_eq!(
+            named("ZDOTDIR"),
+            Some(&*crate::account_home::zdotdir(&home).to_string_lossy())
+        );
+    } else {
+        assert!(!env.values().any(|value| value.contains("agy-work")));
+        assert!(!env.contains_key("CHORD_HOME") && !env.contains_key("ZDOTDIR"));
+    }
     assert!(!env.contains_key(crate::adapter::CLAUDE_CONFIG_VAR));
     assert!(!env.contains_key(crate::adapter::CODEX_HOME_VAR));
 }

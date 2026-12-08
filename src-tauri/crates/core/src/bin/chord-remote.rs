@@ -5,54 +5,42 @@
 //! out. The desktop app starts it over SSH and drives it exactly as it
 //! drives its own core; nothing on this side knows it is remote. Each
 //! request gets a thread, so a slow `git status` never holds up a keystroke
-//! bound for a pty. It ends when stdin does.
+//! bound for a pty. What goes out goes through the core's hub, with stdout
+//! as its one client. It ends when stdin does.
 
-use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::io::BufRead;
+use std::sync::{Arc, Once};
+use std::time::Duration;
 
-use chord_core::protocol::{agreed, dispatch, Message, Request};
-use chord_core::{Core, Output, Sink};
-use serde_json::Value;
+use chord_core::hub::{Hub, Limits};
+use chord_core::protocol::Request;
+use chord_core::Core;
 
-/// Everything going out shares one writer and goes out whole: a line at a
-/// time, under a lock, flushed, so two threads never interleave.
-struct Stdout(Mutex<std::io::Stdout>);
-
-impl Stdout {
-    fn send(&self, message: &Message) {
-        let Ok(line) = serde_json::to_string(message) else {
-            return;
-        };
-        let mut out = self.0.lock().expect("stdout lock");
-        // A failed write means the other end is gone; the reader will see
-        // EOF next and the process ends there.
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
-    }
-}
-
-/// The core's events, out on the same writer.
-struct Events(Arc<Stdout>);
-
-impl Sink for Events {
-    fn emit(&self, event: &str, payload: Value) {
-        self.0.send(&Message::event(event, payload));
-    }
-}
+/// How long what is queued for stdout may take to go out once stdin ends.
+const LAST_WORDS: Duration = Duration::from_secs(5);
 
 fn serve(registry: chord_core::adapter::Registry) {
-    let out = Arc::new(Stdout(Mutex::new(std::io::stdout())));
-    let core = Arc::new(Core::with_registry(
-        Arc::new(Events(Arc::clone(&out))),
-        registry,
-    ));
+    let hub = Hub::new(Limits::default());
+    let core = Arc::new(Core::with_registry(hub.clone(), registry));
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");
     }
+    // Stdout is the one client. One that falls so far behind that the hub
+    // cuts it off has lost what it was sent, so the daemon ends as it would
+    // at the end of stdin. It hears every event from the first, those the
+    // core emitted while starting included.
+    let cut_off = {
+        let core = Arc::clone(&core);
+        Box::new(move || {
+            std::thread::spawn(move || {
+                eprintln!("the desktop fell too far behind");
+                stop_all(&core);
+                std::process::exit(1);
+            });
+        })
+    };
+    let (client, _) = hub.connect(Box::new(std::io::stdout()), Some(cut_off), Some(0));
 
-    // The protocol this connection's hello agreed, 0 until one has.
-    let protocol = Arc::new(AtomicU32::new(0));
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -67,31 +55,21 @@ fn serve(registry: chord_core::adapter::Registry) {
             }
         };
         let core = Arc::clone(&core);
-        let out = Arc::clone(&out);
-        let protocol = Arc::clone(&protocol);
-        std::thread::spawn(move || {
-            let for_output = Arc::clone(&out);
-            let make_output = move |id: &str| -> Output {
-                let id = id.to_string();
-                Box::new(move |bytes: &[u8]| {
-                    for_output.send(&Message::output(&id, bytes));
-                    true
-                })
-            };
-            let answer = dispatch(&core, &request.method, request.params, make_output);
-            if let Some(picked) = agreed(&request.method, &answer) {
-                protocol.store(picked, Ordering::SeqCst);
-            }
-            let answer = match answer {
-                Ok(result) => Message::ok(request.id, result),
-                Err(error) => Message::err(request.id, error),
-            };
-            out.send(&answer);
-        });
+        let hub = Arc::clone(&hub);
+        std::thread::spawn(move || hub.serve(&core, client, request));
     }
-    // The desktop is gone: no agent or sign-in is left running for it.
-    core.sign_in_cancel_all();
-    core.integrated_stop_all();
+    stop_all(&core);
+    hub.flush(client, LAST_WORDS);
+}
+
+/// The desktop is gone: no agent or sign-in is left running for it. Runs
+/// once, whichever of stdin's end and a cut-off comes first.
+fn stop_all(core: &Core) {
+    static STOPPED: Once = Once::new();
+    STOPPED.call_once(|| {
+        core.sign_in_cancel_all();
+        core.integrated_stop_all();
+    });
 }
 
 /// `connect [--host <address>] [--port <n>]`: pairs this machine with a

@@ -3089,3 +3089,63 @@ fn a_claude_code_without_the_goal_command_has_chord_s_judge_run_the_goal() {
     assert_eq!(sent_holding(&h, "/goal"), 0);
     h.stop();
 }
+
+/// What a session says goes to the recorder and to a hub, in that order
+/// of being told, so the recorder hears nothing the hub has not let go of.
+struct Both(Arc<crate::hub::Hub>, Arc<dyn crate::events::Sink>);
+
+impl crate::events::Sink for Both {
+    fn emit(&self, event: &str, payload: Value) {
+        self.0.emit(event, payload.clone());
+        self.1.emit(event, payload);
+    }
+}
+
+#[test]
+fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
+    use crate::hub::{testing::Stuck, Hub, Limits};
+    // More pieces than the outbox lets wait before it stops reading the
+    // agent, so a hub that waited on its client would hold the turn up.
+    let pieces: Vec<String> = (0..OUTBOX_FULL * 3)
+        .map(|n| format!(r#"say {{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"piece {n} "}}}},"parent_tool_use_id":null}}"#))
+        .collect();
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null}"#,
+        r#"say {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null}"#,
+        &pieces.join("\n"),
+        r#"say {"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":null}"#,
+        r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null}"#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let hub = Hub::new(Limits {
+        queue_bytes: 4096,
+        ..Limits::default()
+    });
+    let stuck = Stuck::default();
+    let (never_reads, _) = hub.connect(Box::new(stuck.clone()), stuck.closer(), None);
+    let h = start_tapped(
+        "hub-stuck",
+        &scenario,
+        Arc::new(Sessions::default()),
+        false,
+        |sink| Arc::new(Both(Arc::clone(&hub), sink)),
+        |_| {},
+    );
+    h.until_type("ready");
+    h.send("go");
+    let ended = h.until_type("turnEnded");
+    assert_eq!(ended.last().unwrap()["outcome"], "done");
+    assert!(
+        stuck.let_gone(),
+        "the client that never reads was never cut off"
+    );
+    assert_eq!(hub.attached(), 0);
+    assert!(!hub.flush(never_reads, Duration::ZERO));
+    h.stop();
+}

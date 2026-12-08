@@ -576,7 +576,7 @@ impl Engine {
         {
             let mut locked = self.folder().lock()?;
             locked.state.setup = Setup::Done;
-            locked.state.feed = feed;
+            locked.state.listed_to(feed);
             locked.save()?;
         }
         self.note_local(now)?;

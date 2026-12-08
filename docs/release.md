@@ -95,6 +95,12 @@ hands them back to it, so a change to either follows three rules. Settings
 and stored state only grow. A version ignores what it does not know in a
 file it reads and does not reject the file. A change to the shape of
 something stored says how the version before it reads the result.
+A version that reads past what it does not know, as the account sync
+reads the account's changes past kinds of record it does not know, notes
+what it knew up to where it read, so a later version takes in what was
+passed over. A version before it keeps the note as it came while it reads
+on, so a note for an earlier point tells the later version to take in
+everything again.
 
 Pre-releases are cut from main. A fix that stable needs while main holds
 work that is not ready for everyone goes on a branch from the last stable

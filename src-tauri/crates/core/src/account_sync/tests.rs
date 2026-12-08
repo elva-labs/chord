@@ -6,6 +6,8 @@ mod body;
 mod incoming;
 #[path = "tests/join.rs"]
 mod join;
+#[path = "tests/kinds_read.rs"]
+mod kinds_read;
 #[path = "tests/moving.rs"]
 mod moving;
 #[path = "tests/named.rs"]

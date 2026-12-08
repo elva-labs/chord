@@ -1359,6 +1359,10 @@
             <button class="link undo" tabindex="-1" data-thread-item onclick={onUndo} data-testid="rewound-undo">Undo</button>
           {/if}
         </div>
+      {:else if entry.kind === "team"}
+        <div class="divider" data-testid="team-line">
+          <span><Plain text={entry.text} />, <time class="num">{dayName(entry.at)} {clock(entry.at)}</time></span>
+        </div>
       {:else if entry.kind === "compaction"}
         <div class="divider" data-testid="compaction">
           <span>
