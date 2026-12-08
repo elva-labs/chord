@@ -334,8 +334,11 @@ test("a long objective scrolls in the opened line, which keeps its actions and t
 
   const scroll = shown(page, "goal-body-scroll");
   const box = await scroll.boundingBox();
-  expect(box!.height).toBeLessThanOrEqual(640 * 0.4 + 1);
+  expect(box!.height).toBeLessThanOrEqual(640 * 0.3 + 1);
   expect(await scroll.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // Only the objective scrolls: who checks and the facts stay in sight.
+  for (const testid of ["goal-who", "goal-used", "goal-turns", "goal-set-by"])
+    await expect(shown(page, testid)).toBeInViewport({ ratio: 1 });
   for (const testid of ["goal-edit", "goal-pause", "goal-clear", "goal-toggle", "composer-input"])
     await expect(shown(page, testid)).toBeInViewport({ ratio: 1 });
 });
@@ -373,6 +376,13 @@ test("the keyboard goes back to the composer as the form closes, and Escape clos
   );
   expect(interrupts).toEqual([]);
   await agent(page, `f.endTurn("${H}");`);
+
+  // So does Escape after a click on the objective's text.
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-body-scroll").click();
+  await page.keyboard.press("Escape");
+  await expect(shown(page, "goal-body")).toHaveCount(0);
+  await expect(shown(page, "goal-toggle")).toBeFocused();
 
   // Cancel after Edit gives the keyboard back to Edit on the line still open.
   await shown(page, "goal-toggle").click();
@@ -457,5 +467,43 @@ test("a row says its goal met once: later turns bring back the agent's note unti
 
   // A change of the goal says so again.
   await engine(page, { status: "stopped", tries: 5 });
+  await expect(note).toHaveText("Goal stopped");
+});
+
+test("a goal that stops again after a resume says so on its row again", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["claude-code"],
+    integrable: ["claude-code"],
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  const goalRow = await page.locator(".session.on[data-row]").getAttribute("data-row");
+  await agent(page, `f.startTurn("${H}");`);
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await engine(page, { status: "stopped", tries: 5 });
+  await agent(page, `f.turn("${H}", "Two export tests still fail.");`);
+
+  const note = page.getByTestId("session-goal-note");
+  await expect(note).toHaveText("Goal stopped");
+  const row = page.locator(`[data-row="${goalRow}"] > [data-testid="session-row"]`);
+  const other = page.locator(`[data-row^="session:"]:not([data-row="${goalRow}"]) > [data-testid="session-row"]`).first();
+  await row.click();
+  await expect(note).toHaveCount(0);
+
+  // Resumed on screen, then stopped again while another session is.
+  await shown(page, "goal-line-resume").click();
+  await expect(shown(page, "goal-line")).not.toHaveAttribute("data-state", "stopped");
+  await shown(page, "composer-input").fill("Try again.");
+  await page.keyboard.press("Enter");
+  await other.click();
+  await engine(page, { status: "stopped", tries: 5 });
+  await agent(page, `f.turn("${H}", "Still two failing.");`);
   await expect(note).toHaveText("Goal stopped");
 });

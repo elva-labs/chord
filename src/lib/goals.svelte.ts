@@ -275,7 +275,7 @@ export function rowGoalNote(sessionKey: string, goal: SessionGoal | null, unread
 
 /** The session on screen shows where its goal stands. */
 export function sawGoal(sessionKey: string, goal: SessionGoal | null) {
-  if (goal === null || goalNote(goal) === null) return;
+  if (goal === null) return;
   const mark = noteMark(goal);
   if (noteSeen.get(sessionKey) !== mark) noteSeen.set(sessionKey, mark);
 }

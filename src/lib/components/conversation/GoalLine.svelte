@@ -258,6 +258,7 @@
     class:wbox={warm}
     role="group"
     aria-label="Goal"
+    tabindex="-1"
     onkeydown={lineKeys}
     data-testid="goal-line"
     data-state={stands.kind}
@@ -300,8 +301,8 @@
     </div>
     {#if open}
       <div class="gbody" data-testid="goal-body">
-        <div class="gscroll" data-testid="goal-body-scroll">
-          <div class="obj"><Plain text={goal.objective} /></div>
+        <div class="gfacts">
+          <div class="obj" tabindex="-1" data-testid="goal-body-scroll"><Plain text={goal.objective} /></div>
           <p class="by" data-testid="goal-who">{checks}</p>
           <dl class="facts">
             <dt>Used</dt>
@@ -349,6 +350,13 @@
     font-family: var(--chrome);
     font-size: var(--conv-meta);
     color: var(--ink-2);
+  }
+
+  /* Focused by a click on its text, so Escape reaches it; its controls
+     show the keyboard's place. */
+  .gbox:focus,
+  .obj:focus {
+    outline: none;
   }
 
   .gbox.edit {
@@ -530,17 +538,17 @@
     padding: 10px 14px 12px 34px;
   }
 
-  /* Above the actions, so a long objective scrolls and Edit, Pause and
-     Clear goal stay in reach. */
-  .gscroll {
+  .gfacts {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    max-height: 40vh;
-    overflow-y: auto;
   }
 
+  /* A long objective scrolls on its own, so who checks, the facts, Edit,
+     Pause and Clear goal stay in sight. */
   .obj {
+    max-height: 30vh;
+    overflow-y: auto;
     font-size: var(--conv-small);
     line-height: 1.5;
     color: var(--ink);
