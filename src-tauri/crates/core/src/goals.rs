@@ -177,8 +177,9 @@ pub struct Goal {
     /// laid over a later one that reached the same number. Empty for one
     /// kept before goals had it.
     pub streak: String,
-    /// The user paused it: the running turn finishes and no more goal
-    /// turns start until Resume.
+    /// Paused, by the user or by Chord for a goal line whose fate is not
+    /// known ([`UNKNOWN_LINE`], given as [`Goal::last_check`]): the running
+    /// turn finishes and no more goal turns start until Resume.
     pub paused: bool,
     /// When it was set, in seconds since the epoch.
     pub set_at: u64,
@@ -242,6 +243,26 @@ impl Goal {
             return false;
         }
         self.paused = true;
+        self.updated_at = now;
+        true
+    }
+
+    /// Paused by Chord at `now` for a goal line that was about to go when
+    /// a Chord stopped, whether the session took it not known, with
+    /// [`UNKNOWN_LINE`] as its last check so the window says why. Says
+    /// whether that changed it.
+    pub fn pause_for_unknown_line(&mut self, now: u64) -> bool {
+        let told = self
+            .last_check
+            .as_ref()
+            .is_some_and(|check| check.reason == UNKNOWN_LINE);
+        if self.paused && told {
+            return false;
+        }
+        self.paused = true;
+        if !told {
+            self.last_check = Some(GoalCheck::new(UNKNOWN_LINE, now));
+        }
         self.updated_at = now;
         true
     }
@@ -528,6 +549,20 @@ impl Owed {
         goal.generation == self.generation
             && goal.streak == self.streak
             && goal.tries == self.before
+    }
+
+    /// Applies it to `goal`, read under the store's lock where no line is
+    /// on its way, at `now`: a try whose line went is counted, and a
+    /// reservation that belongs there pauses it for [`UNKNOWN_LINE`].
+    /// Says whether it changed `goal`.
+    pub fn apply(&self, goal: &mut Goal, now: u64) -> bool {
+        if self.went {
+            self.settle(goal)
+        } else if self.belongs(goal) {
+            goal.pause_for_unknown_line(now)
+        } else {
+            false
+        }
     }
 
     /// Counts the try on `goal` where its line went and it belongs there.

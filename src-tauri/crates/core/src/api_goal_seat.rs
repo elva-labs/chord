@@ -444,7 +444,12 @@ mod tests {
     /// The tries the store file itself holds for `c1`, without the try
     /// kept beside it.
     fn written_tries(store: &SessionStore) -> u32 {
-        store.get().unwrap().data.goals["c1"].tries
+        written(store.path()).goals["c1"].tries
+    }
+
+    /// The store as its file holds it, read without applying anything.
+    fn written(path: &Path) -> crate::session_store::SessionData {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
     /// A line the session took whose try could not be written is not a
@@ -540,6 +545,39 @@ mod tests {
         let kept = restarted.goal("c1").unwrap().unwrap();
         assert_eq!(kept.tries, MOST_TRIES - 1, "only lines that went count");
         assert!(kept.paused);
+    }
+
+    /// A reservation left by a Chord that stopped shows its goal paused,
+    /// and why, from the first read of the store after a restart, before
+    /// anything writes the goal.
+    #[test]
+    fn a_line_reserved_before_a_restart_shows_its_goal_paused_from_the_first_read() {
+        let (home, store, goal) = store_with("goal-reserved-first-read", |goal| goal.tries = 3);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deliver(&store, &goal.generation, "c1", &mut one_more, || {
+                panic!("Chord stops before the session takes the line")
+            })
+        }));
+        drop(store);
+        let path = crate::session_store::store_path(home.path());
+        assert!(
+            !written(&path).goals["c1"].paused,
+            "nothing wrote the goal yet"
+        );
+
+        let restarted = SessionStore::new(
+            home.path(),
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        let read = restarted.get().unwrap().data.goals["c1"].clone();
+        assert!(read.paused);
+        assert_eq!(read.tries, 3, "only lines that went count");
+        assert_eq!(
+            read.last_check.as_ref().map(|check| check.reason.as_str()),
+            Some(crate::goals::UNKNOWN_LINE)
+        );
+        assert!(owed(&restarted).is_none());
+        assert_eq!(restarted.goal("c1").unwrap().unwrap(), read);
     }
 
     /// The goal a reservation paused goes on once the user resumes it.

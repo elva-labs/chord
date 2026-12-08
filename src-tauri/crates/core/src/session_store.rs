@@ -52,9 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{
-    Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED, UNKNOWN_LINE,
-};
+use crate::goals::{Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -921,11 +919,14 @@ impl SessionStore {
         }
         let _file_lock = lock_resolved(&target)?;
         Ok(match read_file(&target) {
-            Found::Whole(data) => Stored {
-                stored: true,
-                unreadable: false,
-                data: *data,
-            },
+            Found::Whole(mut data) => {
+                self.settle_owed(&target, &mut data);
+                Stored {
+                    stored: true,
+                    unreadable: false,
+                    data: *data,
+                }
+            }
             Found::Missing => Stored {
                 stored: false,
                 unreadable: false,
@@ -965,6 +966,7 @@ impl SessionStore {
         let _file_lock = lock_resolved(&target)?;
         match read_file(&target) {
             Found::Whole(mut existing) => {
+                self.settle_owed(&target, &mut existing);
                 if existing.merge_from(held) {
                     existing.revision = existing.revision.saturating_add(1);
                     write_atomic_resolved(&target, &render(&existing)?)?;
@@ -1109,16 +1111,10 @@ impl SessionStore {
         })
     }
 
-    /// The goal kept for conversation `id`, if any, with a try owed to it
-    /// counted.
+    /// The goal kept for conversation `id`, if any, with what is owed to
+    /// it applied, as [`SessionStore::get`] does.
     pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
-        let mut goal = self.get()?.data.goals.get(id).cloned();
-        if let Some(goal) = goal.as_mut() {
-            if let Some(owed) = read_owed(&resolve_path(&self.path))?.get(id) {
-                owed.settle(goal);
-            }
-        }
-        Ok(goal)
+        Ok(self.get()?.data.goals.get(id).cloned())
     }
 
     /// Writes the try owed to the goal of conversation `id`, if one is.
@@ -1143,19 +1139,63 @@ impl SessionStore {
         let target = resolve_path(&self.path);
         let _file_lock = lock_resolved(&target)?;
         match read_file(&target) {
-            Found::Whole(data) => {
-                let mut goal = data.goals.get(id).cloned();
-                if let Some(goal) = goal.as_mut() {
-                    if let Some(owed) = read_owed(&target)?.get(id) {
-                        owed.settle(goal);
-                    }
-                }
-                Ok(hold(goal))
+            Found::Whole(mut data) => {
+                self.settle_owed(&target, &mut data);
+                Ok(hold(data.goals.get(id).cloned()))
             }
             Found::Missing => {
                 Err("the session store has not been initialized yet; hand over first".into())
             }
             Found::Unreadable(reason) => Err(reason),
+        }
+    }
+
+    /// Applies the tries owed beside the store at `target` to `data`, read
+    /// under the store's lock, where no goal line is on its way: a try
+    /// whose line went is counted, and a reservation pauses its goal for
+    /// [`crate::goals::UNKNOWN_LINE`]. Each read does it, so the window
+    /// shows a goal so paused, and why, from the moment the store is read.
+    /// Where the store cannot be written, `data` still shows them and the
+    /// journal stays for the next read or write.
+    fn settle_owed(&self, target: &Path, data: &mut SessionData) {
+        let owed = match read_owed(target) {
+            Ok(owed) if owed.is_empty() => return,
+            Ok(owed) => owed,
+            Err(error) => {
+                eprintln!("chord: {error}");
+                return;
+            }
+        };
+        let now = now_secs();
+        let mut settled = data.clone();
+        let changed: Vec<&String> = owed
+            .iter()
+            .filter(|(id, debt)| {
+                settled
+                    .goals
+                    .get_mut(*id)
+                    .is_some_and(|goal| debt.apply(goal, now))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if !changed.is_empty() {
+            settled.revision = settled.revision.saturating_add(1);
+            if let Err(error) =
+                render(&settled).and_then(|text| write_atomic_resolved(target, &text))
+            {
+                eprintln!("chord: the tries owed to goals are not written yet: {error}");
+                settled.revision = data.revision;
+                *data = settled;
+                return;
+            }
+            *data = settled;
+            for id in changed {
+                self.told(data, id, data.goals.get(id));
+            }
+        }
+        if let Err(error) = write_owed(target, &Owing::new()) {
+            // Kept, it changes nothing more: the goals are past it.
+            eprintln!("chord: {error}");
         }
     }
 
@@ -1212,19 +1252,14 @@ impl SessionStore {
         };
         let mut owed = read_owed(&target)?;
         if let Some(debt) = owed.remove(id) {
-            let goal = data.goals.get_mut(id);
-            let changed = match goal {
-                Some(goal) if debt.went => debt.settle(goal),
-                // Under the lock no line is on its way, so a reservation
-                // here was left by a Chord that stopped before it heard
-                // back: the goal waits for the user instead of counting a
-                // try that may not have gone.
-                Some(goal) if debt.belongs(goal) => {
-                    eprintln!("chord: goal of {id} paused: {UNKNOWN_LINE}");
-                    goal.pause(now_secs())
-                }
-                _ => false,
-            };
+            // Under the lock no line is on its way, so a reservation here
+            // was left by a Chord that stopped before it heard back: the
+            // goal waits for the user instead of counting a try that may
+            // not have gone.
+            let changed = data
+                .goals
+                .get_mut(id)
+                .is_some_and(|goal| debt.apply(goal, now_secs()));
             if changed {
                 data.revision = data.revision.saturating_add(1);
                 write_atomic_resolved(&target, &render(&data)?).map_err(|error| {
