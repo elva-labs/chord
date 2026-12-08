@@ -188,6 +188,7 @@
     "type": "state"
   },
   {
+    "activity": 2,
     "durationMs": 5,
     "error": null,
     "outcome": "done",

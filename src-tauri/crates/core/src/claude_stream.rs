@@ -2611,6 +2611,7 @@ impl Stream {
             total_cost_usd: line["total_cost_usd"].as_f64(),
             duration_ms: line["duration_ms"].as_u64(),
             usage: usage(&line["usage"]),
+            activity: None,
         });
         self.ask_settings(out);
         self.ask_usage(out);

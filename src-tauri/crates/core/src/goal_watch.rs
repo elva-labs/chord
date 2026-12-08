@@ -38,7 +38,9 @@
 //!   that setting began, which the goal keeps with the setting. Each
 //!   turn's output tokens and time count towards the goal whose setting
 //!   ran the turn, before that.
-//! - A message of the user's counts the tries afresh.
+//! - A message of the user's counts the tries afresh. A goal Chord's judge
+//!   runs is left to the goal loop: its tries and what its turns spent
+//!   are counted there, never here.
 //! - What a harness that keeps its own goal reports of it, as Codex does
 //!   with [`crate::integrated::Event::GoalReport`], is kept as the goal,
 //!   in the order of the harness's reports and answers, and goes no
@@ -571,9 +573,9 @@ impl Watch {
     }
 
     /// A turn ended having spent what it did, which counts towards the
-    /// goal that ran it: for a goal of the harness's own, the setting of
-    /// Chord's goal the harness ran, and for one Chord's judge runs, the
-    /// goal while it goes on.
+    /// goal of the harness's own that ran it: the setting of Chord's goal
+    /// the harness ran. A goal Chord's judge runs is counted by the goal
+    /// loop, which hears the same turns.
     fn spent(&self, spent: Spent) {
         if spent.tokens == 0 && spent.seconds == 0 {
             return;
@@ -584,12 +586,8 @@ impl Watch {
             let Some(kept) = desk.store.goal(conversation)? else {
                 return Ok(());
             };
-            let runs = if native(&kept) {
-                running.as_deref() == Some(kept.generation.as_str())
-            } else {
-                kept.goes_on()
-            };
-            if kept.status != GoalStatus::Active || !runs {
+            let runs = running.as_deref() == Some(kept.generation.as_str());
+            if !native(&kept) || kept.status != GoalStatus::Active || !runs {
                 return Ok(());
             }
             desk.change(conversation, &kept.generation, |goal| {
@@ -607,14 +605,17 @@ impl Watch {
         });
     }
 
-    /// The user wrote to the session: the goal's tries count afresh.
+    /// The user wrote to the session: the tries of a goal of the harness's
+    /// own count afresh. A goal Chord's judge runs is left to the goal
+    /// loop, which tells the user's messages from its own lines; here a
+    /// line of the judge's is a message like any other.
     fn user_wrote(&self) {
         let desk = self.desk.clone();
         self.run(|conversation, _, _| {
             let Some(kept) = desk.store.goal(conversation)? else {
                 return Ok(());
             };
-            if kept.tries == 0 {
+            if !native(&kept) || kept.tries == 0 {
                 return Ok(());
             }
             desk.change(conversation, &kept.generation, Goal::user_wrote)

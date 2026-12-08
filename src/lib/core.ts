@@ -437,6 +437,10 @@ export interface IntegratedStartOptions {
   effort?: string;
   /** The account's configuration directory, as for `spawn`. */
   configDir?: string;
+  /** The whole account the session runs under, each harness's directory:
+      the account Chord's goal judge runs under when it is another
+      harness than the session's. */
+  account?: AccountDirs;
   /** The Codex profile a Codex session runs under, as for `spawn`. */
   profile?: string;
   /** A workflow's instructions, for a session that follows one, as for
@@ -821,7 +825,9 @@ export type IntegratedEventBody =
       turn may answer several. Empty for a turn the agent began itself. */
   | { type: "turnStarted"; messages: string[] }
   /** `totalCostUsd` is the agent's running total for its process, not the
-      turn's cost; `durationMs` and `usage` are the turn's own. */
+      turn's cost; `durationMs` and `usage` are the turn's own. `activity`
+      is the core's count of what the session took up, which its goal loop
+      uses and the window does not. */
   | {
       type: "turnEnded";
       outcome: "done" | "interrupted" | "failed";
@@ -829,6 +835,7 @@ export type IntegratedEventBody =
       totalCostUsd: number | null;
       durationMs: number | null;
       usage: IntegratedUsage | null;
+      activity?: number;
     }
   /** While a block streams `done` is false and `text` the piece that came;
       once complete `done` is true and `text` the whole block. */

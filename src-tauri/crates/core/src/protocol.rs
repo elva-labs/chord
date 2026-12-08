@@ -91,6 +91,107 @@ pub fn output_bytes(event: &str, payload: &Value) -> Option<(String, Vec<u8>)> {
     Some((id, bytes))
 }
 
+/// The protocol this build speaks best. It is its own number, not the
+/// app's version: it changes only when a method, an event or a field
+/// changes shape or goes, never when one is added.
+pub const PROTOCOL: u32 = 1;
+
+/// The oldest protocol this build still speaks, so that a peer a release
+/// behind still connects.
+pub const PROTOCOL_OLDEST: u32 = 1;
+
+const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
+
+/// The newest protocol each release spoke, oldest release first. Setting
+/// a release's version adds its row, and a test holds `PROTOCOL_OLDEST` to
+/// at most the last row's number, so an app and a daemon a release apart
+/// always connect. Releases up to `UNNUMBERED_LAST` have no protocol
+/// numbers and no row.
+pub const RELEASES: &[(&str, u32)] = &[];
+
+/// The last release from before protocol numbers, which knows no `hello`.
+pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
+
+/// The protocol a `hello` agreed, from its answer; None for any other
+/// method or a refusal.
+pub fn agreed(method: &str, answer: &Result<Value, String>) -> Option<u32> {
+    if method != "hello" {
+        return None;
+    }
+    let picked = answer.as_ref().ok()?.get("protocol")?.as_u64()?;
+    u32::try_from(picked).ok()
+}
+
+/// The start of the error for a method this core does not have. A caller
+/// of a method that a peer may not have yet reads it as "not there".
+pub const NO_SUCH_METHOD: &str = "no such method";
+
+/// Whether an error says the far end does not have the method asked for.
+pub fn unknown_method(error: &str) -> bool {
+    error.starts_with(NO_SUCH_METHOD)
+}
+
+/// The side of a connection that runs the build to update, when the two
+/// speak no protocol in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    /// The daemon on the machine reached.
+    Daemon,
+    /// The app that reached it.
+    App,
+}
+
+/// The protocol a daemon and an app speak, the highest number in both
+/// ranges, each given as its oldest and newest. Ranges that do not meet
+/// say which side is behind.
+pub fn pick(daemon: [u32; 2], app: [u32; 2]) -> Result<u32, Behind> {
+    let oldest = daemon[0].max(app[0]);
+    let newest = daemon[1].min(app[1]);
+    if oldest <= newest {
+        Ok(newest)
+    } else if daemon[1] < app[0] {
+        Err(Behind::Daemon)
+    } else {
+        Err(Behind::App)
+    }
+}
+
+/// Why a daemon and an app do not connect, as the app's user reads it:
+/// both ranges and the side to update.
+pub fn refusal(version: &str, daemon: [u32; 2], app: [u32; 2], behind: Behind) -> String {
+    let update = match behind {
+        Behind::Daemon => "update chord-remote there",
+        Behind::App => "update this app",
+    };
+    format!(
+        "chord-remote {version} there speaks protocol {} to {} and this app speaks {} to {}; {update}",
+        daemon[0], daemon[1], app[0], app[1]
+    )
+}
+
+#[derive(Deserialize)]
+struct HelloParams {
+    protocol: [u32; 2],
+}
+
+/// The answer to the first request on a connection: the protocol picked
+/// from the app's range and this one, and the daemon's build version.
+fn hello(params: Value) -> Result<Value, String> {
+    let p: HelloParams = parse(params)?;
+    if p.protocol[0] > p.protocol[1] {
+        return Err(format!(
+            "bad parameters: protocol range {} to {} runs backwards",
+            p.protocol[0], p.protocol[1]
+        ));
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let ours = [PROTOCOL_OLDEST, PROTOCOL];
+    match pick(ours, p.protocol) {
+        Ok(protocol) => Ok(json!({ "protocol": protocol, "version": version, "resumed": false })),
+        Err(behind) => Err(refusal(version, ours, p.protocol, behind)),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpawnParams {
@@ -207,6 +308,10 @@ struct IntegratedStartParams {
     /// notes up to date and end its turn.
     #[serde(default)]
     wrap_up_at: Option<u64>,
+    /// The whole account the session runs under: each harness's
+    /// directory.
+    #[serde(default)]
+    account: Option<crate::account::Dirs>,
 }
 
 #[derive(Deserialize)]
@@ -806,6 +911,7 @@ pub fn dispatch(
     make_output: impl FnOnce(&str) -> Output,
 ) -> Result<Value, String> {
     match method {
+        "hello" => hello(params),
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         "home" => Ok(json!(core
             .home()
@@ -877,6 +983,7 @@ pub fn dispatch(
                 p.last_chosen,
                 p.joining,
                 p.wrap_up_at,
+                p.account,
             )?)
         }
         "integrated_trust" => {
@@ -1407,7 +1514,7 @@ pub fn dispatch(
             core.worktree_remove(&p.project, &p.name, &p.accounts)?;
             Ok(Value::Null)
         }
-        other => Err(format!("no such method: {other}")),
+        other => Err(format!("{NO_SUCH_METHOD}: {other}")),
     }
 }
 
@@ -1863,6 +1970,125 @@ mod tests {
         );
         assert!(tree.join("a.txt").exists());
         assert!(!tree.join("y").exists() && !dir.path().join("y").exists());
+    }
+
+    #[test]
+    fn the_protocol_picked_is_the_highest_both_ranges_hold() {
+        assert_eq!(pick([1, 3], [2, 5]), Ok(3));
+        assert_eq!(pick([2, 5], [1, 3]), Ok(3));
+        assert_eq!(pick([1, 1], [1, 1]), Ok(1));
+        assert_eq!(pick([1, 4], [2, 2]), Ok(2));
+        // Adjacent: one range ends where the other begins.
+        assert_eq!(pick([1, 2], [2, 3]), Ok(2));
+        assert_eq!(pick([2, 3], [1, 2]), Ok(2));
+    }
+
+    #[test]
+    fn ranges_that_do_not_meet_name_the_side_behind() {
+        assert_eq!(pick([1, 1], [2, 3]), Err(Behind::Daemon));
+        assert_eq!(pick([3, 4], [1, 2]), Err(Behind::App));
+        assert_eq!(
+            refusal("1.2.0", [3, 4], [1, 2], Behind::App),
+            "chord-remote 1.2.0 there speaks protocol 3 to 4 and this app speaks 1 to 2; update this app"
+        );
+        assert!(
+            refusal("1.0.0", [1, 1], [2, 3], Behind::Daemon).ends_with("update chord-remote there")
+        );
+    }
+
+    #[test]
+    fn a_hello_picks_from_the_overlap_and_refuses_outside_the_range() {
+        let ours = [PROTOCOL_OLDEST, PROTOCOL];
+        let answer = dispatch(&core(), "hello", json!({"protocol": ours}), no_output).unwrap();
+        assert_eq!(answer["protocol"], PROTOCOL);
+        assert_eq!(answer["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(answer["resumed"], false);
+
+        let newer = json!({"client": "c", "label": "laptop", "protocol": [PROTOCOL, PROTOCOL + 5]});
+        let answer = dispatch(&core(), "hello", newer, no_output).unwrap();
+        assert_eq!(answer["protocol"], PROTOCOL);
+
+        let ahead = json!({"protocol": [PROTOCOL + 1, PROTOCOL + 2]});
+        let error = dispatch(&core(), "hello", ahead, no_output).unwrap_err();
+        assert!(
+            error.contains(&format!("speaks protocol {PROTOCOL_OLDEST} to {PROTOCOL}")),
+            "{error}"
+        );
+        assert!(error.ends_with("update chord-remote there"), "{error}");
+
+        let behind = json!({"protocol": [0, PROTOCOL_OLDEST - 1]});
+        let error = dispatch(&core(), "hello", behind, no_output).unwrap_err();
+        assert!(error.ends_with("update this app"), "{error}");
+
+        let backwards = json!({"protocol": [3, 1]});
+        let error = dispatch(&core(), "hello", backwards, no_output).unwrap_err();
+        assert!(error.contains("bad parameters"), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_method_says_so_in_a_form_callers_can_read() {
+        let error = dispatch(&core(), "no_such_thing", Value::Null, no_output).unwrap_err();
+        assert!(unknown_method(&error), "{error}");
+        assert!(!unknown_method("bad parameters: missing field"));
+    }
+
+    #[test]
+    fn each_release_speaks_the_protocol_of_the_one_before() {
+        use crate::version::precedes;
+        let ours = env!("CARGO_PKG_VERSION");
+        for pair in RELEASES.windows(2) {
+            assert!(precedes(pair[0].0, pair[1].0), "{pair:?} out of order");
+            assert!(pair[0].1 <= pair[1].1, "{pair:?} goes back a protocol");
+        }
+        // A version set for a release has its row, so the next release is
+        // held to it.
+        assert!(
+            ours == UNNUMBERED_LAST || RELEASES.iter().any(|(release, _)| *release == ours),
+            "add a row to RELEASES for {ours}"
+        );
+        if let Some((release, newest)) = RELEASES.last() {
+            assert!(precedes(UNNUMBERED_LAST, release));
+            assert!(!precedes(ours, release), "{release} is ahead of {ours}");
+            assert!(
+                PROTOCOL_OLDEST <= *newest,
+                "{release} speaks at most protocol {newest}, so PROTOCOL_OLDEST cannot pass it"
+            );
+            assert!(
+                PROTOCOL >= *newest,
+                "{release} spoke {newest}, past PROTOCOL"
+            );
+        }
+    }
+
+    /// The methods the dispatcher answers, kept in a file of their own so
+    /// that adding or removing one shows in review, where the protocol
+    /// rules in the release doc are checked.
+    #[test]
+    fn the_methods_answered_are_the_ones_on_record() {
+        let source = include_str!("protocol.rs").replace("\r\n", "\n");
+        let start = source.find("pub fn dispatch(").expect("the dispatcher");
+        let end = start + source[start..].find("\n}\n").expect("its end");
+        let mut found: Vec<&str> = source[start..end]
+            .lines()
+            .filter(|line| line.starts_with("        \""))
+            .filter_map(|line| line.split(" =>").next())
+            .flat_map(|names| names.split('|'))
+            .map(|name| name.trim().trim_matches('"'))
+            .collect();
+        found.sort_unstable();
+        let recorded: Vec<&str> = include_str!("protocol_methods.txt").lines().collect();
+        assert_eq!(
+            found, recorded,
+            "the dispatcher's methods changed: update protocol_methods.txt, and PROTOCOL if one changed shape or went"
+        );
+    }
+
+    #[test]
+    fn a_hello_answer_gives_the_protocol_agreed() {
+        let answer = Ok(json!({"protocol": 3, "version": "x"}));
+        assert_eq!(agreed("hello", &answer), Some(3));
+        assert_eq!(agreed("ping", &answer), None);
+        assert_eq!(agreed("hello", &Err("refused".into())), None);
     }
 
     #[test]

@@ -883,6 +883,64 @@ fn a_sessions_own_reads_keep_the_poll_off_while_they_keep_coming() {
 }
 
 #[test]
+fn a_tapped_session_says_whether_its_account_s_limit_is_used_up() {
+    let clock = Clock::new();
+    let limits = Arc::new(limits(&clock, None));
+    let sink = limits.tap(
+        Arc::new(Recorder::default()),
+        "claude-code",
+        PathBuf::from(DIR),
+    );
+    let at = |percent: f64, resets: Option<u64>| {
+        json!({"id": "int-1", "type": "limits", "agent": "claude-code", "plan": null,
+               "windows": [{"kind": "weekly", "model": null, "percent": percent,
+                            "resetsAt": resets, "severity": null}],
+               "readAt": clock.now(), "takenAt": clock.now()})
+    };
+    sink.emit(INTEGRATED_EVENT, at(100.0, Some(T0 + 60)));
+    assert!(!limits.spent("int-1", T0), "not before it is ready");
+    sink.emit(INTEGRATED_EVENT, json!({"id": "int-1", "type": "ready"}));
+    assert!(limits.spent("int-1", T0));
+    assert!(!limits.spent("int-1", T0 + 60), "it reset");
+    assert!(!limits.spent("int-2", T0));
+    clock.on(1);
+    sink.emit(INTEGRATED_EVENT, at(100.0, None));
+    assert!(limits.spent("int-1", T0), "no reset known");
+    clock.on(1);
+    sink.emit(INTEGRATED_EVENT, at(99.0, None));
+    assert!(!limits.spent("int-1", T0));
+    sink.emit(INTEGRATED_EVENT, json!({"id": "int-1", "type": "ended"}));
+    clock.on(1);
+    sink.emit(INTEGRATED_EVENT, at(100.0, None));
+    assert!(!limits.spent("int-1", T0), "not once it ended");
+}
+
+#[test]
+fn a_used_up_week_of_one_model_s_is_not_the_account_s_limit() {
+    let clock = Clock::new();
+    let limits = Arc::new(limits(&clock, None));
+    let sink = limits.tap(
+        Arc::new(Recorder::default()),
+        "antigravity",
+        PathBuf::from(DIR),
+    );
+    sink.emit(INTEGRATED_EVENT, json!({"id": "int-1", "type": "ready"}));
+    sink.emit(
+        INTEGRATED_EVENT,
+        json!({"id": "int-1", "type": "limits", "agent": "antigravity", "plan": null,
+               "windows": [
+                   {"kind": "session", "model": null, "percent": 40.0,
+                    "resetsAt": T0 + 60, "severity": null},
+                   {"kind": "weekly", "model": null, "percent": 99.0,
+                    "resetsAt": T0 + 60, "severity": null},
+                   {"kind": "weeklyScoped", "model": "Claude", "percent": 100.0,
+                    "resetsAt": T0 + 60, "severity": null}],
+               "readAt": clock.now(), "takenAt": clock.now()}),
+    );
+    assert!(!limits.spent("int-1", T0));
+}
+
+#[test]
 fn the_figures_that_moved_last_are_shown_whichever_came_first() {
     let clock = Clock::new();
     let limits = limits(&clock, None);

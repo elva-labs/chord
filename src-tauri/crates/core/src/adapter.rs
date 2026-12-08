@@ -252,6 +252,10 @@ pub struct Description {
     pub model_list_complete: bool,
     /// The prefix preceding a model family in a reported model name.
     pub model_prefix: Cow<'static, str>,
+    /// Its small models for one-shot work such as Chord's judge, most
+    /// preferred first. Empty for a harness that runs none.
+    #[serde(skip)]
+    pub judge_models: Cow<'static, [Cow<'static, str>]>,
     /// What the window calls its profiles, for a harness that has them.
     pub profiles: ProfileWords,
     /// The start tool's `agent` argument takes its id for the harness, as
@@ -910,6 +914,12 @@ pub trait Harness: Send + Sync {
     /// How the harness runs a session's goal with goals of its own, for a
     /// harness whose caps say it runs them natively.
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        None
+    }
+
+    /// How the harness answers Chord's judge in one run on its smallest
+    /// model, for a harness that judges goals. See [`crate::judge`].
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
         None
     }
 
@@ -1675,6 +1685,10 @@ impl Harness for ClaudeCode {
         Some(&crate::claude_goals::GOALS)
     }
 
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::claude_judge::CLAUDE_CODE_JUDGE)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         Some(claude_signed_in(ctx.home, ctx.vars, ctx.keychain))
     }
@@ -1851,6 +1865,10 @@ impl Harness for Codex {
         self.integrated()?.goals()
     }
 
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::codex_judge::CODEX_JUDGE)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         codex_signed_in(ctx.home, ctx.vars)
     }
@@ -1993,6 +2011,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[]),
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),

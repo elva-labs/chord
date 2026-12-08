@@ -233,6 +233,10 @@ fn parts(registry: &Registry) -> Vec<String> {
             "says how its goals are checked other than exactly when it runs its own",
         );
         check(
+            harness.judge().is_some() == !description.judge_models.is_empty(),
+            "judges goals is not whether it names small models to judge on",
+        );
+        check(
             !caps.heard || harness.installer().is_some(),
             "is heard with no installer to hear it by",
         );
@@ -799,6 +803,11 @@ fn conversation(
     if !turn.iter().any(|event| event["type"] == "turnStarted") {
         complaints.push(format!("{who}: its turn ended with no start"));
     }
+    // Chord's judge may run the goal of any harness with goals: one
+    // whose own goals are off falls back to it.
+    if harness.caps().goals.is_some() {
+        complaints.extend(judgeable(&who, ready.last().unwrap(), &turn));
+    }
     stop(&sessions, &started.id).unwrap();
     let ended = match wait("ended") {
         Ok(ended) => ended,
@@ -825,6 +834,71 @@ fn conversation(
         ));
     }
     complaints
+}
+
+/// What keeps Chord's goal loop from judging a turn of a harness with
+/// goals, which Chord's judge may run, or from sending the session on
+/// after it:
+/// the conversation it is `ready` under, the session's activity the
+/// turn's end says, and the text the `turn` ended with, told whole.
+fn judgeable(who: &str, ready: &serde_json::Value, turn: &[serde_json::Value]) -> Vec<String> {
+    let mut complaints = Vec::new();
+    if !ready["sessionId"].as_str().is_some_and(|id| !id.is_empty()) {
+        complaints.push(format!(
+            "{who}: Chord's judge runs its goals and its conversation is ready under no id"
+        ));
+    }
+    if turn
+        .last()
+        .and_then(|ended| ended["activity"].as_u64())
+        .is_none()
+    {
+        complaints.push(format!(
+            "{who}: Chord's judge runs its goals and its turn's end says no activity"
+        ));
+    }
+    let said = turn.iter().any(|event| {
+        event["type"] == "text"
+            && event["parent"].is_null()
+            && event["done"] == true
+            && event["text"]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+    });
+    if !said {
+        complaints.push(format!(
+            "{who}: Chord's judge runs its goals and its turn's text is not told whole"
+        ));
+    }
+    complaints
+}
+
+#[test]
+fn a_turn_chord_s_judge_cannot_take_up_is_told_of() {
+    use serde_json::json;
+
+    let ready = json!({"type": "ready", "sessionId": "c1"});
+    let turn = [
+        json!({"type": "turnStarted"}),
+        json!({"type": "text", "parent": null, "text": "Done", "done": true}),
+        json!({"type": "turnEnded", "outcome": "done", "activity": 2}),
+    ];
+    assert!(judgeable("agy", &ready, &turn).is_empty());
+    let unready = json!({"type": "ready", "sessionId": ""});
+    let unsaid = [
+        json!({"type": "turnStarted"}),
+        json!({"type": "text", "parent": null, "text": "Do", "done": false}),
+        json!({"type": "text", "parent": "task-1", "text": "Done", "done": true}),
+        json!({"type": "turnEnded", "outcome": "done"}),
+    ];
+    assert_eq!(
+        judgeable("agy", &unready, &unsaid),
+        [
+            "agy: Chord's judge runs its goals and its conversation is ready under no id",
+            "agy: Chord's judge runs its goals and its turn's end says no activity",
+            "agy: Chord's judge runs its goals and its turn's text is not told whole",
+        ]
+    );
 }
 
 #[test]
@@ -912,6 +986,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     broken.caps.lists_models = true;
     broken.caps.goals = Some(crate::goals::GoalEngine::Chord);
     broken.caps.goal_budget = true;
+    broken.judge_models = Cow::Borrowed(&[Cow::Borrowed("gemini-flash")]);
     broken.models = Cow::Borrowed(&[crate::models::ModelEntry {
         id: Cow::Borrowed("gemini-pro"),
         label: Cow::Borrowed("Gemini Pro"),
@@ -937,6 +1012,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
             "gemini: integrated is not whether it has a conversation",
             "gemini: lists_models is not whether it has models",
             "gemini: has a goal budget with no goals of its own to keep it",
+            "gemini: judges goals is not whether it names small models to judge on",
             "gemini: is heard with no installer to hear it by",
             "gemini: puts files back with no going back",
         ]
