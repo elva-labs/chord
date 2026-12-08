@@ -1196,7 +1196,7 @@ impl Core {
                         &before,
                         *now,
                         reason,
-                        &reconciled,
+                        reconciled,
                     ))
                 }
                 Err(refusal) => return Err(refusal.reason),
