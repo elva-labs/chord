@@ -2549,9 +2549,11 @@ mod tests {
     fn goals_dispatch_set_pause_resume_and_clear_through_their_engine() {
         let home = crate::scratch::Scratch::new("protocol-goals");
         let recorder = Arc::new(Recorder::default());
-        let core = Core::in_home(
+        let (registry, engine) = crate::api::tests::goaled_registry();
+        let core = Core::at_home_with_registry(
             Arc::clone(&recorder) as Arc<dyn crate::events::Sink>,
-            home.path().to_path_buf(),
+            Some(home.path().to_path_buf()),
+            registry,
         );
         let goal = |method: &str, params: Value| dispatch(&core, method, params, no_output);
         let told = || {
@@ -2560,12 +2562,12 @@ mod tests {
                 .filter(|(event, _)| event.starts_with("goal_"))
                 .collect::<Vec<_>>()
         };
-        let conversation = "protocol-goal-codex";
+        let conversation = "protocol-goal-scripted";
 
         // A goal is kept in the store, which must be there first.
         assert!(goal(
             "goal_set",
-            json!({ "objective": "ship", "conversation": conversation, "harness": "codex" })
+            json!({ "objective": "ship", "conversation": conversation, "harness": "goaled" })
         )
         .is_err());
         dispatch(
@@ -2579,15 +2581,15 @@ mod tests {
 
         let set = goal(
             "goal_set",
-            json!({ "conversation": conversation, "harness": "codex",
-                    "objective": "  make the tests pass ", "budget": 50000 }),
+            json!({ "conversation": conversation, "harness": "goaled",
+                    "objective": "  make the tests pass " }),
         )
         .unwrap();
         assert_eq!(set["objective"], json!("make the tests pass"));
         assert_eq!(set["status"], json!("active"));
         assert_eq!(set["origin"], json!("user"));
         assert_eq!(set["engine"], json!("native"));
-        assert_eq!(set["budget"], json!(50000));
+        assert_eq!(set.get("budget"), None);
         assert_eq!(set["tries"], json!(0));
         assert_eq!(set["paused"], json!(false));
         let events = told();
@@ -2599,60 +2601,68 @@ mod tests {
         assert_eq!(stored["data"]["goals"][conversation], set);
 
         // A request about the goal names the setting of it it is for.
-        let unnamed = json!({ "conversation": conversation, "harness": "codex" });
+        let unnamed = json!({ "conversation": conversation, "harness": "goaled" });
         assert!(goal("goal_pause", unnamed).is_err());
-        let codex = json!({ "conversation": conversation, "harness": "codex",
+        let named = json!({ "conversation": conversation, "harness": "goaled",
                             "generation": set["generation"] });
-        let paused = goal("goal_pause", codex.clone()).unwrap();
+        let paused = goal("goal_pause", named.clone()).unwrap();
         assert_eq!(paused["paused"], json!(true));
         assert_eq!(told().len(), 1);
         // Pausing a paused goal changes nothing and tells nothing.
-        assert_eq!(goal("goal_pause", codex.clone()).unwrap(), paused);
+        assert_eq!(goal("goal_pause", named.clone()).unwrap(), paused);
         assert!(told().is_empty());
-        let resumed = goal("goal_resume", codex.clone()).unwrap();
+        let resumed = goal("goal_resume", named.clone()).unwrap();
         assert_eq!(resumed["paused"], json!(false));
         assert_eq!(told().len(), 1);
 
-        assert_eq!(goal("goal_clear", codex.clone()).unwrap(), json!(true));
+        assert_eq!(goal("goal_clear", named.clone()).unwrap(), json!(true));
         let events = told();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].0, crate::goals::GOAL_CLEARED);
         assert_eq!(events[0].1, json!({ "conversation": conversation }));
-        assert_eq!(goal("goal_clear", codex.clone()).unwrap(), json!(false));
-        assert!(goal("goal_pause", codex.clone()).is_err());
-        assert!(goal("goal_resume", codex.clone()).is_err());
+        assert_eq!(goal("goal_clear", named.clone()).unwrap(), json!(false));
+        assert!(goal("goal_pause", named.clone()).is_err());
+        assert!(goal("goal_resume", named.clone()).is_err());
 
         // A clear made for a goal since set again leaves the new one.
         let again = goal(
             "goal_set",
-            json!({ "conversation": conversation, "harness": "codex", "objective": "ship" }),
+            json!({ "conversation": conversation, "harness": "goaled", "objective": "ship" }),
         )
         .unwrap();
         told();
-        assert!(goal("goal_clear", codex).is_err());
+        assert!(goal("goal_clear", named).is_err());
         assert!(told().is_empty());
         let stored = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
         assert_eq!(stored["data"]["goals"][conversation], again);
 
-        // The stub stands in for Codex's own goals and took each request.
-        let asked: Vec<crate::goals::Ask> = crate::goals::NATIVE
-            .asked(conversation)
-            .iter()
-            .map(|recorded| recorded.ask)
-            .collect();
+        // The harness's own engine was asked for each request carried out,
+        // in order, about the setting of the goal it was for.
         use crate::goals::Ask;
+        let generation = |goal: &Value| goal["generation"].as_str().unwrap().to_string();
         assert_eq!(
-            asked,
-            [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear, Ask::Set]
+            crate::api::tests::asked_for(&engine, conversation),
+            [
+                (Ask::Set, generation(&set)),
+                (Ask::Pause, generation(&set)),
+                (Ask::Resume, generation(&set)),
+                (Ask::Clear, generation(&set)),
+                (Ask::Set, generation(&again)),
+            ]
         );
-        let first = &crate::goals::NATIVE.asked(conversation)[0];
-        assert_eq!(first.harness, "codex");
-        assert_eq!(first.session, None);
+        // The sets and the resume went to the session as the objective,
+        // the pause and the clear as clears.
+        let objective = Some("make the tests pass".to_string());
         assert_eq!(
-            Some(&first.generation),
-            set["generation"].as_str().map(str::to_string).as_ref()
+            engine.waiting(),
+            [
+                objective.clone(),
+                None,
+                objective,
+                None,
+                Some("ship".to_string())
+            ]
         );
-        assert_eq!(first.objective, "make the tests pass");
     }
 
     #[test]
@@ -2688,8 +2698,13 @@ mod tests {
             no_output,
         )
         .is_err());
-        // Setting again replaces the goal.
-        assert_eq!(set("codex", None).unwrap()["budget"], Value::Null);
-        assert_eq!(set("codex", Some(9)).unwrap()["budget"], json!(9));
+        // Codex takes a goal, with a budget, only in a session running in
+        // Chord.
+        for budget in [None, Some(9)] {
+            assert_eq!(
+                set("codex", budget).unwrap_err(),
+                "Codex takes a goal in a session running in Chord"
+            );
+        }
     }
 }

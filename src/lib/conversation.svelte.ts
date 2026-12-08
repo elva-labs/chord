@@ -78,6 +78,9 @@ export interface Message {
       that went on from its notes, or was started again as a new one, is
       another than the one the agent runs now. */
   conversationId?: string | null;
+  /** A command about the session's goal, drawn as a goal line rather
+      than in the thread. */
+  goal?: boolean;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -159,6 +162,14 @@ export interface Task extends Timed {
   summary: string | null;
   /** The tool it last said it was using. */
   tool: string | null;
+  /** A subagent's kind as its agent named it apart from the call that
+      started it. */
+  role: string | null;
+  /** The name its agent gave a subagent, where it gives one. */
+  nickname: string | null;
+  /** The conversation of its own a subagent works in, where it has one;
+      each run of work in it is a task of its own. */
+  thread: string | null;
 }
 
 export interface ToolCall extends Timed {
@@ -1105,6 +1116,9 @@ export class Conversation {
           status: "running",
           summary: null,
           tool: null,
+          role: event.role ?? null,
+          nickname: event.nickname ?? null,
+          thread: event.thread ?? null,
           at: now,
           until: now,
         };
@@ -1126,6 +1140,8 @@ export class Conversation {
         if (task === undefined) break;
         if (event.tool !== null) task.tool = event.tool;
         if (event.description !== null) task.description = event.description;
+        if (event.role !== undefined && event.role !== null) task.role = event.role;
+        if (event.nickname !== undefined && event.nickname !== null) task.nickname = event.nickname;
         task.until = now;
         break;
       }
@@ -1301,6 +1317,7 @@ export class Conversation {
       message.text = event.text;
       message.images = event.images;
     }
+    if (event.goal === true) message.goal = true;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
@@ -1337,6 +1354,7 @@ export class Conversation {
   #place(message: Message) {
     if (message.placed) return;
     message.placed = true;
+    if (message.goal === true) return;
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
   }

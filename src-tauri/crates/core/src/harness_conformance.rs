@@ -252,6 +252,7 @@ fn parts(registry: &Registry) -> Vec<String> {
             (caps.compacts_when_asked, "compacts_when_asked"),
             (caps.message_closes_questions, "message_closes_questions"),
             (caps.knows_subagents, "knows_subagents"),
+            (caps.subagent_threads, "subagent_threads"),
         ] {
             check(
                 !cap || conversation,
@@ -265,6 +266,10 @@ fn parts(registry: &Registry) -> Vec<String> {
         ] {
             check(!cap || records, &format!("{name} with no records"));
         }
+        check(
+            !caps.subagent_threads || (caps.knows_subagents && records),
+            "has subagents of their own conversations it neither follows nor reads",
+        );
         check(
             !caps.files_back || caps.goes_back,
             "puts files back with no going back",

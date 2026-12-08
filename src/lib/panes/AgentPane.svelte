@@ -61,6 +61,10 @@
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { closeElsewhereIfMoved, elsewhereName, openElsewhere } from "$lib/elsewhere.svelte";
   import MovedAwayView from "$lib/components/MovedAwayView.svelte";
+  import SubagentThreadView from "$lib/components/SubagentThreadView.svelte";
+  import Plain from "$lib/components/conversation/Plain.svelte";
+  import { closeSubagentThread, openThreadOf, subagentThread } from "$lib/subagentThread.svelte";
+  import { asked } from "$lib/subagents";
   import { heldAway, movedAwayOf, movedMachine } from "$lib/movedAway.svelte";
 
   let current = $derived(activeSession());
@@ -78,6 +82,30 @@
     untrack(closeElsewhereIfMoved);
   });
   let blocked = $derived(unavailableReason());
+
+  /** A subagent's own conversation open over the session on screen. */
+  let subThread = $derived(
+    current !== null && current.kind === "integrated" && away === null && !covered ? openThreadOf(current.key) : null,
+  );
+  /** What that subagent was asked, and its kind, as its step says them. */
+  let subAsked = $derived.by(() => {
+    if (subThread === null) return null;
+    const call = linkOf(subThread.key)?.conversation.call(subThread.call) ?? null;
+    return call === null ? { about: null, kind: null } : asked(call);
+  });
+  /** The name the subagent's agent gave it, which the title's tooltip
+      adds. */
+  let subNickname = $derived.by(() => {
+    if (subThread === null) return null;
+    const call = linkOf(subThread.key)?.conversation.call(subThread.call) ?? null;
+    return call?.tasks.find((task) => task.kind === "agent" && task.nickname !== null)?.nickname ?? null;
+  });
+  // The subagent's conversation is left once another session or project
+  // is on screen.
+  $effect(() => {
+    const open = subagentThread.open;
+    if (open !== null && (current?.key ?? null) !== open.key) untrack(closeSubagentThread);
+  });
   /** What the empty state of a project with no session says, for the line
       a screen reader hears. */
   let emptySaid = $derived(
@@ -116,6 +144,8 @@
   let title = $derived(
     away !== null
       ? elsewhereName(away.session)
+      : subThread !== null
+      ? (subAsked?.about ?? "Subagent")
       : current === null
       ? "Agent"
       : chat
@@ -129,7 +159,9 @@
       header is the only place a terminal session says it, a chat's aside.
       A conversation says its model on the composer. */
   let model = $derived(
-    away !== null
+    subThread !== null && current !== null
+      ? `${harnessLabel(current.agent)} subagent`
+      : away !== null
       ? away.session.harness === null
         ? null
         : harnessLabel(away.session.harness)
@@ -243,6 +275,19 @@
   {#if moved !== null}<MachineTag name="on {movedMachine(moved)}" moved testid="moved-machine" />{/if}
 {/snippet}
 
+<!-- The way back from a subagent's conversation to its session, ahead of
+     what the subagent was asked. -->
+{#snippet subMark()}
+  {#if current !== null}<button class="crumb-back" onclick={closeSubagentThread} title="Back to {rowName(current) ?? 'the session'} (Esc)" data-testid="subagent-thread-crumb"
+      ><Icon name="chev" size={12} /><span class="crumb-name"><Plain text={rowName(current) ?? "Session"} /></span></button
+    ><span class="crumb-sep">/</span>{/if}
+{/snippet}
+
+<!-- The subagent's kind beside what it was asked. -->
+{#snippet subTag()}
+  {#if subAsked?.kind}<span class="sub-kind" data-testid="subagent-thread-kind"><Plain text={subAsked.kind} /></span>{/if}
+{/snippet}
+
 {#snippet chatMark()}
   <span data-testid="chat-mark"><Icon name="chat" size={13} /></span>
 {/snippet}
@@ -250,9 +295,10 @@
 <Pane
   id="agent"
   {title}
+  tip={subNickname === null ? undefined : `${title}, called ${subNickname}`}
   meta={model ?? undefined}
-  mark={chat ? chatMark : undefined}
-  head={away !== null ? awayTag : covered ? movedTag : tag !== null ? head : undefined}
+  mark={subThread !== null ? subMark : chat ? chatMark : undefined}
+  head={away !== null ? awayTag : covered ? movedTag : subThread !== null ? subTag : tag !== null ? head : undefined}
 >
   <div class="wrap" bind:this={wrap}>
     <!-- Stands ahead of the empty state, so a screen reader hears it come. -->
@@ -305,12 +351,18 @@
           newlineOnShiftEnter
         />
       {:else if session.status !== "dormant"}
-        <ConversationView {session} active={session.key === sessions.active && !heldAway(session.token)} />
+        <ConversationView
+          {session}
+          active={session.key === sessions.active && !heldAway(session.token)}
+          covered={subThread !== null && subThread.key === session.key}
+        />
       {/if}
     {/each}
 
     {#if away !== null}
       <ElsewhereCard session={away.session} project={away.project} />
+    {:else if current !== null && subThread !== null}
+      {#key subThread.thread}<SubagentThreadView session={current} open={subThread} />{/key}
     {:else if current !== null && moved !== null && covered}
       {#key current.key}<MovedAwayView session={current} {moved} />{/key}
     {:else if blocked !== null}
@@ -396,6 +448,53 @@
 </Pane>
 
 <style>
+  /* A subagent's conversation names its session first, as the way back. */
+  .crumb-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 22ch;
+    margin: -2px 0 -2px -5px;
+    padding: 2px 6px 2px 3px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+  .crumb-back :global(svg) {
+    flex: none;
+    transform: rotate(180deg);
+  }
+  .crumb-back:hover,
+  .crumb-back:focus-visible {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+  .crumb-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .crumb-sep {
+    margin-left: 6px;
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+  .sub-kind {
+    flex: none;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--ink-3);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius-tag, 4px);
+    padding: 0 5px;
+    white-space: nowrap;
+  }
   .sr {
     position: absolute;
     width: 1px;

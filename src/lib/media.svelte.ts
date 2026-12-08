@@ -1446,7 +1446,7 @@ const WEB = /^https?:\/\//i;
 
 /** How the lexer reads a message the user typed. A message is not a
     document, and what is not plainly meant as Markdown shows as typed: a
-    `#` line, a `---` line, a table, a `~`, a reference definition, HTML,
+    `---` line, a table, a `~`, a reference definition, HTML,
     an indented line, a backslash, a character reference, a `_`, and a
     link or an image that points anywhere but the web. A quote is only
     its own `>` lines and a list ends at a line that is neither a list
@@ -1457,7 +1457,13 @@ class Typed extends Lexing {
       text they were last looked for in. */
   #unclosed = { text: "", runs: new Set<number>() };
 
-  override heading(): undefined {}
+  /** A heading is one to six `#`, a space and words, at the start of a
+      line. `#tag` and a lone `#` are text. */
+  override heading(src: string): Tokens.Heading | undefined {
+    if (!/^#{1,6}[ \t]+\S/.test(src)) return undefined;
+    const token = super.heading(src);
+    return token !== undefined && token.text !== "" ? token : undefined;
+  }
   override lheading(): undefined {}
   override hr(): undefined {}
   override table(): undefined {}
@@ -1693,7 +1699,7 @@ function joined(tokens: Token[]): Token[] {
 }
 
 /** A message the user typed as HTML, or null when it is plain text and
-    is drawn as typed. Quotes, lists, fenced and inline code, bold, italic
+    is drawn as typed. Headings, quotes, lists, fenced and inline code, bold, italic
     and links to the web are drawn; anything else shows as typed. A
     mention is drawn as its `@` word, a button marked with its part's
     place in `parts` when `opens` says its file can be opened. */

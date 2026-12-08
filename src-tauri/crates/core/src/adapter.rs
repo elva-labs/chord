@@ -82,6 +82,10 @@ pub struct Caps {
     pub default_model_only: bool,
     /// Its conversations say what their subagents are doing.
     pub knows_subagents: bool,
+    /// Its subagents are conversations of their own, each read from its
+    /// records as any of its conversations is, under the id its task
+    /// carries.
+    pub subagent_threads: bool,
     /// It names a terminal session in the terminal's title, so a title in
     /// its records is one the user gave.
     pub title_from_terminal: bool,
@@ -170,6 +174,7 @@ impl Caps {
         lists_models: false,
         default_model_only: false,
         knows_subagents: false,
+        subagent_threads: false,
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
@@ -1667,7 +1672,7 @@ impl Harness for ClaudeCode {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        Some(&crate::claude_goals::GOALS)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -1843,7 +1848,7 @@ impl Harness for Codex {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        self.integrated()?.goals()
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {

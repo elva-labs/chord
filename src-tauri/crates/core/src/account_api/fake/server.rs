@@ -1210,8 +1210,9 @@ impl State {
     }
 }
 
-/// Holds the first request `matches` picks until released, with no lock
-/// held, so that another thread can go on meanwhile.
+/// Holds the first request `matches` picks until released or the gate is
+/// dropped, with no lock held, so that another thread can go on meanwhile.
+/// A request held when the gate is dropped, as when a test ends, goes on.
 pub(crate) struct Gate {
     reached: std::sync::mpsc::Receiver<()>,
     release: std::sync::mpsc::Sender<()>,
@@ -1229,8 +1230,8 @@ impl Gate {
             if matches(sent) {
                 let taken = held.lock().unwrap().take();
                 if let Some((reach, released)) = taken {
-                    reach.send(()).unwrap();
-                    released.recv().unwrap();
+                    let _ = reach.send(());
+                    let _ = released.recv();
                 }
             }
         });
