@@ -1,6 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RunGateState, RunState, Team } from "$lib/core";
-import { endAskWords, pickNotes, stillOpen } from "$lib/teamSwitch.svelte";
+import {
+  beganHere,
+  endAskWords,
+  heldBefore,
+  keepTeamLine,
+  pickNotes,
+  putBack,
+  rereadTeamLines,
+  spokeTo,
+  startedFromHere,
+  startsFromHere,
+  stillOpen,
+  takenUpOf,
+  teamLinesOf,
+  tookUpHere,
+} from "$lib/teamSwitch.svelte";
 
 const SHIP: Team = {
   name: "Ship with checks",
@@ -67,5 +82,78 @@ describe("picking a team partway through a session", () => {
       "Reviewer has not approved the change, and its gates stop holding. Solo with a review begins here.",
     );
     expect(endAskWords(run(), "")).toBe("Its gates stop holding.");
+  });
+});
+
+describe("a team taken up partway through, kept for the session", () => {
+  it("begins from here until a start of it goes through, a message sent meanwhile included", () => {
+    const token = crypto.randomUUID();
+    tookUpHere(token, 0);
+    expect(startsFromHere(token)).toBe(true);
+    expect(JSON.parse(localStorage.getItem("chord.teamTakenUp")!)[token]).toMatchObject({ fromHere: true });
+    // A message waiting for the start does not drop what the start needs.
+    spokeTo(token);
+    expect(startsFromHere(token)).toBe(true);
+    expect(beganHere(token)).toBe(false);
+    startedFromHere(token);
+    expect(startsFromHere(token)).toBe(false);
+    expect(takenUpOf(token)).toBeNull();
+  });
+
+  it("keeps what its Build row says once begun", () => {
+    const token = crypto.randomUUID();
+    tookUpHere(token, 3);
+    startedFromHere(token);
+    expect(takenUpOf(token)).toMatchObject({ begun: true, held: 3, fromHere: false });
+    expect(heldBefore(token)).toBe(3);
+  });
+
+  it("reads a record kept with no word of where it begins as one already begun", async () => {
+    localStorage.setItem("chord.teamTakenUp", JSON.stringify({ older: { begun: true, held: 3, at: 1 } }));
+    vi.resetModules();
+    const fresh = await import("$lib/teamSwitch.svelte");
+    expect(fresh.startsFromHere("older")).toBe(false);
+    expect(fresh.heldBefore("older")).toBe(3);
+  });
+
+  it("puts back what was kept of it, or nothing", () => {
+    const token = crypto.randomUUID();
+    tookUpHere(token, 2);
+    startedFromHere(token);
+    const kept = takenUpOf(token);
+    tookUpHere(token, 5);
+    putBack(token, kept);
+    expect(takenUpOf(token)).toEqual(kept);
+    expect(startsFromHere(token)).toBe(false);
+    putBack(token, null);
+    expect(takenUpOf(token)).toBeNull();
+  });
+});
+
+describe("the thread's team lines, kept for the session", () => {
+  it("are kept by token across a window opening again, oldest first", () => {
+    const token = crypto.randomUUID();
+    keepTeamLine(token, { text: "Leads Quick fix from here", at: 1_000 });
+    keepTeamLine(token, { text: "Left Quick fix here", at: 2_000 });
+    rereadTeamLines();
+    expect(teamLinesOf(token)).toEqual([
+      { text: "Leads Quick fix from here", at: 1_000 },
+      { text: "Left Quick fix here", at: 2_000 },
+    ]);
+    expect(teamLinesOf(crypto.randomUUID())).toEqual([]);
+  });
+
+  it("are kept for the hundred sessions whose latest line is newest, and pass over what cannot be read", () => {
+    const first = crypto.randomUUID();
+    keepTeamLine(first, { text: "Leads Quick fix from here", at: 1 });
+    for (let at = 2; at <= 101; at++) keepTeamLine(crypto.randomUUID(), { text: "Leads Quick fix from here", at });
+    rereadTeamLines();
+    expect(teamLinesOf(first)).toEqual([]);
+    const kept = JSON.parse(localStorage.getItem("chord.teamLines")!);
+    expect(Object.keys(kept)).toHaveLength(100);
+    localStorage.setItem("chord.teamLines", JSON.stringify({ a: [{ text: 1, at: 2 }, { text: "Left Quick fix here", at: 3 }], b: "x" }));
+    rereadTeamLines();
+    expect(teamLinesOf("a")).toEqual([{ text: "Left Quick fix here", at: 3 }]);
+    expect(teamLinesOf("b")).toEqual([]);
   });
 });

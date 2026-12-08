@@ -31,8 +31,8 @@ const token = async (page: Page) => (await starts(page)).at(-1)!.options!.token 
 
 /** A session that worked as Developer for one turn, at rest, with the
     fixture's three files changed and not committed. */
-async function underWay(page: Page) {
-  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [SHIP, SOLO] } });
+async function underWay(page: Page, keepIntegrated = false) {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], teams: [SHIP, SOLO] }, keepIntegrated });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -345,4 +345,103 @@ test("the switch ask closes once a turn starts, and nothing of the pick is made"
     () => (window as unknown as { __integrated: { calls: { method: string; settings?: { readsOnly?: boolean } }[] } }).__integrated.calls,
   );
   expect(configured.slice(-3).filter((call) => call.method === "configure" && call.settings?.readsOnly === false)).toEqual([]);
+});
+
+const LINE_TIME = String.raw`, \S+ \d{1,2}:\d{2}(?: [AP]M)?$`;
+
+test("a switch quit before its start went through begins the team picked from here, not the run it left", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await runIs(page, lead, SHIP, { approved: true });
+  // The start after the end is still on its way when the app is quit.
+  await page.evaluate(() => ((window as unknown as { __startHeld?: boolean }).__startHeld = true));
+  await chip(page, "agent").click();
+  await option(page, "Solo with a review").click();
+  await page.getByTestId("gate-end-confirm").click();
+  await expect.poll(async () => (await ended(page)).length).toBe(1);
+  await expect(page.getByTestId("team-line").last()).toHaveText(
+    new RegExp(`^Left Ship with checks, leads Solo with a review from here${LINE_TIME}`),
+  );
+
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  const last = (await starts(page)).at(-1)!.options!;
+  expect(last).toMatchObject({ team: "Solo with a review", fromHere: true, token: lead });
+  expect(last.again).toBeUndefined();
+  await expect(chip(page, "agent")).toHaveText("Solo with a review");
+  await expect(page.getByTestId("team-line").last()).toHaveText(
+    new RegExp(`^Left Ship with checks, leads Solo with a review from here${LINE_TIME}`),
+  );
+  // Once that start went through, the next leads the run it began.
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  expect((await starts(page)).at(-1)!.options).toMatchObject({ team: "Solo with a review", again: true, token: lead });
+});
+
+test("a switch whose run could not be ended draws no line and keeps the run as it stood, after a reload too", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await runIs(page, lead, SHIP, { approved: true });
+  await page.evaluate(() => ((window as unknown as { __runEndFails?: string }).__runEndFails = "The run store is busy."));
+  await chip(page, "agent").click();
+  await option(page, "Solo with a review").click();
+  await page.getByTestId("gate-end-confirm").click();
+  await expect(page.getByText("The run store is busy.", { exact: false })).toBeVisible();
+  await expect(page.getByTestId("team-line")).toHaveCount(1);
+  await expect(page.getByTestId("team-line")).toHaveText(new RegExp(`^Leads Ship with checks from here${LINE_TIME}`));
+  expect(await ended(page)).toEqual([]);
+
+  // Tried again, it leads the run it led.
+  await page.evaluate(() => delete (window as unknown as { __runEndFails?: string }).__runEndFails);
+  const before = (await starts(page)).length;
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(before);
+  expect((await starts(page)).at(-1)!.options).toMatchObject({ team: "Ship with checks", again: true, token: lead });
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  expect((await starts(page)).at(-1)!.options).toMatchObject({ team: "Ship with checks", again: true, token: lead });
+  await expect(chip(page, "agent")).toHaveText("Ship with checks");
+  await expect(page.getByTestId("team-line")).toHaveCount(1);
+  await expect(page.getByTestId("team-line")).toHaveText(new RegExp(`^Leads Ship with checks from here${LINE_TIME}`));
+  await runIs(page, lead, SHIP);
+  await page.getByTestId("gate-line-toggle").click();
+  await expect(page.getByTestId("run-build-before")).toHaveText("Already holds the 3 files changed before the team joined");
+});
+
+test("the thread's team lines are drawn again after a reload, each where it stood", async ({ page }) => {
+  await underWay(page, true);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await page.getByTestId("composer-input").fill("Write the plan");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => {
+    const f = (window as unknown as { __integrated: { calls: Call[]; turn: (id: string, text: string) => void } }).__integrated;
+    const id = (f.calls.filter((call) => call.method === "start").at(-1) as unknown as { id: string }).id;
+    f.turn(id, "The plan is written.");
+  });
+  await expect(page.getByTestId("agent-text").last()).toContainText("The plan is written");
+  await runIs(page, lead, SHIP, { approved: true, handedOver: true });
+  await chip(page, "agent").click();
+  await option(page, "Solo with a review").click();
+  await expect.poll(async () => (await ended(page)).length).toBe(1);
+  await expect(page.getByTestId("team-line")).toHaveCount(2);
+  const before = await page.getByTestId("team-line").allTextContents();
+
+  await page.reload();
+  await expect(page.getByTestId("agent-text").last()).toContainText("The plan is written");
+  await expect(page.getByTestId("team-line")).toHaveCount(2);
+  expect(await page.getByTestId("team-line").allTextContents()).toEqual(before);
+  // Joined between the first answer and the next message, switched after
+  // the answer to it.
+  const [joined, switched] = await page.getByTestId("team-line").all();
+  const [first, second] = await page.getByTestId("agent-text").all();
+  const asked = page.getByTestId("user-message").filter({ hasText: "Write the plan" });
+  const box = async (locator: typeof joined) => (await locator.boundingBox())!;
+  expect((await box(joined)).y).toBeGreaterThan((await box(first)).y + (await box(first)).height);
+  expect((await box(joined)).y + (await box(joined)).height).toBeLessThanOrEqual((await box(asked)).y);
+  expect((await box(switched)).y).toBeGreaterThan((await box(second)).y + (await box(second)).height);
 });
