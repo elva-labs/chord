@@ -960,6 +960,11 @@ export type IntegratedEventBody =
   /** What the agent said of the session's goal, drawn as a goal line in
       place of the lines that carried it. */
   | { type: "goal"; said: GoalSaid; command?: string; setting?: number }
+  /** What an agent that keeps its own goal, as Codex does, has of it, in
+      the order it told it. The core keeps it with the conversation's goal
+      and holds it back from the window; one reaches the window only from a
+      core without a session store. */
+  | { type: "goalReport"; conversation: string; goal: Record<string, unknown> | null; order: number }
   /** `asked` when the user or the window asked for it, `full` when the
       context window was full. */
   | {

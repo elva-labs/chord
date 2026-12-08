@@ -1066,6 +1066,16 @@ impl SessionStore {
         })
     }
 
+    /// Whether a goal can be kept: the store was handed over and can be
+    /// read. Says why not where it cannot.
+    pub fn keeps_goals(&self) -> Result<(), String> {
+        let stored = self.get()?;
+        if !stored.stored || stored.unreadable {
+            return Err("the session store is not there to keep a goal in".to_string());
+        }
+        Ok(())
+    }
+
     /// The goal kept for conversation `id`, if any.
     pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
         Ok(self.get()?.data.goals.get(id).cloned())

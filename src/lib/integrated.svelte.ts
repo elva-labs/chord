@@ -443,6 +443,7 @@ function isWork(body: IntegratedEventBody): boolean {
     case "compacted":
     case "compactFailed":
     case "goal":
+    case "goalReport":
     case "state":
     case "ready":
     case "configured":

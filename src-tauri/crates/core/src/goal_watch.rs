@@ -1,10 +1,12 @@
 //! Chord's side of a session whose harness says what becomes of its goal.
 //!
-//! A harness that runs goals itself tells its session's goal lines as
+//! A harness that runs goals itself says what becomes of its session's
+//! goal in one of two ways. Claude Code tells goal lines as
 //! [`crate::integrated::Event::Goal`]: that it took a goal or would not,
 //! that a check found it not met, met or impossible, that it let it go, and
-//! as the session starts, what its own record last said of it. A watch of
-//! each such session hears those lines, the turns' ends and the user's
+//! as the session starts, what its own record last said of it. Codex
+//! reports the goal it holds as [`crate::integrated::Event::GoalReport`]. A
+//! watch of each such session hears those, the turns' ends and the user's
 //! messages, and keeps the conversation's goal by them, one conversation at
 //! a time in the same order as the goal requests from the window.
 //!
@@ -114,9 +116,10 @@ impl Desk {
 }
 
 /// A sink for an integrated session of `harness`, with `conversation` its
-/// conversation as far as known at its start: every event goes on to
-/// `sink`, and the session's goal is kept by what the session says, on a
-/// thread of the watch's own that ends with the session.
+/// conversation as far as known at its start: every event but the agent's
+/// report of its own goal goes on to `sink`, and the session's goal is kept
+/// by what the session says, on a thread of the watch's own that ends with
+/// the session.
 pub fn tap(
     sink: Arc<dyn Sink>,
     desk: Desk,
@@ -302,6 +305,9 @@ impl Watch {
             return;
         };
         let store = &self.desk.store;
+        if store.keeps_goals().is_err() {
+            return;
+        }
         let _ = self.desk.lanes.hear(conversation, order, || {
             store.edit_goal(conversation, |kept| {
                 Ok(crate::goals::heard(kept, heard.as_ref()))
@@ -311,6 +317,7 @@ impl Watch {
 
     /// Runs `work` in the conversation's lane, with the conversation, the
     /// harness and the target, and says what failed where something did.
+    /// Nothing is run while the store cannot keep a goal.
     fn run(
         &self,
         work: impl FnOnce(&str, &dyn crate::adapter::Harness, &Target) -> Result<(), String>,
@@ -318,6 +325,9 @@ impl Watch {
         let Some(conversation) = self.conversation.as_deref() else {
             return;
         };
+        if self.desk.store.keeps_goals().is_err() {
+            return;
+        }
         let Some(harness) = self.registry.adapter_for(&self.harness) else {
             return;
         };

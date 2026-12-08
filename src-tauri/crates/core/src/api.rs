@@ -937,11 +937,19 @@ impl Core {
     /// What goal work is carried out with, once the session store is there
     /// and readable.
     pub(crate) fn goal_desk(&self) -> Result<crate::goal_watch::Desk, String> {
-        Ok(crate::goal_watch::Desk {
+        Ok(self.goal_desk_on(Arc::clone(self.goal_store()?)))
+    }
+
+    /// What goal work is carried out with, keeping goals in `store`.
+    fn goal_desk_on(
+        &self,
+        store: Arc<crate::session_store::SessionStore>,
+    ) -> crate::goal_watch::Desk {
+        crate::goal_watch::Desk {
             lanes: Arc::clone(&self.goal_lanes),
-            store: Arc::clone(self.goal_store()?),
+            store,
             sessions: Arc::clone(&self.integrated),
-        })
+        }
     }
 
     /// The harness a goal request names and who it is about, checked
@@ -1012,10 +1020,7 @@ impl Core {
     /// so that no engine is told of a goal the store could not keep.
     fn goal_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
         let store = self.session_store()?;
-        let stored = store.get()?;
-        if !stored.stored || stored.unreadable {
-            return Err("the session store is not there to keep a goal in".to_string());
-        }
+        store.keeps_goals()?;
         Ok(store)
     }
 
@@ -1215,18 +1220,24 @@ impl Core {
     /// goals of its own, with `conversation` its conversation as far as
     /// known at its start: the session's goal is kept by what it says, and
     /// what its agent reports of its own goal stays out of the window.
-    /// `sink` as it is without a session store to keep the goal in.
+    /// What the session says while the store is not handed over yet, or
+    /// cannot be read, is not kept, and what it says after is. `sink` as
+    /// it is without a session store, where there is no home directory.
     pub(crate) fn goal_tap(
         &self,
         sink: Arc<dyn Sink>,
         harness: &str,
         conversation: Option<String>,
     ) -> Arc<dyn Sink> {
-        match self.goal_desk() {
-            Ok(desk) => {
-                crate::goal_watch::tap(sink, desk, self.registry.clone(), harness, conversation)
-            }
-            Err(_) => sink,
+        match self.session_store.clone() {
+            Some(store) => crate::goal_watch::tap(
+                sink,
+                self.goal_desk_on(store),
+                self.registry.clone(),
+                harness,
+                conversation,
+            ),
+            None => sink,
         }
     }
 
@@ -4167,7 +4178,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::events::testing::Recorder;
 
@@ -8360,7 +8371,7 @@ mod tests {
     /// the test to answer it as a session would, the objective set or
     /// None for a clear.
     #[derive(Default)]
-    struct Scripted {
+    pub(crate) struct Scripted {
         asked: Mutex<Vec<(String, crate::goals::Ask, String)>>,
         on_ask: Mutex<Option<OnAsk>>,
         stopped: Mutex<Vec<String>>,
@@ -8369,7 +8380,7 @@ mod tests {
     }
 
     impl Scripted {
-        fn asks(&self, conversation: &str) -> Vec<crate::goals::Ask> {
+        pub(crate) fn asks(&self, conversation: &str) -> Vec<crate::goals::Ask> {
             self.asked
                 .lock()
                 .unwrap()
@@ -8418,7 +8429,7 @@ mod tests {
         }
 
         /// The commands sent and not yet answered, oldest first.
-        fn waiting(&self) -> Vec<Option<String>> {
+        pub(crate) fn waiting(&self) -> Vec<Option<String>> {
             self.outbox
                 .lock()
                 .unwrap()
@@ -8554,14 +8565,21 @@ mod tests {
         })
     }
 
-    /// A core with the scripted harness, its store there, and the engine.
-    fn goaled_core(name: &str) -> (Scratch, Arc<Core>, Arc<Scripted>) {
+    /// A registry of the scripted harness, `goaled`, and one whose sessions
+    /// take no goal, `fixed`, with the scripted harness's engine.
+    pub(crate) fn goaled_registry() -> (adapter::Registry, Arc<Scripted>) {
         let engine = Arc::new(Scripted::default());
         let mut registry = adapter::Registry::default();
         registry
             .register(Arc::new(Goaled(Arc::clone(&engine))))
             .unwrap();
         registry.register(Arc::new(Fixed)).unwrap();
+        (registry, engine)
+    }
+
+    /// A core with the scripted harness, its store there, and the engine.
+    fn goaled_core(name: &str) -> (Scratch, Arc<Core>, Arc<Scripted>) {
+        let (registry, engine) = goaled_registry();
         let home = Scratch::new(name);
         let core = Arc::new(Core::at_home_with_registry(
             Arc::new(Recorder::default()),
@@ -8744,6 +8762,66 @@ mod tests {
     }
 
     #[test]
+    fn a_session_tapped_before_the_store_is_handed_over_keeps_the_reports_after_it() {
+        let (registry, _engine) = goaled_registry();
+        let home = Scratch::new("api-goal-tap-before-store");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        let window = Arc::new(Recorder::default());
+        let sink = core.goal_tap(window.clone(), "goaled", None);
+        let report = |objective: &str, order: u64| {
+            let heard = crate::goals::Heard {
+                objective: objective.into(),
+                status: crate::goals::GoalStatus::Active,
+                paused: false,
+                budget: None,
+                tokens_used: 0,
+                seconds_used: 0,
+                set_at: 1,
+                updated_at: 1,
+            };
+            sink.emit(
+                crate::integrated::INTEGRATED_EVENT,
+                json!({"id": "int-1", "type": "goalReport", "conversation": "c1",
+                       "goal": heard, "order": order}),
+            );
+        };
+        let kept = |objective: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                let goal = core.session_store().unwrap().goal("c1").unwrap();
+                if goal
+                    .as_ref()
+                    .is_some_and(|goal| goal.objective == objective)
+                {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the goal kept is {goal:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // Told before the store is there: not kept, and nothing breaks.
+        report("early", 1);
+        core.session_store_hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        report("later", 2);
+        kept("later");
+        // No report reached the window, before the store or after.
+        assert!(window
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, payload)| payload["type"] != "goalReport"));
+    }
+
+    #[test]
     fn an_engine_s_report_lands_only_on_the_goal_it_names() {
         use crate::goals::Ask;
         let (_home, core, engine) = goaled_core("api-goal-reports");
@@ -8857,7 +8935,10 @@ mod tests {
 
     /// The requests `engine` took for `conversation`, each with the
     /// generation it was for.
-    fn asked_for(engine: &Scripted, conversation: &str) -> Vec<(crate::goals::Ask, String)> {
+    pub(crate) fn asked_for(
+        engine: &Scripted,
+        conversation: &str,
+    ) -> Vec<(crate::goals::Ask, String)> {
         engine
             .asked
             .lock()
@@ -9279,6 +9360,23 @@ mod tests {
                 Then::Resume => assert!(!kept.paused),
                 Then::Spend => assert_eq!(kept.tokens_used, 950),
             }
+            // The goal put back is linked to the command its restore sent,
+            // and a resume after it to the resume's own.
+            let latest = |asked: crate::goals::Ask| {
+                let sent = engine.sent.lock().unwrap();
+                sent.iter()
+                    .rev()
+                    .find(|(_, sent)| sent.ask == asked)
+                    .map(|(message, sent)| (message.clone(), sent.at))
+                    .unwrap()
+            };
+            let (message, at) = latest(match then {
+                Then::Resume => Ask::Resume,
+                _ => Ask::Restore,
+            });
+            let link = kept.native.clone().unwrap();
+            assert_eq!(Some(link.at), at, "{then:?}");
+            assert_eq!(link.requests.last(), Some(&message), "{then:?}");
             if then != Then::Spend {
                 assert_eq!(held.lock().unwrap().clone(), Some(kept), "{then:?}");
             }
