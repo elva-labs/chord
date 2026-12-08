@@ -781,6 +781,9 @@ export type IntegratedEventBody =
       error: string | null;
       text: string | null;
       images: IntegratedImage[];
+      /** A command about the session's goal, drawn as a goal line rather
+          than as a message of the user's. */
+      goal?: boolean;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -938,6 +941,9 @@ export type IntegratedEventBody =
       reports: boolean;
     }
   | { type: "compacting" }
+  /** What the agent said of the session's goal, drawn as a goal line in
+      place of the lines that carried it. */
+  | { type: "goal"; said: GoalSaid }
   /** `asked` when the user or the window asked for it, `full` when the
       context window was full. */
   | {
@@ -3178,6 +3184,19 @@ export interface SessionGoal {
 /** The conversation a goal request is about: the project it runs in, which
     names the core that keeps its goal, its harness, and the integrated
     session running it where one is. */
+/** What a session said of its goal, in its harness's own words. `holds`
+    comes as a session starts: the last its harness's record says of the
+    goal, and when, in seconds since the epoch. */
+export type GoalSaid =
+  | { kind: "set"; objective: string }
+  | { kind: "refused"; objective: string; reason: string }
+  | { kind: "cleared"; objective: string | null }
+  | { kind: "shown"; text: string }
+  | { kind: "notMet"; objective: string; reason: string }
+  | { kind: "met"; objective: string; reason: string; tokens: number | null; seconds: number | null }
+  | { kind: "failed"; objective: string; reason: string }
+  | { kind: "holds"; last: GoalSaid | null; at: number | null };
+
 export interface GoalTarget {
   project: string;
   conversation: string;
