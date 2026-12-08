@@ -40,7 +40,7 @@ use crate::adapter::{
 };
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
-use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard};
+use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
@@ -506,10 +506,12 @@ enum Sent {
     Offered(Next),
     /// A request about the thread's goal, whose answer the core waits for
     /// under the id `key`: a clear that the setting in `then` follows
-    /// where one is, or the request whose answer is the core's.
+    /// where one is, or the request whose answer is the core's, `after` a
+    /// clear Codex carried out where it is a setting that follows one.
     Goal {
         key: i64,
         then: Option<Value>,
+        after: bool,
     },
     /// A read of the thread's goal on a resume, which nothing waits on.
     GoalRead,
@@ -600,13 +602,20 @@ impl crate::goals::Engine for CodexGoals {
         Ok(GoalEngine::Native)
     }
 
-    fn ask(&self, target: &crate::goals::Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
+    fn ask(&self, target: &crate::goals::Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
         let session = Self::session(target)?;
         let control = Control::Goal {
             ask,
             goal: Box::new(goal.clone()),
         };
-        let reply = crate::integrated::control(target.sessions, session, &control)?;
+        let reply = crate::integrated::control_outcome(target.sessions, session, &control)
+            .map_err(|failed| Refusal {
+                reason: failed.error,
+                unsettled: failed.unknown,
+            })?;
+        if let Some(partly) = reply["unsettled"].as_str() {
+            return Err(Refusal::unsettled(partly));
+        }
         if let Some(order) = reply["order"].as_u64() {
             target.lanes.answered(target.conversation, order);
         }
@@ -2414,23 +2423,35 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
-            Sent::Goal { key, then } => match (reply, then) {
+            Sent::Goal { key, then, after } => match (reply, then) {
                 (Ok(_), Some(params)) => {
-                    let then = Sent::Goal { key, then: None };
+                    let then = Sent::Goal {
+                        key,
+                        then: None,
+                        after: true,
+                    };
                     let (line, _) = self.request(then, "thread/goal/set", params);
                     out.writes.push(line);
                 }
+                // Codex took the request, but its answer names no goal.
                 (Ok(result), None) => {
                     let order = goal_order();
-                    let goal = match &result["goal"] {
+                    let reply = match &result["goal"] {
                         Value::Object(_) => heard_goal(&result["goal"])
                             .and_then(|heard| serde_json::to_value(heard).ok())
-                            .ok_or_else(|| "Codex answered with a goal it did not name".into()),
-                        _ => Ok(Value::Null),
+                            .map_or_else(
+                                || json!({ "unsettled": "Codex answered with a goal it did not name" }),
+                                |goal| json!({ "goal": goal, "order": order }),
+                            ),
+                        _ => json!({ "goal": null, "order": order }),
                     };
-                    let reply = goal.map(|goal| json!({ "goal": goal, "order": order }));
-                    out.replies.push((key.to_string(), reply));
+                    out.replies.push((key.to_string(), Ok(reply)));
                 }
+                // A setting refused after Codex cleared the thread's goal
+                // leaves it with none.
+                (Err(error), _) if after => out
+                    .replies
+                    .push((key.to_string(), Ok(json!({ "unsettled": error })))),
                 (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
             },
             Sent::GoalRead => {
@@ -4000,7 +4021,12 @@ impl Driver for AppServer {
                     ),
                 };
                 let key = self.next + 1;
-                let (line, id) = self.request(Sent::Goal { key, then }, method, params);
+                let sent = Sent::Goal {
+                    key,
+                    then,
+                    after: false,
+                };
+                let (line, id) = self.request(sent, method, params);
                 Ok(Sending::Request {
                     line,
                     key: id.to_string(),

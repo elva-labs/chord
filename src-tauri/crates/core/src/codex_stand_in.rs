@@ -4502,6 +4502,10 @@ fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
         goal_cleared(false),
         r#"expect "method":"thread/goal/set""#.into(),
         r#"reply {"id":@ID@,"error":{"code":-32600,"message":"goals are off"}}"#.into(),
+        // Refused after the clear before it: Chord kept no goal, so the
+        // thread is left with none.
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
         "drain".into(),
     ]
     .join("\n");
@@ -4533,9 +4537,106 @@ fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
         [
             ("thread/goal/clear".into(), None),
             ("thread/goal/set".into(), Some("ship".into())),
+            ("thread/goal/clear".into(), None),
         ]
     );
     h.stop();
+}
+
+/// The scenario for a thread whose goal Chord set as `first`, then asked
+/// to replace with `second`, as far as Codex's clear before the second.
+fn first_then_replaced() -> Vec<String> {
+    vec![
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&codex_goal("first", "active", None, (0, 0), (1000, 1000))),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "objective":"second""#.into(),
+    ]
+}
+
+#[test]
+fn a_goal_codex_refuses_after_clearing_the_one_before_puts_that_one_back() {
+    let scenario = [
+        first_then_replaced(),
+        vec![
+            r#"reply {"id":@ID@,"error":{"code":-32600,"message":"goals are off"}}"#.into(),
+            // What the refused set may have left is cleared, and the goal
+            // Chord keeps set in its place.
+            r#"expect "method":"thread/goal/clear""#.into(),
+            goal_cleared(false),
+            r#"expect "method":"thread/goal/clear""#.into(),
+            goal_cleared(false),
+            r#"expect "method":"thread/goal/set""#.into(),
+            r#"has "objective":"first""#.into(),
+            r#"has "status":"active""#.into(),
+            goal_answer(&codex_goal("first", "active", None, (0, 0), (1000, 1100))),
+            "drain".into(),
+        ],
+    ]
+    .concat()
+    .join("\n");
+    let (_home, core) = goal_core("goal-refused-after-clear");
+    let h = goal_session(&core, "goal-refused-after-clear", &scenario, |_| {});
+    h.until_type("ready");
+    let first = core
+        .goal_set(THREAD, "codex", Some(&h.id), "first", None)
+        .unwrap();
+    assert_eq!(
+        core.goal_set(THREAD, "codex", Some(&h.id), "second", None)
+            .unwrap_err(),
+        "goals are off"
+    );
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(first)
+    );
+    assert_eq!(
+        goal_requests(&h),
+        [
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("first".into())),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("second".into())),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("first".into())),
+        ]
+    );
+    // The thread is left with the goal Chord keeps.
+    let last = h.sent("thread/goal/set").pop().unwrap();
+    assert_eq!(last["params"]["objective"], "first");
+    h.stop();
+}
+
+#[test]
+fn a_goal_set_codex_ends_during_is_told_as_not_put_back() {
+    let scenario = [first_then_replaced(), vec!["exit 1".into()]]
+        .concat()
+        .join("\n");
+    let (_home, core) = goal_core("goal-ended");
+    let h = goal_session(&core, "goal-ended", &scenario, |_| {});
+    h.until_type("ready");
+    let first = core
+        .goal_set(THREAD, "codex", Some(&h.id), "first", None)
+        .unwrap();
+    // Codex may have set the second before it ended: Chord keeps the
+    // first and says the thread was not left with it.
+    let error = core
+        .goal_set(THREAD, "codex", Some(&h.id), "second", None)
+        .unwrap_err();
+    assert!(
+        error.starts_with("the agent ended; the engine was not left with the goal kept"),
+        "{error}"
+    );
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(first)
+    );
 }
 
 #[test]

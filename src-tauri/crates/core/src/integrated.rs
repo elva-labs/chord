@@ -2211,7 +2211,7 @@ type Line = (String, Sender<Result<(), String>>);
 /// session's last event is out.
 enum Out {
     Event(Event),
-    Reply(Sender<Result<Value, String>>, Result<Value, String>),
+    Reply(Sender<Result<Value, Unanswered>>, Result<Value, Unanswered>),
     Last(Box<dyn FnOnce() + Send>),
 }
 
@@ -2355,7 +2355,7 @@ struct Machine {
     /// it, with when it is due; None where nothing watches.
     handovers: Option<Sender<(String, Instant)>>,
     /// Control requests waiting for their reply, by key.
-    replies: HashMap<String, Sender<Result<Value, String>>>,
+    replies: HashMap<String, Sender<Result<Value, Unanswered>>>,
     /// Told when the agent is ready, for the watchdog that bounds the wait.
     ready: Option<Sender<()>>,
     deadlines: Deadlines,
@@ -2665,7 +2665,7 @@ impl Live {
         // that already holds what the reply changed.
         for (key, reply) in reading.replies {
             if let Some(waiting) = machine.replies.remove(&key) {
-                self.put(Out::Reply(waiting, reply));
+                self.put(Out::Reply(waiting, reply.map_err(Unanswered::from)));
             }
         }
     }
@@ -3885,7 +3885,10 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
     let mut out = Vec::new();
     machine.tracker.end(&mut out);
     for (_, waiting) in machine.replies.drain() {
-        live.put(Out::Reply(waiting, Err("the agent ended".into())));
+        live.put(Out::Reply(
+            waiting,
+            Err(Unanswered::unknown("the agent ended")),
+        ));
     }
     machine.ready.take();
     machine.held.clear();
@@ -4252,6 +4255,51 @@ pub fn control(sessions: &Sessions, id: &str, control: &Control) -> Result<Value
     Ok(reply)
 }
 
+/// Why a control request failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub error: String,
+    /// The request went to the agent and no answer came back from it, so
+    /// the agent may have carried it out. False where it was not sent, or
+    /// the agent answered that it refused it.
+    pub unknown: bool,
+}
+
+impl Unanswered {
+    fn unknown(error: impl Into<String>) -> Self {
+        Self {
+            error: error.into(),
+            unknown: true,
+        }
+    }
+}
+
+impl From<String> for Unanswered {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            unknown: false,
+        }
+    }
+}
+
+impl From<&str> for Unanswered {
+    fn from(error: &str) -> Self {
+        error.to_string().into()
+    }
+}
+
+/// Sends a control request and waits for the agent's reply, as [`control`]
+/// does, saying on failure whether the agent may have carried it out.
+pub fn control_outcome(
+    sessions: &Sessions,
+    id: &str,
+    control: &Control,
+) -> Result<Value, Unanswered> {
+    let by = std::time::Instant::now() + sessions.get(id)?.deadlines.control;
+    asked(sessions, id, control, by)
+}
+
 /// Sends a control request and waits for the agent's reply, for as long
 /// as a request may and no later than `by`. Nothing is sent once `by` has
 /// passed, so that no change is made after its caller was told it failed.
@@ -4261,6 +4309,17 @@ fn request(
     control: &Control,
     by: std::time::Instant,
 ) -> Result<Value, String> {
+    asked(sessions, id, control, by).map_err(|failed| failed.error)
+}
+
+/// [`request`], saying on failure whether the agent may have carried it
+/// out.
+fn asked(
+    sessions: &Sessions,
+    id: &str,
+    control: &Control,
+    by: std::time::Instant,
+) -> Result<Value, Unanswered> {
     let live = sessions.get(id)?;
     if std::time::Instant::now() >= by {
         return Err("no time was left to ask the agent".into());
@@ -4298,7 +4357,8 @@ fn request(
                     drop(machine);
                     return live
                         .written(went)
-                        .map(|()| serde_json::json!({ "sendNow": "delivering" }));
+                        .map(|()| serde_json::json!({ "sendNow": "delivering" }))
+                        .map_err(Unanswered::unknown);
                 }
             }
             Control::Withdraw(message) => {
@@ -4367,14 +4427,14 @@ fn request(
                     Err(error) => {
                         machine.replies.remove(&key);
                         machine.driver.forget(&key);
-                        return Err(error);
+                        return Err(error.into());
                     }
                 }
             }
         }
     };
     if let Some(went) = went {
-        live.written(went)?;
+        live.written(went).map_err(Unanswered::unknown)?;
     }
     let Some((key, reply)) = waiting else {
         return Ok(Value::Null);
@@ -4387,11 +4447,11 @@ fn request(
                 let mut machine = live.machine.lock().expect("machine lock");
                 machine.replies.remove(&key);
                 machine.driver.forget(&key);
-                Err("the agent did not answer in time".into())
+                Err(Unanswered::unknown("the agent did not answer in time"))
             }
             None => Err("the session's news did not go out in time".into()),
         },
-        Err(RecvTimeoutError::Disconnected) => Err("the agent ended".into()),
+        Err(RecvTimeoutError::Disconnected) => Err(Unanswered::unknown("the agent ended")),
     }
 }
 

@@ -5947,7 +5947,8 @@ fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
     let reading = read(&mut driver, json!({"id": clear["id"], "error": refused}));
     assert!(reading.writes.is_empty());
     assert_eq!(reading.replies, [(key, Err("goals are off".into()))]);
-    // The set itself is refused.
+    // The set itself is refused once Codex cleared the thread's goal: the
+    // thread is left with none, which the core is told may be so.
     let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
     let reading = read(
         &mut driver,
@@ -5955,8 +5956,15 @@ fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
     );
     let set = written(&reading.writes);
     let reading = read(&mut driver, json!({"id": set[0]["id"], "error": refused}));
+    assert_eq!(
+        reading.replies,
+        [(key, Ok(json!({"unsettled": "goals are off"})))]
+    );
+    // A pause refused is refused with nothing changed.
+    let (line, key) = goal_request(&mut driver, Ask::Pause, &goal);
+    let reading = read(&mut driver, json!({"id": line["id"], "error": refused}));
     assert_eq!(reading.replies, [(key, Err("goals are off".into()))]);
-    // A set answered with a goal it cannot read is refused too.
+    // A set answered with a goal it cannot read was taken all the same.
     let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
     let reading = read(
         &mut driver,
@@ -5967,9 +5975,13 @@ fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
         &mut driver,
         json!({"id": set[0]["id"], "result": {"goal": {"status": "active"}}}),
     );
-    assert_eq!(reading.replies.len(), 1);
-    assert_eq!(reading.replies[0].0, key);
-    assert!(reading.replies[0].1.is_err());
+    assert_eq!(
+        reading.replies,
+        [(
+            key,
+            Ok(json!({"unsettled": "Codex answered with a goal it did not name"}))
+        )]
+    );
 }
 
 #[test]

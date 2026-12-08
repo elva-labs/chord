@@ -426,9 +426,45 @@ pub trait Engine: Send + Sync {
     /// Carries out `ask` for `goal`, the goal as Chord keeps it once the
     /// request is carried out, or for a clear the goal that goes. Answers
     /// with the goal as the engine took it, which Chord keeps; it keeps
-    /// the generation and engine it was given. An error refuses the
-    /// request with nothing carried out.
-    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String>;
+    /// the generation and engine it was given. A refusal says whether the
+    /// engine may have carried out some or all of the request all the same.
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal>;
+}
+
+/// Why an engine did not carry out a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: String,
+    /// The engine may have carried out some or all of the request: it
+    /// failed after a first step it took, or was not heard from once the
+    /// request went to it. Chord then leaves the engine with the goal it
+    /// keeps. False where nothing was carried out.
+    pub unsettled: bool,
+}
+
+impl Refusal {
+    /// A refusal where the engine may have carried out the request.
+    pub fn unsettled(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            unsettled: true,
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            unsettled: false,
+        }
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
 }
 
 /// A request an engine took, as [`Stub`] records it.
@@ -480,7 +516,7 @@ impl Engine for Stub {
         Ok(self.runs)
     }
 
-    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
+    fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
         let mut kept = self
             .asked
             .lock()

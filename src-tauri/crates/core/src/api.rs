@@ -809,9 +809,6 @@ impl Core {
                     .filter(|_| before.engine != goal.engine)
                     .map(|engine| (engine, before))
             });
-            if let Some((other, before)) = before_engine {
-                other.ask(&target, crate::goals::Ask::Clear, before)?;
-            }
             let reconciled = |done: Option<&crate::goals::Goal>, error: String| {
                 let undo = GoalUndo {
                     engine,
@@ -820,10 +817,26 @@ impl Core {
                 };
                 Self::goal_reconciled(adapter, &target, store, before.as_ref(), undo, error)
             };
+            if let Some((other, before)) = before_engine {
+                match other.ask(&target, crate::goals::Ask::Clear, before) {
+                    Ok(_) => {}
+                    Err(refusal) if refusal.unsettled => {
+                        return Err(reconciled(None, refusal.reason));
+                    }
+                    Err(refusal) => return Err(refusal.reason),
+                }
+            }
+            // A set that may have been carried out in part is taken back,
+            // and the goal kept is set again in its engine.
             let taken = match engine.ask(&target, crate::goals::Ask::Set, &goal) {
                 Ok(taken) => taken,
-                Err(error) if before_engine.is_some() => return Err(reconciled(None, error)),
-                Err(error) => return Err(error),
+                Err(refusal) if refusal.unsettled => {
+                    return Err(reconciled(Some(&goal), refusal.reason));
+                }
+                Err(refusal) if before_engine.is_some() => {
+                    return Err(reconciled(None, refusal.reason));
+                }
+                Err(refusal) => return Err(refusal.reason),
             };
             let taken = match Self::goal_taken(&goal, taken) {
                 Ok(taken) => taken,
@@ -864,8 +877,22 @@ impl Core {
             };
             Self::goal_named(&goal, generation)?;
             let engine = crate::goals::engine_for(adapter, &goal.engine);
+            let reconciled = |engine, error| {
+                let undo = GoalUndo {
+                    engine,
+                    ask: crate::goals::Ask::Clear,
+                    done: Some(&goal),
+                };
+                Self::goal_reconciled(adapter, &target, store, Some(&goal), undo, error)
+            };
             if let Some(engine) = engine {
-                engine.ask(&target, crate::goals::Ask::Clear, &goal)?;
+                match engine.ask(&target, crate::goals::Ask::Clear, &goal) {
+                    Ok(_) => {}
+                    Err(refusal) if refusal.unsettled => {
+                        return Err(reconciled(engine, refusal.reason));
+                    }
+                    Err(refusal) => return Err(refusal.reason),
+                }
             }
             let cleared = store.edit_goal(conversation, |kept| match kept {
                 Some(kept) if kept.generation == goal.generation => Ok(None),
@@ -874,21 +901,7 @@ impl Core {
             });
             match (cleared, engine) {
                 (Ok(_), _) => Ok(true),
-                (Err(error), Some(engine)) => {
-                    let undo = GoalUndo {
-                        engine,
-                        ask: crate::goals::Ask::Clear,
-                        done: Some(&goal),
-                    };
-                    Err(Self::goal_reconciled(
-                        adapter,
-                        &target,
-                        store,
-                        Some(&goal),
-                        undo,
-                        error,
-                    ))
-                }
+                (Err(error), Some(engine)) => Err(reconciled(engine, error)),
                 (Err(error), None) => Err(error),
             }
         })
@@ -1056,7 +1069,7 @@ impl Core {
             let mut failed = Vec::new();
             let mut ask = |engine: &dyn crate::goals::Engine, ask, goal: &crate::goals::Goal| {
                 if let Err(again) = engine.ask(target, ask, goal) {
-                    failed.push(again);
+                    failed.push(again.reason);
                 }
             };
             match (undo.done, &kept) {
@@ -1126,7 +1139,11 @@ impl Core {
                 };
                 Self::goal_reconciled(adapter, &target, store, Some(&before), undo, error)
             };
-            let taken = Self::goal_taken(&goal, engine.ask(&target, ask, &goal)?);
+            let taken = match engine.ask(&target, ask, &goal) {
+                Ok(taken) => Self::goal_taken(&goal, taken),
+                Err(refusal) if refusal.unsettled => return Err(reconciled(refusal.reason)),
+                Err(refusal) => return Err(refusal.reason),
+            };
             let taken = match taken {
                 Ok(taken) => taken,
                 Err(error) => return Err(reconciled(error)),
@@ -8284,7 +8301,10 @@ mod tests {
 
     /// What a test's goal engine does when asked, in place of the stub.
     type OnAsk = Arc<
-        dyn Fn(crate::goals::Ask, &crate::goals::Goal) -> Result<crate::goals::Goal, String>
+        dyn Fn(
+                crate::goals::Ask,
+                &crate::goals::Goal,
+            ) -> Result<crate::goals::Goal, crate::goals::Refusal>
             + Send
             + Sync,
     >;
@@ -8328,7 +8348,7 @@ mod tests {
             target: &crate::goals::Target,
             ask: crate::goals::Ask,
             goal: &crate::goals::Goal,
-        ) -> Result<crate::goals::Goal, String> {
+        ) -> Result<crate::goals::Goal, crate::goals::Refusal> {
             self.asked.lock().unwrap().push((
                 target.conversation.to_string(),
                 ask,
@@ -8781,6 +8801,71 @@ mod tests {
         assert_eq!(
             engine.asks("c1"),
             [Ask::Set, Ask::Set, Ask::Clear, Ask::Set]
+        );
+    }
+
+    #[test]
+    fn a_request_the_engine_may_have_carried_out_leaves_it_with_the_goal_kept() {
+        use crate::goals::{Ask, Refusal};
+        let (_home, core, engine) = goaled_core("api-goal-unsettled");
+        let first = core.goal_set("c1", "goaled", None, "first", None).unwrap();
+        // The request armed fails once: unsettled, as one the engine did
+        // not answer, or refused with nothing carried out.
+        let armed = Arc::new(Mutex::new(None::<(Ask, bool)>));
+        let fails = Arc::clone(&armed);
+        engine.on_ask(Arc::new(move |ask, goal| {
+            let mut fails = fails.lock().unwrap();
+            match *fails {
+                Some((failed, unsettled)) if failed == ask => {
+                    *fails = None;
+                    Err(Refusal {
+                        reason: "no answer".into(),
+                        unsettled,
+                    })
+                }
+                _ => Ok(goal.clone()),
+            }
+        }));
+        let arm = |ask, unsettled| *armed.lock().unwrap() = Some((ask, unsettled));
+        let store = Arc::clone(core.session_store().unwrap());
+        arm(Ask::Set, true);
+        assert!(core.goal_set("c1", "goaled", None, "second", None).is_err());
+        arm(Ask::Clear, true);
+        assert!(core
+            .goal_clear("c1", "goaled", None, &first.generation)
+            .is_err());
+        for unsettled in [true, false] {
+            arm(Ask::Pause, unsettled);
+            assert_eq!(
+                core.goal_pause("c1", "goaled", None, &first.generation)
+                    .unwrap_err(),
+                "no answer"
+            );
+        }
+        assert_eq!(*armed.lock().unwrap(), None);
+        assert_eq!(store.goal("c1").unwrap(), Some(first.clone()));
+        let asked = asked_for(&engine, "c1");
+        let second = asked[1].1.clone();
+        assert_ne!(second, first.generation);
+        let first = first.generation;
+        assert_eq!(
+            asked,
+            [
+                (Ask::Set, first.clone()),
+                // The set may have been carried out: it is cleared, and the
+                // goal kept set again.
+                (Ask::Set, second.clone()),
+                (Ask::Clear, second),
+                (Ask::Set, first.clone()),
+                // So may the clear: the goal kept is set again.
+                (Ask::Clear, first.clone()),
+                (Ask::Set, first.clone()),
+                // And the pause: it is taken back.
+                (Ask::Pause, first.clone()),
+                (Ask::Resume, first.clone()),
+                // A pause refused with nothing carried out is left there.
+                (Ask::Pause, first),
+            ]
         );
     }
 
