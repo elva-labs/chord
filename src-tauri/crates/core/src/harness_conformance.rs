@@ -508,12 +508,28 @@ fn commands(registry: &Registry) -> Vec<String> {
     complaints
 }
 
-/// What writes a stand-in for a harness's conversation into a folder under
-/// the program's name, and gives the environment that finds it. Given the
-/// id of a session to resume, it plays one that ends at once unless it is
-/// asked to resume that session.
+/// What a conversation of the suite is given, for its stand-in to check
+/// that it reached the agent. A stand-in ends at once where it did not.
 #[cfg(unix)]
-type StandIn = fn(&Path, &str, Option<&str>) -> HashMap<String, String>;
+#[derive(Default)]
+pub(crate) struct Given<'a> {
+    /// The session it resumes, where it is resumed.
+    pub resume: Option<&'a str>,
+    /// The model it starts on, which the agent is told.
+    pub model: Option<&'a str>,
+    /// The model it is handed that the agent is not told: the harness's
+    /// own default, where it runs on no other.
+    pub unsaid: Option<&'a str>,
+    /// The mode it starts in, which the agent is told.
+    pub mode: Option<&'a str>,
+}
+
+/// What writes a stand-in for a harness's conversation into a folder under
+/// the program's name, and gives the environment that finds it, to play a
+/// conversation that ends at once where what it was `Given` did not reach
+/// it.
+#[cfg(unix)]
+type StandIn = fn(&Path, &str, &Given) -> HashMap<String, String>;
 
 /// The stand-in that plays a conversation of `harness`: the ACP one for a
 /// harness that speaks ACP, and a harness's own for the others.
@@ -554,26 +570,61 @@ fn conversations(
             ));
             continue;
         };
-        let started = conversation(registry, harness, stand_in, false, patience);
-        // A resume is tried once a start went through.
-        if started.is_empty() {
-            complaints.extend(conversation(registry, harness, stand_in, true, patience));
+        // A start on a model it names, or one it lists, in a mode a session
+        // does not begin in, then a resume and, where it runs on its own
+        // default model alone, a start on that, each once the one before
+        // went through.
+        let description = harness.describe();
+        let model = if description.caps.default_model_only {
+            None
         } else {
-            complaints.extend(started);
+            description.models.first().map(|model| model.id.as_ref())
+        }
+        .or_else(|| harness.models().map(|_| LISTED_MODEL));
+        let mode = description
+            .startable_modes()
+            .find(|mode| !mode.asks_first)
+            .map(|mode| mode.id.as_ref());
+        let own = description
+            .models
+            .first()
+            .filter(|_| description.caps.default_model_only)
+            .map(|model| model.id.as_ref());
+        let mut tries = vec![
+            Given {
+                model,
+                mode,
+                ..Given::default()
+            },
+            Given {
+                resume: Some(SESSION),
+                ..Given::default()
+            },
+        ];
+        tries.extend(own.map(|own| Given {
+            unsaid: Some(own),
+            ..Given::default()
+        }));
+        for given in &tries {
+            let went = conversation(registry, harness, stand_in, given, patience);
+            if !went.is_empty() {
+                complaints.extend(went);
+                break;
+            }
         }
     }
     complaints
 }
 
 /// What goes wrong in a conversation of `harness` played by `stand_in`,
-/// started or resumed under the suite's session id, that opens, takes a
-/// message, ends its turn and is stopped.
+/// started or resumed under the suite's session id as `given` says, that
+/// opens, takes a message, ends its turn and is stopped.
 #[cfg(unix)]
 fn conversation(
     registry: &Registry,
     harness: &dyn Harness,
     stand_in: StandIn,
-    resume: bool,
+    given: &Given,
     patience: std::time::Duration,
 ) -> Vec<String> {
     use std::sync::Arc;
@@ -582,23 +633,30 @@ fn conversation(
     use crate::events::testing::{Recorder, Waits};
     use crate::integrated::{send, start, stop, Deadlines, Launch, Sessions, INTEGRATED_EVENT};
 
-    let who = if resume {
-        format!("{} resumed", harness.id())
-    } else {
-        harness.id().to_string()
-    };
+    let resume = given.resume.is_some();
+    let model = given.model.or(given.unsaid);
+    let mut who = harness.id().to_string();
+    if resume {
+        who.push_str(" resumed");
+    }
+    if let Some(model) = model {
+        who.push_str(&format!(" on {model}"));
+    }
+    if let Some(mode) = given.mode {
+        who.push_str(&format!(" in {mode}"));
+    }
     let mut complaints = Vec::new();
     let protocol = harness.integrated().unwrap();
     let how = if resume { "resumed" } else { "started" };
     let dir = crate::scratch::Scratch::new(&format!("conformance-{how}-{}", harness.id()));
-    let vars = stand_in(&dir, &harness.describe().binary, resume.then_some(SESSION));
+    let vars = stand_in(&dir, &harness.describe().binary, given);
     let own = harness
         .start(&crate::adapter::StartCtx {
             home: None,
             project: &dir,
             config_dir: None,
             vars: &vars,
-            model: None,
+            model,
             cache_ttl: None,
             compact_at: None,
             profile: None,
@@ -614,8 +672,8 @@ fn conversation(
         session: names.then_some(SESSION),
         token: Some(TOKEN),
         resume,
-        model: None,
-        mode: None,
+        model,
+        mode: given.mode,
         effort: None,
         config_dir: None,
         tool_server: None,
@@ -838,7 +896,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
     let mut registry = Registry::default();
     registry
         .register(std::sync::Arc::new(Broken {
-            description: broken,
+            description: broken.clone(),
             conversation: true,
         }))
         .unwrap();
@@ -894,10 +952,37 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
             ),
             ["gemini: has a conversation and no stand-in to play it; give this suite one"]
         );
+        // A conversation that cannot be put in the mode it is given is told
+        // of. Its conversation is Claude Code's, played by Claude Code's
+        // stand-in.
+        fn as_claude(dir: &Path, _: &str, given: &Given) -> HashMap<String, String> {
+            crate::integrated::stand_in::one_turn(dir, "claude", given)
+        }
+        assert_eq!(
+            about(
+                "gemini",
+                conversations(
+                    &registry,
+                    |harness| (harness.id() == "gemini").then_some(as_claude as StandIn),
+                    PATIENCE,
+                )
+            ),
+            [
+                r#"gemini on gemini-pro in auto_edit: its conversation does not start: "auto_edit" is not a permission mode"#
+            ]
+        );
         // A turn that never ends is told of by its harness, and the suite
-        // goes on to the next.
-        fn never_ends(dir: &Path, _: &str, resume: Option<&str>) -> HashMap<String, String> {
-            let vars = crate::integrated::stand_in::one_turn(dir, "claude", resume);
+        // goes on to the next. Its harness offers no mode, so it starts.
+        broken.modes = Cow::Borrowed(&[]);
+        let mut registry = Registry::default();
+        registry
+            .register(std::sync::Arc::new(Broken {
+                description: broken,
+                conversation: true,
+            }))
+            .unwrap();
+        fn never_ends(dir: &Path, _: &str, given: &Given) -> HashMap<String, String> {
+            let vars = as_claude(dir, "claude", given);
             let scenario = dir.join("scenario");
             let played: Vec<String> = std::fs::read_to_string(&scenario)
                 .unwrap()
@@ -919,7 +1004,7 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
         assert!(
             matches!(
                 never.as_slice(),
-                [line] if line.starts_with("gemini: its conversation never came to turnEnded")
+                [line] if line.starts_with("gemini") && line.contains(": its conversation never came to turnEnded")
             ),
             "{never:#?}"
         );

@@ -6,8 +6,8 @@
 //! line to its stdout, `expect` reads its stdin until a line holds the
 //! given text, `reply` writes a line with `@ID@` replaced by the id of the
 //! request last expected, `has` ends with code 1 unless the line last
-//! expected holds the given text, `sleep`, `exit` and `die` do what they
-//! say, `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
+//! expected holds the given text, `lacks` where it does, `sleep`, `exit`
+//! and `die` do what they say, `drain` reads until stdin closes, `err` writes a line to stderr, `bg`
 //! runs a command in the background, writing its pid beside it, `shell`
 //! runs one in the background in a process group of its own, as Codex runs
 //! a command of the user's, and `await` waits until a file of that name is
@@ -49,6 +49,7 @@ while IFS= read -r step || [ -n "$step" ]; do
       done
       id=$(printf '%s' "$got" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p') ;;
     "has "*) case "$got" in *"${step#has }"*) ;; *) exit 1 ;; esac ;;
+    "lacks "*) case "$got" in *"${step#lacks }"*) exit 1 ;; esac ;;
     "sleep "*) sleep "${step#sleep }" ;;
     "exit "*) exit "${step#exit }" ;;
     "die") kill -9 $$ ;;
@@ -125,22 +126,36 @@ fn done(turn: &str, status: &str) -> String {
 /// A conversation of one turn, for the suite every harness is run through:
 /// the stand-in under `binary` in `dir` with a scenario that opens, takes
 /// one message, ends its turn and reads until it is stopped, and the
-/// environment that finds them. Resuming the thread `resume`, it ends at
-/// once unless it was asked to resume that one.
+/// environment that finds them. It ends at once where the thread it was
+/// asked to start or resume does not hold what it was `given`.
 pub(crate) fn one_turn(
     dir: &std::path::Path,
     binary: &str,
-    resume: Option<&str>,
+    given: &crate::harness_conformance::Given,
 ) -> HashMap<String, String> {
-    let opened = match resume {
-        None => ready_scenario(),
-        Some(id) => ready_scenario().replace(
-            r#"expect "method":"thread/"#,
-            &format!(
-                "expect \"method\":\"thread/\nhas \"method\":\"thread/resume\"\nhas \"threadId\":\"{id}\""
-            ),
-        ),
-    };
+    let mut checks = vec![r#"expect "method":"thread/"#.to_string()];
+    match given.resume {
+        Some(id) => checks.extend([
+            r#"has "method":"thread/resume""#.to_string(),
+            format!(r#"has "threadId":"{id}""#),
+        ]),
+        None => checks.push(r#"has "method":"thread/start""#.to_string()),
+    }
+    if let Some(model) = given.model {
+        checks.push(format!(r#"has "model":"{model}""#));
+    }
+    if given.unsaid.is_some() {
+        checks.push(r#"lacks "model":"#.to_string());
+    }
+    if let Some(mode) = given.mode {
+        let (approval, sandbox, _) = crate::codex_app_server::mode_flags(mode)
+            .unwrap_or_else(|| panic!("Codex has no mode {mode}"));
+        checks.extend([
+            format!(r#"has "approvalPolicy":"{approval}""#),
+            format!(r#"has "sandbox":"{sandbox}""#),
+        ]);
+    }
+    let opened = ready_scenario().replace(r#"expect "method":"thread/"#, &checks.join("\n"));
     let scenario = [
         opened,
         take("turn-1"),
@@ -153,7 +168,7 @@ pub(crate) fn one_turn(
         "drain".to_string(),
     ]
     .join("\n");
-    let scenario = match resume {
+    let scenario = match given.resume {
         Some(id) => scenario.replace(THREAD, id),
         None => scenario,
     };

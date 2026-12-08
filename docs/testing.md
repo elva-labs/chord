@@ -52,7 +52,8 @@ In the Rust tier, one suite runs every harness the registry holds through the
 harness contract: its description holds together, its capabilities say which
 parts it has, its start and resume build a command that runs its program on
 the session in the mode and on the model given, and a conversation of it
-opens and ends a turn against a stand-in, started and resumed. A harness that
+opens and ends a turn against a stand-in, started in a mode and on a model
+that the stand-in checks it was told, and resumed. A harness that
 speaks the Agent Client Protocol is played by the ACP stand-in; any other
 harness with a conversation needs a stand-in of its own, and the suite fails
 until it has one. A harness added to the registry is held to all of this

@@ -194,14 +194,17 @@ fn closed() -> String {
 /// played by an agent that speaks ACP and offers no more than loading a
 /// conversation: the stand-in under `binary` in `dir` with a scenario that
 /// opens, takes one message, ends its turn and reads until it is stopped,
-/// and the environment that finds them. Resuming the session `resume`, it
-/// ends at once unless it was asked to load that one.
+/// and the environment that finds them. It ends at once unless it was asked
+/// to load the session it was `given`, and to put the session on the model
+/// and in the mode given, both of which it offers and opens on neither. A
+/// model it is handed and does not tell the agent is one the agent does not
+/// offer, so the agent cannot be put on it.
 pub(crate) fn one_turn(
     dir: &std::path::Path,
     binary: &str,
-    resume: Option<&str>,
+    given: &crate::harness_conformance::Given,
 ) -> HashMap<String, String> {
-    let opens = match resume {
+    let opens = match given.resume {
         None => r#"expect "method":"session/new""#.to_string(),
         Some(_) => [
             r#"expect "method":"session/"#,
@@ -210,20 +213,70 @@ pub(crate) fn one_turn(
         ]
         .join("\n"),
     };
-    let scenario = [
+    // It opens on a model and a mode other than those given, and offers
+    // both.
+    let model = given.model.unwrap_or("gemini-4-neon");
+    let mode = given.mode.unwrap_or("default");
+    let opening_model = match given.model {
+        Some("gemini-4-neon") => "gemini-4-carbon",
+        _ => "gemini-4-neon",
+    };
+    let opening_mode = match given.mode {
+        Some("default") => "plan",
+        _ => "default",
+    };
+    let offering = |current_model: &str, current_mode: &str| {
+        let mut options = config(current_model, "high", current_mode);
+        if !options.contains(&format!(r#""value":"{model}""#)) {
+            options = options.replace(
+                r#"{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}]"#,
+                &format!(r#"{{"value":"gemini-4-carbon","name":"Gemini 4 Carbon"}},{{"value":"{model}","name":"{model}"}}]"#),
+            );
+        }
+        if !options.contains(&format!(r#""value":"{mode}""#)) {
+            options = options.replace(
+                r#"{"value":"plan","name":"Plan"}]"#,
+                &format!(
+                    r#"{{"value":"plan","name":"Plan"}},{{"value":"{mode}","name":"{mode}"}}]"#
+                ),
+            );
+        }
+        options
+    };
+    let set = |id: &str, value: &str, then: String| {
+        [
+            r#"expect "method":"session/"#.to_string(),
+            r#"has "method":"session/set_config_option""#.to_string(),
+            format!(r#"has "configId":"{id}""#),
+            format!(r#"has "value":"{value}""#),
+            format!(r#"reply {{"jsonrpc":"2.0","result":{{"configOptions":{then}}},"id":@ID@}}"#),
+        ]
+        .join("\n")
+    };
+    let mut scenario = vec![
         handshake(LOAD_ONLY_CAPS),
         opens,
         format!(
-            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
-            session_result()
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}}}"#,
+            offering(opening_model, opening_mode)
         ),
+    ];
+    let mut now_model = opening_model;
+    if given.model.is_some() {
+        now_model = model;
+        scenario.push(set("model", model, offering(model, opening_mode)));
+    }
+    if given.mode.is_some() {
+        scenario.push(set("mode", mode, offering(now_model, mode)));
+    }
+    scenario.extend([
         prompted(),
         chunk("agent_message_chunk", "Done"),
         r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"stopReason":"end_turn"}}"#.to_string(),
         "drain".to_string(),
-    ]
-    .join("\n");
-    let scenario = match resume {
+    ]);
+    let scenario = scenario.join("\n");
+    let scenario = match given.resume {
         Some(id) => scenario.replace(SESSION, id),
         None => scenario,
     };
