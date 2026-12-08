@@ -2298,35 +2298,29 @@ mod tests {
     fn a_file_changed_in_the_second_the_index_was_written_changes_the_tree_hash() {
         let dir = repo("tree-racy");
         // Stat data compared in whole seconds, as a git built without
-        // sub-second times compares it.
+        // sub-second times compares it, and without the change time, which
+        // cannot be set.
         run(&dir, &["config", "core.checkStat", "minimal"]).unwrap();
-        let second = || {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+        run(&dir, &["config", "core.trustctime", "false"]).unwrap();
+        // The file, its rewrite and the index all carry one time, long past,
+        // so the entry's stat data matches the rewritten file and only the
+        // index's own time tells git to read it.
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let at_then = |name: &str| {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join(name))
                 .unwrap()
-                .as_secs()
+                .set_modified(then)
+                .unwrap();
         };
-        for round in 0..20 {
-            // Starts just after a second turns, so the commit and the
-            // rewrite fall in one second and the hash in the next.
-            let start = second();
-            while second() == start {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let within = second();
-            write(&dir, "a.txt", &format!("one {round:02}\n"));
-            commit(&dir);
-            write(&dir, "a.txt", &format!("two {round:02}\n"));
-            if second() != within {
-                continue;
-            }
-            while second() == within {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            assert_eq!(tree_hash(&dir).unwrap(), fresh_tree(&dir), "round {round}");
-            return;
-        }
-        panic!("no round fell within one second");
+        write(&dir, "a.txt", "one\n");
+        at_then("a.txt");
+        commit(&dir);
+        write(&dir, "a.txt", "two\n");
+        at_then("a.txt");
+        at_then(".git/index");
+        assert_eq!(tree_hash(&dir).unwrap(), fresh_tree(&dir));
     }
 
     #[test]
