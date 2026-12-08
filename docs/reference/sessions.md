@@ -1893,8 +1893,10 @@ Requests for one conversation's goal are carried out one at a time, in
 order. A clear, pause or resume names the setting of the goal the window
 saw, and one made for a goal since set again, from this window or
 another, is refused before any engine is asked. A request the store then
-cannot keep is taken back from the engine that carried it out, and a set
-leaves that engine with the goal the store keeps. A goal kept by a later version of Chord keeps
+cannot keep leaves the engines with the goal the store keeps: the
+request is taken back, or, where another Chord on the same store set the
+goal again or cleared it meanwhile, the engine is given that goal or
+none. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
 

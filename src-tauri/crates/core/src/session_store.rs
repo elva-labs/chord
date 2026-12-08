@@ -1064,6 +1064,30 @@ impl SessionStore {
         Ok(self.get()?.data.goals.get(id).cloned())
     }
 
+    /// Answers what `hold` makes of the goal kept for conversation `id`,
+    /// read under the cross-process lock, which is held until `hold`
+    /// returns, so that no other Chord on the store changes the goal
+    /// meanwhile. Nothing is written.
+    pub fn hold_goal<R>(
+        &self,
+        id: &str,
+        hold: impl FnOnce(Option<Goal>) -> R,
+    ) -> Result<R, String> {
+        let _guard = self
+            .writing
+            .lock()
+            .map_err(|_| "the session store is stuck")?;
+        let target = resolve_path(&self.path);
+        let _file_lock = lock_resolved(&target)?;
+        match read_file(&target) {
+            Found::Whole(data) => Ok(hold(data.goals.get(id).cloned())),
+            Found::Missing => {
+                Err("the session store has not been initialized yet; hand over first".into())
+            }
+            Found::Unreadable(reason) => Err(reason),
+        }
+    }
+
     /// Changes the goal of conversation `id` on a fresh read under the
     /// cross-process lock: `edit` is given the goal kept, if any, and
     /// answers with the one to keep, None to clear it, or an error that

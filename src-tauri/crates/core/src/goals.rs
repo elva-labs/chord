@@ -327,7 +327,8 @@ pub struct Target<'a> {
 /// next request or report for that conversation waits until the store has
 /// kept what the engine answered. An engine reports a change it makes on
 /// its own, as tokens spent or a check, through the core with the goal's
-/// generation, never from inside [`Engine::ask`].
+/// generation, never from inside [`Engine::ask`], which Chord may call
+/// while it holds the session store's lock.
 pub trait Engine: Send + Sync {
     /// Which engine runs a goal set on `target`, before anything is asked
     /// of it: [`GoalEngine::Native`] where this engine runs it,

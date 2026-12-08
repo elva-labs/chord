@@ -105,6 +105,15 @@ struct LimitsAccount {
     login: crate::limits::Login,
 }
 
+/// A goal request the store did not keep, for its engine to be told:
+/// the engine it went to, what it asked, and the goal it left there, or
+/// for a clear the goal it cleared; None where the engine refused it.
+struct GoalUndo<'a> {
+    engine: &'a dyn crate::goals::Engine,
+    ask: crate::goals::Ask,
+    done: Option<&'a crate::goals::Goal>,
+}
+
 pub struct Core {
     registry: adapter::Registry,
     pub sessions: Arc<Sessions>,
@@ -769,32 +778,22 @@ impl Core {
             if let Some((other, before)) = before_engine {
                 other.ask(&target, crate::goals::Ask::Clear, before)?;
             }
-            let restored = |error: String| {
-                Self::goal_restored(
-                    adapter,
-                    &target,
-                    store,
-                    conversation,
-                    before.as_ref(),
-                    error,
-                )
+            let reconciled = |done: Option<&crate::goals::Goal>, error: String| {
+                let undo = GoalUndo {
+                    engine,
+                    ask: crate::goals::Ask::Set,
+                    done,
+                };
+                Self::goal_reconciled(adapter, &target, store, before.as_ref(), undo, error)
             };
             let taken = match engine.ask(&target, crate::goals::Ask::Set, &goal) {
                 Ok(taken) => taken,
-                Err(error) if before_engine.is_some() => return Err(restored(error)),
+                Err(error) if before_engine.is_some() => return Err(reconciled(None, error)),
                 Err(error) => return Err(error),
             };
             let taken = match Self::goal_taken(&goal, taken) {
                 Ok(taken) => taken,
-                Err(error) => {
-                    return Err(restored(Self::goal_undone(
-                        engine,
-                        &target,
-                        crate::goals::Ask::Set,
-                        &goal,
-                        error,
-                    )))
-                }
+                Err(error) => return Err(reconciled(Some(&goal), error)),
             };
             let expected = before.as_ref().map(|before| before.generation.clone());
             let kept = store.edit_goal(conversation, |kept| {
@@ -806,13 +805,7 @@ impl Core {
             match kept {
                 Ok(Some(kept)) => Ok(kept),
                 Ok(None) => Err("the goal was not kept".to_string()),
-                Err(error) => Err(restored(Self::goal_undone(
-                    engine,
-                    &target,
-                    crate::goals::Ask::Set,
-                    &taken,
-                    error,
-                ))),
+                Err(error) => Err(reconciled(Some(&taken), error)),
             }
         })
     }
@@ -847,13 +840,21 @@ impl Core {
             });
             match (cleared, engine) {
                 (Ok(_), _) => Ok(true),
-                (Err(error), Some(engine)) => Err(Self::goal_undone(
-                    engine,
-                    &target,
-                    crate::goals::Ask::Clear,
-                    &goal,
-                    error,
-                )),
+                (Err(error), Some(engine)) => {
+                    let undo = GoalUndo {
+                        engine,
+                        ask: crate::goals::Ask::Clear,
+                        done: Some(&goal),
+                    };
+                    Err(Self::goal_reconciled(
+                        adapter,
+                        &target,
+                        store,
+                        Some(&goal),
+                        undo,
+                        error,
+                    ))
+                }
                 (Err(error), None) => Err(error),
             }
         })
@@ -996,43 +997,62 @@ impl Core {
         Ok(())
     }
 
-    /// `error`, from a set the store did not keep, after the goal the
-    /// store keeps for `conversation` is set again in the engine that runs
-    /// it: the goal before the set, or one another Chord on the same store
-    /// set meanwhile. `before` stands in where the store cannot be read.
-    fn goal_restored(
+    /// `error`, from a request the store did not keep, after the engines
+    /// are left with the goal the store keeps for the conversation. The
+    /// goal is read, and the engines asked, under the store's lock, so no
+    /// other Chord on the store changes it meanwhile. Where the store keeps
+    /// the setting of the goal the request was for, the request is taken
+    /// back from its engine. Where another Chord set the goal again or
+    /// cleared it, what the request left in its engine is cleared and the
+    /// goal kept, if any, is set in the engine that runs it. `before`, the
+    /// goal as the request read it, stands in where the store cannot be
+    /// read.
+    fn goal_reconciled(
         adapter: &dyn adapter::Harness,
         target: &crate::goals::Target,
         store: &crate::session_store::SessionStore,
-        conversation: &str,
         before: Option<&crate::goals::Goal>,
+        undo: GoalUndo,
         error: String,
     ) -> String {
-        let kept = store.goal(conversation).unwrap_or_else(|_| before.cloned());
-        let Some(kept) = kept else {
-            return error;
+        use crate::goals::Ask;
+        let reconcile = |kept: Option<crate::goals::Goal>| -> Vec<String> {
+            let mut failed = Vec::new();
+            let mut ask = |engine: &dyn crate::goals::Engine, ask, goal: &crate::goals::Goal| {
+                if let Err(again) = engine.ask(target, ask, goal) {
+                    failed.push(again);
+                }
+            };
+            match (undo.done, &kept) {
+                (Some(done), Some(kept))
+                    if undo.ask != Ask::Set && kept.generation == done.generation =>
+                {
+                    ask(undo.engine, crate::goals::undoing(undo.ask), kept);
+                }
+                _ => {
+                    if let Some(done) = undo.done.filter(|_| undo.ask != Ask::Clear) {
+                        ask(undo.engine, Ask::Clear, done);
+                    }
+                    let runs = kept.as_ref().and_then(|kept| {
+                        crate::goals::engine_for(adapter, &kept.engine).map(|engine| (engine, kept))
+                    });
+                    if let Some((engine, kept)) = runs {
+                        ask(engine, Ask::Set, kept);
+                    }
+                }
+            }
+            failed
         };
-        let Some(engine) = crate::goals::engine_for(adapter, &kept.engine) else {
-            return error;
-        };
-        match engine.ask(target, crate::goals::Ask::Set, &kept) {
-            Ok(_) => error,
-            Err(again) => format!("{error}; the goal kept was not set again: {again}"),
-        }
-    }
-
-    /// `error`, from a store that did not keep what `engine` carried out,
-    /// after asking the engine to take `ask` back.
-    fn goal_undone(
-        engine: &dyn crate::goals::Engine,
-        target: &crate::goals::Target,
-        ask: crate::goals::Ask,
-        goal: &crate::goals::Goal,
-        error: String,
-    ) -> String {
-        match engine.ask(target, crate::goals::undoing(ask), goal) {
-            Ok(_) => error,
-            Err(again) => format!("{error}; the engine did not take it back: {again}"),
+        let failed = store
+            .hold_goal(target.conversation, reconcile)
+            .unwrap_or_else(|_| reconcile(before.cloned()));
+        if failed.is_empty() {
+            error
+        } else {
+            format!(
+                "{error}; the engine was not left with the goal kept: {}",
+                failed.join("; ")
+            )
         }
     }
 
@@ -1062,10 +1082,18 @@ impl Core {
             }
             let engine = crate::goals::engine_for(adapter, &goal.engine)
                 .ok_or("a later version of Chord runs this goal")?;
+            let reconciled = |error: String| {
+                let undo = GoalUndo {
+                    engine,
+                    ask,
+                    done: Some(&goal),
+                };
+                Self::goal_reconciled(adapter, &target, store, Some(&before), undo, error)
+            };
             let taken = Self::goal_taken(&goal, engine.ask(&target, ask, &goal)?);
             let taken = match taken {
                 Ok(taken) => taken,
-                Err(error) => return Err(Self::goal_undone(engine, &target, ask, &before, error)),
+                Err(error) => return Err(reconciled(error)),
             };
             let kept = store.edit_goal(conversation, |kept| match kept {
                 Some(kept) if kept.generation == before.generation => Ok(Some(taken.clone())),
@@ -1074,7 +1102,7 @@ impl Core {
             });
             match kept {
                 Ok(kept) => kept.ok_or_else(none),
-                Err(error) => Err(Self::goal_undone(engine, &target, ask, &before, error)),
+                Err(error) => Err(reconciled(error)),
             }
         })
     }
@@ -8368,10 +8396,14 @@ mod tests {
         let replacement =
             crate::goals::Goal::new("second", None, crate::goals::GoalEngine::Native, now_secs())
                 .unwrap();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let replacing = {
             let (store, replacement) = (Arc::clone(&store), replacement.clone());
+            let armed = Arc::clone(&armed);
             Arc::new(move |ask: Ask, goal: &crate::goals::Goal| {
-                if matches!(ask, Ask::Pause | Ask::Clear) {
+                if matches!(ask, Ask::Pause | Ask::Clear)
+                    && armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
                     store
                         .edit_goal("c1", |_| Ok(Some(replacement.clone())))
                         .unwrap();
@@ -8384,18 +8416,21 @@ mod tests {
             .goal_pause("c1", "goaled", None, &first.generation)
             .is_err());
         assert_eq!(store.goal("c1").unwrap(), Some(replacement.clone()));
-        // The engine was asked to take the pause back for the first goal.
+        // The engine lets the paused first goal go and is given the one
+        // set since.
         let asked = engine.asked.lock().unwrap().clone();
         assert_eq!(
             asked[1..],
             [
                 ("c1".to_string(), Ask::Pause, first.generation.clone()),
-                ("c1".to_string(), Ask::Resume, first.generation.clone()),
+                ("c1".to_string(), Ask::Clear, first.generation.clone()),
+                ("c1".to_string(), Ask::Set, replacement.generation.clone()),
             ]
         );
         // A clear of the goal as it was read does not take the one set since.
         engine.asked.lock().unwrap().clear();
         store.edit_goal("c1", |_| Ok(Some(first.clone()))).unwrap();
+        armed.store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(core
             .goal_clear("c1", "goaled", None, &first.generation)
             .is_err());
@@ -8776,5 +8811,73 @@ mod tests {
                 (Ask::Set, newer.generation),
             ]
         );
+    }
+
+    #[test]
+    fn a_request_another_chord_overtook_leaves_the_engine_with_the_goal_kept() {
+        use crate::goals::Ask;
+        type Other = fn(&Core, &crate::goals::Goal);
+        let set_again: Other = |other, _| {
+            other
+                .goal_set("c1", "goaled", None, "second", None)
+                .unwrap();
+        };
+        let clear: Other = |other, first| {
+            assert!(other
+                .goal_clear("c1", "goaled", None, &first.generation)
+                .unwrap());
+        };
+        for (ask, other_does, set) in [
+            (Ask::Clear, set_again, true),
+            (Ask::Pause, set_again, true),
+            (Ask::Pause, clear, false),
+            (Ask::Resume, set_again, true),
+            (Ask::Resume, clear, false),
+        ] {
+            let (home, core, engine) = goaled_core("api-goal-overtaken");
+            // Another Chord on the same store, with the same engine.
+            let mut registry = adapter::Registry::default();
+            registry
+                .register(Arc::new(Goaled(Arc::clone(&engine))))
+                .unwrap();
+            let other = Arc::new(Core::at_home_with_registry(
+                Arc::new(Recorder::default()),
+                Some(home.to_path_buf()),
+                registry,
+            ));
+            let armed = Arc::new(Mutex::new(None::<crate::goals::Goal>));
+            let held = {
+                let (other, armed) = (Arc::clone(&other), Arc::clone(&armed));
+                holding(&engine, move |asked, goal| {
+                    if asked == ask {
+                        if let Some(first) = armed.lock().unwrap().take() {
+                            other_does(&other, &first);
+                        }
+                    }
+                    Ok(goal.clone())
+                })
+            };
+            let first = core.goal_set("c1", "goaled", None, "first", None).unwrap();
+            if ask == Ask::Resume {
+                core.goal_pause("c1", "goaled", None, &first.generation)
+                    .unwrap();
+            }
+            *armed.lock().unwrap() = Some(first.clone());
+            let asked = match ask {
+                Ask::Clear => core
+                    .goal_clear("c1", "goaled", None, &first.generation)
+                    .map(|_| ()),
+                Ask::Pause => core
+                    .goal_pause("c1", "goaled", None, &first.generation)
+                    .map(|_| ()),
+                _ => core
+                    .goal_resume("c1", "goaled", None, &first.generation)
+                    .map(|_| ()),
+            };
+            assert!(asked.is_err(), "{ask:?}");
+            let kept = core.session_store().unwrap().goal("c1").unwrap();
+            assert_eq!(kept.is_some(), set, "{ask:?}");
+            assert_eq!(held.lock().unwrap().clone(), kept, "{ask:?}");
+        }
     }
 }
