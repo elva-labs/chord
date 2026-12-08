@@ -791,7 +791,7 @@
     max-width: 740px;
     margin: 0 auto 6px;
     border-radius: calc(var(--radius) + 5px);
-    background: var(--clear-surface);
+    background: var(--field-bg);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
     font-family: var(--chrome);
   }
@@ -1006,7 +1006,11 @@
   }
 
   .flow {
-    --bgc: var(--paint-surface, var(--surface));
+    /* What a step's mark paints to hide the line behind it: the box's fill
+       over the card's paint, and that fill taken onto the surface for the
+       ring, which needs a plain colour. */
+    --bgc: linear-gradient(var(--field-bg), var(--field-bg)), var(--paint-surface, var(--surface));
+    --ring: color-mix(in srgb, var(--field-bg), var(--surface));
     margin: 0;
     padding: 4px 8px 6px;
     list-style: none;
@@ -1059,7 +1063,7 @@
   .nd > :global(*) {
     position: relative;
     background: var(--bgc);
-    box-shadow: 0 0 0 2px var(--bgc);
+    box-shadow: 0 0 0 2px var(--ring);
   }
 
   .dot {
@@ -1076,7 +1080,7 @@
     background: var(--bgc);
     box-shadow:
       inset 0 0 0 1.5px var(--ink-3),
-      0 0 0 3px var(--bgc);
+      0 0 0 3px var(--ring);
   }
 
   li:not(.gt) .nd > :global(svg),
