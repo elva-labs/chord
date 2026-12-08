@@ -508,10 +508,12 @@ enum Sent {
     /// under the id `key`: a clear that the setting in `then` follows
     /// where one is, or the request whose answer is the core's, `after` a
     /// clear Codex carried out where it is a setting that follows one.
+    /// Only the answer to a clear alone names no goal.
     Goal {
         key: i64,
         then: Option<Value>,
         after: bool,
+        clear: bool,
     },
     /// A read of the thread's goal on a resume, which nothing waits on.
     GoalRead,
@@ -626,7 +628,7 @@ impl crate::goals::Engine for CodexGoals {
         };
         if ask != Ask::Clear {
             let heard: Heard = serde_json::from_value(reply["goal"].clone())
-                .map_err(|_| "Codex answered with no goal")?;
+                .map_err(|_| Refusal::unsettled("Codex answered with no goal it names"))?;
             taken.hear(&heard);
         }
         Ok(taken)
@@ -2427,27 +2429,36 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
-            Sent::Goal { key, then, after } => match (reply, then) {
+            Sent::Goal {
+                key,
+                then,
+                after,
+                clear,
+            } => match (reply, then) {
                 (Ok(_), Some(params)) => {
                     let then = Sent::Goal {
                         key,
                         then: None,
                         after: true,
+                        clear: false,
                     };
                     let (line, _) = self.request(then, "thread/goal/set", params);
                     out.writes.push(line);
                 }
-                // Codex took the request, but its answer names no goal.
+                // A clear answers with no goal. Any other request Codex
+                // took and answered with no goal it can be read as may
+                // have changed the thread's goal all the same.
                 (Ok(result), None) => {
                     let order = goal_order();
-                    let reply = match &result["goal"] {
-                        Value::Object(_) => heard_goal(&result["goal"])
+                    let reply = if clear {
+                        json!({ "goal": null, "order": order })
+                    } else {
+                        heard_goal(&result["goal"])
                             .and_then(|heard| serde_json::to_value(heard).ok())
                             .map_or_else(
-                                || json!({ "unsettled": "Codex answered with a goal it did not name" }),
+                                || json!({ "unsettled": "Codex answered with no goal it names" }),
                                 |goal| json!({ "goal": goal, "order": order }),
-                            ),
-                        _ => json!({ "goal": null, "order": order }),
+                            )
                     };
                     out.replies.push((key.to_string(), Ok(reply)));
                 }
@@ -4039,6 +4050,7 @@ impl Driver for AppServer {
                     key,
                     then,
                     after: false,
+                    clear: *ask == Ask::Clear,
                 };
                 let (line, id) = self.request(sent, method, params);
                 Ok(Sending::Request {

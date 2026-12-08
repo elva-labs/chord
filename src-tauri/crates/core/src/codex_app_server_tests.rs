@@ -6057,13 +6057,25 @@ fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
         &mut driver,
         json!({"id": set[0]["id"], "result": {"goal": {"status": "active"}}}),
     );
-    assert_eq!(
-        reading.replies,
-        [(
-            key,
-            Ok(json!({"unsettled": "Codex answered with a goal it did not name"}))
-        )]
-    );
+    let unsettled = || Ok(json!({"unsettled": "Codex answered with no goal it names"}));
+    assert_eq!(reading.replies, [(key, unsettled())]);
+    // So is one whose goal is missing, null or not a goal at all, and a
+    // pause or resume answered so.
+    for answer in [json!({}), json!({"goal": null}), json!({"goal": "ship"})] {
+        let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+        let reading = read(
+            &mut driver,
+            json!({"id": clear["id"], "result": {"cleared": true}}),
+        );
+        let set = written(&reading.writes);
+        let reading = read(&mut driver, json!({"id": set[0]["id"], "result": answer}));
+        assert_eq!(reading.replies, [(key, unsettled())], "{answer}");
+        for ask in [Ask::Pause, Ask::Resume] {
+            let (line, key) = goal_request(&mut driver, ask, &goal);
+            let reading = read(&mut driver, json!({"id": line["id"], "result": answer}));
+            assert_eq!(reading.replies, [(key, unsettled())], "{ask:?} {answer}");
+        }
+    }
 }
 
 #[test]

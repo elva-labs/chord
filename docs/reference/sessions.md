@@ -1924,7 +1924,8 @@ order. A clear, pause or resume names the setting of the goal the window
 saw, and one made for a goal since set again, from this window or
 another, is refused before any engine is asked. A request the store then
 cannot keep, and one an engine may have carried out in part or whole
-though it failed, as a Codex set refused after the clear before it or a
+though it failed, as a Codex set refused after the clear before it, a
+set, pause or resume Codex took but answered with no goal it names, or a
 request Codex never answered, leaves the engines with the goal the store
 keeps: the request is taken back, or, where another Chord on the same store set the
 goal again or cleared it meanwhile, the engine is given that goal or

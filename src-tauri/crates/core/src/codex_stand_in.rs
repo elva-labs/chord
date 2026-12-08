@@ -4746,6 +4746,59 @@ fn a_goal_codex_refuses_after_clearing_the_one_before_puts_that_one_back() {
     h.stop();
 }
 
+#[test]
+fn a_goal_set_codex_answers_with_no_goal_it_names_after_a_clear_puts_the_one_before_back() {
+    for (name, answer) in [
+        ("missing", r#"reply {"id":@ID@,"result":{}}"#),
+        ("null", r#"reply {"id":@ID@,"result":{"goal":null}}"#),
+        ("text", r#"reply {"id":@ID@,"result":{"goal":"second"}}"#),
+    ] {
+        let scenario = [
+            first_then_replaced(),
+            vec![
+                answer.into(),
+                r#"expect "method":"thread/goal/clear""#.into(),
+                goal_cleared(true),
+                r#"expect "method":"thread/goal/clear""#.into(),
+                goal_cleared(false),
+                r#"expect "method":"thread/goal/set""#.into(),
+                r#"has "objective":"first""#.into(),
+                goal_answer(&codex_goal("first", "active", None, (0, 0), (1100, 1100))),
+                "drain".into(),
+            ],
+        ]
+        .concat()
+        .join("\n");
+        let name = format!("goal-unread-{name}");
+        let (_home, core) = goal_core(&name);
+        let h = goal_session(&core, &name, &scenario, |_| {});
+        h.until_type("ready");
+        let first = core
+            .goal_set(THREAD, "codex", Some(&h.id), "first", None)
+            .unwrap();
+        assert_eq!(
+            core.goal_set(THREAD, "codex", Some(&h.id), "second", None)
+                .unwrap_err(),
+            "Codex answered with no goal it names",
+            "{name}"
+        );
+        // Chord keeps the goal put back, as Codex has it, and so does Codex.
+        let kept = core.session_store().unwrap().goal(THREAD).unwrap().unwrap();
+        assert_eq!(
+            (kept.objective.as_str(), kept.generation, kept.set_at),
+            ("first", first.generation, 1100),
+            "{name}"
+        );
+        let last = goal_requests(&h).pop().unwrap();
+        assert_eq!(
+            last,
+            ("thread/goal/set".into(), Some("first".into())),
+            "{name}"
+        );
+        h.stop();
+    }
+}
+
 /// The scenario for a thread whose goal Chord set as `first` with a budget
 /// of 1000 tokens, of which Codex then spent `spent`, `status`, then asked
 /// to replace with `second`, which Codex refuses after clearing `first`.
