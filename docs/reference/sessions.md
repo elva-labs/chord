@@ -1903,21 +1903,31 @@ keeps, however late they come; the answers to a `/goal` the user typed
 in the session are the user's own: a goal set is a new goal of Claude
 Code's, a goal cleared goes, and a goal refused is kept and goes to
 Chord's judge. A command of Chord's the session dropped leaves a goal it
-was to set paused, and a clear is sent once more. A met or impossible
-goal ends with what Claude Code counted for its setting added to what the
-goal spent before it, as across a pause. The transcript is read for that
+was to set paused, and a clear is sent once more where the goal Chord
+keeps now wants none of Claude Code's running: never over a goal set or
+resumed since, whose own command went after it. A turn's output tokens and
+time count towards the goal whose setting ran the turn, not a replacement
+waiting behind it. A met or impossible goal ends with what Claude Code
+counted for its setting added to what the goal spent before it, as across
+a pause; Chord keeps which setting runs the goal and what it had spent as
+that setting began, so a restart loses neither. The transcript is read for that
 at each turn's end, a few times more shortly after it while the goal goes
 on, and as the agent goes idle.
 
 As a session starts, Chord and Claude Code's transcript are made to
-agree by which changed the goal last, Claude Code on a tie: a goal set in
-Claude Code since, ended or not, is kept with its last check; one cleared
-there since goes; one met or found impossible ends so; Chord's goal is set
-in the session where the transcript holds none or an older one; one Chord
-paused or stopped is cleared there. A transcript that is there and cannot
-be read changes nothing. A goal cleared from the window while no session
-ran is not known to Claude Code, which still holds it, so the session's
-start takes it up again.
+agree by which of the session's settings the goal is, counted from the
+transcript's start, not by its objective. The setting that runs Chord's
+goal, or the one Chord asked for, brings it up to the transcript's tries
+since the user last wrote and its last check; met or found impossible
+there, it ends so; cleared there since Chord last changed it, it goes.
+A setting made in Claude Code after Chord's, even with the same objective,
+is a goal of Claude Code's own, kept in place of Chord's with its last
+check and tries. Chord's goal is set in the session where the transcript
+holds none or an older one, and one Chord paused or stopped is cleared
+there. A transcript that is there and cannot be read changes nothing. A
+goal cleared from the window is remembered with its setting: the
+session's start clears that setting in Claude Code where it still holds
+it, and takes up only a setting made after it.
 
 After the fifth try Chord stops the turn and clears the goal in the
 session, before Claude Code's own limit of nine checks in a row is
