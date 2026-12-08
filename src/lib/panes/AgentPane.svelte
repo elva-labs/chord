@@ -351,7 +351,11 @@
           newlineOnShiftEnter
         />
       {:else if session.status !== "dormant"}
-        <ConversationView {session} active={session.key === sessions.active && !heldAway(session.token)} />
+        <ConversationView
+          {session}
+          active={session.key === sessions.active && !heldAway(session.token)}
+          covered={subThread !== null && subThread.key === session.key}
+        />
       {/if}
     {/each}
 

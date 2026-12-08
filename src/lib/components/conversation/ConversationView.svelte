@@ -72,9 +72,13 @@
     session: Session;
     /** The session on screen in the pane. */
     active: boolean;
+    /** Something stands over it, such as a subagent's conversation: it
+        stays as it is and out of the keyboard's and the screen reader's
+        reach. */
+    covered?: boolean;
   }
 
-  let { session, active }: Props = $props();
+  let { session, active, covered = false }: Props = $props();
 
   let link = $derived(linkFor(session.key));
   let conversation = $derived(link.conversation);
@@ -452,6 +456,7 @@
 <div
   class="conv"
   class:active
+  inert={covered}
   class:tight={width > 0 && width <= 420}
   bind:this={view}
   bind:clientWidth={width}
