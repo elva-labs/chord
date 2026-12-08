@@ -4312,6 +4312,70 @@ fn a_goal_is_set_paused_resumed_and_cleared_in_the_thread_and_kept_as_codex_has_
 }
 
 #[test]
+fn a_spent_budget_raised_goes_on_with_what_codex_spent_kept() {
+    use crate::goals::GoalStatus;
+    let set = codex_goal("ship it", "active", Some(1000), (0, 0), (1000, 1000));
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&set),
+        goal_updated(&codex_goal(
+            "ship it",
+            "budgetLimited",
+            Some(1000),
+            (1000, 40),
+            (1000, 1040),
+        )),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "tokenBudget":2000"#.into(),
+        r#"has "status":"active""#.into(),
+        r#"lacks "objective""#.into(),
+        goal_answer(&codex_goal(
+            "ship it",
+            "active",
+            Some(2000),
+            (1000, 40),
+            (1000, 1050),
+        )),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-raised");
+    let h = goal_session(&core, "goal-raised", &scenario, |_| {});
+    h.until_type("ready");
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship it", Some(1000))
+        .unwrap();
+    kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::BudgetSpent)
+    });
+    let raised = core
+        .goal_budget(THREAD, "codex", Some(&h.id), &set.generation, Some(2000))
+        .unwrap();
+    assert_eq!(raised.generation, set.generation);
+    assert_eq!(raised.status, GoalStatus::Active);
+    assert_eq!(
+        (raised.tokens_used, raised.budget, raised.set_at),
+        (1000, Some(2000), 1000)
+    );
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(raised)
+    );
+    assert_eq!(
+        goal_requests(&h),
+        [
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("ship it".into())),
+            ("thread/goal/set".into(), None),
+        ]
+    );
+    h.stop();
+}
+
+#[test]
 fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
     use crate::goals::{Goal, GoalEngine, GoalOrigin, GoalStatus, Kept};
     // Codex keeps the goal's creation time when its objective is changed

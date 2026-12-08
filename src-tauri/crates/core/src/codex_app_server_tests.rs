@@ -6198,6 +6198,39 @@ fn a_goal_put_back_is_set_with_what_is_left_of_its_budget() {
 }
 
 #[test]
+fn a_budget_is_changed_on_the_goal_codex_has_less_what_chord_carried() {
+    let mut driver = ready();
+    // Chord carried 600 tokens from before Codex was given it back, and
+    // Codex spent 400 more, so Codex counts 400 of its own.
+    let goal = Goal {
+        tokens_used: 1000,
+        carried_tokens: 600,
+        ..Goal::new("ship", Some(2000), GoalEngine::Native, 0).unwrap()
+    };
+    let (line, key) = goal_request(&mut driver, Ask::Budget, &goal);
+    assert_eq!(line["method"], "thread/goal/set");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "status": "active", "tokenBudget": 1400, "origin": "user"})
+    );
+    let reading = read(
+        &mut driver,
+        json!({"id": line["id"], "result": {"goal": codex_goal("active")}}),
+    );
+    let answer = serde_json::to_value(heard_goal(&codex_goal("active"))).unwrap();
+    assert_eq!(goal_answers(reading.replies), [(key, Ok(answer))]);
+
+    // No limit is sent as none.
+    let unlimited = Goal {
+        budget: None,
+        ..goal
+    };
+    let (line, _) = goal_request(&mut driver, Ask::Budget, &unlimited);
+    assert_eq!(line["params"]["tokenBudget"], Value::Null);
+    assert!(line["params"].get("objective").is_none());
+}
+
+#[test]
 fn a_goal_set_the_core_gave_up_on_is_not_sent_after_its_clear() {
     let mut driver = ready();
     let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();

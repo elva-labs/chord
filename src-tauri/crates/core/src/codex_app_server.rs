@@ -21,8 +21,9 @@
 //! asking the agent.
 //!
 //! A thread's goal is Codex's own: Chord's goal engine for Codex sets,
-//! clears, pauses and resumes it through the running session, and the
-//! session tells what Codex has of it as it changes and on a resume.
+//! clears, pauses, resumes and budgets it through the running session,
+//! and the session tells what Codex has of it as it changes and on a
+//! resume.
 //!
 //! Everything leaves as the agent-neutral events of the integrated
 //! sessions; nothing Codex-shaped goes past this file.
@@ -630,9 +631,10 @@ impl crate::goals::Engine for CodexGoals {
         if ask != Ask::Clear {
             let heard: Heard = serde_json::from_value(reply["goal"].clone())
                 .map_err(|_| Refusal::unsettled("Codex answered with no goal it names"))?;
-            // A pause or resume is carried out on whatever goal the thread
-            // has, which may be one set in Codex's own terminal since.
-            if matches!(ask, Ask::Pause | Ask::Resume) && !goal.is(&heard) {
+            // A pause, resume or budget is carried out on whatever goal
+            // the thread has, which may be one set in Codex's own terminal
+            // since.
+            if matches!(ask, Ask::Pause | Ask::Resume | Ask::Budget) && !goal.is(&heard) {
                 return Err(Refusal::replaced(Goal::of_harness(&heard)));
             }
             taken.hear(&heard);
@@ -4025,11 +4027,17 @@ impl Driver for AppServer {
                 // A goal put back gets only what is left of its budget, as
                 // Codex starts it with nothing spent. Codex takes no budget
                 // of none, so a goal with its budget spent is not put back.
+                // A budget changed on the goal Codex has is set in place,
+                // where Codex keeps what it spent: Codex's own budget is
+                // Chord's less what Chord carried from before Codex had it.
                 let budget = match ask {
                     Ask::Restore if goal.budget_left() == Some(0) => {
                         return Err("the goal's budget is spent, so it is not put back".into());
                     }
                     Ask::Restore => goal.budget_left(),
+                    Ask::Budget => goal
+                        .budget
+                        .map(|budget| budget.saturating_sub(goal.carried_tokens)),
                     _ => goal.budget,
                 };
                 let (method, params, then) = match ask {
@@ -4048,6 +4056,20 @@ impl Driver for AppServer {
                     Ask::Pause | Ask::Resume => (
                         "thread/goal/set",
                         json!({ "threadId": thread, "status": status, "origin": GOAL_ORIGIN }),
+                        None,
+                    ),
+                    // With no objective, Codex changes the goal it has and
+                    // keeps its usage. The standing goes with the budget, as
+                    // Codex leaves a goal whose budget was spent so unless
+                    // it is told it is active.
+                    Ask::Budget => (
+                        "thread/goal/set",
+                        json!({
+                            "threadId": thread,
+                            "status": status,
+                            "tokenBudget": budget,
+                            "origin": GOAL_ORIGIN,
+                        }),
                         None,
                     ),
                 };
