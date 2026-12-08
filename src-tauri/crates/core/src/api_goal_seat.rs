@@ -175,6 +175,7 @@ impl Seat for CoreSeat {
             .map_err(|e| format!("{} could not be made: {e}", folder.display()))?;
         let ctx = crate::judge::RunCtx {
             vars: &vars,
+            home,
             config_dir: chosen.config_dir.as_deref(),
             folder: &folder,
             deadline: std::time::Instant::now() + crate::judge::JUDGE_WAIT,

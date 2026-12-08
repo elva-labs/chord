@@ -1943,14 +1943,15 @@ no tool. Claude Code runs in safe mode, which leaves out the user's
 CLAUDE.md, skills, plugins, hooks, MCP servers, custom commands and
 agents, with no built-in tool, no MCP server and no slash command; only
 the user's own settings are read, for how it signs in, and an
-administrator's managed settings still apply. Codex runs with none of the
-account's configuration or rules, so none of its MCP servers, profiles or
-hooks, and with a catalog of Chord's for its model that gives it no
-shell, code mode, patch, web search or agents of its own; every feature
-that runs something is off, and its sandbox reads only. Codex still
-offers the model a way to ask the user, which a run of `codex exec`
-refuses at once, and passes it the account's own AGENTS.md and the names
-of its skills, which it has no tool to read.
+administrator's managed settings still apply. Codex runs under a Codex
+home of the judge's own that holds only links to the account's login, so
+it signs in as the account but reads none of the account's
+configuration, rules, AGENTS.md or skills, and so none of its MCP
+servers, profiles or hooks; no skill elsewhere is described to it, and no
+project AGENTS.md is read. It runs with a catalog of Chord's for its
+model that gives it no shell, code mode, patch, web search or agents of
+its own; every feature that runs something is off, and its sandbox reads
+only. With Codex 0.174, the request it sends offers the model no tool.
 
 The judge's instructions go where the harness keeps a system's
 instructions. The question is one JSON object: the objective as the user

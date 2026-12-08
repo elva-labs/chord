@@ -187,6 +187,7 @@ mod tests {
     ) -> RunCtx<'a> {
         RunCtx {
             vars,
+            home: folder,
             config_dir: None,
             folder,
             deadline: std::time::Instant::now() + wait,

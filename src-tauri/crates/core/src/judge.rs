@@ -261,6 +261,7 @@ pub fn prompt(turn: &Turn) -> String {
 /// is started in, and the small models its harness names for it.
 pub struct RunCtx<'a> {
     pub vars: &'a HashMap<String, String>,
+    pub home: &'a Path,
     pub config_dir: Option<&'a Path>,
     pub folder: &'a Path,
     pub deadline: Instant,
