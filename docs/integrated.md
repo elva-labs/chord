@@ -192,7 +192,11 @@ thread's goal and sets Chord's in its place, and a pause or a resume sets
 it paused or active. Codex tells each change to the goal, and a resumed
 thread's goal is read once the session is ready. What it tells is kept
 with the conversation's goal, and the window hears of the goal rather than
-of an event of the session. See [goals](reference/sessions.md#goals).
+of an event of the session. A Codex without goals refuses each goal
+request with its own error, which the request fails with, and its resumed
+thread tells no goal: the goal Chord kept stays as it was, no goal goes to
+Chord's judge in its place, and the session goes on as before. See
+[goals](reference/sessions.md#goals).
 
 ## How Antigravity CLI is started
 

@@ -4495,6 +4495,68 @@ fn what_codex_tells_of_a_goal_right_after_an_answer_is_kept_and_older_news_is_no
 }
 
 #[test]
+fn a_codex_without_goals_chats_on_and_refuses_goal_requests_leaving_the_goal_kept() {
+    use crate::goals::{Goal, GoalEngine};
+    let unknown = r#"reply {"id":@ID@,"error":{"code":-32601,"message":"unknown method"}}"#;
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/get""#.into(),
+        unknown.into(),
+        take("turn-1"),
+        done("turn-1", "completed"),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        unknown.into(),
+        r#"expect "method":"thread/goal/set""#.into(),
+        unknown.into(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        unknown.into(),
+        take("turn-2"),
+        done("turn-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-none-in-codex");
+    let kept = Goal::new("ship", None, GoalEngine::Native, 1000).unwrap();
+    core.session_store()
+        .unwrap()
+        .edit_goal(THREAD, |_| Ok(Some(kept.clone())))
+        .unwrap();
+    let h = goal_session(&core, "goal-none-in-codex", &scenario, |launch| {
+        launch.session = Some(THREAD);
+        launch.resume = true;
+    });
+    h.until_type("ready");
+    h.send("one");
+    h.until_type("turnEnded");
+    // Its refusal is told as Codex words it; nothing goes to Chord's
+    // judge in its place, and the goal kept stays as it was.
+    for refused in [
+        core.goal_set(THREAD, "codex", Some(&h.id), "other", None),
+        core.goal_pause(THREAD, "codex", Some(&h.id), &kept.generation),
+    ] {
+        assert_eq!(refused.unwrap_err(), "unknown method");
+    }
+    assert_eq!(
+        core.goal_clear(THREAD, "codex", Some(&h.id), &kept.generation),
+        Err("unknown method".into())
+    );
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(kept.clone())
+    );
+    assert!(crate::goals::JUDGE.asked(THREAD).is_empty());
+    // The session goes on as before.
+    h.send("two");
+    let ended = h.until_type("turnEnded");
+    assert_eq!(ended.last().unwrap()["outcome"], "done");
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(kept)
+    );
+    h.stop();
+}
+
+#[test]
 fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
     let scenario = [
         ready_scenario(),
