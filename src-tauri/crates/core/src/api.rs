@@ -2404,7 +2404,8 @@ impl Core {
 
     /// Engages the run of a lead started again with its team before it is
     /// told the team: the run its token has kept goes on under the team it
-    /// began with, which the lead is told, and no run is begun. Answers why
+    /// began with, which the lead is told, and no run is begun. An ended
+    /// run of another team than the one named stays ended. Answers why
     /// it leads none where it does: no run kept, the team no longer in use,
     /// or agents switched off. Settings that cannot be read refuse it.
     fn lead_again(&self, run: &mut Run) -> Result<Option<crate::integrated::LedNone>, String> {
@@ -2431,7 +2432,7 @@ impl Core {
             .map(str::trim)
             .filter(|token| !token.is_empty())
             .ok_or("A lead started with a team needs its token.")?;
-        match crate::run::rejoin(home, lead)? {
+        match crate::run::rejoin(home, lead, &name)? {
             crate::run::Rejoined::Kept => Ok(None),
             crate::run::Rejoined::Reopened => {
                 self.run_changed(lead);
@@ -6027,6 +6028,16 @@ pub(crate) mod tests {
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
         assert!(told(&mut other).starts_with("You lead the Chord team \"Quick fix\"."));
+        // An ended run of another team is one the lead left: it stays
+        // ended, and the lead leads none.
+        assert!(crate::run::end(&home, "lead").unwrap());
+        let mut left = again("lead", crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(core.lead_again(&mut left).unwrap(), Some(LedNone::NotKept));
+        assert_eq!(left.team, None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        let mut back = again("lead", "quick fix");
+        assert_eq!(core.lead_again(&mut back).unwrap(), None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_some());
         // With no run kept it leads none, and says why: the team is in use
         // but its run is no longer kept, or the team is gone.
         let mut fresh = again("fresh", "quick fix");
