@@ -904,6 +904,12 @@ pub trait Harness: Send + Sync {
         None
     }
 
+    /// How the harness answers Chord's judge in one run on its smallest
+    /// model, for a harness that judges goals. See [`crate::judge`].
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        None
+    }
+
     /// Whether the agent takes a fresh session's id from the workbench,
     /// which then chooses it. When it does not, the agent mints one and the
     /// workbench has to find it afterwards.
@@ -1666,6 +1672,10 @@ impl Harness for ClaudeCode {
         Some(&crate::goals::NATIVE)
     }
 
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::claude_judge::CLAUDE_CODE_JUDGE)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         Some(claude_signed_in(ctx.home, ctx.vars, ctx.keychain))
     }
@@ -1840,6 +1850,10 @@ impl Harness for Codex {
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
         Some(&crate::goals::NATIVE)
+    }
+
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::codex_judge::CODEX_JUDGE)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {

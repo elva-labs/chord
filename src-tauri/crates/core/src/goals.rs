@@ -419,7 +419,9 @@ impl Engine for Stub {
 pub static NATIVE: Stub = Stub::new(GoalEngine::Native);
 
 /// Chord's judge, which runs the goals of a harness with none of its own,
-/// and of a session whose harness's own goals are off: a stub.
+/// and of a session whose harness's own goals are off. It takes every
+/// request as given: the checks after each turn, and the lines that send a
+/// session on, are [`crate::goal_loop`]'s.
 pub static JUDGE: Stub = Stub::new(GoalEngine::Chord);
 
 /// Chord's judge.

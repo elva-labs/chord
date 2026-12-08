@@ -432,7 +432,7 @@ fn misplaced(src: &Path, ids: &[&str]) -> Found {
 const REACHES_IN: &[(&str, usize)] = &[
     // The adapters for Claude Code and Codex, until they move into their
     // harnesses' modules.
-    ("adapter.rs", 18),
+    ("adapter.rs", 20),
     // The limit readers for each harness, which the limits module holds
     // beside its shared reading.
     ("limits.rs", 9),

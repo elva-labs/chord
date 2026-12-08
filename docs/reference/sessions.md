@@ -1877,9 +1877,9 @@ Who runs a goal is the harness's to say in its
 Codex and Claude Code have, or Chord's judge, as for Antigravity CLI. A
 harness's own goals can send one session's goal to Chord's judge where
 that session cannot run them, and the goal keeps the engine that runs it,
-which its later requests go to. In this version each engine records the
-requests it is given and does no goal work: no check is made and no turn
-is started for a goal.
+which its later requests go to. In this version a harness's own goals
+record the requests they are given and do no goal work; Chord's judge
+works as [Chord's judge](#chords-judge) says.
 
 A try is each time the goal was found not met and work went on. A check
 alone counts none, nor does one whose work was then refused, and a paused
@@ -1899,6 +1899,51 @@ goal again or cleared it meanwhile, the engine is given that goal or
 none. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
+
+### Chord's judge
+
+A goal Chord's judge runs is checked after each turn of the conversation
+in Chord, whatever its harness. The turn's tokens, those read fresh and
+those written, and its time count for the goal. A turn the account's usage
+limit refused leaves the goal waiting for the limit, and the next turn
+that ends done takes it up again.
+
+A turn that ended done, of a goal that is active and not paused, is
+judged unless the session waits on something: a question or a permission
+it asked, a message of the user's queued for the next turn, a session it
+started that is still at work, or a gate of its team's run that is open.
+A turn the user stopped, or one that failed, is not judged.
+
+The judge is a small model, run once for the question on a harness the
+user is signed in to, with no key of Chord's own: Claude Code on Haiku
+where it is installed and signed in, else Codex on its small model. It
+runs under the account the session runs under: the session's own
+directory where the judge is the session's harness, else the directory
+the same account names for the judge's harness, else that harness's own.
+It runs in a folder of Chord's own, can run no tool, and keeps no
+session. It is given the objective, the text the turn ended with, how the
+files of the session's folder stand against the last commit, and the
+last check the turn ran, a command that runs tests, a build, a type check
+or a linter, with whether it passed or its exit code where known. It
+answers met, not met or impossible, with a reason.
+
+- **Met**: the goal is met, and nothing more goes on for it.
+- **Impossible**: the goal is stuck, with the judge's reason as its last
+  check.
+- **Not met**: the reason is kept as the goal's last check. Where the goal
+  has tries left, is still the same setting, is not paused and the session
+  still waits on nothing, Chord sends the session a line saying the goal
+  is not met yet, why, and the objective, as a message of its own. The try
+  counts once the line went. A goal that has had its five tries stops.
+
+A judge that cannot run, or answers in another shape, keeps why as the
+goal's last check and sends nothing.
+
+A goal Chord's judge runs that is set, or resumed, while its session is
+idle and waits on nothing is started with a line of Chord's giving the
+objective. It counts no try. Chord tells its own lines apart from the
+user's: a message of the user's counts the tries afresh, a line of
+Chord's does not.
 
 ## Usage log
 
