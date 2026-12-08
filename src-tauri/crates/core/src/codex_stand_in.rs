@@ -4495,6 +4495,91 @@ fn what_codex_tells_of_a_goal_right_after_an_answer_is_kept_and_older_news_is_no
 }
 
 #[test]
+fn a_pause_or_resume_codex_carries_out_on_a_goal_changed_in_its_terminal_keeps_that_goal_afresh() {
+    use crate::goals::{Ask, GoalOrigin, Kept};
+    for ask in [Ask::Pause, Ask::Resume] {
+        // The terminal's goal keeps the creation time of the one Chord set.
+        let ship = |status| codex_goal("ship", status, None, (0, 0), (1000, 1000));
+        let terminal =
+            |status| codex_goal("from the terminal", status, None, (30, 0), (1000, 1100));
+        let (before, after) = match ask {
+            Ask::Pause => ("active", "paused"),
+            _ => ("paused", "active"),
+        };
+        let mut scenario = vec![
+            ready_scenario(),
+            r#"expect "method":"thread/goal/clear""#.into(),
+            goal_cleared(false),
+            r#"expect "method":"thread/goal/set""#.into(),
+            goal_answer(&ship("active")),
+        ];
+        if ask == Ask::Resume {
+            scenario.extend([
+                r#"expect "method":"thread/goal/set""#.into(),
+                goal_answer(&ship("paused")),
+            ]);
+        }
+        scenario.extend([
+            r#"expect "method":"thread/goal/set""#.into(),
+            format!(r#"has "status":"{after}""#),
+            // The terminal's change is told before the answer.
+            goal_updated(&terminal(before)),
+            goal_answer(&terminal(after)),
+            "drain".into(),
+        ]);
+        let scenario = scenario.join("\n");
+        let name = format!("goal-turn-replaced-{ask:?}");
+        let (_home, core) = goal_core(&name);
+        let h = goal_session(&core, &name, &scenario, |_| {});
+        h.until_type("ready");
+        let set = core
+            .goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+            .unwrap();
+        if ask == Ask::Resume {
+            core.goal_pause(THREAD, "codex", Some(&h.id), &set.generation)
+                .unwrap();
+        }
+        let turned = match ask {
+            Ask::Pause => core.goal_pause(THREAD, "codex", Some(&h.id), &set.generation),
+            _ => core.goal_resume(THREAD, "codex", Some(&h.id), &set.generation),
+        };
+        assert_eq!(
+            turned.unwrap_err(),
+            "the goal was changed in the agent's own terminal meanwhile",
+            "{ask:?}"
+        );
+        // Chord keeps the terminal's goal as Codex answered, a setting of
+        // its own, and the older news of it does not take its place.
+        let kept = core.session_store().unwrap().goal(THREAD).unwrap().unwrap();
+        assert_eq!(kept.objective, "from the terminal", "{ask:?}");
+        assert_ne!(kept.generation, set.generation, "{ask:?}");
+        assert_eq!(kept.origin, Kept::Known(GoalOrigin::Harness), "{ask:?}");
+        assert_eq!((kept.tries, kept.tokens_used), (0, 30), "{ask:?}");
+        assert_eq!(kept.paused, ask == Ask::Pause, "{ask:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        let still = core.session_store().unwrap().goal(THREAD).unwrap();
+        assert_eq!(still, Some(kept.clone()), "{ask:?}");
+        // A request still made for the goal Chord set is refused, and
+        // Codex is asked nothing more.
+        let asked = goal_requests(&h).len();
+        let stale = &set.generation;
+        assert!(core
+            .goal_clear(THREAD, "codex", Some(&h.id), stale)
+            .is_err());
+        assert!(core
+            .goal_pause(THREAD, "codex", Some(&h.id), stale)
+            .is_err());
+        assert!(core
+            .goal_resume(THREAD, "codex", Some(&h.id), stale)
+            .is_err());
+        assert_eq!(goal_requests(&h).len(), asked, "{ask:?}");
+        let kept_now = core.session_store().unwrap().goal(THREAD).unwrap();
+        assert_eq!(kept_now, Some(kept), "{ask:?}");
+        h.stop();
+    }
+}
+
+#[test]
 fn a_codex_without_goals_chats_on_and_refuses_goal_requests_leaving_the_goal_kept() {
     use crate::goals::{Goal, GoalEngine};
     let unknown = r#"reply {"id":@ID@,"error":{"code":-32601,"message":"unknown method"}}"#;

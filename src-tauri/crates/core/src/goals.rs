@@ -365,6 +365,13 @@ impl Goal {
         goal
     }
 
+    /// Whether the harness's goal `heard` is this one: the same objective,
+    /// set at the same time. Any other was set or changed in the harness's
+    /// own terminal.
+    pub fn is(&self, heard: &Heard) -> bool {
+        heard.set_at == self.set_at && heard.objective == self.objective
+    }
+
     /// Takes what the harness has of it: its objective, standing, budget
     /// and what it spent, after what was carried. Paused, its standing is
     /// kept as it was.
@@ -400,7 +407,7 @@ pub fn heard(kept: Option<Goal>, heard: Option<&Heard>) -> Option<Goal> {
         (Some(_), None) | (None, None) => None,
         (None, Some(heard)) => Some(Goal::of_harness(heard)),
         (Some(mut kept), Some(heard)) => {
-            if heard.set_at == kept.set_at && heard.objective == kept.objective {
+            if kept.is(heard) {
                 kept.hear(heard);
                 Some(kept)
             } else {
@@ -476,6 +483,11 @@ pub struct Refusal {
     /// request went to it. Chord then leaves the engine with the goal it
     /// keeps. False where nothing was carried out.
     pub unsettled: bool,
+    /// The goal the engine holds in place of the one the request was for,
+    /// set or changed in the harness's own terminal meanwhile, as the
+    /// engine has it once the request was carried out on it. Chord keeps
+    /// it as a fresh setting in place of the one the request was for.
+    pub replaced: Option<Box<Goal>>,
 }
 
 impl Refusal {
@@ -484,6 +496,17 @@ impl Refusal {
         Self {
             reason: reason.into(),
             unsettled: true,
+            replaced: None,
+        }
+    }
+
+    /// A refusal of a request about a goal the engine holds `now` in
+    /// place of.
+    pub fn replaced(now: Goal) -> Self {
+        Self {
+            reason: "the goal was changed in the agent's own terminal meanwhile".into(),
+            unsettled: false,
+            replaced: Some(Box::new(now)),
         }
     }
 }
@@ -493,6 +516,7 @@ impl From<String> for Refusal {
         Self {
             reason,
             unsettled: false,
+            replaced: None,
         }
     }
 }

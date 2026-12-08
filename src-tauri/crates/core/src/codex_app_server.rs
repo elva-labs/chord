@@ -614,6 +614,7 @@ impl crate::goals::Engine for CodexGoals {
             .map_err(|failed| Refusal {
                 reason: failed.error,
                 unsettled: failed.unknown,
+                replaced: None,
             })?;
         if let Some(partly) = reply["unsettled"].as_str() {
             return Err(Refusal::unsettled(partly));
@@ -629,6 +630,11 @@ impl crate::goals::Engine for CodexGoals {
         if ask != Ask::Clear {
             let heard: Heard = serde_json::from_value(reply["goal"].clone())
                 .map_err(|_| Refusal::unsettled("Codex answered with no goal it names"))?;
+            // A pause or resume is carried out on whatever goal the thread
+            // has, which may be one set in Codex's own terminal since.
+            if matches!(ask, Ask::Pause | Ask::Resume) && !goal.is(&heard) {
+                return Err(Refusal::replaced(Goal::of_harness(&heard)));
+            }
             taken.hear(&heard);
         }
         Ok(taken)

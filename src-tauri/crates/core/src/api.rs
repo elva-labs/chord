@@ -1124,6 +1124,28 @@ impl Core {
         error
     }
 
+    /// `error`, from a request about `before` its engine carried out on
+    /// `now`, a goal set again in the harness's own terminal: `now` is kept
+    /// in its place, while the store still keeps `before`'s setting.
+    fn goal_replaced(
+        store: &crate::session_store::SessionStore,
+        conversation: &str,
+        before: &crate::goals::Goal,
+        now: crate::goals::Goal,
+        error: String,
+    ) -> String {
+        let kept = store.edit_goal(conversation, |kept| {
+            Ok(match kept {
+                Some(kept) if kept.generation == before.generation => Some(now),
+                kept => kept,
+            })
+        });
+        match kept {
+            Ok(_) => error,
+            Err(unkept) => format!("{error}; the goal the agent has was not kept: {unkept}"),
+        }
+    }
+
     /// Pauses or resumes the goal of `conversation`, the setting of it
     /// `generation` names, by `change`: the engine is told of the goal as
     /// it will be, and the store keeps what the engine took, while it is
@@ -1161,6 +1183,19 @@ impl Core {
             let taken = match engine.ask(&target, ask, &goal) {
                 Ok(taken) => Self::goal_taken(&goal, taken),
                 Err(refusal) if refusal.unsettled => return Err(reconciled(refusal.reason)),
+                Err(crate::goals::Refusal {
+                    reason,
+                    replaced: Some(now),
+                    ..
+                }) => {
+                    return Err(Self::goal_replaced(
+                        store,
+                        conversation,
+                        &before,
+                        *now,
+                        reason,
+                    ))
+                }
                 Err(refusal) => return Err(refusal.reason),
             };
             let taken = match taken {
@@ -8844,6 +8879,7 @@ mod tests {
                     Err(Refusal {
                         reason: "no answer".into(),
                         unsettled,
+                        replaced: None,
                     })
                 }
                 _ => Ok(goal.clone()),
