@@ -711,6 +711,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                             ambient: false,
                             role: None,
                             nickname: None,
+                            thread: Some(thread.clone()),
                         },
                     );
                     if !running {

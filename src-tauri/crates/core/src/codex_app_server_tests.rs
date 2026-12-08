@@ -5889,6 +5889,7 @@ fn codex_s_subagents_are_tasks_of_the_call_that_started_them() {
             ambient: false,
             role: Some("explorer".into()),
             nickname: Some("Ada".into()),
+            thread: Some("child-1".into()),
         }],
         "its task is its thread, under the call, with the role and nickname its thread started with"
     );
@@ -6233,4 +6234,178 @@ fn a_subagent_set_working_again_in_a_later_turn_asks_in_it() {
         let reading = read(&mut driver, child_asks(94, "child-1", json!(null)));
         assert!(reading.events.is_empty(), "{tool}: {:?}", reading.events);
     }
+}
+
+/// The tasks a reading starts and ends, as (task, call, thread) for a
+/// start and (task, call, status) for an end.
+fn runs(out: &[Event]) -> Vec<String> {
+    out.iter()
+        .filter_map(|event| match event {
+            Event::TaskStarted {
+                task, call, thread, ..
+            } => Some(format!(
+                "start {task} {} {}",
+                call.as_deref().unwrap_or("-"),
+                thread.as_deref().unwrap_or("-")
+            )),
+            Event::TaskFinished {
+                task, call, status, ..
+            } => Some(format!(
+                "end {task} {} {status:?}",
+                call.as_deref().unwrap_or("-")
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_subagent_set_working_again_runs_again_as_a_task_of_its_own() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[
+            child_started("child-1", "explorer"),
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "completed", "message": "Found it."}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        ["start child-1 sp child-1", "end child-1 sp Completed"]
+    );
+
+    // Written to, it is at work again: a run of its own under that call,
+    // with what it was asked, as the same subagent.
+    let mut message = collab(
+        "msg",
+        "sendInput",
+        json!({"child-1": {"status": "running"}}),
+    );
+    message["params"]["item"]["prompt"] = json!("Now check the tests.");
+    let out = events(&mut driver, &[message]);
+    assert_eq!(runs(&out), ["start child-1#2 msg child-1"]);
+    assert!(
+        out.iter().any(|event| matches!(event, Event::TaskStarted { prompt: Some(prompt), role: Some(role), nickname: Some(_), .. }
+            if prompt == "Now check the tests." && role == "explorer")),
+        "{out:?}"
+    );
+    // Its requests come under that call while it runs.
+    let asked = read(
+        &mut driver,
+        child_asks(95, "child-1", json!("child-turn-2")),
+    );
+    assert!(
+        matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "msg"),
+        "{:?}",
+        asked.events
+    );
+    // Its own turn ending ends that run, and its turn starting again
+    // after a follow-up starts the next.
+    let out = events(
+        &mut driver,
+        &[
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-2", "status": "completed", "items": [], "error": null}}),
+            ),
+            collab("more", "followupTask", json!({"child-1": {}})),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-3", "status": "inProgress", "items": []}}),
+            ),
+            collab("wa", "wait", json!({"child-1": {"status": "running"}})),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "end child-1#2 msg Completed",
+            "start child-1#3 more child-1"
+        ]
+    );
+    let out = events(&mut driver, &[completed("completed")]);
+    assert_eq!(runs(&out), ["end child-1#3 more Lost"]);
+}
+
+#[test]
+fn a_subagent_of_an_earlier_turn_runs_again_under_the_later_turn_s_call() {
+    let mut driver = child_of_an_earlier_turn();
+    // Its own thread starting a turn before this turn sets it working is
+    // not this turn's.
+    let out = events(
+        &mut driver,
+        &[notification(
+            "turn/started",
+            json!({"threadId": "child-1", "turn": {"id": "child-turn-0", "status": "inProgress", "items": []}}),
+        )],
+    );
+    assert!(out.is_empty(), "{out:?}");
+    let out = events(
+        &mut driver,
+        &[
+            collab("again", "resumeAgent", json!({"child-1": {}})),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "child-turn-2", "status": "inProgress", "items": []}}),
+            ),
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "errored", "message": "no network"}}),
+            ),
+        ],
+    );
+    assert_eq!(
+        runs(&out),
+        [
+            "start child-1#2 again child-1",
+            "end child-1#2 again Failed"
+        ]
+    );
+
+    // A call of a later turn that finds it at work with no call of that
+    // turn's having set it working takes its run.
+    events(&mut driver, &[completed("completed")]);
+    read(&mut driver, turn_started("turn-3"));
+    let out = events(
+        &mut driver,
+        &[collab(
+            "wa3",
+            "wait",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    assert_eq!(runs(&out), ["start child-1#3 wa3 child-1"]);
+}
+
+#[test]
+fn a_subagent_s_thread_crosses_the_wire_only_where_it_has_one() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let out = events(
+        &mut driver,
+        &[spawn(
+            "item/completed",
+            "sp",
+            json!({"child-1": {"status": "running"}}),
+        )],
+    );
+    let started = out
+        .iter()
+        .find(|event| matches!(event, Event::TaskStarted { .. }))
+        .expect("a task");
+    assert_eq!(serde_json::to_value(started).unwrap()["thread"], "child-1");
+    let mut other = started.clone();
+    if let Event::TaskStarted { thread, .. } = &mut other {
+        *thread = None;
+    }
+    assert!(serde_json::to_value(&other)
+        .unwrap()
+        .get("thread")
+        .is_none());
 }

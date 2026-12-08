@@ -385,6 +385,9 @@ pub enum Event {
     /// `role` is a subagent's kind as its agent names it, where the agent
     /// says it apart from the call that started it, and `nickname` the
     /// name its agent gave it, where it gives one.
+    /// `thread` is the conversation of its own a subagent works in, where
+    /// it has one: each run of work in it is a task of its own, under the
+    /// call that set it working, and the first run's task is the thread.
     TaskStarted {
         task: String,
         call: Option<String>,
@@ -395,6 +398,8 @@ pub enum Event {
         ambient: bool,
         role: Option<String>,
         nickname: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     /// A task is still at work. `tool` is the last tool it used, and
     /// `role` and `nickname` its kind and name where the agent has only
@@ -5024,6 +5029,7 @@ pub(crate) mod tests {
             ambient: false,
             role: None,
             nickname: None,
+            thread: None,
         };
         let (_, out) = tracked(vec![
             turn(&[]),
@@ -5058,6 +5064,7 @@ pub(crate) mod tests {
             ambient,
             role: None,
             nickname: None,
+            thread: None,
         };
         let (tracker, _) = tracked(vec![turn(&[]), task(true), ended()]);
         assert_eq!(tracker.state(), SessionState::Idle, "housekeeping");
@@ -5227,6 +5234,7 @@ pub(crate) mod tests {
                 ambient: false,
                 role: None,
                 nickname: None,
+                thread: None,
             },
             started("sub", Some("agent")),
             ended(),
@@ -5282,6 +5290,7 @@ pub(crate) mod tests {
                 ambient: false,
                 role: None,
                 nickname: None,
+                thread: None,
             },
             Event::TaskFinished {
                 task: "t".into(),
@@ -6325,6 +6334,7 @@ pub(crate) mod tests {
             ambient,
             role: None,
             nickname: None,
+            thread: None,
         };
         let finish = |task: &str| Event::TaskFinished {
             task: task.into(),

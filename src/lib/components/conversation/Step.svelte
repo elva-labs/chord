@@ -48,10 +48,11 @@
   const asking = askingCalls();
   const openThread = threadOpener();
 
-  /** The run of the subagent the call started, for a call that started one. */
+  /** The run of a subagent the call set working, for a call that started
+      one or set one working again. */
   let run = $derived(
-    part.kind === "tool" && part.tool === "agent"
-      ? (part.tasks.find((task) => task.kind === "agent" && !task.ambient) ?? null)
+    part.kind === "tool" && (part.tool === "agent" || part.tool === "subagents")
+      ? (part.tasks.findLast((task) => task.kind === "agent" && !task.ambient) ?? null)
       : null,
   );
   /** What a subagent with a conversation of its own was given, as its
@@ -71,7 +72,7 @@
   }
 
   /** The subagent's own conversation, where it has one to open. */
-  let thread = $derived(openThread !== null && run !== null ? run.task : null);
+  let thread = $derived(openThread !== null ? (run?.thread ?? null) : null);
 
   let title = $derived(
     part.kind === "tool"

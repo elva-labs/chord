@@ -164,6 +164,9 @@ export interface Task extends Timed {
   role: string | null;
   /** The name its agent gave a subagent, where it gives one. */
   nickname: string | null;
+  /** The conversation of its own a subagent works in, where it has one;
+      each run of work in it is a task of its own. */
+  thread: string | null;
 }
 
 export interface ToolCall extends Timed {
@@ -1112,6 +1115,7 @@ export class Conversation {
           tool: null,
           role: event.role ?? null,
           nickname: event.nickname ?? null,
+          thread: event.thread ?? null,
           at: now,
           until: now,
         };

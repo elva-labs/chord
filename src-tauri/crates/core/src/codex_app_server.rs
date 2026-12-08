@@ -927,9 +927,16 @@ impl Tokens {
 /// own, with `parentThreadId` naming this one.
 #[derive(Debug, Clone)]
 struct Child {
-    /// The call that started it, which its task and its requests name.
+    /// The call that set it working last, which its run's task and its
+    /// requests name: the start, or a later call that gave it more to do.
     call: String,
-    /// Its task is still told as at work.
+    /// What that call asked of it, which the next run it starts takes.
+    prompt: Option<String>,
+    /// How many runs of work it has started, each a task of its own.
+    runs: u32,
+    /// What Codex calls it.
+    named: Named,
+    /// Its last run's task is still told as at work.
     open: bool,
     /// It works for the session's turn that runs, which started it or set
     /// it working again: only then are its requests and its own thread's
@@ -965,6 +972,21 @@ pub(crate) fn spawned(item: &Value) -> Vec<(String, Option<String>)> {
             Some((thread.to_string(), state))
         })
         .collect()
+}
+
+/// The task of a subagent's run: its first run's is its thread, and each
+/// later one's its thread with the run's number, `thread#2`.
+pub(crate) fn run_task(thread: &str, run: u32) -> String {
+    if run <= 1 {
+        thread.to_string()
+    } else {
+        format!("{thread}#{run}")
+    }
+}
+
+/// Whether a subagent's state as Codex gives it says it is at work.
+pub(crate) fn child_working(status: &str) -> bool {
+    matches!(status, "pendingInit" | "running")
 }
 
 /// The subagents a call on them names, by their threads.
@@ -2888,8 +2910,9 @@ impl AppServer {
     }
 
     /// Follows Codex's subagents through its calls on them: a start that
-    /// names its subagent's thread starts that subagent's task, and any
-    /// call that gives a subagent's state as ended ends its task.
+    /// names its subagent's thread starts that subagent's first run, a call
+    /// that gives a finished subagent's state as at work starts another,
+    /// and any call that gives a subagent's state as ended ends its run.
     fn follow_children(&mut self, item: &Value, out: &mut Reading) {
         if item["type"] != "collabAgentToolCall" {
             return;
@@ -2903,10 +2926,15 @@ impl AppServer {
             item["tool"].as_str(),
             Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
         );
+        // Its next run belongs to that call, while it has none at work.
         if sets_working && self.turn.is_some() {
             for thread in receivers(item) {
                 if let Some(child) = self.children.get_mut(&thread) {
                     child.active = true;
+                    if !child.open {
+                        child.call = call.to_string();
+                        child.prompt = text(&item["prompt"]);
+                    }
                 }
             }
         }
@@ -2918,33 +2946,67 @@ impl AppServer {
                 thread.clone(),
                 Child {
                     call: call.to_string(),
-                    open: true,
+                    prompt: text(&item["prompt"]),
+                    runs: 0,
+                    named: self.roles.remove(&thread).unwrap_or_default(),
+                    open: false,
                     active: true,
                 },
             );
-            let named = self.roles.remove(&thread).unwrap_or_default();
-            out.events.push(Event::TaskStarted {
-                role: named.role,
-                nickname: named.nickname,
-                task: thread,
-                call: Some(call.to_string()),
-                kind: TaskKind::Agent,
-                description: None,
-                prompt: text(&item["prompt"]),
-                background: true,
-                ambient: false,
-            });
+            self.start_run(&thread, out);
         }
-        let states = item["agentsStates"].as_object().into_iter().flatten();
-        let ended: Vec<(String, TaskStatus, Option<String>)> = states
+        let states: Vec<(String, String, Option<String>)> = item["agentsStates"]
+            .as_object()
+            .into_iter()
+            .flatten()
             .filter_map(|(thread, state)| {
-                let status = child_ended(state["status"].as_str()?)?;
+                let status = state["status"].as_str()?.to_string();
                 Some((thread.clone(), status, text(&state["message"])))
             })
             .collect();
-        for (thread, status, summary) in ended {
-            self.end_child(&thread, status, summary, out);
+        for (thread, status, summary) in states {
+            if let Some(ended) = child_ended(&status) {
+                self.end_child(&thread, ended, summary, out);
+                continue;
+            }
+            // One at work again after its run ended starts a run of this
+            // turn's, under the call that says so where no call of this
+            // turn has set it working.
+            if !child_working(&status) || self.turn.is_none() {
+                continue;
+            }
+            let Some(child) = self.children.get_mut(&thread).filter(|child| !child.open) else {
+                continue;
+            };
+            if !child.active {
+                child.active = true;
+                child.call = call.to_string();
+                child.prompt = text(&item["prompt"]);
+            }
+            self.start_run(&thread, out);
         }
+    }
+
+    /// Starts a run of work of a subagent's, as a task of its own under the
+    /// call that set it working.
+    fn start_run(&mut self, thread: &str, out: &mut Reading) {
+        let Some(child) = self.children.get_mut(thread).filter(|child| !child.open) else {
+            return;
+        };
+        child.open = true;
+        child.runs += 1;
+        out.events.push(Event::TaskStarted {
+            task: run_task(thread, child.runs),
+            call: Some(child.call.clone()),
+            kind: TaskKind::Agent,
+            description: None,
+            prompt: child.prompt.take(),
+            background: true,
+            ambient: false,
+            role: child.named.role.clone(),
+            nickname: child.named.nickname.clone(),
+            thread: Some(thread.to_string()),
+        });
     }
 
     /// Ends a subagent's task, once.
@@ -2960,7 +3022,7 @@ impl AppServer {
         };
         child.open = false;
         out.events.push(Event::TaskFinished {
-            task: thread.to_string(),
+            task: run_task(thread, child.runs),
             call: Some(child.call.clone()),
             status,
             summary: summary.filter(|summary| !summary.trim().is_empty()),
@@ -2996,15 +3058,18 @@ impl AppServer {
         if named.role.is_none() && named.nickname.is_none() {
             return;
         }
-        match self.children.get(id) {
-            Some(child) => out.events.push(Event::TaskProgress {
-                task: id.to_string(),
-                call: Some(child.call.clone()),
-                tool: None,
-                description: None,
-                role: named.role,
-                nickname: named.nickname,
-            }),
+        match self.children.get_mut(id) {
+            Some(child) => {
+                child.named = named.clone();
+                out.events.push(Event::TaskProgress {
+                    task: run_task(id, child.runs),
+                    call: Some(child.call.clone()),
+                    tool: None,
+                    description: None,
+                    role: named.role,
+                    nickname: named.nickname,
+                })
+            }
             None => {
                 self.roles.insert(id.to_string(), named);
             }
@@ -3012,7 +3077,8 @@ impl AppServer {
     }
 
     /// What a subagent's own thread says that this session takes: its turn
-    /// ending ends its task, and withdraws what it left asking. Nothing
+    /// starting starts a run where none is at work, and its turn ending
+    /// ends its run's task and withdraws what it left asking. Nothing
     /// else of its thread is this session's, nor anything of a thread that
     /// is not a subagent working for the turn that runs.
     fn child_notified(&mut self, method: &str, params: &Value, out: &mut Reading) {
@@ -3020,7 +3086,15 @@ impl AppServer {
             return;
         };
         let active = self.children.get(&thread).is_some_and(|child| child.active);
-        if method != "turn/completed" || !active {
+        if !active {
+            return;
+        }
+        // Its thread's turn starting again is a run of its own.
+        if method == "turn/started" {
+            self.start_run(&thread, out);
+            return;
+        }
+        if method != "turn/completed" {
             return;
         }
         let turn = &params["turn"];

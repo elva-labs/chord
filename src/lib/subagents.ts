@@ -5,8 +5,9 @@ import { shown } from "$lib/unseen";
 /**
  * The subagents a session has out, as the sessions rail hangs them under
  * it, worked out from its conversation and nothing else: each call that
- * started a subagent, with what it was asked to do, its kind, where it
- * stands and when that last changed.
+ * started a subagent, or set one that works in a conversation of its own
+ * working again, with what it was asked to do, its kind, where it stands
+ * and when that last changed.
  *
  * One shows while it runs or asks. Once done it stays, greyed, while the
  * session is still at work and no turn has ended since it finished, so the
@@ -22,8 +23,8 @@ import { shown } from "$lib/unseen";
 export type SubagentState = "running" | "asking" | "done" | "failed" | "stopped";
 
 export interface Subagent {
-  /** The call that started it: the row's key, and where the session
-      opens to it. */
+  /** The call that started it or set it working again: the row's key,
+      and where the session opens to it. */
   call: string;
   /** What it was asked to do, in the agent's words, cut; null until the
       call's input says. */
@@ -31,9 +32,8 @@ export interface Subagent {
   /** Its kind as the agent named it, Explore, Plan or general, cut; null
       until the call's input or its run says. */
   kind: string | null;
-  /** The id of its run, which for a harness whose subagents are
-      conversations of their own is that conversation's; null until it
-      starts. */
+  /** The conversation of its own it works in, for a harness whose
+      subagents have one; null until it starts, and for any other. */
   thread: string | null;
   state: SubagentState;
   /** When it came to the state it is in. */
@@ -93,6 +93,13 @@ function runsOf(call: ToolCall): Task[] {
   return call.tasks.filter((task) => task.kind === "agent" && !task.ambient);
 }
 
+/** Whether a call is one a subagent's row stands for: one that started a
+    subagent, or one that set a subagent working again in a run of its
+    own. */
+function startsRun(call: ToolCall): boolean {
+  return call.tool === "agent" || (call.tool === "subagents" && runsOf(call).length > 0);
+}
+
 /** The call in the main conversation a call belongs to: itself, or the
     call that started the subagent it was made in. */
 function topOf(conversation: Conversation, id: string | null): ToolCall | null {
@@ -110,7 +117,7 @@ export function subagentsOf(conversation: Conversation): Subagent[] {
   const ended = conversation.turnEnded ?? Number.NEGATIVE_INFINITY;
   const calls = new Map<string, ToolCall>();
   const take = (call: ToolCall | null) => {
-    if (call !== null && call.tool === "agent" && call.parent === null) calls.set(call.call, call);
+    if (call !== null && startsRun(call) && call.parent === null) calls.set(call.call, call);
   };
 
   // The running turn's calls: a subagent its turn waits on can only be in
@@ -142,7 +149,7 @@ export function subagentsOf(conversation: Conversation): Subagent[] {
     const runs = runsOf(call);
     const { about, kind } = asked(call);
     const began = call.at;
-    const thread = runs[0]?.task ?? null;
+    const thread = runs.at(-1)?.thread ?? null;
     const askedAt = asking.get(call.call);
     if (askedAt !== undefined) {
       out.push({ call: call.call, about, kind, thread, state: "asking", at: askedAt, began });
@@ -178,7 +185,7 @@ export function askingOf(conversation: Conversation): Map<string, number> {
       request.asked.parent !== null
         ? topOf(conversation, request.asked.parent)
         : conversation.call(request.asked.call ?? "");
-    if (owner === null || owner.tool !== "agent" || owner.parent !== null) continue;
+    if (owner === null || !startsRun(owner) || owner.parent !== null) continue;
     if (!asking.has(owner.call)) asking.set(owner.call, request.at ?? owner.at);
   }
   return asking;

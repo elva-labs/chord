@@ -922,6 +922,10 @@ export type IntegratedEventBody =
       role?: string | null;
       /** The name its agent gave a subagent, where it gives one. */
       nickname?: string | null;
+      /** The conversation of its own a subagent works in, where it has
+          one. Each run of work in it is a task of its own, under the call
+          that set it working; the first run's task is the thread. */
+      thread?: string | null;
     }
   | {
       type: "taskProgress";

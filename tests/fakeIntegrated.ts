@@ -385,12 +385,15 @@ export interface FakeIntegrated {
       background?: boolean;
       ambient?: boolean;
       description?: string;
-      /** Its id, for a subagent whose id is its own conversation's. */
+      /** Its id, for a subagent whose first run's id is its own
+          conversation's, which is its thread unless `thread` says another. */
       task?: string;
       /** Its kind as the agent names it apart from the call. */
       role?: string | null;
       /** The name the agent gave it. */
       nickname?: string | null;
+      /** The conversation of its own it works in. */
+      thread?: string | null;
       prompt?: string | null;
     },
   ): string;
@@ -1727,6 +1730,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         ambient: taskOptions.ambient ?? false,
         role: taskOptions.role ?? null,
         nickname: taskOptions.nickname ?? null,
+        thread: taskOptions.thread ?? taskOptions.task ?? null,
       });
       return task;
     },

@@ -2141,6 +2141,7 @@ impl Stream {
                     ambient: line["ambient"] == true || line["skip_transcript"] == true,
                     role: None,
                     nickname: None,
+                    thread: None,
                 });
             }
             Some("task_progress") => {
