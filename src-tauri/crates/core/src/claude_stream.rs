@@ -5707,17 +5707,13 @@ mod tests {
             ("claude_ai_Linear", "claude_ai_Linear"),
             ("mcp__claude_ai_chord__wait", "mcp__claude_ai_chord__wait"),
             ("mcp__claude_ai_Chord__send", "mcp__claude_ai_Chord__send"),
-            (
-                "mcp__claude_ai_agent-workbench__start",
-                "mcp__claude_ai_agent-workbench__start",
-            ),
-            (
-                "mcp__claude_ai_agent_workbench__start",
-                "mcp__claude_ai_agent_workbench__start",
-            ),
             ("Bash", "Bash"),
         ] {
             assert_eq!(shown_tool(name), shown, "{name}");
+        }
+        for earlier in [crate::migrate::OLD_SERVER, crate::migrate::OLD_SERVER_KEY] {
+            let name = format!("mcp__claude_ai_{earlier}__start");
+            assert_eq!(shown_tool(&name), name);
         }
         let mut stream = stream();
         let out = events(
