@@ -20,6 +20,10 @@
 //! mode go with the next turn, so a change of any is settled here without
 //! asking the agent.
 //!
+//! A thread's goal is Codex's own: Chord's goal engine for Codex sets,
+//! clears, pauses and resumes it through the running session, and the
+//! session tells what Codex has of it as it changes and on a resume.
+//!
 //! Everything leaves as the agent-neutral events of the integrated
 //! sessions; nothing Codex-shaped goes past this file.
 
@@ -36,6 +40,7 @@ use crate::adapter::{
 };
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
+use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
 use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
@@ -349,6 +354,10 @@ impl Protocol for CodexAppServer {
         "codex"
     }
 
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        Some(&CODEX_GOALS)
+    }
+
     fn command(&self, launch: &Launch) -> Result<Prepared, String> {
         let binary = find_on_path(launch.env, "codex").ok_or_else(|| {
             "codex was not found on your PATH. Install Codex CLI, or check that it is on \
@@ -495,6 +504,141 @@ enum Sent {
     /// The turn the agent goes on in from a command it offered, with the
     /// changes of settings it carries.
     Offered(Next),
+    /// A request about the thread's goal, whose answer the core waits for
+    /// under the id `key`: a clear that the setting in `then` follows
+    /// where one is, or the request whose answer is the core's, `after` a
+    /// clear Codex carried out where it is a setting that follows one.
+    /// Only the answer to a clear alone names no goal.
+    Goal {
+        key: i64,
+        then: Option<Value>,
+        after: bool,
+        clear: bool,
+    },
+    /// A read of the thread's goal on a resume, which nothing waits on.
+    GoalRead,
+}
+
+/// Who Chord says a change to a thread's goal comes from.
+const GOAL_ORIGIN: &str = "user";
+
+/// The number of the goal reports and answers read from every Codex here,
+/// so one read later is numbered higher in any session.
+static GOAL_ORDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of a goal report or answer read now.
+fn goal_order() -> u64 {
+    GOAL_ORDER.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Codex's word for where `goal` stands. A goal Chord stopped after its
+/// tries, or whose standing this version does not know, is paused there,
+/// so that Codex does not go on with it.
+fn codex_status(goal: &Goal) -> &'static str {
+    if goal.paused {
+        return "paused";
+    }
+    match goal.status {
+        GoalStatus::Active => "active",
+        GoalStatus::Met => "complete",
+        GoalStatus::Stuck => "blocked",
+        GoalStatus::BudgetSpent => "budgetLimited",
+        GoalStatus::WaitsForLimit => "usageLimited",
+        GoalStatus::Stopped | GoalStatus::Other(_) => "paused",
+    }
+}
+
+/// A thread's goal as Codex tells it, in Chord's words. Codex's paused
+/// is Chord's own pause; a standing it names that is not known here is
+/// kept as it was named. None for no goal, or one with no objective.
+pub(crate) fn heard_goal(goal: &Value) -> Option<Heard> {
+    let objective = text(&goal["objective"]).filter(|o| !o.trim().is_empty())?;
+    let (status, paused) = match goal["status"].as_str().unwrap_or_default() {
+        "active" => (GoalStatus::Active, false),
+        "paused" => (GoalStatus::Active, true),
+        "blocked" => (GoalStatus::Stuck, false),
+        "usageLimited" => (GoalStatus::WaitsForLimit, false),
+        "budgetLimited" => (GoalStatus::BudgetSpent, false),
+        "complete" => (GoalStatus::Met, false),
+        other => (GoalStatus::Other(other.to_string()), false),
+    };
+    let number = |key: &str| goal[key].as_u64().unwrap_or_default();
+    Some(Heard {
+        objective,
+        status,
+        paused,
+        budget: goal["tokenBudget"].as_u64(),
+        tokens_used: number("tokensUsed"),
+        seconds_used: number("timeUsedSeconds"),
+        set_at: number("createdAt"),
+        updated_at: number("updatedAt"),
+    })
+}
+
+/// Codex's own goals, as Chord's engine for them: each request goes to
+/// the thread through the integrated session running it, so a goal is set
+/// only in a session running in Chord. Codex answers with the goal as it
+/// has it, which Chord keeps.
+pub struct CodexGoals;
+
+pub static CODEX_GOALS: CodexGoals = CodexGoals;
+
+impl CodexGoals {
+    /// The integrated session a request goes through: the one named, and
+    /// on the conversation the request is about.
+    fn session<'a>(target: &crate::goals::Target<'a>) -> Result<&'a str, String> {
+        let session = target
+            .session
+            .ok_or("Codex takes a goal in a session running in Chord")?;
+        let conversation = crate::integrated::conversation(target.sessions, session)?;
+        if conversation != target.conversation {
+            return Err(format!("the session {session} is on another conversation"));
+        }
+        Ok(session)
+    }
+}
+
+impl crate::goals::Engine for CodexGoals {
+    fn admit(&self, target: &crate::goals::Target) -> Result<GoalEngine, String> {
+        Self::session(target)?;
+        Ok(GoalEngine::Native)
+    }
+
+    fn ask(&self, target: &crate::goals::Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal> {
+        let session = Self::session(target)?;
+        let control = Control::Goal {
+            ask,
+            goal: Box::new(goal.clone()),
+        };
+        let reply = crate::integrated::control_outcome(target.sessions, session, &control)
+            .map_err(|failed| Refusal {
+                reason: failed.error,
+                unsettled: failed.unknown,
+                replaced: None,
+            })?;
+        if let Some(partly) = reply["unsettled"].as_str() {
+            return Err(Refusal::unsettled(partly));
+        }
+        if let Some(order) = reply["order"].as_u64() {
+            target.lanes.answered(target.conversation, order);
+        }
+        // Put back with nothing spent, what was spent on it is carried.
+        let mut taken = match ask {
+            Ask::Restore => goal.carried(),
+            _ => goal.clone(),
+        };
+        if ask != Ask::Clear {
+            let heard: Heard = serde_json::from_value(reply["goal"].clone())
+                .map_err(|_| Refusal::unsettled("Codex answered with no goal it names"))?;
+            // A pause or resume is carried out on whatever goal the thread
+            // has, which may be one set in Codex's own terminal since.
+            if matches!(ask, Ask::Pause | Ask::Resume) && !goal.is(&heard) {
+                return Err(Refusal::replaced(Goal::of_harness(&heard)));
+            }
+            taken.hear(&heard);
+        }
+        Ok(taken)
+    }
 }
 
 /// The turn the agent goes on in from a command it offered, from its
@@ -2051,6 +2195,13 @@ impl AppServer {
             .or(self.start_mode.clone());
         self.reviewer_reported(&started["approvalsReviewer"], out);
         self.ready = true;
+        // A resumed thread may have a goal, Chord's or one set in Codex's
+        // own terminal, or none where Chord kept one.
+        if self.resume.is_some() {
+            let params = json!({ "threadId": thread });
+            let (read, _) = self.request(Sent::GoalRead, "thread/goal/get", params);
+            out.writes.push(read);
+        }
         out.events.push(Event::Ready {
             session_id: thread,
             model: self.model.clone(),
@@ -2284,6 +2435,56 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
+            Sent::Goal {
+                key,
+                then,
+                after,
+                clear,
+            } => match (reply, then) {
+                (Ok(_), Some(params)) => {
+                    let then = Sent::Goal {
+                        key,
+                        then: None,
+                        after: true,
+                        clear: false,
+                    };
+                    let (line, _) = self.request(then, "thread/goal/set", params);
+                    out.writes.push(line);
+                }
+                // A clear answers with no goal. Any other request Codex
+                // took and answered with no goal it can be read as may
+                // have changed the thread's goal all the same.
+                (Ok(result), None) => {
+                    let order = goal_order();
+                    let reply = if clear {
+                        json!({ "goal": null, "order": order })
+                    } else {
+                        heard_goal(&result["goal"])
+                            .and_then(|heard| serde_json::to_value(heard).ok())
+                            .map_or_else(
+                                || json!({ "unsettled": "Codex answered with no goal it names" }),
+                                |goal| json!({ "goal": goal, "order": order }),
+                            )
+                    };
+                    out.replies.push((key.to_string(), Ok(reply)));
+                }
+                // A setting refused after Codex cleared the thread's goal
+                // leaves it with none.
+                (Err(error), _) if after => out
+                    .replies
+                    .push((key.to_string(), Ok(json!({ "unsettled": error })))),
+                (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
+            },
+            Sent::GoalRead => {
+                // A Codex with no goals, or a read that fails, tells nothing.
+                if let (Ok(result), Some(thread)) = (&reply, self.own_thread()) {
+                    out.events.push(Event::Goal {
+                        conversation: thread.to_string(),
+                        goal: heard_goal(&result["goal"]),
+                        order: goal_order(),
+                    });
+                }
+            }
         }
     }
 
@@ -3145,6 +3346,25 @@ impl AppServer {
                 self.notice(NoticeLevel::Warning, Some(message), out);
             }
             "account/rateLimits/updated" => self.rate_limits_updated(&params["rateLimits"], out),
+            "thread/goal/updated" => {
+                if let (Some(thread), Some(goal)) = (self.own_thread(), heard_goal(&params["goal"]))
+                {
+                    out.events.push(Event::Goal {
+                        conversation: thread.to_string(),
+                        goal: Some(goal),
+                        order: goal_order(),
+                    });
+                }
+            }
+            "thread/goal/cleared" => {
+                if let Some(thread) = self.own_thread() {
+                    out.events.push(Event::Goal {
+                        conversation: thread.to_string(),
+                        goal: None,
+                        order: goal_order(),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -3792,6 +4012,58 @@ impl Driver for AppServer {
                     key: id.to_string(),
                 })
             }
+            Control::Goal { ask, goal } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                let cleared = json!({ "threadId": thread, "origin": GOAL_ORIGIN });
+                let status = codex_status(goal);
+                // Codex keeps what was spent on a goal whose objective is
+                // set again, so a goal set in its place follows a clear.
+                // A goal put back gets only what is left of its budget, as
+                // Codex starts it with nothing spent. Codex takes no budget
+                // of none, so a goal with its budget spent is not put back.
+                let budget = match ask {
+                    Ask::Restore if goal.budget_left() == Some(0) => {
+                        return Err("the goal's budget is spent, so it is not put back".into());
+                    }
+                    Ask::Restore => goal.budget_left(),
+                    _ => goal.budget,
+                };
+                let (method, params, then) = match ask {
+                    Ask::Set | Ask::Restore => (
+                        "thread/goal/clear",
+                        cleared,
+                        Some(json!({
+                            "threadId": thread,
+                            "objective": goal.objective,
+                            "status": status,
+                            "tokenBudget": budget,
+                            "origin": GOAL_ORIGIN,
+                        })),
+                    ),
+                    Ask::Clear => ("thread/goal/clear", cleared, None),
+                    Ask::Pause | Ask::Resume => (
+                        "thread/goal/set",
+                        json!({ "threadId": thread, "status": status, "origin": GOAL_ORIGIN }),
+                        None,
+                    ),
+                };
+                let key = self.next + 1;
+                let sent = Sent::Goal {
+                    key,
+                    then,
+                    after: false,
+                    clear: *ask == Ask::Clear,
+                };
+                let (line, id) = self.request(sent, method, params);
+                Ok(Sending::Request {
+                    line,
+                    key: id.to_string(),
+                })
+            }
         }
     }
 
@@ -3800,6 +4072,10 @@ impl Driver for AppServer {
             if self.sent.remove(&id) == Some(Sent::Compact) {
                 self.compact_asked = false;
             }
+            // A goal set the core no longer waits for is not sent after
+            // the clear before it.
+            self.sent
+                .retain(|_, sent| !matches!(sent, Sent::Goal { key, .. } if *key == id));
         }
     }
 

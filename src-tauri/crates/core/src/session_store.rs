@@ -1066,25 +1066,26 @@ impl SessionStore {
 
     /// Answers what `hold` makes of the goal kept for conversation `id`,
     /// read under the cross-process lock, which is held until `hold`
-    /// returns, so that no other Chord on the store changes the goal
-    /// meanwhile. Nothing is written.
+    /// returns and what it hands back to keep is written, so that no other
+    /// Chord on the store changes the goal meanwhile. `hold` hands back a
+    /// goal to keep in place of the one it was given, or None to leave the
+    /// store as it is; a goal written is told to the window as
+    /// [`Self::edit_goal`] tells it.
     pub fn hold_goal<R>(
         &self,
         id: &str,
-        hold: impl FnOnce(Option<Goal>) -> R,
-    ) -> Result<R, String> {
-        let _guard = self
-            .writing
-            .lock()
-            .map_err(|_| "the session store is stuck")?;
-        let target = resolve_path(&self.path);
-        let _file_lock = lock_resolved(&target)?;
-        match read_file(&target) {
-            Found::Whole(data) => Ok(hold(data.goals.get(id).cloned())),
-            Found::Missing => {
-                Err("the session store has not been initialized yet; hand over first".into())
-            }
-            Found::Unreadable(reason) => Err(reason),
+        hold: impl FnOnce(Option<Goal>) -> (R, Option<Goal>),
+    ) -> Result<(R, Result<(), String>), String> {
+        let mut answer = None;
+        let kept = self.edit_goal(id, |kept| {
+            let (held, next) = hold(kept.clone());
+            answer = Some(held);
+            Ok(next.or(kept))
+        });
+        match (answer, kept) {
+            (Some(held), kept) => Ok((held, kept.map(|_| ()))),
+            (None, Err(error)) => Err(error),
+            (None, Ok(_)) => Err("the session store did not hold the goal".into()),
         }
     }
 

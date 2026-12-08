@@ -2899,6 +2899,88 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("item userMessage", "clientId", &[]),
     ("item userMessage", "content.[].{text}.text", &[]),
     ("item userMessage", "content.[].{image}.url", &[]),
+    // The thread's goal: Chord sets, clears and reads it, and Codex tells
+    // each change to it.
+    ("request thread/goal/set", "threadId", &[]),
+    ("request thread/goal/set", "objective", &[]),
+    (
+        "request thread/goal/set",
+        "status",
+        &[
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ],
+    ),
+    ("request thread/goal/set", "tokenBudget", &[]),
+    ("request thread/goal/set", "origin", &["user"]),
+    ("request thread/goal/clear", "threadId", &[]),
+    ("request thread/goal/clear", "origin", &["user"]),
+    ("response thread/goal/clear", "cleared", &[]),
+    ("request thread/goal/get", "threadId", &[]),
+    (
+        "response thread/goal/set",
+        "goal.status",
+        &[
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ],
+    ),
+    ("response thread/goal/set", "goal.objective", &[]),
+    ("response thread/goal/set", "goal.tokenBudget", &[]),
+    ("response thread/goal/set", "goal.tokensUsed", &[]),
+    ("response thread/goal/set", "goal.timeUsedSeconds", &[]),
+    ("response thread/goal/set", "goal.createdAt", &[]),
+    ("response thread/goal/set", "goal.updatedAt", &[]),
+    (
+        "response thread/goal/get",
+        "goal.status",
+        &[
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ],
+    ),
+    ("response thread/goal/get", "goal.objective", &[]),
+    ("response thread/goal/get", "goal.tokenBudget", &[]),
+    ("response thread/goal/get", "goal.tokensUsed", &[]),
+    ("response thread/goal/get", "goal.timeUsedSeconds", &[]),
+    ("response thread/goal/get", "goal.createdAt", &[]),
+    ("response thread/goal/get", "goal.updatedAt", &[]),
+    (
+        "notification thread/goal/updated",
+        "goal.status",
+        &[
+            "active",
+            "paused",
+            "blocked",
+            "usageLimited",
+            "budgetLimited",
+            "complete",
+        ],
+    ),
+    ("notification thread/goal/updated", "goal.objective", &[]),
+    ("notification thread/goal/updated", "goal.tokenBudget", &[]),
+    ("notification thread/goal/updated", "goal.tokensUsed", &[]),
+    (
+        "notification thread/goal/updated",
+        "goal.timeUsedSeconds",
+        &[],
+    ),
+    ("notification thread/goal/updated", "goal.createdAt", &[]),
+    ("notification thread/goal/updated", "goal.updatedAt", &[]),
+    ("notification thread/goal/updated", "threadId", &[]),
+    ("notification thread/goal/cleared", "threadId", &[]),
 ];
 
 /// The schema the installed Codex generates, as definitions by name. Where
@@ -5744,4 +5826,400 @@ fn the_modes_made_of_codex_flags_are_its_descriptor_s_in_the_same_order() {
             (other.approval, other.sandbox, stored.reviewer.as_ref())
         );
     }
+}
+
+/// A thread's goal as Codex answers and tells it, standing as `status`.
+fn codex_goal(status: &str) -> Value {
+    json!({"threadId": THREAD, "objective": "ship", "status": status, "tokenBudget": 5000,
+           "tokensUsed": 1200, "timeUsedSeconds": 30, "createdAt": 1000, "updatedAt": 1030})
+}
+
+fn heard_as(status: GoalStatus, paused: bool) -> Heard {
+    Heard {
+        objective: "ship".into(),
+        status,
+        paused,
+        budget: Some(5000),
+        tokens_used: 1200,
+        seconds_used: 30,
+        set_at: 1000,
+        updated_at: 1030,
+    }
+}
+
+/// Asks the driver about the goal, and hands back the line it wrote and
+/// the key its answer comes under.
+/// The goal answers in `replies`, each checked for its number among the
+/// goal reports, which is then left out.
+fn goal_answers(
+    replies: Vec<(String, Result<Value, String>)>,
+) -> Vec<(String, Result<Value, String>)> {
+    replies
+        .into_iter()
+        .map(|(key, reply)| {
+            let reply = reply.map(|reply| {
+                assert!(
+                    reply["order"].as_u64().is_some_and(|order| order > 0),
+                    "{reply}"
+                );
+                reply["goal"].clone()
+            });
+            (key, reply)
+        })
+        .collect()
+}
+
+/// `told` with each goal report's number left out, once checked to rise.
+fn unordered(told: Vec<Event>) -> Vec<Event> {
+    let mut last = 0;
+    told.into_iter()
+        .map(|event| match event {
+            Event::Goal {
+                conversation,
+                goal,
+                order,
+            } => {
+                assert!(order > last, "{order} after {last}");
+                last = order;
+                Event::Goal {
+                    conversation,
+                    goal,
+                    order: 0,
+                }
+            }
+            other => other,
+        })
+        .collect()
+}
+
+fn goal_request(driver: &mut AppServer, ask: Ask, goal: &Goal) -> (Value, String) {
+    let control = Control::Goal {
+        ask,
+        goal: Box::new(goal.clone()),
+    };
+    match driver.control(&control).unwrap() {
+        Sending::Request { line, key } => (serde_json::from_str(&line).unwrap(), key),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn codex_s_goal_reads_in_chord_s_words() {
+    for (status, chord, paused) in [
+        ("active", GoalStatus::Active, false),
+        ("paused", GoalStatus::Active, true),
+        ("blocked", GoalStatus::Stuck, false),
+        ("usageLimited", GoalStatus::WaitsForLimit, false),
+        ("budgetLimited", GoalStatus::BudgetSpent, false),
+        ("complete", GoalStatus::Met, false),
+        (
+            "waitsForReview",
+            GoalStatus::Other("waitsForReview".into()),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            heard_goal(&codex_goal(status)),
+            Some(heard_as(chord, paused)),
+            "{status}"
+        );
+    }
+    let unbudgeted = json!({"objective": "ship", "status": "active", "tokenBudget": null});
+    assert_eq!(heard_goal(&unbudgeted).unwrap().budget, None);
+    assert_eq!(heard_goal(&Value::Null), None);
+    assert_eq!(
+        heard_goal(&json!({"objective": " ", "status": "active"})),
+        None
+    );
+}
+
+#[test]
+fn a_goal_request_goes_to_the_thread_as_codex_spells_it() {
+    let mut driver = ready();
+    let goal = Goal::new("ship", Some(5000), GoalEngine::Native, 0).unwrap();
+    let answer = |status: &str| serde_json::to_value(heard_goal(&codex_goal(status))).unwrap();
+
+    // A set clears what Codex has, then sets Chord's goal in its place.
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    assert_eq!(clear["method"], "thread/goal/clear");
+    assert_eq!(
+        clear["params"],
+        json!({"threadId": THREAD, "origin": "user"})
+    );
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    assert!(reading.replies.is_empty());
+    let set = written(&reading.writes);
+    assert_eq!(set.len(), 1);
+    assert_eq!(set[0]["method"], "thread/goal/set");
+    assert_eq!(
+        set[0]["params"],
+        json!({"threadId": THREAD, "objective": "ship", "status": "active",
+               "tokenBudget": 5000, "origin": "user"})
+    );
+    let reading = read(
+        &mut driver,
+        json!({"id": set[0]["id"], "result": {"goal": codex_goal("active")}}),
+    );
+    assert_eq!(goal_answers(reading.replies), [(key, Ok(answer("active")))]);
+
+    // Pause and Resume set Codex's standing alone.
+    let paused = Goal {
+        paused: true,
+        ..goal.clone()
+    };
+    for (ask, goal, status) in [
+        (Ask::Pause, &paused, "paused"),
+        (Ask::Resume, &goal, "active"),
+    ] {
+        let (line, key) = goal_request(&mut driver, ask, goal);
+        assert_eq!(line["method"], "thread/goal/set");
+        assert_eq!(
+            line["params"],
+            json!({"threadId": THREAD, "status": status, "origin": "user"})
+        );
+        let reading = read(
+            &mut driver,
+            json!({"id": line["id"], "result": {"goal": codex_goal(status)}}),
+        );
+        assert_eq!(goal_answers(reading.replies), [(key, Ok(answer(status)))]);
+    }
+
+    // A goal Chord stopped, or met, keeps Codex from going on with it.
+    let stopped = Goal {
+        status: GoalStatus::Stopped,
+        ..goal.clone()
+    };
+    let (line, _) = goal_request(&mut driver, Ask::Resume, &stopped);
+    assert_eq!(line["params"]["status"], "paused");
+    let met = Goal {
+        status: GoalStatus::Met,
+        ..goal.clone()
+    };
+    let (line, _) = goal_request(&mut driver, Ask::Resume, &met);
+    assert_eq!(line["params"]["status"], "complete");
+
+    let (clear, key) = goal_request(&mut driver, Ask::Clear, &goal);
+    assert_eq!(clear["method"], "thread/goal/clear");
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    assert!(reading.writes.is_empty());
+    assert_eq!(goal_answers(reading.replies), [(key, Ok(Value::Null))]);
+}
+
+#[test]
+fn a_goal_request_codex_refuses_is_refused_and_none_goes_before_ready() {
+    let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();
+    let control = Control::Goal {
+        ask: Ask::Set,
+        goal: Box::new(goal.clone()),
+    };
+    assert_eq!(
+        fresh().control(&control).unwrap_err(),
+        "Codex is not ready yet"
+    );
+    let mut driver = ready();
+    let refused = json!({"code": -32600, "message": "goals are off"});
+    // The clear before a set is refused: nothing is set.
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    let reading = read(&mut driver, json!({"id": clear["id"], "error": refused}));
+    assert!(reading.writes.is_empty());
+    assert_eq!(reading.replies, [(key, Err("goals are off".into()))]);
+    // The set itself is refused once Codex cleared the thread's goal: the
+    // thread is left with none, which the core is told may be so.
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": false}}),
+    );
+    let set = written(&reading.writes);
+    let reading = read(&mut driver, json!({"id": set[0]["id"], "error": refused}));
+    assert_eq!(
+        reading.replies,
+        [(key, Ok(json!({"unsettled": "goals are off"})))]
+    );
+    // A pause refused is refused with nothing changed.
+    let (line, key) = goal_request(&mut driver, Ask::Pause, &goal);
+    let reading = read(&mut driver, json!({"id": line["id"], "error": refused}));
+    assert_eq!(reading.replies, [(key, Err("goals are off".into()))]);
+    // A set answered with a goal it cannot read was taken all the same.
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": false}}),
+    );
+    let set = written(&reading.writes);
+    let reading = read(
+        &mut driver,
+        json!({"id": set[0]["id"], "result": {"goal": {"status": "active"}}}),
+    );
+    let unsettled = || Ok(json!({"unsettled": "Codex answered with no goal it names"}));
+    assert_eq!(reading.replies, [(key, unsettled())]);
+    // So is one whose goal is missing, null or not a goal at all, and a
+    // pause or resume answered so.
+    for answer in [json!({}), json!({"goal": null}), json!({"goal": "ship"})] {
+        let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+        let reading = read(
+            &mut driver,
+            json!({"id": clear["id"], "result": {"cleared": true}}),
+        );
+        let set = written(&reading.writes);
+        let reading = read(&mut driver, json!({"id": set[0]["id"], "result": answer}));
+        assert_eq!(reading.replies, [(key, unsettled())], "{answer}");
+        for ask in [Ask::Pause, Ask::Resume] {
+            let (line, key) = goal_request(&mut driver, ask, &goal);
+            let reading = read(&mut driver, json!({"id": line["id"], "result": answer}));
+            assert_eq!(reading.replies, [(key, unsettled())], "{ask:?} {answer}");
+        }
+    }
+}
+
+#[test]
+fn codex_tells_its_goal_as_it_changes_and_never_another_thread_s() {
+    let mut driver = ready();
+    assert_eq!(
+        unordered(events(
+            &mut driver,
+            &[
+                notification(
+                    "thread/goal/updated",
+                    json!({"threadId": THREAD, "turnId": "turn-1", "goal": codex_goal("blocked")})
+                ),
+                notification("thread/goal/cleared", json!({"threadId": THREAD})),
+                notification(
+                    "thread/goal/updated",
+                    json!({"threadId": "sub-agent", "turnId": null, "goal": codex_goal("active")})
+                ),
+                notification("thread/goal/cleared", json!({"threadId": "sub-agent"})),
+            ]
+        )),
+        [
+            Event::Goal {
+                conversation: THREAD.into(),
+                goal: Some(heard_as(GoalStatus::Stuck, false)),
+                order: 0,
+            },
+            Event::Goal {
+                conversation: THREAD.into(),
+                goal: None,
+                order: 0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_resumed_thread_s_goal_is_read_and_a_fresh_one_s_is_not() {
+    let account = || {
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true})
+    };
+    let (lines, _) = handshake(&mut fresh(), account());
+    assert!(lines.iter().all(|line| line["method"] != "thread/goal/get"));
+
+    let vars = HashMap::new();
+    for (answer, told) in [
+        (
+            json!({"result": {"goal": codex_goal("paused")}}),
+            vec![Event::Goal {
+                conversation: THREAD.into(),
+                goal: Some(heard_as(GoalStatus::Active, true)),
+                order: 0,
+            }],
+        ),
+        (
+            json!({"result": {"goal": null}}),
+            vec![Event::Goal {
+                conversation: THREAD.into(),
+                goal: None,
+                order: 0,
+            }],
+        ),
+        // A Codex with no goals tells nothing.
+        (
+            json!({"error": {"code": -32601, "message": "unknown method"}}),
+            vec![],
+        ),
+    ] {
+        let mut driver = launch_with(&vars, |launch| {
+            launch.session = Some(THREAD);
+            launch.resume = true;
+        });
+        let (lines, _) = handshake(&mut driver, account());
+        let read_goal = lines
+            .iter()
+            .find(|line| line["method"] == "thread/goal/get")
+            .unwrap();
+        assert_eq!(read_goal["params"], json!({"threadId": THREAD}));
+        let mut answer = answer;
+        answer["id"] = read_goal["id"].clone();
+        assert_eq!(unordered(read(&mut driver, answer).events), told);
+    }
+}
+
+#[test]
+fn a_goal_put_back_is_set_with_what_is_left_of_its_budget() {
+    let mut driver = ready();
+    let goal = Goal {
+        tokens_used: 900,
+        ..Goal::new("ship", Some(1000), GoalEngine::Native, 0).unwrap()
+    };
+    let (clear, _) = goal_request(&mut driver, Ask::Restore, &goal);
+    assert_eq!(clear["method"], "thread/goal/clear");
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    let set = written(&reading.writes);
+    assert_eq!(
+        set[0]["params"],
+        json!({"threadId": THREAD, "objective": "ship", "status": "active",
+               "tokenBudget": 100, "origin": "user"})
+    );
+    // With none left, it is not put back: Codex takes no budget of none,
+    // and one of none would be no budget at all.
+    let spent = Goal {
+        tokens_used: 1000,
+        status: GoalStatus::BudgetSpent,
+        ..goal
+    };
+    let control = Control::Goal {
+        ask: Ask::Restore,
+        goal: Box::new(spent),
+    };
+    assert_eq!(
+        driver.control(&control).unwrap_err(),
+        "the goal's budget is spent, so it is not put back"
+    );
+}
+
+#[test]
+fn a_goal_set_the_core_gave_up_on_is_not_sent_after_its_clear() {
+    let mut driver = ready();
+    let goal = Goal::new("ship", None, GoalEngine::Native, 0).unwrap();
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    driver.forget(&key);
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    assert!(reading.writes.is_empty());
+    assert!(reading.replies.is_empty());
+    // Nor is its answer taken, where the set went before the core gave up.
+    let (clear, key) = goal_request(&mut driver, Ask::Set, &goal);
+    let reading = read(
+        &mut driver,
+        json!({"id": clear["id"], "result": {"cleared": true}}),
+    );
+    let set = written(&reading.writes);
+    driver.forget(&key);
+    let reading = read(
+        &mut driver,
+        json!({"id": set[0]["id"], "result": {"goal": codex_goal("active")}}),
+    );
+    assert!(reading.replies.is_empty());
 }

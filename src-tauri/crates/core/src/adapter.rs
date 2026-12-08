@@ -1843,7 +1843,7 @@ impl Harness for Codex {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        self.integrated()?.goals()
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
