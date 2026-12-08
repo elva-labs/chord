@@ -2944,6 +2944,51 @@ fn a_reader_ahead_of_the_lead_is_anchored_at_the_base_it_read_on() {
 }
 
 #[test]
+fn a_reader_ahead_of_the_lead_records_the_base_of_the_tree_it_approved() {
+    let (home, dir, own) = read_in_a_folder_of_its_own("reader-ahead-tree-base");
+    rebased(&own, &[("src/lib.rs", &served(&[GUARD, CACHE]))]);
+    let start = state(home.path(), "lead").unwrap().unwrap().places[0]
+        .start
+        .clone();
+    approved_from(home.path(), &own).unwrap();
+    let given = Runs::open(home.path()).unwrap().verdicts("lead").unwrap();
+    let given = given.last().unwrap();
+    assert_eq!(
+        given.base.as_deref(),
+        Some(git(&own, &["rev-parse", "origin/main"]).as_str()),
+        "the change is anchored at the reader's base"
+    );
+    assert_eq!(
+        given.tree_base, start,
+        "the tree is the lead's, on its base"
+    );
+
+    write(&dir, "src/lib.rs", &served(&[GUARD, GUARD]));
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    let place = &now.gates[0].folders[0];
+    assert_eq!(place.standing, Standing::OutOfDate);
+    assert_eq!(place.approved_base, start);
+    let text = crate::mcp::gates_text(&now);
+    assert!(!text.contains("moved since the approval"), "{text}");
+    assert!(text.contains("since the approval: git diff "), "{text}");
+
+    git(&dir, &["checkout", "-q", "--", "."]);
+    rebased(&dir, &[("src/lib.rs", &served(&[CACHE, GUARD]))]);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.gates[0].folders[0].standing, Standing::OutOfDate);
+    let text = crate::mcp::gates_text(&now);
+    assert!(
+        text.contains(&format!(
+            "moved since the approval, from {} to {},",
+            start.unwrap(),
+            git(&dir, &["rev-parse", "origin/main"])
+        )),
+        "rebased onto the reader's base, the lead's base still moved: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&own);
+}
+
+#[test]
 fn a_reader_ahead_of_a_lead_that_resolves_the_other_way_goes_out_of_date() {
     let (home, dir, own) = read_in_a_folder_of_its_own("reader-ahead-other");
     rebased(&own, &[("src/lib.rs", &served(&[GUARD, CACHE]))]);
@@ -3238,6 +3283,90 @@ fn a_held_lead_is_told_to_keep_only_where_a_keep_could_move_a_gate_on() {
     write(&dir, "src/main.rs", "fn main() { end() }\n");
     let asked = told(home.path());
     assert!(!asked.contains(KEEP), "asked for changes: {asked}");
+}
+
+#[test]
+fn a_held_lead_is_told_to_keep_only_where_keeps_pass_every_folder_the_gate_holds_in() {
+    const KEEP: &str = " keep an approval that is out of date where";
+    let told = |home: &Path| test_stop_held(home, "lead").unwrap();
+    let (home, dir) = started("stop-keep-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    write(&tree_dir, "src/main.rs", "fn main() { work() }\n");
+    given_in(home.path(), Some(&dir)).unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    let standings: Vec<Standing> = change_gate(home.path())
+        .folders
+        .iter()
+        .map(|f| f.standing)
+        .collect();
+    assert_eq!(standings, [Standing::OutOfDate, Standing::Waiting]);
+    let waiting = told(home.path());
+    assert!(
+        !waiting.contains(KEEP),
+        "the worktree waits for a review, which no keep gives: {waiting}"
+    );
+
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    let approved = told(home.path());
+    assert!(approved.contains(KEEP), "{approved}");
+
+    write(&tree_dir, "src/main.rs", "fn main() { work2() }\n");
+    let both = told(home.path());
+    assert!(
+        both.contains(KEEP),
+        "both out of date, both keepable: {both}"
+    );
+    test_kept_in(home.path(), &dir, "A comment.").unwrap();
+    assert!(told(home.path()).contains(KEEP), "the worktree is left");
+}
+
+#[test]
+fn a_held_lead_is_not_told_to_keep_where_another_folder_was_kept_once() {
+    const KEEP: &str = " keep an approval that is out of date where";
+    let told = |home: &Path| test_stop_held(home, "lead").unwrap();
+    let (home, dir) = started("stop-keep-spent", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    write(&tree_dir, "src/main.rs", "fn main() { work() }\n");
+    given_in(home.path(), Some(&dir)).unwrap();
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { work2() }\n");
+    test_kept_in(home.path(), &tree_dir, "A rename.").unwrap();
+    write(&tree_dir, "src/main.rs", "fn main() { work3() }\n");
+    write(&dir, "src/main.rs", "fn main() { lead2() }\n");
+    let gate = change_gate(home.path());
+    assert!(gate
+        .folders
+        .iter()
+        .all(|place| place.standing == Standing::OutOfDate));
+    let spent = told(home.path());
+    assert!(
+        !spent.contains(KEEP),
+        "the worktree's approval was kept once already: {spent}"
+    );
 }
 
 #[test]

@@ -604,13 +604,15 @@ pub(crate) fn command(dir: &Path) -> std::process::Command {
 /// Runs git as a program, with what the caller passes as arguments alone
 /// and never as a line for a shell.
 fn run(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = command(dir)
-        .args(args)
-        .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "git is not installed".to_string(),
-            _ => format!("could not run git: {e}"),
-        })?;
+    printed(command(dir).args(args))
+}
+
+/// What a git command printed, or the last line it said why it failed on.
+fn printed(command: &mut std::process::Command) -> Result<String, String> {
+    let output = command.output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "git is not installed".to_string(),
+        _ => format!("could not run git: {e}"),
+    })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(stderr
@@ -742,6 +744,38 @@ pub fn has_tree(dir: &Path, tree: &str) -> bool {
         && run(dir, &["cat-file", "-e", &format!("{tree}^{{tree}}")]).is_ok()
 }
 
+/// A commit of `tree` on the commit `parent`, written to the repository's
+/// objects with nothing referring to it, for `git range-diff` to compare a
+/// change by. It is made by Chord with a fixed time and message and is
+/// never signed, so the same tree on the same parent is the same commit.
+/// The object is git's to clear away.
+pub fn loose_commit(dir: &Path, tree: &str, parent: &str) -> Result<String, String> {
+    let hex = |hash: &str| !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit());
+    if !hex(tree) || !hex(parent) {
+        return Err("a tree or a commit is not a hash".into());
+    }
+    printed(
+        command(dir)
+            .envs([
+                ("GIT_AUTHOR_NAME", "Chord"),
+                ("GIT_AUTHOR_EMAIL", "chord@localhost"),
+                ("GIT_AUTHOR_DATE", "@0 +0000"),
+                ("GIT_COMMITTER_NAME", "Chord"),
+                ("GIT_COMMITTER_EMAIL", "chord@localhost"),
+                ("GIT_COMMITTER_DATE", "@0 +0000"),
+            ])
+            .args([
+                "commit-tree",
+                "--no-gpg-sign",
+                "-p",
+                parent,
+                "-m",
+                "The change, as Chord compares it",
+                tree,
+            ]),
+    )
+}
+
 /// Where the folder is in its repository, from the top, ending in `/`;
 /// empty at the top.
 pub fn prefix(dir: &Path) -> Result<String, String> {
@@ -784,22 +818,66 @@ pub fn changed_paths(
             ],
         )?,
     };
-    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
     Ok(listed
         .split('\0')
         .filter(|path| !path.is_empty())
-        .map(|path| {
-            let parts: Vec<&str> = path.split('/').collect();
-            let shared = from
-                .iter()
-                .zip(&parts)
-                .take_while(|(a, b)| a == b)
-                .count()
-                .min(parts.len() - 1);
-            let mut measured = "../".repeat(from.len() - shared);
-            measured.push_str(&parts[shared..].join("/"));
-            measured
-        })
+        .map(|path| measured(from, path))
+        .collect())
+}
+
+/// A path from the top of the repository, measured from the folder `from`
+/// names in it, as [`prefix`] gives it: a path outside it begins with `../`.
+fn measured(from: &str, path: &str) -> String {
+    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    let shared = from
+        .iter()
+        .zip(&parts)
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(parts.len() - 1);
+    let mut measured = "../".repeat(from.len() - shared);
+    measured.push_str(&parts[shared..].join("/"));
+    measured
+}
+
+/// The binary files that differ between the tree `approved`, counted from
+/// the commit `was`, and the tree `now`, counted from the commit `is`, that
+/// either change touches, measured from the folder `from` names as
+/// [`changed_paths`] measures them. A binary file the bases alone changed
+/// is left out. These are what `git range-diff` shows as the same however
+/// they changed.
+pub fn binary_changes(
+    dir: &Path,
+    from: &str,
+    (was, approved): (&str, &str),
+    (is, now): (&str, &str),
+) -> Result<Vec<String>, String> {
+    let differ = |one: &str, other: &str, how: &str| {
+        run(
+            dir,
+            &[
+                "diff",
+                how,
+                "--no-renames",
+                "-z",
+                "--end-of-options",
+                one,
+                other,
+            ],
+        )
+    };
+    let touched = format!(
+        "{}\0{}",
+        differ(was, approved, "--name-only")?,
+        differ(is, now, "--name-only")?
+    );
+    let touched: std::collections::HashSet<&str> = touched.split('\0').collect();
+    Ok(differ(approved, now, "--numstat")?
+        .split('\0')
+        .filter_map(|line| line.strip_prefix("-\t-\t"))
+        .filter(|path| touched.contains(path))
+        .map(|path| measured(from, path))
         .collect())
 }
 
@@ -2020,6 +2098,29 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_loose_commit_is_the_same_each_time_unsigned_and_on_no_branch() {
+        let dir = repo("loose-commit");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        git(&dir, &["config", "commit.gpgSign", "true"]);
+        git(&dir, &["config", "gpg.program", "false"]);
+        let parent = head(&dir).unwrap();
+        write(&dir, "a.txt", "two\n");
+        let tree = tree_hash(&dir).unwrap();
+
+        let made = loose_commit(&dir, &tree, &parent).unwrap();
+        assert_eq!(loose_commit(&dir, &tree, &parent).unwrap(), made);
+        assert_eq!(git(&dir, &["rev-parse", &format!("{made}^{{tree}}")]), tree);
+        assert_eq!(git(&dir, &["rev-parse", &format!("{made}^")]), parent);
+        assert!(!git(&dir, &["cat-file", "commit", &made]).contains("gpgsig"));
+        assert_eq!(head(&dir).unwrap(), parent, "the branch stays where it was");
+        assert!(git(&dir, &["branch", "--contains", &made]).is_empty());
+
+        assert!(loose_commit(&dir, "--all", &parent).is_err());
+        assert!(loose_commit(&dir, &tree, "").is_err());
     }
 
     #[test]

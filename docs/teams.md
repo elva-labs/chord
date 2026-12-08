@@ -306,14 +306,27 @@ for that change alone: the next edit puts the gate out of date again, and
 a rebase that leaves the work's lines as they were keeps it as it keeps a
 verdict. A Chord from before keeps reads a kept gate as out of date.
 
-An approval of the change records the folder's tree as well, written to
-the repository's objects with an index of its own, so the user's index,
-branches and files are left as they were. While the gate is out of date,
-`gates` names the `git diff` from that tree to the folder's tree now, to
-run in the folder, and the lead reads what changed since the approval
-before keeping it. Git clears away a tree nothing refers to after a while;
-`gates` then says the tree approved is no longer in the repository, and
-the lead reads the whole change.
+An approval of the change records the folder's tree as well, with the
+commit the change in that tree counted from, written to the repository's
+objects with an index of its own, so the user's index, branches and files
+are left as they were. While the gate is out of date, `gates` names the
+`git diff` from that tree to the folder's tree now, to run in the folder,
+and the lead reads what changed since the approval before keeping it.
+Where the folder's base moved since the approval, as a rebase on or a
+merge of a newer default branch moves it, a diff of the two trees would
+hold everything the new base brought in as well. `gates` then says the
+base moved, from which commit to which, puts each tree in a commit of its
+own on its base, in the repository's objects and on no branch, and names a
+`git range-diff` of the two, so only what changed in the work shows.
+`git range-diff` shows a binary file as the same however it changed, so
+`gates` names the binary files either change touched that differ since
+the approval, with the `git diff` of those files alone between the two
+trees. Git
+clears away a tree nothing refers to after a while; `gates` then says the
+tree approved is no longer in the repository, and the lead reads the
+whole change. The lead reads the whole change as well where the approval
+recorded no tree, as one from a Chord before trees were recorded, or
+where the base it was given on is no longer in the repository.
 
 An approval can name follow-ups: small things left to fix that need no
 second look. They are kept with the verdict and shown by the `gates` tool
@@ -580,8 +593,9 @@ holds every such command.
 The lead's stop is held in Chord: when it would end its turn while a gate it
 can move holds the hand-over, it is sent back once, told which gate holds
 and to ask for the verdicts the `gates` tool names or to stop and ask the
-user. Where a gate on the change that holds is out of date on an approval
-not kept before, it is also told it may keep that approval. On Claude Code
+user. Where a gate on the change that holds is out of date in every folder it
+holds in, each on an approval not kept before and not waiting for the
+user, it is also told it may keep those approvals. On Claude Code
 the conversation shows a notice that Chord sent the lead back to work,
 naming the gate that holds. Stopping again ends the turn. It is not sent
 back when every open gate waits for the user, or when the run cannot be
