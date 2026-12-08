@@ -8682,7 +8682,7 @@ mod tests {
                 held: Some(crate::goals::Held {
                     objective: GOAL.into(),
                     at: Some(1_796_726_501_000),
-                    before: None,
+                    by: None,
                     checks: 1,
                     check: Some("not yet".into()),
                     check_at: Some(1_796_726_501_000),

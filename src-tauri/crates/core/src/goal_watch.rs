@@ -315,7 +315,7 @@ impl Watch {
     fn goal_said(&mut self, said: GoalSaid, command: Option<&str>, setting: Option<u64>) {
         let sent = command.and_then(|message| self.sent(message));
         match said {
-            GoalSaid::Set { objective } => self.set(&objective, sent, setting),
+            GoalSaid::Set { objective } => self.set(&objective, sent, command, setting),
             GoalSaid::Refused { objective, .. } => self.refused(&objective, sent),
             GoalSaid::Cleared { .. } => self.cleared(sent),
             GoalSaid::Shown { .. } => {}
@@ -332,7 +332,13 @@ impl Watch {
     /// The harness took `objective` as its `setting`: for a command of the
     /// engine's, the setting of Chord's goal it was sent for; for one of the
     /// user's, a new goal of the harness's own.
-    fn set(&mut self, objective: &str, sent: Option<Sent>, setting: Option<u64>) {
+    fn set(
+        &mut self,
+        objective: &str,
+        sent: Option<Sent>,
+        command: Option<&str>,
+        setting: Option<u64>,
+    ) {
         let desk = self.desk.clone();
         let mut native = None;
         match sent {
@@ -340,6 +346,9 @@ impl Watch {
                 let mut spent = Spent::default();
                 desk.change(conversation, &sent.generation, |goal| {
                     spent = spent_of(goal);
+                    if let (Some(native), Some(message)) = (goal.native.as_mut(), command) {
+                        native.settled(message);
+                    }
                     let later = goal.native.as_ref().is_some_and(|native| {
                         native.asked && sent.at.is_some_and(|at| at != native.at)
                     });
@@ -348,13 +357,17 @@ impl Watch {
                         // answer: this one is known live, not kept.
                         return;
                     }
-                    let at = goal.native.as_ref().map_or_else(now_ms, |native| native.at);
+                    let (at, waiting) = goal.native.take().map_or_else(
+                        || (now_ms(), Vec::new()),
+                        |native| (native.at, native.waiting),
+                    );
                     goal.native = Some(NativeSetting {
                         setting,
                         asked: false,
                         at,
                         tokens_before: spent.tokens,
                         seconds_before: spent.seconds,
+                        waiting,
                     });
                 })?;
                 native = Some(Native {
@@ -569,11 +582,12 @@ impl Watch {
 
     /// The session dropped `message`: where it carried a command of the
     /// engine's, what the command was for is settled against the goal kept
-    /// now. A set or resume of the goal still kept leaves it paused, as the
-    /// harness does not run it. The harness's goal is then cleared where
-    /// the goal kept wants none of the harness's running; where it wants
-    /// one, the command that sets it went after the one dropped, and the
-    /// clear would undo it.
+    /// now. A set or resume of the goal still kept, its latest request,
+    /// leaves it paused, as the harness does not run it; one a later
+    /// request of the goal's followed changes nothing, as that request
+    /// stands. The harness's goal is then cleared where the goal kept wants
+    /// none of the harness's running; where it wants one, the command that
+    /// sets it went after the one dropped, and the clear would undo it.
     fn dropped(&self, message: &str) {
         let Some(sent) = self.sent(message) else {
             return;
@@ -581,14 +595,23 @@ impl Watch {
         let desk = self.desk.clone();
         self.run(|conversation, harness, target| {
             if matches!(sent.ask, Ask::Set | Ask::Resume) {
+                let mut followed = false;
                 desk.change(conversation, &sent.generation, |goal| {
+                    if let Some(native) = goal.native.as_mut() {
+                        native.settled(message);
+                        followed = sent.at.is_some_and(|at| at != native.at);
+                        if followed {
+                            return;
+                        }
+                        native.asked = false;
+                    }
                     if goal.goes_on() {
                         goal.pause(crate::api::now_secs());
                     }
-                    if let Some(native) = goal.native.as_mut() {
-                        native.asked = false;
-                    }
                 })?;
+                if followed {
+                    return Ok(());
+                }
             }
             let kept = desk.store.goal(conversation)?;
             if kept.is_some_and(|kept| native(&kept) && kept.goes_on()) {
@@ -756,11 +779,20 @@ fn standing(kept: &Goal, held: &Held, setting: Option<u64>) -> Standing {
     if mine.is_some() && setting.is_some() {
         return Standing::Newer;
     }
-    // Chord's goal has no setting of the harness's yet: one set since it
-    // was asked for is the answer, where Chord's command went with that
-    // objective, and otherwise the harness's own.
+    // Chord's goal has no setting of the harness's yet: one made by a
+    // command of Chord's for it is the answer; one set since it was asked
+    // for is otherwise the harness's own, or where the record does not say
+    // which command made it, the answer where Chord's command went with
+    // that objective.
     let asked_at = link.map_or(kept.set_at.saturating_mul(1000), |link| link.at);
     let since = held.at.is_some_and(|at| at >= asked_at);
+    if let (Some(by), Some(link)) = (held.by.as_ref(), link.filter(|link| link.asked)) {
+        return match (link.waiting.contains(by), since) {
+            (true, _) => Standing::Same,
+            (false, true) => Standing::Newer,
+            (false, false) => Standing::Older,
+        };
+    }
     let answered = link.is_some_and(|link| link.asked) && held.objective == kept.objective;
     match (since, answered) {
         (true, true) => Standing::Same,
@@ -795,15 +827,12 @@ fn caught_up(goal: &mut Goal, held: &Held, setting: Option<u64>) {
 }
 
 /// Whether `gone`, Chord's goal that went, went after `held`, the
-/// harness's `setting`: that setting is one Chord's goal ran, the first
-/// since a request of Chord's it had no answer to as it went, or one from
+/// harness's `setting`: that setting is one Chord's goal ran, one a
+/// request of Chord's for it made, carried out after it went, or one from
 /// before it went.
 fn went_after(gone: &GoalGone, held: &Held, setting: Option<u64>) -> bool {
-    if let (Some(asked), Some(at)) = (gone.asked_at, held.at) {
-        let first_since = at >= asked && held.before.is_none_or(|before| before < asked);
-        if first_since && held.objective == gone.objective {
-            return true;
-        }
+    if held.by.as_ref().is_some_and(|by| gone.asked.contains(by)) {
+        return true;
     }
     match (gone.setting, setting) {
         (Some(ran), Some(setting)) => setting <= ran,

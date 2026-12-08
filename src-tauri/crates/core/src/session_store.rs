@@ -1153,11 +1153,11 @@ impl SessionStore {
                     id.to_string(),
                     GoalGone {
                         setting: gone.native.as_ref().and_then(|native| native.setting),
-                        asked_at: gone
+                        asked: gone
                             .native
                             .as_ref()
-                            .filter(|native| native.asked && native.setting.is_none())
-                            .map(|native| native.at),
+                            .map(|native| native.waiting.clone())
+                            .unwrap_or_default(),
                         generation: gone.generation,
                         objective: gone.objective,
                         at: crate::integrated::now_millis(),

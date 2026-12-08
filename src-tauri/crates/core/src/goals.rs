@@ -206,6 +206,22 @@ pub struct NativeSetting {
     /// The output tokens and seconds the goal had spent as it began.
     pub tokens_before: u64,
     pub seconds_before: u64,
+    /// The messages that carried the goal's requests for a setting which
+    /// the harness has neither answered nor dropped, the last
+    /// [`NativeSetting::WAITING`] of them: a setting the harness's record
+    /// says one of them made is the goal's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
+}
+
+impl NativeSetting {
+    /// How many unanswered requests it keeps.
+    pub const WAITING: usize = 16;
+
+    /// The harness answered or dropped the request `message` carried.
+    pub fn settled(&mut self, message: &str) {
+        self.waiting.retain(|waiting| waiting != message);
+    }
 }
 
 /// A goal that went from the store, as kept so that the harness's setting
@@ -218,11 +234,11 @@ pub struct GoalGone {
     /// The harness's setting that ran it, where one did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setting: Option<u64>,
-    /// When Chord asked the harness for a setting of it that had no answer
-    /// as it went, in milliseconds since the epoch: the first setting of
-    /// its objective since is that request's, carried out after it went.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub asked_at: Option<u64>,
+    /// The messages that carried its requests for a setting with no answer
+    /// as it went: a setting one of them made is its, carried out after
+    /// it went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
     /// When it went, in milliseconds since the epoch.
     pub at: u64,
 }
@@ -348,15 +364,25 @@ impl Goal {
 
     /// Set or resumed in the harness's own goals at `at`, in milliseconds
     /// since the epoch: a setting of its own begins there, from what it
-    /// spent so far, once the harness answers; `sent` says whether the
-    /// command that sets it went to a session.
-    pub fn asked_natively(&mut self, sent: bool, at: u64) {
+    /// spent so far, once the harness answers. `message` is the one that
+    /// carried the command to a session, none where it went to none.
+    pub fn asked_natively(&mut self, message: Option<String>, at: u64) {
+        let mut waiting = self
+            .native
+            .take()
+            .map(|native| native.waiting)
+            .unwrap_or_default();
+        let asked = message.is_some();
+        waiting.extend(message);
+        let over = waiting.len().saturating_sub(NativeSetting::WAITING);
+        waiting.drain(..over);
         self.native = Some(NativeSetting {
             setting: None,
-            asked: sent,
+            asked,
             at,
             tokens_before: self.tokens_used,
             seconds_before: self.seconds_used,
+            waiting,
         });
     }
 
@@ -531,9 +557,9 @@ pub struct Held {
     pub objective: String,
     /// When it was set, in milliseconds since the epoch, where known.
     pub at: Option<u64>,
-    /// When the setting before it was set, in milliseconds since the
-    /// epoch: 0 where that is not known, none where it is the first.
-    pub before: Option<u64>,
+    /// The message that carried the command that set it, where the record
+    /// keeps it.
+    pub by: Option<String>,
     /// The checks that found it not met since, and the last one's reason
     /// with when it was given, in milliseconds since the epoch.
     pub checks: u32,

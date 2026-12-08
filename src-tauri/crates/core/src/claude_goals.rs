@@ -170,14 +170,19 @@ pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
 }
 
 /// What a transcript entry is to the goal: a record of it, with when in
-/// milliseconds since the epoch, a message the user wrote, or the agent at
-/// work in the main thread.
+/// milliseconds since the epoch, the goal command with the id of the
+/// message that carried it, a message the user wrote, or the agent at work
+/// in the main thread.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Entry {
     Said(GoalSaid, Option<u64>),
+    Command(String),
     Wrote,
     Worked,
 }
+
+/// How the transcript writes the goal command a message carried.
+const COMMAND_ENTRY: &str = "<command-name>/goal</command-name>";
 
 /// What transcript entry `entry` is to the goal; None for one that is
 /// nothing to it.
@@ -200,8 +205,13 @@ pub(crate) fn entry(entry: &Value) -> Option<Entry> {
                     .and_then(|block| block["text"].as_str())?,
                 _ => return None,
             };
-            let command = text.trim_start().starts_with("<command-")
-                || text.trim_start().starts_with("<local-command");
+            let text = text.trim_start();
+            if text.starts_with(COMMAND_ENTRY) {
+                return entry["uuid"]
+                    .as_str()
+                    .map(|uuid| Entry::Command(uuid.to_string()));
+            }
+            let command = text.starts_with("<command-") || text.starts_with("<local-command");
             (!command).then_some(Entry::Wrote)
         }
         _ => None,
@@ -212,13 +222,24 @@ pub(crate) fn entry(entry: &Value) -> Option<Entry> {
 /// and what became of it. The first end of a setting is its end: a clear
 /// after it was met changes nothing. A check that found it not met is a
 /// try once the agent works after it; a message of the user's counts the
-/// tries afresh.
+/// tries afresh. The transcript writes a setting's record just before the
+/// command that made it, which is known by the message that carried it.
 pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
     let mut held: Option<Held> = None;
     let mut pending = false;
+    let mut unclaimed = false;
     for entry in entries {
+        if let Entry::Command(by) = entry {
+            if let Some(held) = held.as_mut().filter(|_| unclaimed) {
+                held.by = Some(by.clone());
+            }
+            unclaimed = false;
+            continue;
+        }
+        unclaimed = false;
         let (said, at) = match entry {
             Entry::Said(said, at) => (said, at),
+            Entry::Command(_) => continue,
             Entry::Wrote => {
                 if let Some(held) = held.as_mut() {
                     held.tries = 0;
@@ -241,10 +262,9 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
         match said {
             GoalSaid::Set { objective } => {
                 pending = false;
-                let before = held.as_ref().map(|held| held.at.unwrap_or(0));
+                unclaimed = true;
                 held = Some(Held {
                     at: *at,
-                    before,
                     ..begun(objective)
                 });
             }
@@ -377,7 +397,7 @@ impl Goals {
 
     /// Sends the goal command with `args` to the session running the
     /// target's conversation, where one is there, for the request `sent`
-    /// was, and says whether it went. A conversation with none has its
+    /// was, and answers with the message that carried it where it went. A conversation with none has its
     /// goal set as its session next starts. A session whose Claude Code has
     /// no goal command takes no goal; clearing one there is nothing.
     fn send(
@@ -388,15 +408,15 @@ impl Goals {
         goal: &Goal,
         at: Option<u64>,
         again: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<String>, String> {
         let Some((sessions, session)) = target.live() else {
-            return Ok(false);
+            return Ok(None);
         };
         if crate::integrated::offers(sessions, session, "goal") == Some(false) {
             if matches!(ask, Ask::Set | Ask::Resume) {
                 return Err("this version of Claude Code has no /goal command".to_string());
             }
-            return Ok(false);
+            return Ok(None);
         }
         let message = uuid::Uuid::new_v4().to_string();
         let sent = Sent {
@@ -421,7 +441,7 @@ impl Goals {
         if done.is_err() {
             self.sent(&message);
         }
-        done.map(|()| true)
+        done.map(|()| Some(message))
     }
 }
 
@@ -700,20 +720,42 @@ mod tests {
     }
 
     #[test]
-    fn the_last_setting_knows_when_the_one_before_it_was_set() {
+    fn a_setting_is_known_by_the_message_that_carried_its_command() {
         let set = |objective: &str| {
             entry(&status(
                 json!({"type":"goal_status","met":false,"sentinel":true,"condition":objective}),
             ))
             .unwrap()
         };
-        let first = held(&[set("ship")]).unwrap();
-        assert_eq!(first.before, None);
-        let second = held(&[set("ship"), set("lint")]).unwrap();
+        // As Claude Code writes it: the setting's record, then the command
+        // under the id of the message that carried it.
+        let command = |args: &str, uuid: &str| {
+            let text = format!(
+                "<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>{args}</command-args>"
+            );
+            entry(&json!({"type":"user","uuid":uuid,"message":{"role":"user","content":text}}))
+                .unwrap()
+        };
+        assert_eq!(command("ship", "m1"), Entry::Command("m1".into()));
+        let first = held(&[set("ship"), command("ship", "m1")]).unwrap();
+        assert_eq!(first.by.as_deref(), Some("m1"));
+        let second = held(&[
+            set("ship"),
+            command("ship", "m1"),
+            set("lint"),
+            command("lint", "t1"),
+            command("clear", "m2"),
+        ])
+        .unwrap();
         assert_eq!(
-            (second.objective.as_str(), second.before),
-            ("lint", first.at)
+            (second.objective.as_str(), second.by.as_deref()),
+            ("lint", Some("t1"))
         );
+        // A command after anything else is not the setting's.
+        let wrote =
+            entry(&json!({"type":"user","message":{"role":"user","content":"go on"}})).unwrap();
+        let unknown = held(&[set("ship"), wrote, command("clear", "m3")]).unwrap();
+        assert_eq!(unknown.by, None);
     }
 
     #[test]
