@@ -8715,20 +8715,21 @@ mod tests {
         );
         // One whose transcript is there and cannot be read says nothing
         // either way.
-        let home = crate::scratch::Scratch::new("claude-stream-goal-unreadable");
-        let (mut stream, transcript) = with_transcript(&home);
-        std::fs::write(&transcript, "").unwrap();
+        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let home = crate::scratch::Scratch::new("claude-stream-goal-unreadable");
+            let (mut stream, transcript) = with_transcript(&home);
+            std::fs::write(&transcript, "").unwrap();
             std::fs::set_permissions(&transcript, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let out = opened_with_goals(&mut stream);
+            assert!(matches!(
+                goals_said(&out).as_slice(),
+                [GoalSaid::Holds {
+                    readable: false,
+                    ..
+                }]
+            ));
         }
-        let out = opened_with_goals(&mut stream);
-        assert!(matches!(
-            goals_said(&out).as_slice(),
-            [GoalSaid::Holds {
-                readable: false,
-                ..
-            }]
-        ));
     }
 }
