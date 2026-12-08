@@ -404,8 +404,15 @@ fn turn_end_uploads_encrypted_snapshot_and_replaces_earlier_base_and_counts_stor
             .is_some_and(|s| s.stream != snap1.stream)
     });
 
-    // The previous stream is deleted after the new stream committed, so only
-    // the latest snapshot is live on the server, and `since` is cleared.
+    // The previous stream is deleted once its grace after the new stream
+    // committed has passed, so only the latest snapshot is live on the
+    // server, and `since` is cleared.
+    assert!(w.server.state().transcripts[&stream_id]
+        .removed_at
+        .is_none());
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    w.here.inner().poke();
     until("previous stream deleted", || {
         w.server.state().transcripts[&stream_id]
             .removed_at
@@ -472,15 +479,16 @@ fn sleep_bypasses_one_minute_throttle_and_quit_flushes_pending_snapshot() {
     let stream1: Id = snap1.stream.unwrap().parse().unwrap();
     let stream3: Id = snap3.stream.unwrap().parse().unwrap();
     assert_ne!(stream3, stream1);
+    // The streams the later snapshots replaced wait out their grace.
     let s = w.server.state();
-    assert!(s.transcripts[&stream1].removed_at.is_some());
+    assert!(s.transcripts[&stream1].removed_at.is_none());
     assert!(s.transcripts[&stream3].removed_at.is_none());
     assert_eq!(
         s.transcripts
             .values()
             .filter(|t| t.removed_at.is_none())
             .count(),
-        1
+        3
     );
 }
 
@@ -816,7 +824,7 @@ fn sleep_during_active_upload_waits_without_duplicating_upload() {
 }
 
 #[test]
-fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
+fn a_cleared_snapshot_keeps_its_stream_through_the_grace_and_retries_a_failed_delete() {
     let w = SnapWorld::new("failed-delete");
     fs::write(w.repo.join("wip.rs"), "pub fn wip() {}\n").unwrap();
     w.here.sessions_here(vec![w.row(true, Some(T0))]).unwrap();
@@ -843,22 +851,39 @@ fn failed_clean_delete_keeps_record_until_retry_and_uses_fresh_stream_after() {
     assert!(w.here.sleeping(SETTLE));
     w.here.woke();
 
-    // Because DELETE failed, the work record MUST still reference the stream.
-    assert_eq!(
-        w.work_snapshot().0.and_then(|s| s.stream).as_deref(),
-        Some(first_stream.to_string().as_str())
-    );
+    // The record clears at once; the stream it named waits out its grace.
+    assert!(w.work_snapshot().0.is_none());
+    assert!(w.server.state().transcripts[&first_stream]
+        .removed_at
+        .is_none());
 
-    // Allow DELETE to succeed, advance past backoff -> stream and record clear.
-    w.server.state().fail_delete_transcript = false;
-    w.clock.advance(5 * 60_000);
+    // Past the grace the delete fails and backs off, keeping it journaled.
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
     w.here.run_snapshots_now();
-    until("snapshot cleared after delete retry", || {
-        w.work_snapshot().0.is_none()
+    until("failed delete backs off", || {
+        engine.stream_delete_retry().unwrap().0.is_some()
     });
     assert!(w.server.state().transcripts[&first_stream]
         .removed_at
-        .is_some());
+        .is_none());
+    assert!(engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&first_stream));
+
+    // Allow DELETE to succeed, advance past backoff -> the stream goes.
+    w.server.state().fail_delete_transcript = false;
+    w.clock.advance(15 * 60_000);
+    w.here.run_snapshots_now();
+    until("stream deleted after delete retry", || {
+        w.server.state().transcripts[&first_stream]
+            .removed_at
+            .is_some()
+    });
 
     // Subsequent edit uploads onto a brand-new stream id.
     fs::write(w.repo.join("after.rs"), "pub fn after() {}\n").unwrap();
@@ -985,21 +1010,29 @@ fn failed_delete_during_partial_failure_keeps_good_snapshot_and_retries_delete()
     w.server.state().fail_delete_transcript = false;
     w.clock.advance(5 * 60_000);
     w.here.run_snapshots_now();
-    until(
-        "retry uploads fresh stream and deletes old & aborted",
-        || {
-            let s = w.server.state();
-            let current_stream = w
-                .work_snapshot()
-                .0
-                .and_then(|snap| snap.stream)
-                .and_then(|id| id.parse::<Id>().ok());
-            current_stream.is_some_and(|id| id != good_stream && id != aborted_id)
-                && s.transcripts[&aborted_id].removed_at.is_some()
-                && s.transcripts[&good_stream].removed_at.is_some()
-                && engine.pending_delete_streams().unwrap().is_empty()
-        },
-    );
+    until("retry uploads fresh stream and deletes aborted", || {
+        let s = w.server.state();
+        let current_stream = w
+            .work_snapshot()
+            .0
+            .and_then(|snap| snap.stream)
+            .and_then(|id| id.parse::<Id>().ok());
+        current_stream.is_some_and(|id| id != good_stream && id != aborted_id)
+            && s.transcripts[&aborted_id].removed_at.is_some()
+    });
+    // The good snapshot it replaced goes once its grace has passed.
+    assert!(w.server.state().transcripts[&good_stream]
+        .removed_at
+        .is_none());
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    w.here.run_snapshots_now();
+    until("replaced snapshot deleted", || {
+        w.server.state().transcripts[&good_stream]
+            .removed_at
+            .is_some()
+            && engine.pending_delete_streams().unwrap().is_empty()
+    });
 
     // Verify the final fresh stream decrypts to a valid git bundle.
     let fresh_id: Id = w
@@ -1108,12 +1141,15 @@ fn restart_with_partial_base_on_recorded_stream_uploads_cleanly_on_fresh_stream(
         new_stream, old_stream,
         "post-restart upload must use a fresh stream id instead of appending to partial base"
     );
-    assert!(w.server.state().transcripts[&old_stream]
-        .removed_at
-        .is_some());
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    assert!(engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&old_stream));
 
     // Verify the new stream decrypts cleanly to a valid git bundle.
-    let engine = w.here.inner().slot().engine.clone().unwrap();
     let keys = engine.epoch_keys().unwrap();
     let account_id = engine.account_id();
     let reassembled = {
@@ -1159,8 +1195,9 @@ fn restart_retries_persisted_pending_delete_stream() {
         .parse()
         .unwrap();
 
-    // Upload a second snapshot while DELETE fails so `first_stream` is
-    // persisted to `sync.json`'s `pending_delete_streams`.
+    // Upload a second snapshot, so `first_stream` is persisted to
+    // `sync.json`'s `pending_delete_streams`, and fail its delete once its
+    // grace has passed.
     fs::write(w.repo.join("v2.rs"), "pub fn v2() {}\n").unwrap();
     w.server.state().fail_delete_transcript = true;
     w.clock.advance(5_000);
@@ -1182,6 +1219,16 @@ fn restart_retries_persisted_pending_delete_stream() {
         .removed_at
         .is_none());
     let old_engine = w.here.inner().slot().engine.clone().unwrap();
+    w.here.woke();
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS);
+    w.here.run_snapshots_now();
+    until("failed delete backs off", || {
+        old_engine.stream_delete_retry().unwrap().0.is_some()
+    });
+    assert!(w.server.state().transcripts[&first_stream]
+        .removed_at
+        .is_none());
     assert!(old_engine
         .pending_delete_streams()
         .unwrap()
@@ -2305,4 +2352,182 @@ fn a_queued_delete_does_not_replace_a_running_persisted_backoff() {
         (Some(T0 + 1_000), 1)
     );
     drop(w);
+}
+
+/// Takes a snapshot of the checkout after writing `file` into it, before a
+/// sleep, and answers it.
+fn snapshot_with(w: &SnapWorld, file: &str, running: bool) -> WorkSnapshot {
+    fs::write(w.repo.join(file), format!("// {file}\n")).unwrap();
+    w.clock.advance(MIN_INTERVAL_MS + 5_000);
+    w.here
+        .sessions_here(vec![w.row(running, Some(w.clock.now()))])
+        .unwrap();
+    assert!(w.here.sleeping(SETTLE));
+    w.here.woke();
+    w.work_snapshot().0.expect("a snapshot")
+}
+
+fn stream_of(snap: &WorkSnapshot) -> Id {
+    snap.stream.as_deref().unwrap().parse().unwrap()
+}
+
+/// When the journal lets the superseded `stream` be deleted, if it holds it.
+fn not_before(engine: &Engine, stream: &Id) -> Option<u64> {
+    let state = engine.folder().peek().unwrap();
+    state
+        .pending_delete_streams
+        .contains(stream)
+        .then(|| state.stream_delete_not_before.get(stream).copied())
+        .flatten()
+}
+
+fn fetchable(engine: &Engine, snap: &WorkSnapshot) -> bool {
+    super::super::streams::fetch_stream(
+        engine.api(),
+        &engine.epoch_keys().unwrap(),
+        &engine.account_id(),
+        &stream_of(snap),
+        snap.head.as_deref().unwrap(),
+        u64::MAX,
+        &|| false,
+    )
+    .is_ok()
+}
+
+/// Runs the pending-delete pass once, as the snapshot worker does at the
+/// clock's time.
+fn sweep(here: &AccountHere, now: u64) {
+    let engine = here.inner().slot().engine.clone().unwrap();
+    let tasks = engine.stream_tasks(now).unwrap();
+    here.inner().execute_snapshot_jobs(
+        &engine,
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        tasks.pending_deletes,
+        Vec::new(),
+    );
+}
+
+#[test]
+fn a_superseded_stream_is_fetchable_through_its_grace_and_deleted_after() {
+    let w = SnapWorld::new("superseded-grace");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let replaced_at = w.clock.now();
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    assert_ne!(stream_of(&first), stream_of(&second));
+    assert_eq!(
+        not_before(&engine, &stream_of(&first)),
+        Some(replaced_at + crate::account_sync::sessions::SUPERSEDED_KEPT_MS)
+    );
+
+    w.clock
+        .advance(crate::account_sync::sessions::SUPERSEDED_KEPT_MS - 1);
+    sweep(&w.here, w.clock.now());
+    assert!(fetchable(&engine, &first), "deleted inside its grace");
+
+    w.clock.advance(1);
+    sweep(&w.here, w.clock.now());
+    assert!(!fetchable(&engine, &first), "kept past its grace");
+    let state = engine.folder().peek().unwrap();
+    assert!(state.pending_delete_streams.is_empty());
+    assert!(state.stream_delete_not_before.is_empty());
+    assert!(fetchable(&engine, &second));
+    drop(held);
+}
+
+#[test]
+fn the_delete_retry_waits_for_not_before_and_spares_the_stream_work_names() {
+    let w = SnapWorld::new("retry-not-before");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (first_id, second_id) = (stream_of(&first), stream_of(&second));
+    let due = not_before(&engine, &first_id).expect("journaled with a time");
+    // An aborted stream journaled without a time, and the stream the `work`
+    // record names, journaled as a stale entry would be. A retry is due.
+    let orphan = Id::from([first_id.as_bytes()[0].wrapping_add(1); 16]);
+    engine.add_pending_delete_stream(orphan).unwrap();
+    engine.add_pending_delete_stream(second_id).unwrap();
+    engine
+        .set_stream_delete_retry((Some(w.clock.now()), 2))
+        .unwrap();
+
+    let listed = engine.stream_tasks(w.clock.now()).unwrap().pending_deletes;
+    assert!(!listed.contains(&first_id), "{listed:?}");
+    // The pass checks the time again for a stream handed to it anyway.
+    w.here.inner().execute_snapshot_jobs(
+        &engine,
+        None,
+        SnapshotLimits::default(),
+        Vec::new(),
+        vec![first_id, orphan, second_id],
+        Vec::new(),
+    );
+    let journal = engine.folder().peek().unwrap().pending_delete_streams;
+    assert!(fetchable(&engine, &first));
+    assert!(journal.contains(&first_id));
+    assert!(!journal.contains(&orphan), "an orphan waits for nothing");
+    assert!(fetchable(&engine, &second));
+    assert!(
+        !journal.contains(&second_id),
+        "the named stream stays journaled"
+    );
+
+    w.clock.advance(due - w.clock.now());
+    sweep(&w.here, w.clock.now());
+    assert!(!fetchable(&engine, &first));
+    assert!(fetchable(&engine, &second));
+    drop(held);
+}
+
+#[test]
+fn a_restart_keeps_the_superseded_streams_waiting_for_their_time() {
+    let w = SnapWorld::new("restart-not-before");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let old = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+
+    let restarted = w.restart();
+    let held = hold_worker(&restarted);
+    let again = restarted.inner().slot().engine.clone().unwrap();
+    assert_eq!(not_before(&again, &stream_of(&first)), Some(due));
+    sweep(&restarted, w.clock.now());
+    assert!(fetchable(&again, &first));
+
+    w.clock.advance(due - w.clock.now());
+    sweep(&restarted, w.clock.now());
+    assert!(!fetchable(&again, &first));
+    assert!(fetchable(&again, &second));
+    drop(held);
+    drop(old);
+}
+
+#[test]
+fn a_stream_superseded_again_inside_its_grace_is_still_deleted_at_its_own_time() {
+    let w = SnapWorld::new("superseded-twice");
+    let first = snapshot_with(&w, "v1.rs", true);
+    let second = snapshot_with(&w, "v2.rs", false);
+    let third = snapshot_with(&w, "v3.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let first_due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    let second_due = not_before(&engine, &stream_of(&second)).expect("journaled");
+    assert!(first_due < second_due);
+
+    w.clock.advance(first_due - w.clock.now());
+    sweep(&w.here, w.clock.now());
+    assert!(!fetchable(&engine, &first));
+    assert!(fetchable(&engine, &second));
+
+    w.clock.advance(second_due - w.clock.now());
+    sweep(&w.here, w.clock.now());
+    assert!(!fetchable(&engine, &second));
+    assert!(fetchable(&engine, &third));
+    drop(held);
 }

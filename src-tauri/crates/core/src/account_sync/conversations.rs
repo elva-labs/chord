@@ -165,7 +165,7 @@ impl Engine {
                 serde_json::json!({"id": stream, "head": head,
                 "seq": checkpoint.parts.last().map(|(seq, _)| *seq).unwrap_or(0)}),
             );
-            locked.state.pending_delete_streams.remove(&stream);
+            locked.state.keep_stream(&stream);
             locked.state.removed_streams.remove(&stream);
             if let Some(old) = old.filter(|old| *old != stream) {
                 locked.state.pending_delete_streams.insert(old);

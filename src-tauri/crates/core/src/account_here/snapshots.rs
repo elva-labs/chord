@@ -13,12 +13,17 @@
 //!
 //! Each snapshot uploads as a base on a fresh random stream id so a failed or
 //! interrupted multi-segment upload never corrupts or deletes the previous
-//! good snapshot. Only after the final segment commits and the `work` record
-//! points at the new stream is the superseded stream deleted; failed deletes
-//! (of superseded or aborted streams) stay in a pending-delete list retried
-//! with the same exponential backoff ladder (`1, 2, 4, 8, 15` minutes with
-//! jitter). Permanent skips (not a git checkout, project stopped syncing) are
-//! not retried until something changes.
+//! good snapshot. Once the `work` record points at the new stream, or at
+//! none, the stream it named before is journaled in the persisted
+//! pending-delete list with a not-before time
+//! [`SUPERSEDED_KEPT_MS`](crate::account_sync::sessions::SUPERSEDED_KEPT_MS) ahead,
+//! since another machine that continued a session may still fetch it. The
+//! pending-delete pass deletes each stream once its time has come and no
+//! move of a checkout is being acted on, never one a `work` record names.
+//! Failed deletes (of superseded or aborted streams) stay in the list,
+//! retried with the same exponential backoff ladder (`1, 2, 4, 8, 15`
+//! minutes with jitter). Permanent skips (not a git checkout, project
+//! stopped syncing) are not retried until something changes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -178,8 +183,6 @@ pub(super) struct SnapJob {
     pub(super) work_id: String,
     pub(super) worktree: Option<String>,
     pub(super) last_key: Option<SnapshotKey>,
-    /// Previous live stream id referenced by the `work` record, if any.
-    pub(super) stream: Option<Id>,
 }
 
 /// Outcome of running one `SnapJob`, applied back to [`Snapshots`].
@@ -196,7 +199,6 @@ pub(super) enum JobDone {
         key: SnapshotKey,
         stream: Id,
         stamped: bool,
-        pending_delete: Option<Id>,
     },
     TooLarge {
         at: u64,
@@ -504,7 +506,7 @@ impl Inner {
             };
             engine
         };
-        let Ok(tasks) = engine.stream_tasks(now) else {
+        let Ok(mut tasks) = engine.stream_tasks(now) else {
             return;
         };
         if !tasks.sessions_on {
@@ -520,6 +522,11 @@ impl Inner {
                     .is_some_and(|e| Arc::ptr_eq(e, &engine))
             {
                 return;
+            }
+            // Superseded streams wait while a move is acted on, since the
+            // move may lay back the stream the other machine took.
+            if !moving.is_empty() {
+                tasks.pending_deletes.clear();
             }
             slot.snapshots.delete_retry_after = tasks.delete_retry.0;
             slot.snapshots.delete_failures = tasks.delete_retry.1;
@@ -544,7 +551,6 @@ impl Inner {
                         work_id: entry.work_id.clone(),
                         worktree: entry.worktree.clone(),
                         last_key: entry.last_key.clone(),
-                        stream: entry.stream,
                     });
                 }
             }
@@ -665,7 +671,6 @@ impl Inner {
                     work_id: entry.work_id.clone(),
                     worktree: entry.worktree.clone(),
                     last_key: entry.last_key.clone(),
-                    stream: entry.stream,
                 });
             }
             if wait_checkouts.is_empty() {
@@ -1039,11 +1044,7 @@ impl Inner {
                     }
                 }
                 JobDone::Uploaded {
-                    at,
-                    key,
-                    stream,
-                    pending_delete,
-                    ..
+                    at, key, stream, ..
                 } => {
                     entry.last_taken_at = Some(at);
                     entry.turn_end_due = None;
@@ -1057,9 +1058,6 @@ impl Inner {
                     entry.pending_since = None;
                     entry.last_key = Some(key);
                     entry.stream = Some(stream);
-                    if pending_delete.is_some() {
-                        queued_delete_at = Some(at);
-                    }
                     if entry.running_count == 0 {
                         entry.ran_since_snapshot = false;
                     }
@@ -1183,11 +1181,6 @@ pub(super) fn run_one_job(
     match built {
         SnapshotOutcome::Unchanged => JobDone::Unchanged { at: now },
         SnapshotOutcome::NothingToCarry => {
-            if let Some(stream) = job.stream {
-                if let Err(err) = delete_stream_checked(engine.api(), &stream) {
-                    return error_to_job_done(err, now, None);
-                }
-            }
             match engine.set_work_snapshot(
                 &job.work_id,
                 &job.project_id,
@@ -1208,11 +1201,6 @@ pub(super) fn run_one_job(
             left_out,
             left_out_more,
         } => {
-            if let Some(stream) = job.stream {
-                if let Err(err) = delete_stream_checked(engine.api(), &stream) {
-                    return error_to_job_done(err, now, None);
-                }
-            }
             let snap = WorkSnapshot {
                 stream: None,
                 head: None,
@@ -1247,11 +1235,6 @@ pub(super) fn run_one_job(
             left_out,
             left_out_more,
         } => {
-            if let Some(stream) = job.stream {
-                if let Err(err) = delete_stream_checked(engine.api(), &stream) {
-                    return error_to_job_done(err, now, None);
-                }
-            }
             let snap = WorkSnapshot {
                 stream: None,
                 head: None,
@@ -1370,29 +1353,11 @@ fn upload_ready(engine: &Engine, job: &SnapJob, ready: BuiltSnapshot, now: u64) 
                     };
                 }
             };
-            // Delete the superseded stream only after the record points at the
-            // new stream; persist it for backoff retry if deletion fails.
-            let pending_delete = job.stream.and_then(|old| {
-                if old != stream {
-                    delete_stream_checked(api, &old).err().map(|_| old)
-                } else {
-                    None
-                }
-            });
-            if let Some(id) = pending_delete {
-                let _ = engine.add_pending_delete_stream(id);
-            }
-            if pending_delete.is_none() {
-                if let Some(old) = job.stream {
-                    let _ = engine.remove_pending_delete_streams(&[old]);
-                }
-            }
             JobDone::Uploaded {
                 at: now,
                 key: ready.key,
                 stream,
                 stamped,
-                pending_delete,
             }
         }
         Err(UploadBaseError {

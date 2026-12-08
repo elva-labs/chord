@@ -261,6 +261,11 @@ pub struct State {
     /// Shared cleanup retry deadline and failure count, in milliseconds.
     #[serde(default, skip_serializing_if = "no_delete_retry")]
     pub stream_delete_retry: (Option<u64>, u32),
+    /// When each superseded work snapshot stream among the pending deletes
+    /// may first be deleted, in milliseconds. Until then a machine that
+    /// continued a session from it can still fetch it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stream_delete_not_before: BTreeMap<Id, u64>,
     /// Local upload checkpoints keyed by the encrypted session record's id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<String, super::conversations::Checkpoint>,
@@ -311,12 +316,48 @@ impl Default for State {
             pending_delete_streams: BTreeSet::new(),
             conversations: BTreeMap::new(),
             stream_delete_retry: (None, 0),
+            stream_delete_not_before: BTreeMap::new(),
             rest: Map::new(),
         }
     }
 }
 
 impl State {
+    /// Journals `id` to be deleted no sooner than `not_before`. A stream
+    /// already journaled keeps the time it was given first.
+    pub fn delete_stream_after(&mut self, id: Id, not_before: u64) {
+        self.pending_delete_streams.insert(id);
+        self.stream_delete_not_before
+            .entry(id)
+            .or_insert(not_before);
+    }
+
+    /// Takes `id` out of the pending deletes. Answers whether it was in.
+    pub fn keep_stream(&mut self, id: &Id) -> bool {
+        self.stream_delete_not_before.remove(id);
+        self.pending_delete_streams.remove(id)
+    }
+
+    /// Whether `id` may be deleted at `now` as far as its grace goes.
+    pub fn stream_deletable(&self, id: &Id, now: u64) -> bool {
+        self.stream_delete_not_before
+            .get(id)
+            .is_none_or(|at| now >= *at)
+    }
+
+    /// Whether a `work` record that is not being deleted names `id` as its
+    /// snapshot's stream.
+    pub fn work_names_stream(&self, id: &Id) -> bool {
+        self.records
+            .get(super::kinds::WORK.kind)
+            .into_iter()
+            .flatten()
+            .filter(|(_, mirror)| !mirror.deleting && !mirror.gone)
+            .filter_map(|(_, mirror)| mirror.body.fields.get("snapshot"))
+            .filter_map(|entry| entry.value.get("stream")?.as_str()?.parse::<Id>().ok())
+            .any(|stream| stream == *id)
+    }
+
     pub fn mirror(&self, kind: &str, id: &str) -> Option<&Mirror> {
         self.records.get(kind)?.get(id)
     }

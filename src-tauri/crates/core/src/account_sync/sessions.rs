@@ -32,6 +32,7 @@ use super::body::Entry;
 use super::engine::{held_newer, switched_on, Engine, Error};
 use super::items::{self, Fields, Ids};
 use super::kinds::{self, Kind};
+use super::run::{FEED_EVERY_MS, MOST_BACKOFF_MS};
 use super::state::State;
 use crate::account_crypto::wire::{is_valid_record_id, Id};
 use crate::work_snapshot::{WorkSnapshot, LEFT_OUT_MOST};
@@ -40,6 +41,16 @@ use crate::work_state::{WorkState, NAMED_MOST};
 /// How long since a machine was last seen by the account that a turn it
 /// said was running still reads as running there, in seconds.
 pub const SEEN_MARGIN_SECS: u64 = 12 * 60;
+
+/// How long a work snapshot stream stays in the account after the `work`
+/// record stops naming it, in milliseconds. The machine a session moved
+/// away from lays back the stream the other machine took, once it sees the
+/// move. It reads the feed at least every [`FEED_EVERY_MS`], and a read that
+/// fails is tried again within [`MOST_BACKOFF_MS`], so the move is seen
+/// within the sum even when one read fails. Snapshots of one checkout are
+/// at least a minute apart, so a checkout holds at most ten superseded
+/// streams at once.
+pub const SUPERSEDED_KEPT_MS: u64 = FEED_EVERY_MS + MOST_BACKOFF_MS;
 
 /// The most characters of a session's title that are written and read.
 pub const TITLE_MOST: usize = 200;
@@ -223,6 +234,8 @@ impl Engine {
     /// Stamps the `snapshot` field (and clears `since` when `clear_since`)
     /// onto this machine's `work` record `work_id` when its project syncs and
     /// the Sessions switch is on. Answers whether any field was stamped.
+    /// The stream the record named before is journaled for deletion after
+    /// [`SUPERSEDED_KEPT_MS`].
     pub fn set_work_snapshot(
         &self,
         work_id: &str,
@@ -241,21 +254,25 @@ impl Engine {
         {
             return Ok(false);
         }
-        if let Some(stream) = snapshot
+        let stream = snapshot
             .and_then(|snap| snap.stream.as_deref())
-            .and_then(|s| s.parse::<Id>().ok())
-        {
-            let old = locked
+            .and_then(|s| s.parse::<Id>().ok());
+        let old = locked
+            .state
+            .mirror(kinds::WORK.kind, work_id)
+            .and_then(|m| m.body.fields.get("snapshot"))
+            .and_then(|e| e.value.get("stream"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<Id>().ok());
+        if let Some(stream) = stream {
+            locked.state.keep_stream(&stream);
+        }
+        // The stream this record named stays in the account for a grace
+        // period, since another machine may have continued a session from it.
+        if let Some(old) = old.filter(|old| Some(*old) != stream) {
+            locked
                 .state
-                .mirror(kinds::WORK.kind, work_id)
-                .and_then(|m| m.body.fields.get("snapshot"))
-                .and_then(|e| e.value.get("stream"))
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<Id>().ok());
-            locked.state.pending_delete_streams.remove(&stream);
-            if let Some(old) = old.filter(|old| *old != stream) {
-                locked.state.pending_delete_streams.insert(old);
-            }
+                .delete_stream_after(old, now.saturating_add(SUPERSEDED_KEPT_MS));
         }
         let mut fields = Map::new();
         fields.insert("device".into(), Value::String(device.to_string()));

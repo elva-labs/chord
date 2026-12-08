@@ -276,7 +276,6 @@ impl Moved {
             work_id: work_id.clone(),
             worktree: None,
             last_key: None,
-            stream: None,
         };
         let JobDone::Uploaded { key, .. } =
             run_one_job(&engine, &job, SnapshotLimits::default(), T0 + 300)
@@ -349,7 +348,6 @@ impl Moved {
             work_id,
             worktree: None,
             last_key: None,
-            stream: None,
         };
         let JobDone::Uploaded { .. } =
             run_one_job(&self.b, &job, SnapshotLimits::default(), T0 + 1_300)
@@ -851,9 +849,10 @@ fn a_snapshot_of_the_checkout_waits_until_the_move_is_acted_on() {
     });
 }
 
-#[test]
-fn a_snapshot_taken_before_the_move_is_seen_lays_the_tip_taken() {
-    let moved = Moved::new("snapshot-first");
+/// This machine writes the session with a snapshot that `b` takes, then a
+/// turn here ends and its snapshot replaces the stream `b` took before this
+/// machine sees the move. Answers the key `b` took and that stream.
+fn snapshot_before_the_move(moved: &Moved) -> (SnapshotKey, String) {
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
     let key = moved.continue_there();
     let engine = moved.engine();
@@ -864,22 +863,13 @@ fn a_snapshot_taken_before_the_move_is_seen_lays_the_tip_taken() {
         .0
         .and_then(|snap| snap.stream)
         .expect("a snapshot stream");
-
-    // A turn here ends and its snapshot replaces the stream `b` took before
-    // this machine sees the move.
-    fs::write(
-        moved.repo.join("turn.txt"),
-        "what the turn did
-",
-    )
-    .unwrap();
+    fs::write(moved.repo.join("turn.txt"), "what the turn did\n").unwrap();
     let job = SnapJob {
         checkout: moved.repo.clone(),
         project_id: moved.project.clone(),
         work_id,
         worktree: None,
         last_key: Some(key.clone()),
-        stream: Some(took.parse().unwrap()),
     };
     let JobDone::Uploaded { stream, .. } =
         run_one_job(&engine, &job, SnapshotLimits::default(), T0 + 1_500)
@@ -887,6 +877,63 @@ fn a_snapshot_taken_before_the_move_is_seen_lays_the_tip_taken() {
         panic!("the snapshot did not upload");
     };
     assert_ne!(stream.to_string(), took);
+    (key, took)
+}
+
+#[test]
+fn a_snapshot_taken_before_the_move_is_seen_lays_back_the_work_taken() {
+    let moved = Moved::new("snapshot-first");
+    fs::write(moved.repo.join("README.md"), "hello, staged\n").unwrap();
+    git(&moved.repo, &["add", "README.md"]);
+    let (key, took) = snapshot_before_the_move(&moved);
+
+    // The snapshot worker runs some minutes on, inside the grace, before
+    // this machine sees the move: the stream `b` took stays.
+    moved.clock.0.fetch_add(5 * 60_000, Ordering::SeqCst);
+    let engine = moved.engine();
+    let took_id: crate::account_crypto::wire::Id = took.parse().unwrap();
+    let now = moved.clock.now();
+    assert!(!engine
+        .stream_tasks(now)
+        .unwrap()
+        .pending_deletes
+        .contains(&took_id));
+    moved.here.run_snapshots_now();
+
+    moved.see();
+    let view = moved.done();
+    assert!(view.laid && !view.offer, "{view:?}");
+    let kept = view.kept.expect("kept");
+    assert_eq!(
+        git(&moved.repo, &["show", &format!("{kept}:turn.txt")]),
+        "what the turn did"
+    );
+    assert_eq!(
+        git(&moved.repo, &["rev-parse", "HEAD"]),
+        key.head.clone().unwrap()
+    );
+    assert!(!moved.repo.join("turn.txt").exists());
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("notes.txt")).unwrap(),
+        "not committed\n"
+    );
+    assert_eq!(
+        git(&moved.repo, &["diff", "--cached", "--name-only"]),
+        "README.md"
+    );
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("README.md")).unwrap(),
+        "hello, staged\n"
+    );
+}
+
+#[test]
+fn a_move_whose_taken_stream_is_gone_lays_the_tip_taken() {
+    let moved = Moved::new("stream-gone");
+    let (key, took) = snapshot_before_the_move(&moved);
+    // The grace ran out and the stream was deleted before the move was seen.
+    super::super::snapshots::delete_stream_checked(moved.engine().api(), &took.parse().unwrap())
+        .unwrap();
 
     moved.see();
     let view = moved.done();

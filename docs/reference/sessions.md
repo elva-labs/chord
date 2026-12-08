@@ -2127,6 +2127,13 @@ Conversations count with work snapshots in Sessions storage, under the
 account's storage limit and retention setting. Archiving a session or
 pruning it from the list removes its conversation from the account.
 
+A checkout's work snapshot replaces the one before it. The one it replaces
+stays in the account for ten minutes more, so that a machine that continued
+a session from it can still fetch it, and is removed after that, a restart
+of Chord in between included. Nothing is removed while this machine acts on
+a session that went on on another. A replaced snapshot counts toward Sessions
+storage until it is removed.
+
 ### Continuing a session here
 
 A session that ran on another machine, in a project switched on for sync,

@@ -648,7 +648,6 @@ impl Two {
                 work_id,
                 worktree: None,
                 last_key: None,
-                stream: None,
             };
             assert!(matches!(
                 run_one_job(&self.a, &job, SnapshotLimits::default(), T0 + 300),
