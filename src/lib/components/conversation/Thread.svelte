@@ -21,6 +21,7 @@
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
   import Started from "./Started.svelte";
+  import { checksSaid, lineSaid, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -112,6 +113,9 @@
         and reading only, for the fold a message it went out as shows.
         Empty where it sets none or is not known. */
     agentSettings?: (title: string) => string;
+    /** The goal's lines: each change of it after the entry it followed, and
+        its checks of a turn as one line at the turn's end. */
+    goalLines?: GoalItem[];
   }
 
   let {
@@ -132,7 +136,34 @@
     commands,
     onRun,
     agentSettings,
+    goalLines = [],
   }: Props = $props();
+
+  /** The goal's checks of each turn, by the agent entry they end. */
+  let goalChecks = $derived(
+    new Map(goalLines.flatMap((item) => (item.kind === "checks" ? [[item.after, item] as const] : []))),
+  );
+  /** The goal's changes, by the entry they follow: before every row where
+      there was none, and after every row where it is no longer drawn. */
+  let goalAfter = $derived.by(() => {
+    const after = new Map<string, GoalLine[]>();
+    const first: GoalLine[] = [];
+    const last: GoalLine[] = [];
+    for (const item of goalLines) {
+      if (item.kind !== "line") continue;
+      if (item.after === null) first.push(item);
+      else if (!rowAt.has(item.after)) last.push(item);
+      else after.set(item.after, [...(after.get(item.after) ?? []), item]);
+    }
+    return { after, first, last };
+  });
+  /** The goal check lines opened. */
+  let checksOpen = $state(new Set<number>());
+  function toggleChecks(id: number) {
+    const next = new Set(checksOpen);
+    if (!next.delete(id)) next.add(id);
+    checksOpen = next;
+  }
 
 
   /** A message's first words, to tell its buttons from another's. */
@@ -1263,6 +1294,7 @@
       {@render runBegan()}
     {/if}
 
+    {#each goalAfter.first as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
     {#if rows.length > 0}
     <div class="rows" bind:this={box} data-testid="thread-rows">
     {#each drawn as entry (entry.key)}
@@ -1297,6 +1329,7 @@
           </header>
           <Parts parts={entry.parts} {root} onrun={onRun} />
           <Started ids={startedIds(entry.parts)} />
+          {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}
             <p class="now" data-testid="now"><span class="caret"></span><Plain text={doing} /></p>
           {/if}
@@ -1339,6 +1372,7 @@
           </span>
         </div>
       {/if}
+      {#each goalAfter.after.get(entry.key) ?? [] as line (line.id)}{@render goalLine(line)}{/each}
       {#if conversation.began !== null && entry.key === conversation.began.after}
         {@render runBegan()}
       {/if}
@@ -1346,6 +1380,7 @@
     {/each}
     </div>
     {/if}
+    {#each goalAfter.last as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
 
     {#each conversation.below as item (item.kind === "message" ? item.message.id : item.command.id)}
       {#if item.kind === "message"}
@@ -1365,6 +1400,40 @@
   </button>
 {/if}
 </div>
+
+{#snippet goalLine(line: GoalLine)}
+  {@const tone = line.line === "met" ? "ok" : line.line === "stuck" || line.line === "stopped" || line.line === "budgetSpent" ? "w" : ""}
+  <div class="divider goal {tone}" data-testid="goal-thread-line" data-line={line.line}>
+    <Icon
+      name={tone === "ok" ? "goal-met" : tone === "w" ? "goal-warn" : line.line === "paused" ? "goal-pause" : "target"}
+      size={13}
+    /><span><b>{lineSaid(line.line)}</b>{#if line.detail !== null}{` · ${line.detail}`}{/if}</span><time
+      class="num tm"
+      datetime={new Date(line.at).toISOString()}>{clock(line.at)}</time
+    >
+  </div>
+{/snippet}
+
+{#snippet goalChecksLine(group: GoalChecks)}
+  {@const said = checksSaid(group)}
+  {@const open = checksOpen.has(group.id)}
+  <div class="chk" class:open data-testid="goal-checks">
+    <button class="line" tabindex="-1" data-thread-item onclick={() => toggleChecks(group.id)} aria-expanded={open} data-testid="goal-checks-line">
+      <span class="chev"><Icon name="chev" size={12} /></span><span
+        >{said.count}<span class="sep">{" · "}</span><span class:ok={group.met}>{said.verdict}</span>{#if said.then !== null}<span
+            class="sep">{" · "}</span
+          >{said.then}{/if}</span
+      >
+    </button>
+    {#if open}
+      <ol data-testid="goal-checks-list">
+        {#each group.checks as check, at (at)}
+          <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
+        {/each}
+      </ol>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet runBegan()}
   {#if conversation.began !== null}
@@ -2186,6 +2255,114 @@
 
   .row.back ~ .row.leaves {
     filter: saturate(0.6);
+  }
+
+  /* A change of the goal: the change in words, coloured where it is met or
+     stopped short, and when. */
+  .divider.goal :global(svg) {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .divider.goal b {
+    font-weight: 500;
+    color: var(--ink);
+  }
+
+  .divider.goal .tm {
+    color: var(--ink-3);
+  }
+
+  .divider.goal.ok :global(svg),
+  .divider.goal.ok b {
+    color: var(--add);
+  }
+
+  .divider.goal.w :global(svg),
+  .divider.goal.w b {
+    color: var(--dormant);
+  }
+
+  /* The goal's checks in a turn: one quiet line, opened on its checks. */
+  .chk {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .chk .line {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 6px;
+    max-width: 100%;
+    padding: 2px 6px 2px 2px;
+    margin-left: -2px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    font: inherit;
+    font-size: var(--conv-small);
+    color: var(--ink-2);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .chk .line:hover {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .chk .chev {
+    flex: none;
+    display: grid;
+    color: var(--ink-3);
+    transition: transform 0.15s;
+  }
+
+  .chk.open .chev {
+    transform: rotate(90deg);
+  }
+
+  .chk .sep {
+    color: var(--ink-3);
+  }
+
+  .chk .ok {
+    color: var(--add);
+  }
+
+  .chk ol {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0 0 2px 8px;
+    padding: 2px 0 2px 10px;
+    border-left: 1px solid var(--rule);
+    font-size: var(--conv-small);
+    color: var(--ink-2);
+  }
+
+  .chk ol {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .chk li {
+    display: contents;
+  }
+
+  .chk li .tm {
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .chk li q {
+    quotes: none;
+    color: var(--ink);
   }
 
   .divider .undo {

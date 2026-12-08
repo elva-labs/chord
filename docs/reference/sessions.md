@@ -1900,6 +1900,63 @@ none. A goal kept by a later version of Chord keeps
 what this version does not know of it, and one run by an engine this
 version does not know can be cleared but not paused or resumed.
 
+### The goal line
+
+A conversation of a harness that runs goals is offered one once it has
+begun, from Goal under the composer's plus, which lists it while the
+conversation has none, and from `/goal`, which the slash menu lists for
+every such harness in place of any `/goal` of the harness's own. Either
+opens a form above the composer: the objective, the words of who will
+check it, Cancel and Set goal. `/goal` with words after it opens the
+form with them written, alone it opens the form for the goal there is,
+filled, and `/goal clear` clears the goal there is. None of these goes to
+the agent as a message. Enter sets the goal, Shift+Enter starts a new
+line, and Escape puts the form away. A request the core refuses says why
+in the form, or under the line.
+
+Set, the goal is one line above the composer, where a team's run strip
+is. Closed, it says the objective cut to the line and the tokens and time
+spent, or, where the goal is not simply at work, a word for where it
+stands:
+
+- Paused, with the objective and Resume. While a turn still runs after
+  Pause it says "Paused. No more goal turns after this one." in place of
+  the objective.
+- Met, in green, with Clear.
+- Stuck, judged impossible or blocked, with Clear.
+- Stopped after 5 tries, with Resume and Clear in place of what was spent.
+- Waits for the limit, with when the limit resets where the last turn
+  cut short says.
+- Budget spent, with Clear.
+
+Stuck, stopped and a spent budget draw the line's box in the warm colour.
+A click on the line opens it upward, the composer staying where it is: the
+objective whole; who checks it, Chord after each turn where its judge runs
+the goal and otherwise the harness in the words its description gives;
+what was spent; the last check that found it not met, with why and when,
+until the goal is met; the tries in a row of five since the user's last
+message; who set it and when; and Edit, which opens the form filled, Pause
+or Resume, and Clear goal. Pause and Resume are offered only for a goal an
+engine this version knows runs.
+
+The thread marks each change of the goal the window sees happen: Goal set,
+Goal paused (with "this turn finishes, then no more" while a turn runs),
+Goal resumed, Goal met and Budget spent with what was spent, Stuck, Goal
+stopped after 5 tries, and Goal cleared, each where the conversation
+stood then. The checks made in one turn fold into one quiet line at that
+turn's end, such as "3 goal checks · not yet", which opens on each check's
+time and reason; a met check ends it with "met" in green. Where Chord's
+judge runs the goal the line says "Goal check" and how many of the five
+tries in a row it has asked the agent to go on. These lines are the
+window's own: a window that opens later shows the goal as it stands, not
+how it got there.
+
+A row whose goal is met says Goal met, in green, on its second line in
+place of the agent's note until the session is read. One whose goal
+stopped, stuck or spent its budget says Goal stopped, Goal stuck or Goal
+budget spent, in the warm colour. An active or paused goal adds nothing
+to the row.
+
 ## Usage log
 
 Chord keeps a log of what each session spends, for tuning the

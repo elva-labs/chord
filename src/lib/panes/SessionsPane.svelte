@@ -163,6 +163,7 @@
   import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
+  import { goalNote, goalOf } from "$lib/goals.svelte";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -2074,6 +2075,8 @@
   <!-- It went on on another machine: a quiet dot and label, that machine
        as a dashed tag, and how its work here stands. -->
   {@const moved = movedAwayOf(session.token)}
+  <!-- Its goal met, or stopped short of it, until the session is read. -->
+  {@const goalSaid = session.unread ? goalNote(goalOf(session.project, session.id)) : null}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2085,7 +2088,7 @@
   >
     <button
       class="row line"
-      class:two={moved !== null || step !== null || line !== null || marks.length > 0}
+      class:two={moved !== null || step !== null || line !== null || marks.length > 0 || goalSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2125,9 +2128,11 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
-      {:else if step !== null || line !== null || marks.length > 0}
+      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null}
         <span class="second">
-          {#if step !== null}
+          {#if goalSaid !== null}
+            <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
+          {:else if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
@@ -4123,6 +4128,15 @@
     font-size: var(--label-size);
     line-height: 1.35;
     color: var(--ink-3);
+  }
+
+  /* A goal met, in the colour of done work, or stopped short, warm. */
+  .note.goal.ok {
+    color: var(--add);
+  }
+
+  .note.goal.warm {
+    color: var(--dormant);
   }
 
   .state {

@@ -51,6 +51,8 @@
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
   import RunStrip from "./RunStrip.svelte";
+  import GoalLine from "./GoalLine.svelte";
+  import { anchorGoal, clearGoal, goalKey, goalLinesOf, goalOf, openGoalForm, type GoalAnchor } from "$lib/goals.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
@@ -81,6 +83,44 @@
   let caps = $derived(capsOf(session.agent));
   let agent = $derived(profile.product);
   let folder = $derived(session.startIn ?? session.project);
+
+  /** The conversation's goal, and its lines in the thread. */
+  let goal = $derived(goalOf(session.project, session.id));
+  let goalLines = $derived(goalLinesOf(session.project, session.id));
+  /** Its sessions take a goal: the harness runs one, and the conversation
+      has begun, which names it. */
+  let goals = $derived(caps.goals !== null && session.id !== null);
+
+  // Where the conversation stands, for a goal line written while it is on
+  // the page.
+  $effect(() => {
+    if (session.id === null) return;
+    const key = goalKey(hostOf(session.project), session.id);
+    const live = conversation;
+    return anchorGoal(key, (): GoalAnchor => {
+      const entries = live.entries;
+      const agent = entries.findLast((entry) => entry.kind === "agent");
+      return {
+        after: entries.at(-1)?.key ?? null,
+        agent: agent?.kind === "agent" ? { key: agent.key, turn: agent.turn } : null,
+        running: live.current !== null,
+      };
+    });
+  });
+
+  /** The goal form, opened from the composer's plus or `/goal`. */
+  function goalForm(draft: string) {
+    openGoalForm(session.key, draft === "" && goal !== null ? goal.objective : draft);
+  }
+
+  /** `/goal clear`: clears the goal there is. */
+  function goalCleared() {
+    if (goal === null || session.id === null) return;
+    void clearGoal(
+      { project: session.project, conversation: session.id, harness: session.agent, session: link.handle },
+      goal.generation,
+    );
+  }
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
@@ -563,6 +603,7 @@
       opener={(path) => mentionOpener(session.key, path)}
       onImage={showPicture}
       {marked}
+      {goalLines}
       onGoBack={backable ? goBackHere : null}
       onUndo={() => void undoGoBack(session.key)}
       commands={{
@@ -604,6 +645,17 @@
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
         {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
+        {#if goals}
+          <GoalLine
+            sessionKey={session.key}
+            project={session.project}
+            id={session.id}
+            harness={session.agent}
+            handle={link.handle}
+            {goal}
+            {conversation}
+          />
+        {/if}
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
         <Composer
           sessionKey={session.key}
@@ -619,7 +671,7 @@
           {nowHint}
           answers={docked.some(answerable)}
           defaultModel={session.model === null}
-          slash={caps.commands}
+          slash={caps.commands || goals}
           root={sessionRoot(session)}
           dir={session.cwd ?? folder}
           project={projectLabel(session.project)}
@@ -628,6 +680,7 @@
           workflow={session.workflow}
           {choosable}
           fresh={unspoken(session)}
+          goal={goals ? { has: goal !== null, open: goalForm, clear: goalCleared } : null}
         />
       {/if}
     </div>

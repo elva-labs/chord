@@ -1,0 +1,321 @@
+import { SvelteMap } from "svelte/reactivity";
+import { core, type GoalTarget, type HarnessId, type SessionGoal } from "$lib/core";
+import { harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
+import { clock, tokens } from "$lib/thread";
+
+/**
+ * Each conversation's goal as the window knows it, and what the window
+ * says of it: the goal line over the composer, the goal's lines in the
+ * thread, and the note on its row.
+ *
+ * The core keeps the goals, in the session store of the machine the
+ * conversation runs on. The window takes them from each snapshot of that
+ * store and from the goal events, and asks the core to set, clear, pause
+ * and resume one. Every change heard after a machine's first snapshot is
+ * one that happened while the window watched, and leaves a line in the
+ * thread where the conversation stood then. The lines are the window's
+ * own and are not kept.
+ */
+
+/** The goal turns in a row without a message from the user after which the
+    core stops a goal, until Resume. */
+export const GOAL_TRIES = 5;
+
+/** The machine a project runs on, null for this one. */
+function hostOf(project: string): string | null {
+  if (!project.startsWith("ssh://")) return null;
+  const rest = project.slice("ssh://".length);
+  const end = rest.search(/[/#]/);
+  return end === -1 ? rest : rest.slice(0, end);
+}
+
+/** A conversation's goal by its machine and its id. */
+export function goalKey(host: string | null, conversation: string): string {
+  return `${host ?? ""}\n${conversation}`;
+}
+
+const kept = new SvelteMap<string, SessionGoal>();
+/** The machines whose first snapshot was taken: a goal there that changes
+    from then on changes while the window watches. */
+const heard = new Set<string>();
+
+/** A change of the goal, as the thread says it where it happened. */
+export type GoalLineKind = "set" | "paused" | "resumed" | "met" | "stuck" | "stopped" | "budgetSpent" | "cleared";
+
+/** A goal line in the thread, after the entry `after`, or before every
+    entry where there was none. */
+export interface GoalLine {
+  kind: "line";
+  id: number;
+  line: GoalLineKind;
+  /** When, in milliseconds since the epoch. */
+  at: number;
+  /** What follows the words, as the tokens and time spent or what a pause
+      lets finish. */
+  detail: string | null;
+  after: string | null;
+}
+
+/** The checks of the goal in one turn, drawn as one line at the turn's end
+    in the agent entry `after`. */
+export interface GoalChecks {
+  kind: "checks";
+  id: number;
+  after: string;
+  turn: number;
+  /** Each check that found the goal not met, with why and when; a met
+      check is the last and has no reason. */
+  checks: { at: number; reason: string | null }[];
+  met: boolean;
+  /** Chord judged them, and asked the agent to go on after each. */
+  chord: boolean;
+  /** The goal's tries in a row after the last of them. */
+  tries: number;
+}
+
+export type GoalItem = GoalLine | GoalChecks;
+
+const lines = new SvelteMap<string, GoalItem[]>();
+let ids = 0;
+
+/** Where a conversation stands, as a view on screen says it: the entry the
+    thread ends with, the last agent entry and its turn, and whether a turn
+    runs. */
+export interface GoalAnchor {
+  after: string | null;
+  agent: { key: string; turn: number } | null;
+  running: boolean;
+}
+
+const anchors = new Map<string, () => GoalAnchor>();
+
+/** A view tells where its conversation stands while it is on the page;
+    answers the call that stops it. */
+export function anchorGoal(key: string, anchor: () => GoalAnchor): () => void {
+  anchors.set(key, anchor);
+  return () => {
+    if (anchors.get(key) === anchor) anchors.delete(key);
+  };
+}
+
+/** The goal of a conversation, or null where it has none or no id yet. */
+export function goalOf(project: string, conversation: string | null): SessionGoal | null {
+  if (conversation === null) return null;
+  return kept.get(goalKey(hostOf(project), conversation)) ?? null;
+}
+
+/** What the thread draws of a conversation's goal. */
+export function goalLinesOf(project: string, conversation: string | null): GoalItem[] {
+  if (conversation === null) return [];
+  return lines.get(goalKey(hostOf(project), conversation)) ?? [];
+}
+
+/** Takes the goals of one machine's session store snapshot. The first is
+    taken as it is; each later one changes the goals that differ. */
+export function takeStoredGoals(host: string | null, goals: Record<string, SessionGoal> | undefined) {
+  const first = !heard.has(host ?? "");
+  heard.add(host ?? "");
+  const prefix = goalKey(host, "");
+  const now = goals ?? {};
+  for (const key of [...kept.keys()]) {
+    if (key.startsWith(prefix) && !(key.slice(prefix.length) in now)) change(key, null, !first);
+  }
+  for (const [conversation, goal] of Object.entries(now)) change(goalKey(host, conversation), goal, !first);
+}
+
+/** Listens for the goal events of every core; answers the call that stops. */
+export async function followGoals(): Promise<() => void> {
+  const stops = await Promise.all([
+    core().onGoalChanged((event) => change(goalKey(event.host ?? null, event.conversation), event.goal, true)),
+    core().onGoalCleared((event) => change(goalKey(event.host ?? null, event.conversation), null, true)),
+  ]);
+  return () => stops.forEach((stop) => stop());
+}
+
+/** Keeps a goal, and where `watched`, writes in the thread what changed. */
+function change(key: string, next: SessionGoal | null, watched: boolean) {
+  const before = kept.get(key) ?? null;
+  if (next === null) kept.delete(key);
+  else if (before === null || !same(before, next)) kept.set(key, next);
+  else return;
+  if (watched) said(key, before, next);
+}
+
+function same(a: SessionGoal, b: SessionGoal): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** The tokens and time spent on a goal, as its line says them. */
+export function spent(goal: SessionGoal): string {
+  return `${tokens(goal.tokensUsed)} tokens · ${minutes(goal.secondsUsed)}`;
+}
+
+function minutes(seconds: number): string {
+  const all = Math.max(0, Math.round(seconds / 60));
+  if (all < 60) return `${all} min`;
+  const rest = all % 60;
+  return rest === 0 ? `${Math.floor(all / 60)} h` : `${Math.floor(all / 60)} h ${rest} min`;
+}
+
+/** What changed from `before` to `next`, written where the conversation
+    stands. */
+function said(key: string, before: SessionGoal | null, next: SessionGoal | null) {
+  const anchor = anchors.get(key)?.() ?? { after: null, agent: null, running: false };
+  const items = [...(lines.get(key) ?? [])];
+  const line = (kind: GoalLineKind, detail: string | null = null) =>
+    items.push({ kind: "line", id: ++ids, line: kind, at: Date.now(), detail, after: anchor.after });
+  const fresh = next !== null && (before === null || before.generation !== next.generation);
+  if (next === null) {
+    if (before !== null) line("cleared");
+  } else if (fresh) {
+    line("set");
+  } else if (before !== null) {
+    const check = next.lastCheck;
+    if (check !== undefined && check.at !== before.lastCheck?.at) checked(items, anchor, next, check.reason, check.at * 1000);
+    if (next.status === "met" && before.status !== "met") checked(items, anchor, next, null, Date.now());
+    if (!before.paused && next.paused) line("paused", anchor.running ? "this turn finishes, then no more" : null);
+    const resumed = (before.paused && !next.paused) || (before.status === "stopped" && next.status === "active");
+    if (resumed) line("resumed");
+    if (next.status !== before.status) {
+      if (next.status === "met") line("met", `${tokens(next.tokensUsed)} tokens, ${minutes(next.secondsUsed)}`);
+      else if (next.status === "stuck") line("stuck");
+      else if (next.status === "stopped") line("stopped");
+      else if (next.status === "budgetSpent") line("budgetSpent", `${tokens(next.tokensUsed)} tokens, ${minutes(next.secondsUsed)}`);
+    }
+  }
+  lines.set(key, items);
+}
+
+/** A check of the goal, into the line of the turn it was made in. */
+function checked(items: GoalItem[], anchor: GoalAnchor, goal: SessionGoal, reason: string | null, at: number) {
+  if (anchor.agent === null) return;
+  const { key, turn } = anchor.agent;
+  const index = items.findIndex((item) => item.kind === "checks" && item.turn === turn);
+  const was = index === -1 ? null : (items[index] as GoalChecks);
+  const group: GoalChecks = {
+    kind: "checks",
+    id: was?.id ?? ++ids,
+    after: key,
+    turn,
+    checks: [...(was?.checks ?? []), { at, reason }],
+    met: reason === null,
+    chord: goal.engine === "chord",
+    tries: goal.tries,
+  };
+  if (index === -1) items.push(group);
+  else items[index] = group;
+}
+
+/** The goal's words for a check line in the thread. */
+export function checksSaid(group: GoalChecks): { count: string; verdict: string; then: string | null } {
+  const n = group.checks.length;
+  const count = group.chord ? (n === 1 ? "Goal check" : `${n} goal checks`) : n === 1 ? "1 goal check" : `${n} goal checks`;
+  const then = group.chord && !group.met && group.tries > 0 ? `asked to go on, ${group.tries} of ${GOAL_TRIES}` : null;
+  return { count, verdict: group.met ? "met" : "not yet", then };
+}
+
+/** What the thread's goal line says. */
+export function lineSaid(kind: GoalLineKind): string {
+  switch (kind) {
+    case "set":
+      return "Goal set";
+    case "paused":
+      return "Goal paused";
+    case "resumed":
+      return "Goal resumed";
+    case "met":
+      return "Goal met";
+    case "stuck":
+      return "Stuck";
+    case "stopped":
+      return `Goal stopped after ${GOAL_TRIES} tries`;
+    case "budgetSpent":
+      return "Budget spent";
+    case "cleared":
+      return "Goal cleared";
+  }
+}
+
+/** Who checks a goal, in the small text under it opened: Chord where its
+    judge runs it, and the harness in its own words where its own goals do. */
+export function whoChecks(goal: SessionGoal, harness: HarnessId): string {
+  if (goal.engine === "chord") return "Chord checks after each turn";
+  const product = harnessProfile(harness).product;
+  const words = harnessDescriptor(harness)?.goalCheck ?? "";
+  return words.trim() === "" ? `${product} checks the goal itself` : words.replaceAll("{product}", product);
+}
+
+/** Who checks a goal set now for a session of `harness`, as the form says. */
+export function whoWillCheck(harness: HarnessId, engine: SessionGoal["engine"] | null): string {
+  return whoChecks({ engine: engine ?? "native" } as SessionGoal, harness);
+}
+
+/** What a goal's row note says until the session is looked at, and in which
+    colour: a goal met, or one that stopped short of it. */
+export function goalNote(goal: SessionGoal | null): { text: string; tone: "ok" | "warm" } | null {
+  switch (goal?.status) {
+    case "met":
+      return { text: "Goal met", tone: "ok" };
+    case "stopped":
+      return { text: "Goal stopped", tone: "warm" };
+    case "stuck":
+      return { text: "Goal stuck", tone: "warm" };
+    case "budgetSpent":
+      return { text: "Goal budget spent", tone: "warm" };
+    default:
+      return null;
+  }
+}
+
+/** When a goal was set, and by whom, as its opened line says it. */
+export function setSaid(goal: SessionGoal, harness: HarnessId): string {
+  const when = clock(goal.setAt * 1000);
+  return goal.origin === "harness" ? `In ${harnessProfile(harness).product}, at ${when}` : `By you, at ${when}`;
+}
+
+// ---- asking the core ----
+
+/** A goal request of the window, answered with why it was refused, or null
+    once the core took it; what it kept is taken at once. */
+async function ask(target: GoalTarget, request: () => Promise<SessionGoal | boolean>): Promise<string | null> {
+  try {
+    const answer = await request();
+    const key = goalKey(hostOf(target.project), target.conversation);
+    if (typeof answer === "object") change(key, answer, true);
+    else if (answer) change(key, null, true);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+export const setGoal = (target: GoalTarget, objective: string) => ask(target, () => core().goalSet(target, objective));
+export const clearGoal = (target: GoalTarget, generation: string) =>
+  ask(target, () => core().goalClear(target, generation));
+export const pauseGoal = (target: GoalTarget, generation: string) =>
+  ask(target, () => core().goalPause(target, generation));
+export const resumeGoal = (target: GoalTarget, generation: string) =>
+  ask(target, () => core().goalResume(target, generation));
+
+// ---- the form ----
+
+/** The goal forms open, by session key, with what is written in each. */
+export const goalForms = new SvelteMap<string, { draft: string }>();
+
+/** Opens the goal form of a session, with `draft` written in it. */
+export function openGoalForm(sessionKey: string, draft: string) {
+  goalForms.set(sessionKey, { draft });
+}
+
+export function closeGoalForm(sessionKey: string) {
+  goalForms.delete(sessionKey);
+}
+
+/** Forgets every goal, for a window that starts over. */
+export function resetGoals() {
+  kept.clear();
+  heard.clear();
+  lines.clear();
+  anchors.clear();
+  goalForms.clear();
+}
