@@ -174,6 +174,10 @@ export interface HarnessDescriptor {
   /** The start tool's `agent` argument takes its id for the harness, as
       that argument did before `harness` existed. */
   agentAlias: boolean;
+  /** How its own goals are checked, as the window says it under a goal it
+      runs, with `{product}` for its name. Empty for a harness that runs no
+      goals of its own. */
+  goalCheck: string;
 }
 
 /** A permission mode of a harness, as the core describes it. */

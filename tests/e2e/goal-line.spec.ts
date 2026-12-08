@@ -1,0 +1,509 @@
+import { expect, test, type Page } from "@playwright/test";
+import { PROJECT, installFakeCore, startNew } from "./fake";
+
+// A conversation's goal, as the window draws it for every harness: set from
+// the composer's plus or `/goal`, one line above the composer, opened
+// upward on who checks it and what it spent, paused, resumed and cleared
+// from there, its changes and its checks in the thread, and a met or
+// stopped goal on its row. What differs by harness comes from the
+// harness's description. No engine of the fake works on a goal; a test
+// changes the kept goal as an engine would.
+
+const H = "int-1";
+
+function agent(page: Page, script: string) {
+  return page.evaluate(`(() => { const f = window.__integrated; ${script} })()`);
+}
+
+/** The element of that test id in the session on screen. */
+const shown = (page: Page, testid: string) => page.locator(`[data-testid="${testid}"]:visible`);
+
+type Ask = { conversation: string; harness: string; ask: string; objective: string };
+const asks = (page: Page): Promise<Ask[]> =>
+  page.evaluate(() => ((window as unknown as { __goalAsks?: Ask[] }).__goalAsks ?? []) as Ask[]);
+
+/** What an engine makes of the goal of the conversation on screen. */
+async function engine(page: Page, patch: Record<string, unknown>) {
+  const [{ conversation }] = await asks(page);
+  await page.evaluate(
+    ({ project, conversation, patch }) =>
+      (window as unknown as { __goalEngine: (p: string, c: string, x: unknown) => void }).__goalEngine(
+        project,
+        conversation,
+        patch,
+      ),
+    { project: PROJECT, conversation, patch },
+  );
+}
+
+const sends = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __integrated: { calls: { method: string }[] } }).__integrated.calls.filter(
+      (call) => call.method === "send",
+    ),
+  );
+
+async function open(page: Page, harness = "claude-code") {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: [harness],
+    integrable: [harness],
+    settings: { integrated: [harness] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect(shown(page, "composer-input")).toBeFocused();
+}
+
+/** Sets a goal through the composer's plus. */
+async function setThroughPlus(page: Page, objective: string) {
+  await shown(page, "more-chip").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await page.keyboard.type(objective);
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toBeVisible();
+}
+
+const OBJECTIVE = "Invoices page exports the filtered rows as CSV, with tests for the columns and the date format";
+
+test("is set from the plus as one line over the composer, which opens upward on the goal", async ({ page }) => {
+  await open(page);
+  await expect(shown(page, "goal-line")).toHaveCount(0);
+  await shown(page, "more-chip").click();
+  const offered = page.getByTestId("more-option").filter({ hasText: "Goal" });
+  await expect(offered).toContainText("One thing Claude keeps working on across turns");
+  await offered.click();
+
+  // The form takes the line's place, says who checks, and Escape puts it away.
+  const form = shown(page, "goal-form");
+  await expect(form).toBeVisible();
+  await expect(shown(page, "goal-form-checks")).toHaveText("Claude Code checks at each stop.");
+  await expect(shown(page, "goal-set")).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  expect(await asks(page)).toEqual([]);
+
+  await setThroughPlus(page, OBJECTIVE);
+  expect((await asks(page)).map(({ ask, harness, objective }) => ({ ask, harness, objective }))).toEqual([
+    { ask: "set", harness: "claude-code", objective: OBJECTIVE },
+  ]);
+  // Nothing went to the agent as a message.
+  expect(await sends(page)).toEqual([]);
+
+  // One line, over the composer and as wide as its column, the objective
+  // cut to it and what was spent at its end.
+  const line = shown(page, "goal-line");
+  await expect(line).toHaveAttribute("data-state", "active");
+  await expect(shown(page, "goal-objective-line")).toHaveText(OBJECTIVE);
+  await expect(shown(page, "goal-spent")).toHaveText("0 tokens · 0 min");
+  const [box, composer] = await Promise.all([line.boundingBox(), shown(page, "composer").boundingBox()]);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(composer!.y);
+  expect(composer!.y - (box!.y + box!.height)).toBeLessThan(12);
+  expect(Math.abs(box!.width - composer!.width)).toBeLessThan(2);
+  expect(box!.height).toBeLessThan(40);
+  const cut = await shown(page, "goal-objective-line").evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(cut).toBe(true);
+
+  // The thread says where it was set; the plus no longer offers one.
+  await expect(shown(page, "goal-thread-line")).toHaveText(/^Goal set\s*\d/);
+  await shown(page, "more-chip").click();
+  await expect(page.getByTestId("more-option").filter({ hasText: "Goal" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Opened, it grows upward: the composer stays where it was.
+  await shown(page, "goal-toggle").click();
+  const body = shown(page, "goal-body");
+  await expect(body).toBeVisible();
+  const after = await shown(page, "composer").boundingBox();
+  expect(Math.abs(after!.y - composer!.y)).toBeLessThan(1);
+  await expect(body).toContainText(OBJECTIVE);
+  await expect(shown(page, "goal-who")).toHaveText("Claude Code checks at each stop");
+  await expect(shown(page, "goal-used")).toHaveText("0 tokens · 0 min");
+  await expect(shown(page, "goal-turns")).toHaveText("0 of 5 since your last message");
+  await expect(shown(page, "goal-set-by")).toHaveText(/^By you, at \d/);
+  await expect(shown(page, "goal-last-check")).toHaveCount(0);
+
+  // Edit opens the form filled; a new objective is a new setting.
+  await shown(page, "goal-edit").click();
+  await expect(shown(page, "goal-objective")).toHaveValue(OBJECTIVE);
+  await shown(page, "goal-objective").fill("Ship the CSV export");
+  await shown(page, "goal-set").click();
+  await expect(shown(page, "goal-objective-line")).toHaveText("Ship the CSV export");
+  await expect(shown(page, "goal-thread-line")).toHaveCount(2);
+});
+
+test("says the last check, folds a turn's checks into one line, and says it met", async ({ page }) => {
+  await open(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}"); f.emit("${H}", { type: "text", block: "a", parent: null, text: "The export writes the filtered rows.", done: true });`);
+  const at = Math.floor(Date.now() / 1000);
+  const reasons = [
+    "The export button is in, but no test covers the columns.",
+    "Column tests pass; the date format is not tested.",
+    "Two date tests fail on time zones.",
+  ];
+  for (const [i, reason] of reasons.entries()) {
+    await engine(page, { lastCheck: { reason, at: at + i }, tokensUsed: 41_000 + i, secondsUsed: 720 });
+  }
+
+  // One quiet line in the turn for its checks, opened on each.
+  const checks = shown(page, "goal-checks-line");
+  await expect(checks).toHaveCount(1);
+  await expect(checks).toHaveText("3 goal checks · not yet");
+  await expect(shown(page, "agent-run").locator("[data-testid='goal-checks-line']")).toHaveCount(1);
+  await checks.click();
+  await expect(shown(page, "goal-checks-list").locator("li")).toHaveCount(3);
+  await expect(shown(page, "goal-checks-list").locator("li").last()).toContainText(reasons[2]);
+
+  // The line says what was spent; opened, the last check and when.
+  await expect(shown(page, "goal-spent")).toHaveText("41k tokens · 12 min");
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-last-check")).toHaveText(new RegExp(`^Not yet${reasons[2]}\\d`));
+
+  await engine(page, { status: "met", tokensUsed: 182_000, secondsUsed: 38 * 60 });
+  await agent(page, `f.endTurn("${H}");`);
+  await shown(page, "goal-toggle").click();
+  const line = shown(page, "goal-line");
+  await expect(line).toHaveAttribute("data-state", "met");
+  await expect(shown(page, "goal-state")).toHaveText("Met");
+  await expect(shown(page, "goal-line-clear")).toBeVisible();
+  await expect(checks).toHaveText("4 goal checks · met");
+  await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal met" })).toHaveText(/Goal met · 182k tokens, 38 min/);
+
+  // Clear on the line takes the goal away and says so in the thread.
+  await shown(page, "goal-line-clear").click();
+  await expect(line).toHaveCount(0);
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Goal cleared/);
+  expect((await asks(page)).map((ask) => ask.ask)).toEqual(["set", "clear"]);
+});
+
+test("pauses with the running turn left to finish, and resumes", async ({ page }) => {
+  await open(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}");`);
+
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-pause").click();
+  await shown(page, "goal-toggle").click();
+  const line = shown(page, "goal-line");
+  await expect(line).toHaveAttribute("data-state", "pausing");
+  await expect(shown(page, "goal-state")).toHaveText("Paused. No more goal turns after this one.");
+  await expect(shown(page, "goal-objective-line")).toHaveCount(0);
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Goal paused · this turn finishes, then no more/);
+
+  // Once the turn ends, it reads Paused, with Resume on the line.
+  await agent(page, `f.endTurn("${H}");`);
+  await expect(line).toHaveAttribute("data-state", "paused");
+  await expect(shown(page, "goal-state")).toHaveText("Paused");
+  await shown(page, "goal-line-resume").click();
+  await expect(line).toHaveAttribute("data-state", "active");
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Goal resumed/);
+  expect((await asks(page)).map((ask) => ask.ask)).toEqual(["set", "pause", "resume"]);
+});
+
+test("/goal opens the form with what follows, and /goal clear clears it, never sent as a message", async ({ page }) => {
+  await open(page);
+  const field = shown(page, "composer-input");
+  await field.fill("/go");
+  await expect(shown(page, "slash-menu")).toBeVisible();
+  await expect(shown(page, "slash-name").first()).toHaveText(/goal/);
+  await field.fill("/goal Ship the CSV export");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toHaveValue("Ship the CSV export");
+  await expect(field).toHaveValue("");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective-line")).toHaveText("Ship the CSV export");
+
+  await field.click();
+  await field.fill("/goal clear");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toHaveCount(0);
+  expect((await asks(page)).map((ask) => ask.ask)).toEqual(["set", "clear"]);
+  expect(await sends(page)).toEqual([]);
+});
+
+test("a Codex goal shows no last check, and says Codex checks its own work", async ({ page }) => {
+  await open(page, "codex");
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-who")).toHaveText("Codex checks its own work");
+  await expect(shown(page, "goal-last-check")).toHaveCount(0);
+  await engine(page, { status: "stuck" });
+  await expect(shown(page, "goal-line")).toHaveAttribute("data-state", "stuck");
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Stuck/);
+});
+
+test("Chord checks an Antigravity CLI goal, asks it to go on, and stops it after five tries", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["antigravity"],
+    integrable: ["antigravity"],
+    settings: { integrated: ["antigravity"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect(shown(page, "composer-input")).toBeVisible();
+  // Its own /goal is not offered in place of Chord's.
+  await shown(page, "composer-input").fill("/goal");
+  await expect(shown(page, "slash-name").filter({ hasText: /^\/?goal/ })).toHaveCount(1);
+  await shown(page, "composer-input").fill("");
+  await setThroughPlus(page, OBJECTIVE);
+  await expect(shown(page, "goal-thread-line")).toHaveCount(1);
+
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.turn("${H}", "The export button is in.");`);
+  await engine(page, { lastCheck: { reason: "No test covers the date format yet.", at: Math.floor(Date.now() / 1000) }, tries: 2 });
+  await expect(shown(page, "goal-checks-line")).toHaveText("Goal check · not yet · asked to go on, 2 of 5");
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-who")).toHaveText("Chord checks after each turn");
+  await expect(shown(page, "goal-last-check")).toContainText("No test covers the date format yet.");
+  await expect(shown(page, "goal-turns")).toHaveText("2 of 5 since your last message");
+  await shown(page, "goal-toggle").click();
+
+  await engine(page, { status: "stopped", tries: 5 });
+  const line = shown(page, "goal-line");
+  await expect(line).toHaveAttribute("data-state", "stopped");
+  await expect(shown(page, "goal-state")).toHaveText("Stopped after 5 tries");
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Goal stopped after 5 tries/);
+  await expect(shown(page, "goal-line-resume")).toBeVisible();
+  await expect(shown(page, "goal-line-clear")).toBeVisible();
+  await shown(page, "goal-line-resume").click();
+  await expect(line).toHaveAttribute("data-state", "active");
+});
+
+test("a goal met while its session is not on screen says so on its row until it is looked at", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["claude-code"],
+    integrable: ["claude-code"],
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}");`);
+  // Another session goes on screen.
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await engine(page, { status: "met" });
+  await agent(page, `f.emit("${H}", { type: "text", block: "a", parent: null, text: "All 12 export tests pass.", done: true }); f.endTurn("${H}");`);
+
+  const row = page.getByTestId("session-row").filter({ has: page.getByTestId("session-goal-note") });
+  await expect(row).toHaveCount(1);
+  await expect(row.getByTestId("session-goal-note")).toHaveText("Goal met");
+  const colour = await row.getByTestId("session-goal-note").evaluate((el) => getComputedStyle(el).color);
+  const green = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--add)";
+    document.body.append(probe);
+    const said = getComputedStyle(probe).color;
+    probe.remove();
+    return said;
+  });
+  expect(colour).toBe(green);
+  await row.click();
+  await expect(page.getByTestId("session-goal-note")).toHaveCount(0);
+});
+
+test("a long objective scrolls in the opened line, which keeps its actions and the composer in reach", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await open(page);
+  await shown(page, "more-chip").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  const long = Array.from({ length: 80 }, (_, i) => `Step ${i + 1}: check the export of the invoices page once more.`)
+    .join(" ")
+    .slice(0, 4000);
+  await shown(page, "goal-objective").fill(long);
+  // The field grows with the objective, up to its cap.
+  const grown = await shown(page, "goal-objective").boundingBox();
+  expect(grown!.height).toBeGreaterThan(60);
+  expect(grown!.height).toBeLessThanOrEqual(640 * 0.4 + 1);
+  await page.keyboard.press("Enter");
+  await shown(page, "goal-toggle").click();
+
+  const scroll = shown(page, "goal-body-scroll");
+  const box = await scroll.boundingBox();
+  expect(box!.height).toBeLessThanOrEqual(640 * 0.3 + 1);
+  expect(await scroll.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  // Only the objective scrolls: who checks and the facts stay in sight.
+  for (const testid of ["goal-who", "goal-used", "goal-turns", "goal-set-by"])
+    await expect(shown(page, testid)).toBeInViewport({ ratio: 1 });
+  for (const testid of ["goal-edit", "goal-pause", "goal-clear", "goal-toggle", "composer-input"])
+    await expect(shown(page, testid)).toBeInViewport({ ratio: 1 });
+});
+
+test("the keyboard goes back to the composer as the form closes, and Escape closes the opened line", async ({ page }) => {
+  await open(page);
+  const field = shown(page, "composer-input");
+
+  // Escape in the form, then Enter on a set goal.
+  await field.fill("/goal ");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(field).toBeFocused();
+  await field.fill("/goal Ship the CSV export");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toBeVisible();
+  await expect(field).toBeFocused();
+
+  // Escape on the opened line closes it, gives the toggle the keyboard, and
+  // leaves the running turn alone.
+  await field.fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}");`);
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-pause").focus();
+  await page.keyboard.press("Escape");
+  await expect(shown(page, "goal-body")).toHaveCount(0);
+  await expect(shown(page, "goal-toggle")).toBeFocused();
+  const interrupts = await page.evaluate(() =>
+    (window as unknown as { __integrated: { calls: { method: string }[] } }).__integrated.calls.filter(
+      (call) => call.method === "interrupt",
+    ),
+  );
+  expect(interrupts).toEqual([]);
+  await agent(page, `f.endTurn("${H}");`);
+
+  // So does Escape after a click on the objective's text.
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-body-scroll").click();
+  await page.keyboard.press("Escape");
+  await expect(shown(page, "goal-body")).toHaveCount(0);
+  await expect(shown(page, "goal-toggle")).toBeFocused();
+
+  // Cancel after Edit gives the keyboard back to Edit on the line still open.
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-edit").click();
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await shown(page, "goal-cancel").click();
+  await expect(shown(page, "goal-edit")).toBeFocused();
+
+  // Clear on the closed line takes it away, and the keyboard to the composer.
+  await shown(page, "goal-toggle").click();
+  await engine(page, { status: "met" });
+  await shown(page, "goal-line-clear").click();
+  await expect(shown(page, "goal-line")).toHaveCount(0);
+  await expect(field).toBeFocused();
+
+  // `/goal clear` with no goal opens the form empty.
+  await field.fill("/goal clear");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toHaveValue("");
+});
+
+test("a refused /goal clear says why under the line", async ({ page }) => {
+  await open(page);
+  await setThroughPlus(page, OBJECTIVE);
+  // The goal is set again where the window does not hear of it.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      let data;
+      try {
+        data = JSON.parse(localStorage.getItem(key) ?? "null");
+      } catch {
+        continue;
+      }
+      if (data === null || typeof data !== "object" || data.goals === undefined) continue;
+      for (const goal of Object.values(data.goals) as { generation: string }[]) goal.generation = "elsewhere";
+      localStorage.setItem(key, JSON.stringify(data));
+    }
+  });
+  const field = shown(page, "composer-input");
+  await field.click();
+  await field.fill("/goal clear");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-refused")).toHaveText(/set again/);
+  await expect(shown(page, "goal-line")).toBeVisible();
+  expect(await sends(page)).toEqual([]);
+});
+
+test("a row says its goal met once: later turns bring back the agent's note until the goal changes", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["claude-code"],
+    integrable: ["claude-code"],
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  const goalRow = await page.locator(".session.on[data-row]").getAttribute("data-row");
+  await agent(page, `f.startTurn("${H}");`);
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await engine(page, { status: "met" });
+  await agent(page, `f.turn("${H}", "All 12 export tests pass.");`);
+
+  const note = page.getByTestId("session-goal-note");
+  await expect(note).toHaveText("Goal met");
+  const row = page.locator(`[data-row="${goalRow}"] > [data-testid="session-row"]`);
+  const other = page.locator(`[data-row^="session:"]:not([data-row="${goalRow}"]) > [data-testid="session-row"]`).first();
+  await row.click();
+  await expect(note).toHaveCount(0);
+
+  // Another turn while the session is away: the agent's note, not the goal's.
+  await shown(page, "composer-input").fill("Now rename the button.");
+  await page.keyboard.press("Enter");
+  await other.click();
+  await agent(page, `f.turn("${H}", "Renamed it to Export CSV.");`);
+  await expect(row.locator(".unread").first()).toBeVisible();
+  await expect(note).toHaveCount(0);
+
+  // A change of the goal says so again.
+  await engine(page, { status: "stopped", tries: 5 });
+  await expect(note).toHaveText("Goal stopped");
+});
+
+test("a goal that stops again after a resume says so on its row again", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["claude-code"],
+    integrable: ["claude-code"],
+    settings: { integrated: ["claude-code"] },
+  });
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  const goalRow = await page.locator(".session.on[data-row]").getAttribute("data-row");
+  await agent(page, `f.startTurn("${H}");`);
+  await page.getByTestId("project-new-session").click();
+  await startNew(page);
+  await engine(page, { status: "stopped", tries: 5 });
+  await agent(page, `f.turn("${H}", "Two export tests still fail.");`);
+
+  const note = page.getByTestId("session-goal-note");
+  await expect(note).toHaveText("Goal stopped");
+  const row = page.locator(`[data-row="${goalRow}"] > [data-testid="session-row"]`);
+  const other = page.locator(`[data-row^="session:"]:not([data-row="${goalRow}"]) > [data-testid="session-row"]`).first();
+  await row.click();
+  await expect(note).toHaveCount(0);
+
+  // Resumed on screen, then stopped again while another session is.
+  await shown(page, "goal-line-resume").click();
+  await expect(shown(page, "goal-line")).not.toHaveAttribute("data-state", "stopped");
+  await shown(page, "composer-input").fill("Try again.");
+  await page.keyboard.press("Enter");
+  await other.click();
+  await engine(page, { status: "stopped", tries: 5 });
+  await agent(page, `f.turn("${H}", "Still two failing.");`);
+  await expect(note).toHaveText("Goal stopped");
+});

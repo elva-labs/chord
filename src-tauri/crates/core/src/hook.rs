@@ -2773,6 +2773,7 @@ pub(crate) mod tests {
         judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
     static STAGED: Staged = Staged;
     const STAGED_HOOKS: &str = ".staged/hooks";
@@ -2981,6 +2982,7 @@ pub(crate) mod tests {
         judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
 
     impl crate::adapter::Harness for Bare {
@@ -3039,6 +3041,7 @@ pub(crate) mod tests {
         judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
     static SHORT: Short = Short;
 

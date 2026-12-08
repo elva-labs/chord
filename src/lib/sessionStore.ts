@@ -28,6 +28,7 @@ import {
   type SessionStoreToken,
   type SessionStoreUpdateOutcome,
 } from "$lib/core";
+import { takeStoredGoals } from "$lib/goals.svelte";
 
 const SSH_SCHEME = "ssh://";
 const HANDED_OVER_KEY = "chord.sessionStoreHandedOver";
@@ -1372,6 +1373,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   if (incomingRev !== undefined) {
     coreRevision.set(host, incomingRev);
   }
+  takeStoredGoals(host, rawIncoming.goals);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();
   const incoming = guardNewerPartialVersions(host, rawIncoming, baseForGuard);

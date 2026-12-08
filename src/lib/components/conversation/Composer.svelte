@@ -44,7 +44,7 @@
     workflowChoices,
   } from "$lib/settingChoices";
   import { asksFirst } from "$lib/lastChosen.svelte";
-  import type { HarnessId, Workflow } from "$lib/core";
+  import type { HarnessId, IntegratedCommand, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
   import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
@@ -230,6 +230,10 @@
     /** Whether the session can go back to an earlier message now: it is
         at rest and its thread holds a message of the user's own. */
     backable?: boolean;
+    /** The conversation's goal, where its harness runs one: whether it has
+        one, opening the goal form with what to write in it, and clearing
+        it. `+ → Goal` and `/goal` open the form; `/goal clear` clears. */
+    goal?: { has: boolean; open: (draft: string) => void; clear: () => void } | null;
   }
 
   let {
@@ -255,6 +259,7 @@
     onUp,
     nowHint = null,
     backable = false,
+    goal = null,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -431,20 +436,40 @@
       a new word marks its best match. */
   let marked = $state({ query: "", index: 0 });
 
-  let commands = $derived(conversation.ready?.commands ?? []);
-  let word = $derived(slash && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
-  let groups = $derived(word === null || conversation.ready === null ? [] : slashGroups(commands, word.query));
+  /** Chord's own `/goal`, in place of any the agent lists. */
+  const GOAL_COMMAND: IntegratedCommand = {
+    name: "goal",
+    description: "Set a goal it keeps working on across turns",
+    hint: "<objective>",
+    skill: false,
+    builtin: false,
+    source: "Chord",
+  };
+  /** The agent's own commands, once it lists them. */
+  let listed = $derived(slash ? (conversation.ready?.commands ?? []) : []);
+  let commands = $derived(
+    goal === null ? listed : [GOAL_COMMAND, ...listed.filter((command) => command.name !== "goal")],
+  );
+  /** A slash opens the menu: the agent lists commands, or Chord's `/goal`
+      is offered. */
+  let menus = $derived(slash || goal !== null);
+  let word = $derived(menus && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
+  let groups = $derived(
+    word === null || (slash && conversation.ready === null) ? [] : slashGroups(commands, word.query),
+  );
   let matches = $derived(groups.flatMap((group) => group.matches));
   /** What the menu shows, when it is open: the agent's list, a word that
-      nothing matches, or the agent not ready to list anything yet. */
+      nothing matches, or the agent not ready to list anything yet. An agent
+      that lists no commands shows the menu only for a word `/goal` matches,
+      and a slash is text otherwise. */
   let slashMenu = $derived<"list" | "none" | "starting" | null>(
     word === null
       ? null
-      : conversation.ready === null
+      : slash && conversation.ready === null
         ? "starting"
         : matches.length > 0
           ? "list"
-          : commands.length > 0
+          : listed.length > 0
             ? "none"
             : null,
   );
@@ -452,7 +477,7 @@
     word !== null && marked.query === word.query ? Math.min(marked.index, Math.max(0, matches.length - 1)) : 0,
   );
   /** The argument hint after a command just put in the field. */
-  let ghost = $derived(slash && slashMenu === null ? waitingHint(link.draft, commands) : null);
+  let ghost = $derived(menus && slashMenu === null ? waitingHint(link.draft, commands) : null);
   /** A message that begins with a slash waits for the agent's list, so
       nothing it would take as a command goes as text before it can. */
   let unlisted = $derived(slash && conversation.ready === null && link.draft.startsWith("/"));
@@ -806,6 +831,19 @@
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
     if (shell !== null) return runLine(shell);
+    // `/goal` is Chord's: it never goes to the agent, and what is attached
+    // stays for the next message.
+    const goalAsked = goal !== null ? /^\/goal(?:\s+([\s\S]*))?$/.exec(link.draft.trim()) : null;
+    if (goalAsked !== null && goal !== null) {
+      const rest = (goalAsked[1] ?? "").trim();
+      if (rest === "clear") {
+        if (goal.has) goal.clear();
+        else goal.open("");
+      } else goal.open(rest);
+      link.draft = "";
+      void tick().then(grow);
+      return false;
+    }
     // After a rest, a cold and large conversation goes on from its notes
     // before the message goes: it counts as starting again meanwhile, so
     // the message is held below and goes to whichever run is left, once.
@@ -1418,11 +1456,13 @@
   /** What the plus offers: the settings the agent and the session take that
       are not shown. */
   let more = $derived.by(() => {
-    const list: { value: Setting; name: string; about: string }[] = [];
+    const list: { value: Setting | "goal"; name: string; about: string }[] = [];
     if (workflow === null && !showAgent && switches.agents)
       list.push({ value: "agent", name: "Agent", about: "Who the session works as" });
     if (modes.length > 0 && mode !== null && !showMode)
       list.push({ value: "mode", name: "Mode", about: "What the session may do without asking" });
+    if (goal !== null && !goal.has)
+      list.push({ value: "goal", name: "Goal", about: `One thing ${agent} keeps working on across turns` });
     if (choosable && !showWorkflow && working === null && !switches.agents)
       list.push({ value: "workflow", name: "Workflow", about: "Who directs, works and reviews" });
     if (resumable && resumeFollows === null && !showResume)
@@ -1431,6 +1471,11 @@
   });
 
   function pickMore(value: string) {
+    if (value === "goal") {
+      menu = null;
+      goal?.open("");
+      return;
+    }
     const which = value as Setting;
     kept[which] = true;
     menu = which;
@@ -1722,7 +1767,7 @@
           ? "Reply to the lead"
           : `Message ${agent}`}
       aria-label="Message to {agent}"
-      aria-autocomplete={slash || root !== null ? "list" : undefined}
+      aria-autocomplete={menus || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null
         ? backId
         : slashMenu === "list"
