@@ -475,10 +475,14 @@ pub struct Lanes {
 }
 
 /// The try of a goal line, kept by the session store beside the goals
-/// before the line goes, for when the goal's new count of tries cannot be
-/// written after it: the goal's setting, its count of tries, and its tries
-/// before and after the line. Every write of the goal, by any Chord on
-/// the store and after a restart, counts it first.
+/// under its lock: reserved before the line goes, marked as gone once the
+/// session took it, and dropped once the goal's new count of tries is
+/// written. It holds the goal's setting, its count of tries, and its tries
+/// before and after the line. Every write of the goal, by any Chord on the
+/// store and after a restart, counts a try that went first. A reservation
+/// found there was left by a Chord that stopped or failed between keeping
+/// it and hearing back from the session: whether the line went is not
+/// known, so it counts nothing and the goal is paused until Resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Owed {
@@ -487,31 +491,53 @@ pub struct Owed {
     pub streak: String,
     pub before: u32,
     pub after: u32,
+    /// The session took the line. False while it is only reserved.
+    #[serde(default)]
+    pub went: bool,
 }
 
+/// Why a goal is paused for a reservation left beside it.
+pub const UNKNOWN_LINE: &str =
+    "a goal line was about to go and whether the session took it is not known";
+
 impl Owed {
-    /// The try a line counts on `goal`, which went from `goal` to `after`.
+    /// The reservation of a line on `goal`, which goes from `goal` to
+    /// `after`.
     pub fn of(goal: &Goal, after: &Goal) -> Self {
         Self {
             generation: goal.generation.clone(),
             streak: goal.streak.clone(),
             before: goal.tries,
             after: after.tries,
+            went: false,
         }
     }
 
-    /// Counts the try on `goal` where it is still the same setting and the
-    /// same count of tries, and that count is still where the line left
-    /// it: a count begun afresh since, or one that counted it already, is
-    /// left as it is. Says whether it changed `goal`.
-    pub fn settle(&self, goal: &mut Goal) -> bool {
-        let same = goal.generation == self.generation
+    /// The same try, the session having taken its line.
+    pub fn gone(&self) -> Self {
+        Self {
+            went: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it belongs on `goal` as it stands: the same setting and the
+    /// same count of tries, still where the line left it. A count begun
+    /// afresh since, or one that counted it already, is not.
+    pub fn belongs(&self, goal: &Goal) -> bool {
+        goal.generation == self.generation
             && goal.streak == self.streak
-            && goal.tries == self.before;
-        if same {
+            && goal.tries == self.before
+    }
+
+    /// Counts the try on `goal` where its line went and it belongs there.
+    /// Says whether it changed `goal`.
+    pub fn settle(&self, goal: &mut Goal) -> bool {
+        let counts = self.went && self.belongs(goal);
+        if counts {
             goal.tries = self.after;
         }
-        same
+        counts
     }
 }
 
@@ -661,7 +687,14 @@ mod tests {
         let before = goal.clone();
         let mut after = goal.clone();
         after.went_on(1);
-        let owed = Owed::of(&before, &after);
+        let reserved = Owed::of(&before, &after);
+        let owed = reserved.gone();
+
+        // Only reserved, the line may not have gone: nothing is counted.
+        let mut held = before.clone();
+        assert!(reserved.belongs(&held));
+        assert!(!reserved.settle(&mut held));
+        assert_eq!(held.tries, 0);
 
         // Counted afresh by the user, then by Resume, and back at the same
         // number: the owed try is not laid over it.

@@ -226,11 +226,13 @@ impl Seat for CoreSeat {
 /// request and every other Chord on the store waits for: only while the
 /// goal of `conversation` is the setting `generation` names, run by
 /// Chord, and `admit` lets it, and never while a try owed to the goal
-/// cannot be written. The line's try is kept beside the goals before it
-/// goes, and the line does not go where that cannot be done. The goal is
-/// kept as `admit` made it once the line went; where that could not be
-/// written, the try stays owed to the goal for the next write of it, by
-/// any Chord on the store, and the goal as `admit` made it is answered.
+/// cannot be written. The line's try is reserved beside the goals before
+/// it goes, and the line does not go where that cannot be done; once the
+/// session took it, the try is marked as gone. The goal is kept as `admit`
+/// made it once the line went; where that could not be written, the try
+/// stays owed to the goal for the next write of it, by any Chord on the
+/// store, and the goal as `admit` made it is answered. A reservation left
+/// behind counts nothing: the next write pauses the goal.
 /// Called in the conversation's lane.
 pub(super) fn deliver(
     store: &SessionStore,
@@ -258,8 +260,9 @@ pub(super) fn deliver(
             }
         };
         let counts = goal.tries != after.tries;
+        let reserved = Owed::of(&goal, &after);
         if counts {
-            if let Err(error) = owe(Some(&Owed::of(&goal, &after))) {
+            if let Err(error) = owe(Some(&reserved)) {
                 went = Err(Refused::No(format!(
                     "the goal line's try could not be kept: {error}"
                 )));
@@ -268,14 +271,21 @@ pub(super) fn deliver(
         }
         match send.take().map_or(Ok(()), |send| send()) {
             Ok(()) => {
+                if counts {
+                    if let Err(error) = owe(Some(&reserved.gone())) {
+                        // Left reserved, it pauses the goal should the
+                        // count below not be written either.
+                        eprintln!("chord: {error}");
+                    }
+                }
                 went = Ok(after.clone());
                 Ok(Some(after))
             }
             Err(refused) => {
                 if counts {
                     if let Err(error) = owe(None) {
-                        // Kept, it counts a try that did not go: the goal
-                        // stops sooner, never later.
+                        // Left reserved, it counts nothing and pauses the
+                        // goal at its next write.
                         eprintln!("chord: {error}");
                     }
                 }
@@ -405,7 +415,19 @@ mod tests {
 
     /// The try kept beside the goals for `c1`, if any.
     fn owed(store: &SessionStore) -> Option<Owed> {
-        let path = store.path().with_file_name("sessions.json.owed");
+        owed_at(&store.path().with_file_name("sessions.json.owed"))
+    }
+
+    /// The try kept for `c1` beside the store in `home`, if any.
+    fn owed_in(home: &Scratch) -> Option<Owed> {
+        let store = SessionStore::new(
+            home.path(),
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        owed(&store)
+    }
+
+    fn owed_at(path: &Path) -> Option<Owed> {
         let text = std::fs::read_to_string(path).ok()?;
         let all: HashMap<String, Owed> = serde_json::from_str(&text).unwrap();
         all.get("c1").cloned()
@@ -441,6 +463,7 @@ mod tests {
         assert_eq!(written_tries(&store), MOST_TRIES - 1);
         let debt = owed(&store).unwrap();
         assert_eq!((debt.before, debt.after), (MOST_TRIES - 1, MOST_TRIES));
+        assert!(debt.went, "marked as gone once the session took it");
         // Read, the goal has the try counted.
         assert_eq!(store.goal("c1").unwrap().unwrap().tries, MOST_TRIES);
 
@@ -484,6 +507,111 @@ mod tests {
         assert_eq!(refused, Err(Refused::No("not idle".into())));
         assert!(owed(&store).is_none());
         assert_eq!(store.goal("c1").unwrap().unwrap().tries, 0);
+    }
+
+    /// A Chord that stops after reserving a line's try and before the
+    /// session took the line leaves the reservation behind. A Chord
+    /// started afresh counts no try for it: the goal keeps the tries whose
+    /// lines went and is paused, so no line goes until Resume, which
+    /// counts afresh.
+    #[test]
+    fn a_line_reserved_but_not_taken_before_a_restart_counts_no_try() {
+        let (home, store, goal) =
+            store_with("goal-reserved-restart", |goal| goal.tries = MOST_TRIES - 1);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deliver(&store, &goal.generation, "c1", &mut one_more, || {
+                panic!("Chord stops before the session takes the line")
+            })
+        }));
+        assert!(stopped.is_err());
+        drop(store);
+        let left = owed_in(&home).unwrap();
+        assert!(!left.went);
+
+        let restarted = SessionStore::new(
+            home.path(),
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        assert_eq!(restarted.goal("c1").unwrap().unwrap().tries, MOST_TRIES - 1);
+        let mut sent = 0;
+        assert!(line(&restarted, &goal, &mut sent).is_err());
+        assert_eq!(sent, 0);
+        assert!(owed(&restarted).is_none());
+        let kept = restarted.goal("c1").unwrap().unwrap();
+        assert_eq!(kept.tries, MOST_TRIES - 1, "only lines that went count");
+        assert!(kept.paused);
+    }
+
+    /// The goal a reservation paused goes on once the user resumes it.
+    #[test]
+    fn a_reserved_line_pauses_the_goal_and_resume_lets_lines_go_again() {
+        let (home, store, goal) = store_with("goal-reserved-resume", |goal| goal.tries = 2);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            deliver(&store, &goal.generation, "c1", &mut one_more, || {
+                panic!("Chord stops before the session takes the line")
+            })
+        }));
+        drop(store);
+        let restarted = SessionStore::new(
+            home.path(),
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        let mut sent = 0;
+        assert!(line(&restarted, &goal, &mut sent).is_err());
+        assert_eq!(sent, 0);
+        let paused = restarted.goal("c1").unwrap().unwrap();
+        assert!(paused.paused);
+        assert_eq!(paused.tries, 2);
+
+        restarted
+            .edit_goal("c1", |kept| {
+                Ok(kept.map(|mut kept| {
+                    kept.resume(9);
+                    kept
+                }))
+            })
+            .unwrap();
+        let resumed = restarted.goal("c1").unwrap().unwrap();
+        assert_eq!(line(&restarted, &resumed, &mut sent).unwrap().tries, 1);
+        assert_eq!(sent, 1);
+    }
+
+    /// A line the session refused whose reservation cannot be dropped
+    /// counts no try: the reservation left behind pauses the goal.
+    #[test]
+    fn a_refused_line_whose_reservation_stays_counts_no_try() {
+        let (_home, store, goal) = store_with("goal-refused-stays", |goal| goal.tries = 3);
+        // Another conversation's try beside it, so that dropping this one
+        // rewrites the journal instead of removing it.
+        let other = Owed {
+            generation: "g".into(),
+            streak: "s".into(),
+            before: 0,
+            after: 1,
+            went: true,
+        };
+        let journal = store.path().with_file_name("sessions.json.owed");
+        std::fs::write(
+            &journal,
+            serde_json::to_string(&HashMap::from([("c2", &other)])).unwrap(),
+        )
+        .unwrap();
+        let staging = store.path().with_file_name("sessions.json.owed.tmp");
+        let refused = deliver(&store, &goal.generation, "c1", &mut one_more, || {
+            std::fs::create_dir_all(staging.join("held")).unwrap();
+            Err(Refused::No("not idle".into()))
+        });
+        assert_eq!(refused, Err(Refused::No("not idle".into())));
+        std::fs::remove_dir_all(&staging).unwrap();
+        assert!(!owed(&store).unwrap().went);
+
+        let mut sent = 0;
+        assert!(line(&store, &goal, &mut sent).is_err());
+        assert_eq!(sent, 0);
+        let kept = store.goal("c1").unwrap().unwrap();
+        assert_eq!(kept.tries, 3);
+        assert!(kept.paused);
+        assert!(owed(&store).is_none());
     }
 
     /// Another Chord on the store, with lanes of its own, sees the try
@@ -591,6 +719,7 @@ mod tests {
             streak: goal.streak.clone(),
             before: 2,
             after: 3,
+            went: true,
         };
         // The tries counted afresh, and two lines since: two again, in a
         // count of its own.

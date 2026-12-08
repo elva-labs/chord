@@ -29,10 +29,13 @@
 //! window does not write it, and every change to it is the core's own,
 //! made through [`SessionStore::edit_goal`], which tells the window of it
 //! as [`crate::goals::GOAL_CHANGED`] or [`crate::goals::GOAL_CLEARED`].
-//! The try of a goal line is kept in `sessions.json.owed` before the line
-//! goes, and stays there while the goal's new count of tries cannot be
-//! written: every write of that goal, by any core on the store and after
-//! a restart, counts it first, and refuses while it cannot.
+//! The try of a goal line is reserved in `sessions.json.owed` before the
+//! line goes, marked as gone once the session took it, and stays there
+//! while the goal's new count of tries cannot be written: every write of
+//! that goal, by any core on the store and after a restart, counts a try
+//! that went first, and refuses while it cannot. A reservation found there
+//! counts nothing and pauses its goal, since whether its line went is not
+//! known.
 //!
 //! Forward compatibility follows the release rules: every field defaults on
 //! read (a file without `versions`, `tokenVersions` or `tombstones` reads as
@@ -49,7 +52,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED};
+use crate::goals::{
+    Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED, UNKNOWN_LINE,
+};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -704,6 +709,13 @@ fn read_file(path: &Path) -> Found {
 /// `resolved`.
 type Owing = BTreeMap<String, Owed>;
 
+/// Seconds since the epoch.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn owed_path(resolved: &Path) -> Result<PathBuf, String> {
     sidecar_path(resolved, "owed")
 }
@@ -1166,7 +1178,9 @@ impl SessionStore {
     /// keeps the try of a goal line beside the goals, or with None drops
     /// it again, and fails where it cannot. Kept, the try stands for the
     /// change `edit` answers with until that is written: where it cannot
-    /// be, or `edit` fails, the try stays owed to the goal.
+    /// be, or `edit` fails, it stays beside the goal, counted by the next
+    /// write where it is marked as gone and pausing the goal where it is
+    /// only reserved.
     pub fn edit_goal_owing(
         &self,
         id: &str,
@@ -1198,15 +1212,34 @@ impl SessionStore {
         };
         let mut owed = read_owed(&target)?;
         if let Some(debt) = owed.remove(id) {
-            if data.goals.get_mut(id).is_some_and(|goal| debt.settle(goal)) {
+            let goal = data.goals.get_mut(id);
+            let changed = match goal {
+                Some(goal) if debt.went => debt.settle(goal),
+                // Under the lock no line is on its way, so a reservation
+                // here was left by a Chord that stopped before it heard
+                // back: the goal waits for the user instead of counting a
+                // try that may not have gone.
+                Some(goal) if debt.belongs(goal) => {
+                    eprintln!("chord: goal of {id} paused: {UNKNOWN_LINE}");
+                    goal.pause(now_secs())
+                }
+                _ => false,
+            };
+            if changed {
                 data.revision = data.revision.saturating_add(1);
                 write_atomic_resolved(&target, &render(&data)?).map_err(|error| {
-                    format!("a goal line went whose try is not counted yet: {error}")
+                    if debt.went {
+                        format!("a goal line went whose try is not counted yet: {error}")
+                    } else {
+                        format!(
+                            "a goal line may have gone, and its goal is not paused yet: {error}"
+                        )
+                    }
                 })?;
                 self.told(&data, id, data.goals.get(id));
             }
             if let Err(error) = write_owed(&target, &owed) {
-                // Kept, it counts nothing more: the goal's tries are past it.
+                // Kept, it changes nothing more: the goal is past it.
                 eprintln!("chord: {error}");
             }
         }
