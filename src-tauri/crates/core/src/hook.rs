@@ -2770,6 +2770,7 @@ pub(crate) mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
     };
@@ -2977,6 +2978,7 @@ pub(crate) mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
     };
@@ -3034,6 +3036,7 @@ pub(crate) mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
     };

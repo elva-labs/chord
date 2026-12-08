@@ -3907,7 +3907,34 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, &[])
+    deliver(sessions, id, message, text, images, &[], None)
+}
+
+/// Sends Chord's own line `text` to the session as [`send`] does, only
+/// where the session runs `conversation`, is idle, asks nothing and holds
+/// no message: all checked in the step the line is written in, so that a
+/// message of the user's sent meanwhile goes first and this line not at
+/// all.
+pub fn send_when_idle(
+    sessions: &Sessions,
+    id: &str,
+    conversation: &str,
+    message: &str,
+    text: &str,
+) -> Result<(), String> {
+    deliver(sessions, id, message, text, &[], &[], Some(conversation))
+}
+
+/// The state of the session and the conversation it runs, once it said,
+/// read as they stand without waiting for its news to go out.
+pub fn standing(sessions: &Sessions, id: &str) -> Result<(SessionState, Option<String>), String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    let conversation = match &machine.tracker.ready {
+        Some(Event::Ready { session_id, .. }) if !session_id.is_empty() => Some(session_id.clone()),
+        _ => None,
+    };
+    Ok((machine.tracker.state(), conversation))
 }
 
 /// Sends the user's message as [`send`] does, as their reply to the
@@ -3925,7 +3952,7 @@ pub fn reply_in_chat(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, requests)
+    deliver(sessions, id, message, text, images, requests, None)
 }
 
 fn deliver(
@@ -3935,6 +3962,7 @@ fn deliver(
     text: &str,
     images: &[Image],
     replying: &[String],
+    idle_in: Option<&str>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -3944,6 +3972,23 @@ fn deliver(
         let mut machine = live.machine.lock().expect("machine lock");
         if machine.going_back {
             return Err(GOING_BACK.into());
+        }
+        if let Some(conversation) = idle_in {
+            match &machine.tracker.ready {
+                Some(Event::Ready { session_id, .. }) if session_id == conversation => {}
+                _ => {
+                    return Err(format!(
+                        "the session does not run conversation {conversation}"
+                    ))
+                }
+            }
+            if machine.tracker.state() != SessionState::Idle
+                || machine.running.is_some()
+                || !machine.held.is_empty()
+                || machine.handed.is_some()
+            {
+                return Err("the session is not idle".into());
+            }
         }
         // An agent that takes no message mid-turn may have no conversation
         // to take one into before it is ready, so it is held till then too.
@@ -5749,6 +5794,35 @@ pub(crate) mod tests {
                 .map(|(_, payload)| payload.clone())
                 .collect()
         }
+    }
+
+    /// Chord's own line goes only to the conversation it names, on a
+    /// session that is idle, checked in the step it is written.
+    #[test]
+    fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
+        let bench = Bench::new(fake());
+        // Not ready: it runs no conversation yet.
+        assert!(send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go").is_err());
+        bench.live.take("ready c1");
+        // Another conversation's line, as for a crossed session id.
+        let crossed = send_when_idle(&bench.sessions, "int-bench", "c2", M1, "go");
+        assert_eq!(
+            crossed,
+            Err("the session does not run conversation c2".into())
+        );
+        assert!(bench.next().is_none());
+        // A turn running: nothing goes, and nothing is held to go later.
+        bench.send(M2, "the user's");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M2}"));
+        let busy = send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go");
+        assert_eq!(busy, Err("the session is not idle".into()));
+        bench.live.take("end");
+        assert!(bench.next().is_none());
+        send_when_idle(&bench.sessions, "int-bench", "c1", M1, "go").unwrap();
+        assert!(bench.next().is_some());
+        // A session gone.
+        assert!(send_when_idle(&bench.sessions, "int-gone", "c1", M3, "go").is_err());
     }
 
     #[test]

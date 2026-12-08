@@ -207,6 +207,10 @@ struct IntegratedStartParams {
     /// notes up to date and end its turn.
     #[serde(default)]
     wrap_up_at: Option<u64>,
+    /// The whole account the session runs under: each harness's
+    /// directory.
+    #[serde(default)]
+    account: Option<crate::account::Dirs>,
 }
 
 #[derive(Deserialize)]
@@ -877,6 +881,7 @@ pub fn dispatch(
                 p.last_chosen,
                 p.joining,
                 p.wrap_up_at,
+                p.account,
             )?)
         }
         "integrated_trust" => {

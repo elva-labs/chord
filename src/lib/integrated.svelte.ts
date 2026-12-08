@@ -2,7 +2,7 @@ import { heldHere } from "$lib/movedAway.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { withoutArrowControls } from "$lib/strayKeys";
-import { dirFor } from "$lib/accounts.svelte";
+import { dirFor, dirsFor } from "$lib/accounts.svelte";
 import { carriedBy, carries, filesBackNote, ownImages, spoken, typedWords, unansweredNote } from "$lib/instructions";
 import {
   agentAhead,
@@ -899,6 +899,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     mode,
     effort,
     configDir: dirFor(starting.account, starting.agent),
+    account: dirsFor(starting.account),
     // A row with no agent known leaves it to the core, which keeps a member
     // that reads only reading only.
     readsOnly: switches.agents ? agentOfRow(key, starting.id)?.readsOnly : undefined,

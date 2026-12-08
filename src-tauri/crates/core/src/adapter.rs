@@ -247,6 +247,10 @@ pub struct Description {
     pub model_list_complete: bool,
     /// The prefix preceding a model family in a reported model name.
     pub model_prefix: Cow<'static, str>,
+    /// Its small models for one-shot work such as Chord's judge, most
+    /// preferred first. Empty for a harness that runs none.
+    #[serde(skip)]
+    pub judge_models: Cow<'static, [Cow<'static, str>]>,
     /// What the window calls its profiles, for a harness that has them.
     pub profiles: ProfileWords,
     /// The start tool's `agent` argument takes its id for the harness, as
@@ -1998,6 +2002,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[]),
     profiles: ProfileWords::NONE,
     agent_alias: false,
     caps: Caps {

@@ -40,7 +40,7 @@ matching [capability](#what-a-harness-can-do) in the description, and the
 | [Installer](#hooks-and-the-tool-server) | Installs Chord's hooks and tool server into its configuration | `heard` | Its turns in a terminal are not heard to end, so no session starts it and no workflow names it. |
 | [Limits](#limits-and-what-a-start-gives-one-harness) | Reads an account's usage limits | none | No limits are read or kept for it. |
 | [Carry](#carrying-a-conversation) | Takes a conversation out and places it on another machine | `carries` | Its conversations cannot continue on another machine. |
-| [Judge](reference/sessions.md#chords-judge) | Answers Chord's goal judge in one run on its smallest model | none | It is not chosen to judge a goal. |
+| [Judge](reference/sessions.md#chords-judge) | Answers Chord's goal judge in one run, given no tool, on the first small model its description's `judge_models` names that the account has | none | It is not chosen to judge a goal. |
 
 A conversation protocol gives the harness's name as the window is told it,
 the process to start with its arguments, environment and directory, and a

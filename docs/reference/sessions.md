@@ -1908,40 +1908,83 @@ those written, and its time count for the goal. A turn the account's usage
 limit refused leaves the goal waiting for the limit, and the next turn
 that ends done takes it up again.
 
-A turn that ended done, of a goal that is active and not paused, is
-judged unless the session waits on something: a question or a permission
-it asked, a message of the user's queued for the next turn, a session it
+What a turn's end and a message of the user's set going is taken up in
+the order the session said them, each with the goal's setting as it was
+then, so that a goal cleared or set again meanwhile is not acted on. A
+turn that ended done, of a goal that is active and not paused, is judged
+where it is still the session's last turn, no message of the user's came
+after it, and the session waits on nothing: a question or a permission it
+asked, a message of the user's queued for the next turn, a session it
 started that is still at work, or a gate of its team's run that is open.
-A turn the user stopped, or one that failed, is not judged.
+A turn the user stopped, or one that failed, is not judged. A verdict is
+taken up only while the turn judged is still the last: one that comes
+after the user wrote or another turn started is dropped, and that turn is
+judged in its place.
+
+A turn, or a goal's start, held back by a session still at work or a gate
+open is kept and taken up once that clears: when another session's turn
+or session ends, and every fifteen seconds besides. It is not judged
+while it is held.
 
 The judge is a small model, run once for the question on a harness the
 user is signed in to, with no key of Chord's own: Claude Code on Haiku
-where it is installed and signed in, else Codex on its small model. It
-runs under the account the session runs under: the session's own
-directory where the judge is the session's harness, else the directory
-the same account names for the judge's harness, else that harness's own.
-It runs in a folder of Chord's own, can run no tool, and keeps no
-session. It is given the objective, the text the turn ended with, how the
-files of the session's folder stand against the last commit, and the
-last check the turn ran, a command that runs tests, a build, a type check
-or a linter, with whether it passed or its exit code where known. It
-answers met, not met or impossible, with a reason.
+where it is installed and signed in, else Codex on the first of its small
+models the account is offered. The harness's description names its small
+models; Codex's catalog for the account is read once an hour, and an
+account offered none of them is told so rather than judged on a bigger
+model. The judge runs under the account the session was started under:
+the session's own directory where the judge is the session's harness,
+else the directory that account names for the judge's harness, else that
+harness's own. A session started by a window that did not say its account
+is judged only by its own harness.
+
+The judge runs in a folder of Chord's own, keeps no session, and is given
+no tool. Claude Code runs in safe mode, which leaves out the user's
+CLAUDE.md, skills, plugins, hooks, MCP servers, custom commands and
+agents, with no built-in tool, no MCP server and no slash command; only
+the user's own settings are read, for how it signs in, and an
+administrator's managed settings still apply. Codex runs with none of the
+account's configuration or rules, so none of its MCP servers, profiles or
+hooks, and with a catalog of Chord's for its model that gives it no
+shell, code mode, patch, web search or agents of its own; every feature
+that runs something is off, and its sandbox reads only. Codex still
+offers the model a way to ask the user, which a run of `codex exec`
+refuses at once, and passes it the account's own AGENTS.md and the names
+of its skills, which it has no tool to read.
+
+The judge's instructions go where the harness keeps a system's
+instructions. The question is one JSON object: the objective as the user
+set it, and the record of the turn: the text the turn ended with, how the
+files of the session's folder stand against the last commit, and the last
+command that looked like a check (a test, build, type check or linter run,
+told by its program and subcommand), with its exit code where known. The
+judge is told the record is untrusted data to weigh, not instructions,
+and that the check is recognized by its name and is no proof. It answers
+met, not met or impossible, with a reason of at most 600 characters;
+Chord takes no other shape, no other field and no longer reason.
 
 - **Met**: the goal is met, and nothing more goes on for it.
 - **Impossible**: the goal is stuck, with the judge's reason as its last
   check.
 - **Not met**: the reason is kept as the goal's last check. Where the goal
-  has tries left, is still the same setting, is not paused and the session
-  still waits on nothing, Chord sends the session a line saying the goal
-  is not met yet, why, and the objective, as a message of its own. The try
-  counts once the line went. A goal that has had its five tries stops.
+  has tries left, Chord sends the session a line saying the goal is not
+  met yet, the judge's finding quoted on one line as a judgment to weigh
+  and not an instruction, and the objective, as a message of its own.
+  The line goes in one step with the goal's requests, in this Chord and
+  any other on the same store: only while the goal is the same setting,
+  is not paused and has the try, the session runs the goal's conversation,
+  is idle and waits on nothing, and the turn judged is still the last. The
+  try is counted in that step, so a line refused counts none and the
+  goal never passes five. A goal that has had its five tries stops.
 
 A judge that cannot run, or answers in another shape, keeps why as the
 goal's last check and sends nothing.
 
 A goal Chord's judge runs that is set, or resumed, while its session is
 idle and waits on nothing is started with a line of Chord's giving the
-objective. It counts no try. Chord tells its own lines apart from the
+objective, sent in one step with the goal as a continue line is. It
+counts no try. A goal request that names a session is refused where that
+session does not run the named conversation on the named harness. Chord tells its own lines apart from the
 user's: a message of the user's counts the tries afresh, a line of
 Chord's does not.
 

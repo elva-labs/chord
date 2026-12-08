@@ -430,6 +430,10 @@ export interface IntegratedStartOptions {
   effort?: string;
   /** The account's configuration directory, as for `spawn`. */
   configDir?: string;
+  /** The whole account the session runs under, each harness's directory:
+      the account Chord's goal judge runs under when it is another
+      harness than the session's. */
+  account?: AccountDirs;
   /** The Codex profile a Codex session runs under, as for `spawn`. */
   profile?: string;
   /** A workflow's instructions, for a session that follows one, as for

@@ -1,10 +1,15 @@
-//! Claude Code as Chord's judge: one print-mode run on Haiku, answering
-//! in the judge's JSON shape.
+//! Claude Code as Chord's judge: one print-mode run on the first of its
+//! small models, answering in the judge's JSON shape.
 //!
-//! The run keeps no session, starts no MCP server and loads none of the
-//! user's hooks, plugins or a project's settings, and it is given no tool,
-//! so it only reads the question on its input and answers. Its answer is
-//! the result line's structured output.
+//! The run keeps no session and is given no tool. Safe mode starts it with
+//! the user's customizations off: CLAUDE.md, skills, plugins, hooks, MCP
+//! servers, custom commands and agents; MCP servers are held to none
+//! besides, and skills and commands are off. Only the user's own settings
+//! are read, for how it signs in, never a project's; an administrator's
+//! managed settings still apply, as they do to every run of it. The
+//! judge's instructions replace Claude Code's own system prompt, and the
+//! question goes on its input. Its answer is the result line's structured
+//! output.
 
 use serde_json::Value;
 
@@ -14,9 +19,6 @@ use crate::env::find_on_path;
 use crate::judge::{RunCtx, Runner};
 use crate::short_lived::{Gone, Line, ShortLived};
 
-/// Claude Code's smallest model, by the name it takes for it.
-const MODEL: &str = "haiku";
-
 /// Safe mode as Claude Code's environment has it.
 const SAFE_MODE_VAR: &str = "CLAUDE_CODE_SAFE_MODE";
 
@@ -24,21 +26,25 @@ pub struct ClaudeCodeJudge;
 
 pub static CLAUDE_CODE_JUDGE: ClaudeCodeJudge = ClaudeCodeJudge;
 
-/// What `claude` is started with to judge, before the schema.
-fn args(schema: &str) -> Vec<&str> {
+/// What `claude` is started with to judge on `model`, with `policy` as
+/// its system prompt and answering in `schema`.
+fn args<'a>(model: &'a str, policy: &'a str, schema: &'a str) -> Vec<&'a str> {
     vec![
         "-p",
         "--model",
-        MODEL,
+        model,
         "--output-format",
         "json",
         "--no-session-persistence",
         "--strict-mcp-config",
         "--safe-mode",
+        "--disable-slash-commands",
         "--setting-sources",
         "user",
         "--tools",
         "",
+        "--system-prompt",
+        policy,
         "--json-schema",
         schema,
     ]
@@ -64,23 +70,33 @@ pub(crate) fn answer_of(line: &Value) -> Option<Result<Value, String>> {
 }
 
 impl Runner for ClaudeCodeJudge {
-    fn model(&self) -> &str {
-        MODEL
-    }
-
-    fn answer(&self, ctx: &RunCtx, prompt: &str, schema: &str) -> Result<Value, String> {
+    /// Runs on the first small model the harness names: Claude Code takes
+    /// a model family's name for the account's current model of it.
+    fn answer(
+        &self,
+        ctx: &RunCtx,
+        policy: &str,
+        prompt: &str,
+        schema: &str,
+    ) -> Result<Value, String> {
+        let model = ctx
+            .models
+            .first()
+            .ok_or("Claude Code names no small model to judge on")?;
         let binary = find_on_path(ctx.vars, &CLAUDE_CODE_HARNESS.binary)
             .ok_or("Claude Code is not on the PATH")?;
         let mut command = process(&binary, ctx.vars);
-        command.args(args(schema));
+        command.args(args(model, policy, schema));
         prepare_process(&mut command, ctx.folder, ctx.vars);
         command.env(SAFE_MODE_VAR, "1");
         if let Some(dir) = ctx.config_dir {
             command.env(CLAUDE_CONFIG_VAR, dir);
         }
         let mut run = ShortLived::start(command, ctx.deadline, |_| None)?;
-        run.write(prompt)?;
-        run.close_input();
+        match run.send_input(prompt) {
+            Err(Gone::Late) => return Err("Claude Code did not take the question in time".into()),
+            Err(Gone::Ended) | Ok(()) => {}
+        }
         loop {
             match run.next() {
                 Ok(Line::Whole(text)) => {
@@ -122,42 +138,81 @@ mod tests {
     }
 
     #[test]
-    fn it_runs_on_haiku_with_no_tools_and_the_schema() {
-        let args = args("{}");
+    fn it_runs_on_the_model_given_with_no_tools_the_policy_and_the_schema() {
+        let args = args("haiku", "the policy", "{}");
         assert!(args.windows(2).any(|pair| pair == ["--model", "haiku"]));
         assert!(args.windows(2).any(|pair| pair == ["--tools", ""]));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--system-prompt", "the policy"]));
         assert!(args.windows(2).any(|pair| pair == ["--json-schema", "{}"]));
-        assert!(args.contains(&"--no-session-persistence"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--setting-sources", "user"]));
+        for flag in [
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--safe-mode",
+            "--disable-slash-commands",
+        ] {
+            assert!(args.contains(&flag), "{flag}");
+        }
+        assert!(!args.contains(&"--mcp-config"));
+        assert_eq!(CLAUDE_CODE_HARNESS.judge_models[0], "haiku");
     }
 
-    /// A stand-in `claude` that prints a result line answers through the
-    /// real run.
+    /// A stand-in `claude` running `body`, on a PATH of its own.
     #[cfg(unix)]
-    #[test]
-    fn a_stand_in_claude_answers_through_the_run() {
+    fn stand_in(
+        dir: &crate::scratch::Scratch,
+        body: &str,
+    ) -> std::collections::HashMap<String, String> {
         use std::os::unix::fs::PermissionsExt;
-        let dir = crate::scratch::Scratch::new("claude-judge");
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("claude");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\ncat > /dev/null\necho '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"verdict\":\"not_met\",\"reason\":\"tests fail\"}}'\n",
-        )
-        .unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let vars = std::collections::HashMap::from([(
+        std::collections::HashMap::from([(
             "PATH".to_string(),
             format!("{}:/usr/bin:/bin", bin.display()),
-        )]);
+        )])
+    }
+
+    #[cfg(unix)]
+    fn ctx<'a>(
+        vars: &'a std::collections::HashMap<String, String>,
+        folder: &'a std::path::Path,
+        wait: std::time::Duration,
+    ) -> RunCtx<'a> {
+        RunCtx {
+            vars,
+            config_dir: None,
+            folder,
+            deadline: std::time::Instant::now() + wait,
+            models: &CLAUDE_CODE_HARNESS.judge_models,
+        }
+    }
+
+    /// A stand-in `claude` that prints a result line answers through the
+    /// real run, given the policy as its system prompt and the question
+    /// on its input alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_claude_answers_through_the_run() {
+        let dir = crate::scratch::Scratch::new("claude-judge");
+        let seen = dir.path().join("seen");
+        let vars = stand_in(
+            &dir,
+            &format!(
+                "while [ \"$1\" != \"--system-prompt\" ]; do shift; done\nprintf '%s' \"$2\" > '{0}.policy'\ncat > '{0}.input'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{{\"verdict\":\"not_met\",\"reason\":\"tests fail\"}}}}'\n",
+                seen.display()
+            ),
+        );
         let answer = CLAUDE_CODE_JUDGE
             .answer(
-                &RunCtx {
-                    vars: &vars,
-                    config_dir: None,
-                    folder: dir.path(),
-                    deadline: std::time::Instant::now() + std::time::Duration::from_secs(20),
-                },
+                &ctx(&vars, dir.path(), std::time::Duration::from_secs(20)),
+                "the policy",
                 "is it met?",
                 crate::judge::SCHEMA,
             )
@@ -166,5 +221,49 @@ mod tests {
             answer,
             json!({"verdict": "not_met", "reason": "tests fail"})
         );
+        let read =
+            |end: &str| std::fs::read_to_string(format!("{}.{end}", seen.display())).unwrap();
+        assert_eq!(read("policy"), "the policy");
+        assert_eq!(read("input"), "is it met?");
+    }
+
+    /// A `claude` that never reads its input cannot hold the judge past
+    /// its deadline with a question bigger than a pipe holds, and what it
+    /// started is ended after.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_that_never_reads_its_input_is_given_up_on_and_ended() {
+        let dir = crate::scratch::Scratch::new("claude-judge-stuck");
+        let pids = dir.path().join("pids");
+        let vars = stand_in(
+            &dir,
+            &format!("sleep 60 &\necho $$ $! > '{}'\nwait\n", pids.display()),
+        );
+        // Characters of three bytes, past any pipe's buffer.
+        let prompt = "€".repeat(200_000);
+        let started = std::time::Instant::now();
+        let answer = CLAUDE_CODE_JUDGE.answer(
+            &ctx(&vars, dir.path(), std::time::Duration::from_millis(800)),
+            "the policy",
+            &prompt,
+            crate::judge::SCHEMA,
+        );
+        assert_eq!(
+            answer,
+            Err("Claude Code did not take the question in time".into())
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let pids: Vec<i32> = std::fs::read_to_string(&pids)
+            .unwrap()
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2);
+        let gone = |pid: i32| unsafe { libc::kill(pid, 0) } != 0;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !pids.iter().all(|pid| gone(*pid)) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(pids.iter().all(|pid| gone(*pid)), "{pids:?} still run");
     }
 }

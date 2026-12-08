@@ -215,6 +215,10 @@ struct Run {
     mode: Option<String>,
     effort: Option<String>,
     config_dir: Option<String>,
+    /// The whole account the session runs under, as the window said it:
+    /// each harness's directory, none for a harness's own. None where it
+    /// was not said.
+    account: Option<crate::account::Dirs>,
     /// The Codex profile the session runs under, by name.
     profile: Option<String>,
     instructions: Option<String>,
@@ -516,7 +520,6 @@ impl Core {
             integrated: Arc::clone(&integrated),
             runs: Arc::clone(&runs),
             registry: registry.clone(),
-            settings: settings.clone(),
             home: home.clone(),
         }));
         Self {
@@ -953,7 +956,8 @@ impl Core {
     /// The harness a goal request names and who it is about, checked
     /// before any engine is asked: a conversation is named, the harness is
     /// one whose sessions take a goal, and a session named is an
-    /// integrated session here.
+    /// integrated session here that runs that conversation on that
+    /// harness.
     fn goal_target<'a>(
         &self,
         conversation: &'a str,
@@ -976,6 +980,21 @@ impl Core {
         if let Some(session) = session {
             if !self.integrated.holds(session) {
                 return Err(format!("no session {session} runs here"));
+            }
+            let (_, running) = crate::integrated::standing(&self.integrated, session)?;
+            if running.as_deref() != Some(conversation) {
+                return Err(format!(
+                    "session {session} does not run conversation {conversation}"
+                ));
+            }
+            let agent = self
+                .runs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(session)
+                .map(|run| run.agent.clone());
+            if agent.as_deref() != Some(harness) {
+                return Err(format!("session {session} does not run on {harness}"));
             }
         }
         Ok((
@@ -1722,6 +1741,7 @@ impl Core {
         last_chosen: LastChosen,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
+        account: Option<crate::account::Dirs>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
@@ -1734,6 +1754,7 @@ impl Core {
             mode: mode.map(str::to_string),
             effort: effort.map(str::to_string),
             config_dir: config_dir.map(str::to_string),
+            account,
             profile: profile.map(str::to_string),
             instructions: instructions.map(str::to_string),
             start_only,
@@ -4204,7 +4225,6 @@ mod tests {
             integrated: Arc::clone(&integrated),
             runs: Arc::clone(&runs),
             registry: registry.clone(),
-            settings: None,
             home: Some(home.to_path_buf()),
         }));
         Core {
@@ -5025,6 +5045,7 @@ mod tests {
                 Default::default(),
                 None,
                 None,
+                None,
             )
             .err()
             .unwrap();
@@ -5205,6 +5226,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
@@ -5602,6 +5624,7 @@ mod tests {
                     Default::default(),
                     None,
                     None,
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -5653,6 +5676,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
@@ -5723,6 +5747,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: Some(team.into()),
             again: true,
@@ -5836,6 +5861,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: team.map(str::to_string),
             again: false,
@@ -6060,6 +6086,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: Some(team.into()),
             joining: None,
@@ -6214,6 +6241,7 @@ mod tests {
                 Default::default(),
                 None,
                 None,
+                None,
             );
             // Refused before the folder is asked about, since trusting it
             // would not let the session start.
@@ -6261,6 +6289,7 @@ mod tests {
                 false,
                 Default::default(),
                 joining,
+                None,
                 None,
             )
             .err()
@@ -6852,6 +6881,7 @@ mod tests {
         efforts: std::borrow::Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: std::borrow::Cow::Borrowed(""),
+        judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
     };
@@ -7202,6 +7232,7 @@ mod tests {
             reads_only: false,
             starter: None,
             made_worktree: false,
+            account: None,
             plugin_start: None,
             team: None,
             again: false,
