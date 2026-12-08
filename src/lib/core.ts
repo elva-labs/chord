@@ -3806,6 +3806,11 @@ export interface Core {
   /** Resumes a conversation's goal, the setting of it `generation` names,
       with its tries counted afresh. */
   goalResume(target: GoalTarget, generation: string): Promise<SessionGoal>;
+  /** Gives a conversation's goal, the setting of it `generation` names,
+      `budget` tokens in all, null for no limit, where its harness keeps a
+      budget. What was spent on it is kept, and a budget at or below it is
+      refused; answers with the goal kept. */
+  goalBudget(target: GoalTarget, generation: string, budget: number | null): Promise<SessionGoal>;
   /** A conversation's goal was set or changed, on a local or remote core. */
   onGoalChanged(handler: (event: GoalChanged) => void): Promise<() => void>;
   /** A conversation's goal was cleared, on a local or remote core. */
@@ -4568,6 +4573,8 @@ const tauriCore: Core = {
     invoke<SessionGoal>("goal_pause", { ...target, session: target.session ?? null, generation }),
   goalResume: (target, generation) =>
     invoke<SessionGoal>("goal_resume", { ...target, session: target.session ?? null, generation }),
+  goalBudget: (target, generation, budget) =>
+    invoke<SessionGoal>("goal_budget", { ...target, session: target.session ?? null, generation, budget }),
   async onGoalChanged(handler) {
     return listen<GoalChanged>("goal_changed", (event) => handler(event.payload));
   },
@@ -5159,6 +5166,9 @@ const detachedCore: Core = {
     throw new Error("no core");
   },
   async goalResume() {
+    throw new Error("no core");
+  },
+  async goalBudget() {
     throw new Error("no core");
   },
   async onGoalChanged() {

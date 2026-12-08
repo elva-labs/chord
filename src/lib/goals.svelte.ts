@@ -12,7 +12,7 @@ import { clock, tokens } from "$lib/thread";
  * The core keeps the goals, in the session store of the machine the
  * conversation runs on. The window takes them from each snapshot of that
  * store and from the goal events, and asks the core to set, clear, pause
- * and resume one. Every change heard after a machine's first snapshot is
+ * and resume one, and to change its budget. Every change heard after a machine's first snapshot is
  * one that happened while the window watched, and leaves a line in the
  * thread where the conversation stood then. The lines are the window's
  * own and are not kept.
@@ -33,7 +33,17 @@ const kept = new SvelteMap<string, SessionGoal>();
 const heard = new Set<string>();
 
 /** A change of the goal, as the thread says it where it happened. */
-export type GoalLineKind = "set" | "paused" | "resumed" | "met" | "stuck" | "stopped" | "budgetSpent" | "cleared";
+export type GoalLineKind =
+  | "set"
+  | "paused"
+  | "resumed"
+  | "met"
+  | "stuck"
+  | "stopped"
+  | "budgetSpent"
+  | "budgetRaised"
+  | "budgetLowered"
+  | "cleared";
 
 /** A goal line in the thread, after the entry `after`, or before every
     entry where there was none. */
@@ -170,6 +180,11 @@ function said(key: string, before: SessionGoal | null, next: SessionGoal | null)
     if (!before.paused && next.paused) line("paused", anchor.running ? "this turn finishes, then no more" : null);
     const resumed = (before.paused && !next.paused) || (before.status === "stopped" && next.status === "active");
     if (resumed) line("resumed");
+    if (next.budget !== before.budget) {
+      const raised = next.budget === undefined || (before.budget !== undefined && next.budget > before.budget);
+      const detail = next.budget === undefined ? "no limit" : `${tokens(next.tokensUsed)} of ${tokens(next.budget)} tokens`;
+      line(raised ? "budgetRaised" : "budgetLowered", detail);
+    }
     if (next.status !== before.status) {
       if (next.status === "met") line("met", `${tokens(next.tokensUsed)} tokens, ${minutes(next.secondsUsed)}`);
       else if (next.status === "stuck") line("stuck");
@@ -225,6 +240,10 @@ export function lineSaid(kind: GoalLineKind): string {
       return `Goal stopped after ${GOAL_TRIES} tries`;
     case "budgetSpent":
       return "Budget spent";
+    case "budgetRaised":
+      return "Budget raised";
+    case "budgetLowered":
+      return "Budget lowered";
     case "cleared":
       return "Goal cleared";
   }
@@ -255,8 +274,10 @@ type BudgetRead = { budget: number | null } | { refused: string | null };
     thousands or millions, and may group its digits with spaces or
     underscores, or with commas in groups of three. A decimal is written
     with a point; a comma anywhere else is refused, never guessed at. The
-    refusal is null while what is written is a number not yet finished. */
-function budgetRead(text: string): BudgetRead {
+    refusal is null while what is written is a number not yet finished.
+    For a goal with `spent` tokens spent on it, the budget is its total,
+    and one at or below what was spent is refused. */
+function budgetRead(text: string, spent = 0): BudgetRead {
   const written = text.trim().replace(/[_\s]/g, "");
   if (written === "") return { budget: null };
   const match = /^(\d{1,3}(?:,\d{3})+|\d+)(\.\d*)?([kKmM])?$/.exec(written);
@@ -269,20 +290,21 @@ function budgetRead(text: string): BudgetRead {
   const budget = Math.round(Number(match[1].replace(/,/g, "") + (match[2] ?? "")) * scale);
   if (!Number.isSafeInteger(budget)) return { refused: "Write a number of tokens, such as 200k." };
   if (budget < BUDGET_FLOOR) return { refused: "A budget is at least 1k tokens." };
+  if (spent > 0 && budget <= spent) return { refused: `More than the ${tokens(spent)} spent so far.` };
   return { budget };
 }
 
 /** The budget written in the form: null for none, the tokens it allows, or
     undefined where what is written is not a budget the form takes. */
-export function readBudget(text: string): number | null | undefined {
-  const read = budgetRead(text);
+export function readBudget(text: string, spent = 0): number | null | undefined {
+  const read = budgetRead(text, spent);
   return "budget" in read ? read.budget : undefined;
 }
 
 /** Why the form refuses the budget written in it, or null where it takes
     it or the number is still being written. */
-export function budgetRefusal(text: string): string | null {
-  const read = budgetRead(text);
+export function budgetRefusal(text: string, spent = 0): string | null {
+  const read = budgetRead(text, spent);
   return "refused" in read ? read.refused : null;
 }
 
@@ -367,6 +389,10 @@ export const pauseGoal = (target: GoalTarget, generation: string) =>
   ask(target, () => core().goalPause(target, generation));
 export const resumeGoal = (target: GoalTarget, generation: string) =>
   ask(target, () => core().goalResume(target, generation));
+/** Gives the goal `budget` tokens in all, null for no limit, keeping what
+    was spent on it. */
+export const budgetGoal = (target: GoalTarget, generation: string, budget: number | null) =>
+  ask(target, () => core().goalBudget(target, generation, budget));
 
 // ---- the form ----
 

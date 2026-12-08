@@ -585,15 +585,44 @@ test("a Codex goal takes a token budget, measures it on the line, and raises it 
   await expect(shown(page, "goal-objective")).toHaveValue(OBJECTIVE);
   await expect(shown(page, "goal-budget")).toHaveValue("200k");
   await expect(shown(page, "goal-budget")).toBeFocused();
-  await page.keyboard.type("400k");
+  // The budget is the goal's total, so the one it had, all spent, is
+  // refused, and Enter sends nothing.
+  await expect(shown(page, "goal-budget-hint")).toHaveText("More than the 200k spent so far.");
+  await expect(shown(page, "goal-budget-hint")).toHaveClass(/bad/);
+  await expect(shown(page, "goal-set")).toHaveText("Set budget");
+  await expect(shown(page, "goal-set")).toBeDisabled();
   await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-form")).toBeVisible();
+  await page.keyboard.type("150k");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("More than the 200k spent so far.");
+  await shown(page, "goal-budget").fill("400k");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("In all, with 200k spent so far.");
+  await expect(shown(page, "goal-budget-hint")).not.toHaveClass(/bad/);
+  await page.keyboard.press("Enter");
+
+  // The goal goes on with what was spent: the same setting of it, a quiet
+  // line in the thread, and no fresh Goal set.
   await expect(shown(page, "goal-line")).toHaveAttribute("data-state", "active");
   expect((await asks(page)).map(({ ask, budget }) => ({ ask, budget }))).toEqual([
     { ask: "set", budget: 200_000 },
-    { ask: "set", budget: 400_000 },
+    { ask: "budget", budget: 400_000 },
   ]);
-  await expect(shown(page, "goal-spent")).toHaveText("0 of 400k");
+  const [first, raised] = (await asks(page)) as (Ask & { generation: string })[];
+  expect(raised.generation).toBe(first.generation);
+  await expect(shown(page, "goal-spent")).toHaveText("200k of 400k");
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Budget raised · 200k of 400k tokens\s*\d/);
+  await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal set" })).toHaveCount(1);
   await expect(shown(page, "composer-input")).toBeFocused();
+
+  // Edit with the objective as it was changes the budget alone too.
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-edit").click();
+  await expect(shown(page, "goal-set")).toHaveText("Set goal");
+  await shown(page, "goal-budget").fill("300k");
+  await expect(shown(page, "goal-set")).toHaveText("Set budget");
+  await shown(page, "goal-set").click();
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Budget lowered · 200k of 300k tokens\s*\d/);
+  expect((await asks(page)).map(({ ask }) => ask)).toEqual(["set", "budget", "budget"]);
 });
 
 test("a goal without a budget in its harness has no budget field, meter or Raise budget", async ({ page }) => {

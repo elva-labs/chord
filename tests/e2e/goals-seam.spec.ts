@@ -26,7 +26,7 @@ async function goals(page: Page) {
     },
     { local: PROJECT, remote: REMOTE },
   );
-  return async (method: "goalSet" | "goalClear" | "goalPause" | "goalResume", ...args: unknown[]) =>
+  return async (method: "goalSet" | "goalClear" | "goalPause" | "goalResume" | "goalBudget", ...args: unknown[]) =>
     page.evaluate(
       async ({ method, args }) => {
         const w = window as unknown as Record<string, unknown> & {
@@ -102,6 +102,19 @@ test("answers, tells and keeps the same goal, and tells nothing for a request th
   expect(resumed.answer).toMatchObject({ paused: false });
   expect(resumed.told).toEqual([{ changed: { conversation: "c1", goal: resumed.answer } }]);
   expect(await ask("goalResume", codex, named)).toEqual({ answer: resumed.answer, told: [] });
+
+  // A budget changes on the same setting of the goal, keeping what was
+  // spent, and one at or below that is refused.
+  const budgeted = await ask("goalBudget", codex, named, 900);
+  expect(budgeted.answer).toMatchObject({ budget: 900, tokensUsed: 0, generation: goal.generation });
+  expect(budgeted.told).toEqual([{ changed: { conversation: "c1", goal: budgeted.answer } }]);
+  expect(await ask("goalBudget", codex, named, 900)).toEqual({ answer: budgeted.answer, told: [] });
+  expect((await ask("goalBudget", codex, named, 0)).error).toBe(
+    "a budget of 0 tokens is not more than the 0 spent on the goal",
+  );
+  expect((await ask("goalBudget", { ...codex, harness: "claude-code" }, named, 900)).error).toBe(
+    "Claude Code keeps no budget for a goal",
+  );
 
   expect(await ask("goalClear", codex, named)).toEqual({ answer: true, told: [{ cleared: { conversation: "c1" } }] });
   expect(await ask("goalClear", codex, named)).toEqual({ answer: false, told: [] });

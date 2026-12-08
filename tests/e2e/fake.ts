@@ -886,7 +886,7 @@ export async function installFakeCore(
           goal it was given for a request that changes nothing. */
       const keepGoal = (
         target: GoalTarget,
-        ask: "set" | "clear" | "pause" | "resume",
+        ask: "set" | "clear" | "pause" | "resume" | "budget",
         change: (goal: FakeGoal) => FakeGoal | null,
         generation?: string,
       ) => {
@@ -904,7 +904,7 @@ export async function installFakeCore(
         if (next === kept) return kept;
         const asked = next ?? kept;
         const known = asked.engine === "native" || asked.engine === "chord";
-        if ((ask === "pause" || ask === "resume") && !known) {
+        if ((ask === "pause" || ask === "resume" || ask === "budget") && !known) {
           throw new Error("a later version of Chord runs this goal");
         }
         const w = window as unknown as {
@@ -921,7 +921,7 @@ export async function installFakeCore(
             ask,
             objective: asked.objective,
             generation: asked.generation,
-            ...(ask === "set" && asked.budget !== undefined ? { budget: asked.budget } : {}),
+            ...((ask === "set" || ask === "budget") && asked.budget !== undefined ? { budget: asked.budget } : {}),
           });
         }
         if (next === null) delete goals[target.conversation];
@@ -3954,6 +3954,29 @@ export async function installFakeCore(
                 },
             generation,
           ),
+        goalBudget: async (target: GoalTarget, generation: string, budget: number | null) => {
+          const harness = goalHarness(target);
+          if (!harness.caps.goalBudget) throw new Error(`${harness.product} keeps no budget for a goal`);
+          return keepGoal(
+            target,
+            "budget",
+            (goal) => {
+              const used = goal.tokensUsed as number;
+              if (budget !== null && budget <= used) {
+                throw new Error(`a budget of ${budget} tokens is not more than the ${used} spent on the goal`);
+              }
+              if ((goal.budget ?? null) === budget) return goal;
+              const { budget: _was, ...rest } = goal;
+              return {
+                ...rest,
+                ...(budget === null ? {} : { budget }),
+                status: goal.status === "budgetSpent" ? "active" : goal.status,
+                updatedAt: Math.floor(Date.now() / 1000),
+              };
+            },
+            generation,
+          );
+        },
         onGoalChanged: async (handler: (event: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__goalChanged = handler;
           return () => {};
