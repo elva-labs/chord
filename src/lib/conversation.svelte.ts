@@ -159,6 +159,14 @@ export interface Task extends Timed {
   summary: string | null;
   /** The tool it last said it was using. */
   tool: string | null;
+  /** A subagent's kind as its agent named it apart from the call that
+      started it. */
+  role: string | null;
+  /** The name its agent gave a subagent, where it gives one. */
+  nickname: string | null;
+  /** The conversation of its own a subagent works in, where it has one;
+      each run of work in it is a task of its own. */
+  thread: string | null;
 }
 
 export interface ToolCall extends Timed {
@@ -1105,6 +1113,9 @@ export class Conversation {
           status: "running",
           summary: null,
           tool: null,
+          role: event.role ?? null,
+          nickname: event.nickname ?? null,
+          thread: event.thread ?? null,
           at: now,
           until: now,
         };
@@ -1126,6 +1137,8 @@ export class Conversation {
         if (task === undefined) break;
         if (event.tool !== null) task.tool = event.tool;
         if (event.description !== null) task.description = event.description;
+        if (event.role !== undefined && event.role !== null) task.role = event.role;
+        if (event.nickname !== undefined && event.nickname !== null) task.nickname = event.nickname;
         task.until = now;
         break;
       }

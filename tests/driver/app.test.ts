@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   By,
+  error,
   Key,
   until,
   type WebDriver,
@@ -51,6 +52,39 @@ async function clickEnabled(driver: WebDriver, selector: string, ms = 10_000) {
     `${selector} never took a click`,
   );
   await driver.findElement(By.css(selector)).click();
+}
+
+/** Closes the viewer once its close button takes clicks. The button is in the
+    DOM as soon as the viewer opens, while the column around it is still
+    being laid out beside the tree, and a click in that moment is refused as
+    not interactable; the click is tried again until the layout has settled. */
+async function closeViewer(driver: WebDriver, ms = 10_000) {
+  const close = "[data-testid='viewer'] .close";
+  let last: unknown;
+  await driver.wait(
+    async () => {
+      try {
+        const found = await driver.findElements(By.css(close));
+        if (found.length === 0) return false;
+        if (!(await found[0].isDisplayed()) || !(await found[0].isEnabled())) {
+          return false;
+        }
+        await found[0].click();
+        return true;
+      } catch (e) {
+        if (
+          e instanceof error.ElementNotInteractableError ||
+          e instanceof error.StaleElementReferenceError
+        ) {
+          last = e;
+          return false;
+        }
+        throw e;
+      }
+    },
+    ms,
+    `${close} never took a click: ${String(last)}`,
+  );
 }
 
 /** Clicks until what the click does has shown, since a window that has lost
@@ -499,7 +533,7 @@ describe("the real app", () => {
     await waitForPaneText(driver, "[data-testid='viewer']", "println");
     await field.clear();
     await (await located(driver, "[data-testid='mode-files']")).click();
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   // Editor mode on the real core: the agent moves to the right, a file is
@@ -684,7 +718,7 @@ describe("the real app", () => {
     expect(asked).toContain(
       "The user is looking at README.md in the viewer, the file as it is, lines 1 to 2 highlighted.",
     );
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   it("types the agent's command into a new terminal", async () => {
@@ -827,7 +861,7 @@ describe("the real app", () => {
     expect(await textOf(driver, "[data-testid='viewer-note']")).toBe(
       "It says hi now.",
     );
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   // The present tool the same way: a real PNG in the repository, presented
@@ -885,7 +919,7 @@ describe("the real app", () => {
     expect(
       (await textOf(driver, "[data-testid='media-fold']")).toLowerCase(),
     ).toContain("media (1)");
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   // An HTML page presented the same way loads the pictures in its own
@@ -945,7 +979,7 @@ describe("the real app", () => {
     expect(await textOf(driver, "[data-testid='media-page-missed']")).toContain(
       "../shot.png is outside the page's folder",
     );
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   // A page that links a stylesheet above its folder and a script beside it
@@ -1043,7 +1077,7 @@ describe("the real app", () => {
     expect(await textOf(driver, "[data-testid='media-page-anyhow']")).toBe(
       "Loaded anyhow for this presentation: 2 files",
     );
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
   });
 
   // The whole of the plugin system, end to end: a directory added as a
@@ -1287,7 +1321,7 @@ describe("the real app", () => {
       until.elementLocated(By.css("[data-testid='plugin-page']")),
       10_000,
     );
-    await (await located(driver, "[data-testid='viewer'] .close")).click();
+    await closeViewer(driver);
 
     // The tool, as the agent meets it: under the plugin's name on the
     // tool server, and answered by the process a call away.

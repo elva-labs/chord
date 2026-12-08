@@ -1198,6 +1198,15 @@ fn feed_taken_in(moved: &Moved, since: u64) {
     });
 }
 
+/// Waits until a pass of the window has written the sessions it holds to
+/// this machine's state.
+fn sessions_written(moved: &Moved) {
+    until("the window's sessions written", || {
+        let slot = moved.here.inner().slot();
+        slot.held.written_at.is_some() && !slot.held.writing
+    });
+}
+
 /// Runs the snapshot scheduler once and waits for its worker to end.
 fn cleanup(moved: &Moved) {
     let idle = || !moved.here.inner().slot().snapshots.working;
@@ -1215,6 +1224,10 @@ fn a_wake_past_the_grace_keeps_the_stream_taken_until_the_move_is_seen() {
     fs::write(moved.repo.join("README.md"), "hello, staged\n").unwrap();
     git(&moved.repo, &["add", "README.md"]);
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    // The window's write of the session is in before the snapshot's flush
+    // sends it, so no write of it is left over to meet `b`'s claim in a
+    // conflict, which would bring the move in without the feed.
+    sessions_written(&moved);
     let (key, snap) = moved.publish_here();
     // This machine's feed reads from here on wait at the gate, so none
     // brings the move before the test lets it.
@@ -1440,13 +1453,14 @@ fn a_move_worker_that_fails_to_start_takes_in_no_feed() {
 fn a_move_worker_that_panics_before_its_first_stage_takes_in_no_feed() {
     let moved = Moved::new("panic-before-stage");
     let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let once = panicked.clone();
+    let died = panicked.clone();
+    // Every worker dies, so that a later look, which the watch may make
+    // before or after the tick, leaves the move unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if !once.swap(true, Ordering::SeqCst) {
-                panic!("the move worker dies before its first stage");
-            }
+            died.store(true, Ordering::SeqCst);
+            panic!("the move worker dies before its first stage");
         }),
     );
     let took = moved_past_the_grace(&moved, &[TOKEN]);
@@ -1469,10 +1483,13 @@ fn a_batch_that_leaves_a_later_move_unhandled_takes_in_no_feed() {
     let moved = Moved::new("later-move");
     let calls = Arc::new(AtomicU64::new(0));
     let counted = calls.clone();
+    // Every move after the first dies, so that a later look, which the
+    // watch may make before or after the tick, leaves the second move
+    // unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            if counted.fetch_add(1, Ordering::SeqCst) >= 1 {
                 panic!("the move worker dies on the second move");
             }
         }),

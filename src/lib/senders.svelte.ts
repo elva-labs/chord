@@ -79,6 +79,9 @@ export interface Sender {
   workbench?: boolean;
   /** A plugin sent it, which the thread shows as it was sent. */
   plugin?: boolean;
+  /** It is what the session that started a subagent asked it, drawn as
+      that session's ask in a box of its own. */
+  asked?: boolean;
 }
 
 /** What a message the workbench sent of its own is kept under as its
