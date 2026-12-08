@@ -86,7 +86,7 @@ A Claude Code, Codex or Antigravity CLI conversation that is large and has gone 
 
 ## Goals
 
-A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. See [goals](reference/sessions.md#goals).
+A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. See [goals](reference/sessions.md#goals).
 
 ## Dropping files
 

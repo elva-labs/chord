@@ -3213,6 +3213,9 @@ impl Driver for Stream {
             Control::Revert { .. } => {
                 return Err("Claude Code goes back by starting again".into());
             }
+            Control::Goal { .. } => {
+                return Err("Claude Code takes no goal request in its stream".into());
+            }
         };
         Ok(Sending::Request { line, key })
     }

@@ -444,6 +444,15 @@ pub enum Event {
         read_at: Option<u64>,
         taken_at: u64,
     },
+    /// What an agent that runs goals of its own has of the conversation's
+    /// goal, as it told it on a change and on a resume; None where it has
+    /// none. `conversation` is the
+    /// agent's id for the conversation. The core keeps it with the goal
+    /// and tells the window of the goal, not of this.
+    Goal {
+        conversation: String,
+        goal: Option<crate::goals::Heard>,
+    },
     /// The turn that ends next was refused by the account's own usage
     /// limit, as the agent itself names the refusal, and by nothing else:
     /// a turn the user stopped, one that failed for any other reason and
@@ -1099,6 +1108,12 @@ pub trait Protocol: Send + Sync {
         None
     }
 
+    /// The engine for the agent's own goals, where they go through its
+    /// sessions with [`Control::Goal`]. None for an agent with none here.
+    fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        None
+    }
+
     /// Why a session of the agent is not started in a team's run, where
     /// it does not keep the run's holds as a conversation. None for an
     /// agent that does.
@@ -1147,6 +1162,16 @@ pub enum Control {
     /// it.
     Revert {
         turn: String,
+    },
+    /// Carries out `ask` for the conversation's goal in an agent that runs
+    /// goals of its own, `goal` being the goal as Chord keeps it once
+    /// carried out, or for a clear the goal that goes. A set takes the
+    /// place of any goal the agent had, with nothing spent on it. The
+    /// reply is the goal as the agent then has it, as a
+    /// [`crate::goals::Heard`], or null once cleared.
+    Goal {
+        ask: crate::goals::Ask,
+        goal: Box<crate::goals::Goal>,
     },
 }
 
@@ -5634,7 +5659,8 @@ pub(crate) mod tests {
                 | Control::Withdraw(_)
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
-                | Control::SetReadsOnly(_) => return Err("not here".into()),
+                | Control::SetReadsOnly(_)
+                | Control::Goal { .. } => return Err("not here".into()),
             };
             self.model = model.clone();
             Ok(Sending::Local {

@@ -199,6 +199,28 @@ fn start(name: &str, scenario: &str) -> Harness {
 }
 
 fn start_with(name: &str, scenario: &str, adjust: impl FnOnce(&mut Launch)) -> Harness {
+    let recorder = Arc::new(Recorder::default());
+    let sink: Arc<dyn crate::events::Sink> = recorder.clone();
+    start_on(
+        name,
+        scenario,
+        adjust,
+        Arc::new(Sessions::default()),
+        sink,
+        recorder,
+    )
+}
+
+/// A session started as [`start_with`] does, among `sessions`, its events
+/// told to `sink`, of which `recorder` hears what the test looks at.
+fn start_on(
+    name: &str,
+    scenario: &str,
+    adjust: impl FnOnce(&mut Launch),
+    sessions: Arc<Sessions>,
+    sink: Arc<dyn crate::events::Sink>,
+    recorder: Arc<Recorder>,
+) -> Harness {
     let dir = Arc::new(Scratch::new(&format!("codex-{name}")));
     let codex = dir.join("codex");
     crate::executable::write(&codex, STAND_IN).unwrap();
@@ -214,8 +236,6 @@ fn start_with(name: &str, scenario: &str, adjust: impl FnOnce(&mut Launch)) -> H
         ),
         ("CHORD_SESSION".to_string(), "the-parent".to_string()),
     ]);
-    let recorder = Arc::new(Recorder::default());
-    let sessions = Arc::new(Sessions::default());
     let mut launch = Launch {
         registry: crate::adapter::test_registry(),
         project: &dir,
@@ -238,7 +258,7 @@ fn start_with(name: &str, scenario: &str, adjust: impl FnOnce(&mut Launch)) -> H
     };
     adjust(&mut launch);
     let started = super::start(
-        recorder.clone(),
+        sink,
         Arc::clone(&sessions),
         &CODEX_APP_SERVER,
         &launch,
@@ -4068,4 +4088,406 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     crate::adapter::Codex.unplace(&c, &placed.receipt).unwrap();
     assert!(crate::codex::rollout_path(&c_home, &thread).is_none());
     assert!(crate::codex::thread_missing(&c_home, &thread));
+}
+
+/// A goal as Codex has it on the stand-in's thread: its tokens and
+/// seconds used, and when it was created and last updated.
+fn codex_goal(
+    objective: &str,
+    status: &str,
+    budget: Option<u64>,
+    used: (u64, u64),
+    at: (u64, u64),
+) -> String {
+    let budget = budget.map_or_else(|| "null".to_string(), |budget| budget.to_string());
+    format!(
+        r#"{{"threadId":"{THREAD}","objective":"{objective}","status":"{status}","tokenBudget":{budget},"tokensUsed":{},"timeUsedSeconds":{},"createdAt":{},"updatedAt":{}}}"#,
+        used.0, used.1, at.0, at.1
+    )
+}
+
+fn goal_updated(goal: &str) -> String {
+    notify(
+        "thread/goal/updated",
+        &format!(r#"{{"threadId":"{THREAD}","turnId":null,"goal":{goal}}}"#),
+    )
+}
+
+fn goal_answer(goal: &str) -> String {
+    format!(r#"reply {{"id":@ID@,"result":{{"goal":{goal}}}}}"#)
+}
+
+fn goal_cleared(was: bool) -> String {
+    format!(r#"reply {{"id":@ID@,"result":{{"cleared":{was}}}}}"#)
+}
+
+/// A core with its session store there, under a home of its own.
+fn goal_core(name: &str) -> (Scratch, crate::api::Core) {
+    let home = Scratch::new(&format!("codex-{name}-home"));
+    let core = crate::api::Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+    core.session_store_hand_over(crate::session_store::SessionData::default())
+        .unwrap();
+    (home, core)
+}
+
+/// A stand-in session among the core's integrated sessions, its events
+/// passing the core's goal tap as a session the core starts does.
+fn goal_session(
+    core: &crate::api::Core,
+    name: &str,
+    scenario: &str,
+    adjust: impl FnOnce(&mut Launch),
+) -> Harness {
+    let recorder = Arc::new(Recorder::default());
+    let sink = core.goal_tap(recorder.clone());
+    start_on(
+        name,
+        scenario,
+        adjust,
+        Arc::clone(&core.integrated),
+        sink,
+        recorder,
+    )
+}
+
+/// Waits until the goal the core keeps for the thread is as `what` wants,
+/// and hands it back.
+fn kept_until(
+    core: &crate::api::Core,
+    what: impl Fn(Option<&crate::goals::Goal>) -> bool,
+) -> Option<crate::goals::Goal> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let kept = core.session_store().unwrap().goal(THREAD).unwrap();
+        if what(kept.as_ref()) {
+            return kept;
+        }
+        assert!(Instant::now() < deadline, "the goal kept is {kept:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The thread's goal requests the stand-in read, by method and objective.
+fn goal_requests(h: &Harness) -> Vec<(String, Option<String>)> {
+    h.stdin()
+        .into_iter()
+        .filter(|line| {
+            line["method"]
+                .as_str()
+                .is_some_and(|method| method.starts_with("thread/goal/"))
+        })
+        .map(|line| {
+            (
+                line["method"].as_str().unwrap().to_string(),
+                line["params"]["objective"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_is_set_paused_resumed_and_cleared_in_the_thread_and_kept_as_codex_has_it() {
+    use crate::goals::{GoalEngine, GoalOrigin, GoalStatus, Kept};
+    let set = codex_goal("ship it", "active", Some(5000), (0, 0), (1000, 1000));
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        r#"has "origin":"user""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "objective":"ship it""#.into(),
+        r#"has "status":"active""#.into(),
+        r#"has "tokenBudget":5000"#.into(),
+        goal_answer(&set),
+        goal_updated(&set),
+        "await spent".into(),
+        goal_updated(&codex_goal(
+            "ship it",
+            "active",
+            Some(5000),
+            (1200, 30),
+            (1000, 1030),
+        )),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "status":"paused""#.into(),
+        r#"lacks "objective""#.into(),
+        goal_answer(&codex_goal(
+            "ship it",
+            "paused",
+            Some(5000),
+            (1200, 30),
+            (1000, 1040),
+        )),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "status":"active""#.into(),
+        goal_answer(&codex_goal(
+            "ship it",
+            "active",
+            Some(5000),
+            (1200, 30),
+            (1000, 1050),
+        )),
+        "await met".into(),
+        goal_updated(&codex_goal(
+            "ship it",
+            "complete",
+            Some(5000),
+            (4000, 90),
+            (1000, 1100),
+        )),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        notify(
+            "thread/goal/cleared",
+            &format!(r#"{{"threadId":"{THREAD}"}}"#),
+        ),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-lifecycle");
+    let h = goal_session(&core, "goal-lifecycle", &scenario, |_| {});
+    h.until_type("ready");
+
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship it", Some(5000))
+        .unwrap();
+    assert_eq!(set.engine, Kept::Known(GoalEngine::Native));
+    assert_eq!(set.origin, Kept::Known(GoalOrigin::User));
+    assert_eq!(
+        (set.status.clone(), set.paused),
+        (GoalStatus::Active, false)
+    );
+    assert_eq!(
+        (set.budget, set.set_at, set.updated_at),
+        (Some(5000), 1000, 1000)
+    );
+
+    // What Codex spends on it is kept with it as Codex tells it.
+    std::fs::write(h.dir.join("spent"), "").unwrap();
+    let spent = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.tokens_used == 1200)
+    })
+    .unwrap();
+    assert_eq!(spent.generation, set.generation);
+    assert_eq!((spent.seconds_used, spent.updated_at), (30, 1030));
+
+    // Pause and Resume are Codex's own paused and active.
+    let paused = core
+        .goal_pause(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap();
+    assert!(paused.paused);
+    assert_eq!(paused.status, GoalStatus::Active);
+    assert_eq!(paused.tokens_used, 1200);
+    let resumed = core
+        .goal_resume(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap();
+    assert!(!resumed.paused);
+
+    // Codex finds it met by itself.
+    std::fs::write(h.dir.join("met"), "").unwrap();
+    let met = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    assert_eq!((met.tokens_used, met.seconds_used), (4000, 90));
+    assert_eq!(met.generation, set.generation);
+
+    assert!(core
+        .goal_clear(THREAD, "codex", Some(&h.id), &set.generation)
+        .unwrap());
+    assert_eq!(kept_until(&core, |goal| goal.is_none()), None);
+    assert_eq!(
+        goal_requests(&h),
+        [
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("ship it".into())),
+            ("thread/goal/set".into(), None),
+            ("thread/goal/set".into(), None),
+            ("thread/goal/clear".into(), None),
+        ]
+    );
+    // The window hears of the goal, not of what Codex told of it.
+    assert!(h.events().iter().all(|event| event["type"] != "goal"));
+    h.stop();
+}
+
+#[test]
+fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
+    use crate::goals::{Goal, GoalEngine, GoalOrigin, GoalStatus, Kept};
+    let terminal = codex_goal("from the terminal", "active", None, (300, 12), (2000, 2010));
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/get""#.into(),
+        format!(r#"has "threadId":"{THREAD}""#),
+        goal_answer(&terminal),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "status":"paused""#.into(),
+        goal_answer(&codex_goal(
+            "from the terminal",
+            "paused",
+            None,
+            (300, 12),
+            (2000, 2020),
+        )),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-resumed");
+    // Chord kept a goal for the thread from before it was set again in
+    // Codex's terminal.
+    let older = Goal {
+        set_at: 1000,
+        ..Goal::new("older", None, GoalEngine::Native, 1000).unwrap()
+    };
+    core.session_store()
+        .unwrap()
+        .edit_goal(THREAD, |_| Ok(Some(older.clone())))
+        .unwrap();
+    let h = goal_session(&core, "goal-resumed", &scenario, |launch| {
+        launch.session = Some(THREAD);
+        launch.resume = true;
+    });
+    let adopted = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.objective == "from the terminal")
+    })
+    .unwrap();
+    assert_eq!(adopted.origin, Kept::Known(GoalOrigin::Harness));
+    assert_eq!(adopted.engine, Kept::Known(GoalEngine::Native));
+    assert_ne!(adopted.generation, older.generation);
+    assert_eq!(adopted.status, GoalStatus::Active);
+    assert_eq!((adopted.tokens_used, adopted.seconds_used), (300, 12));
+    assert_eq!((adopted.budget, adopted.set_at), (None, 2000));
+    // It is Chord's to pause like any other.
+    let paused = core
+        .goal_pause(THREAD, "codex", Some(&h.id), &adopted.generation)
+        .unwrap();
+    assert!(paused.paused);
+    assert_eq!(paused.origin, Kept::Known(GoalOrigin::Harness));
+    h.stop();
+}
+
+#[test]
+fn a_resumed_thread_with_no_goal_clears_the_one_chord_kept() {
+    use crate::goals::{Goal, GoalEngine};
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/get""#.into(),
+        r#"reply {"id":@ID@,"result":{"goal":null}}"#.into(),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-resumed-none");
+    let kept = Goal::new("cleared in the terminal", None, GoalEngine::Native, 1000).unwrap();
+    core.session_store()
+        .unwrap()
+        .edit_goal(THREAD, |_| Ok(Some(kept)))
+        .unwrap();
+    let h = goal_session(&core, "goal-resumed-none", &scenario, |launch| {
+        launch.session = Some(THREAD);
+        launch.resume = true;
+    });
+    assert_eq!(kept_until(&core, |goal| goal.is_none()), None);
+    h.stop();
+}
+
+#[test]
+fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"reply {"id":@ID@,"error":{"code":-32600,"message":"goals are off"}}"#.into(),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-refused");
+    let h = goal_session(&core, "goal-refused", &scenario, |_| {});
+    h.until_type("ready");
+    // The session runs another conversation than the one named.
+    let elsewhere = core
+        .goal_set("another-thread", "codex", Some(&h.id), "ship", None)
+        .unwrap_err();
+    assert_eq!(
+        elsewhere,
+        format!("the session {} is on another conversation", h.id)
+    );
+    // Nor is a goal set outside a session running in Chord.
+    assert_eq!(
+        core.goal_set(THREAD, "codex", None, "ship", None)
+            .unwrap_err(),
+        "Codex takes a goal in a session running in Chord"
+    );
+    assert_eq!(
+        core.goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+            .unwrap_err(),
+        "goals are off"
+    );
+    assert_eq!(core.session_store().unwrap().goal(THREAD).unwrap(), None);
+    assert_eq!(
+        goal_requests(&h),
+        [
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("ship".into())),
+        ]
+    );
+    h.stop();
+}
+
+#[test]
+fn a_goal_the_store_cannot_keep_leaves_codex_with_the_goal_kept() {
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "objective":"first""#.into(),
+        goal_answer(&codex_goal("first", "active", None, (0, 0), (1000, 1000))),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "objective":"second""#.into(),
+        goal_answer(&codex_goal("second", "active", None, (0, 0), (1100, 1100))),
+        // The store cannot keep the second: it is taken back, and the
+        // first set again in its place.
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(true),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        r#"has "objective":"first""#.into(),
+        goal_answer(&codex_goal("first", "active", None, (0, 0), (1200, 1200))),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-unkept");
+    let h = goal_session(&core, "goal-unkept", &scenario, |_| {});
+    h.until_type("ready");
+    let first = core
+        .goal_set(THREAD, "codex", Some(&h.id), "first", None)
+        .unwrap();
+    // The store's next write fails, as on a full disk.
+    let path = core.session_store().unwrap().path().to_path_buf();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    std::fs::create_dir_all(path.with_file_name(format!("{name}.tmp"))).unwrap();
+    assert!(core
+        .goal_set(THREAD, "codex", Some(&h.id), "second", None)
+        .is_err());
+    assert_eq!(
+        core.session_store().unwrap().goal(THREAD).unwrap(),
+        Some(first)
+    );
+    assert_eq!(
+        goal_requests(&h),
+        [
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("first".into())),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("second".into())),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/clear".into(), None),
+            ("thread/goal/set".into(), Some("first".into())),
+        ]
+    );
+    h.stop();
 }

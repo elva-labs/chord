@@ -114,6 +114,40 @@ struct GoalUndo<'a> {
     done: Option<&'a crate::goals::Goal>,
 }
 
+/// What an integrated session's agent told of its own goal: the
+/// conversation, where the count of goal requests for it stood when told,
+/// and the goal, None for none.
+type GoalHeard = (String, u64, Option<crate::goals::Heard>);
+
+/// A sink for an integrated session of a harness that runs goals of its
+/// own. What the agent tells of its goal is kept with the conversation's
+/// goal by a thread of the sink's own, in order, so the session's news
+/// never waits on a goal request that waits on the session; it does not go
+/// on to the window, which hears of the goal. Everything else goes on to
+/// `sink`.
+struct GoalTap {
+    sink: Arc<dyn Sink>,
+    lanes: Arc<crate::goals::Lanes>,
+    heard: std::sync::mpsc::Sender<GoalHeard>,
+}
+
+impl Sink for GoalTap {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if event != crate::integrated::INTEGRATED_EVENT || payload["type"] != "goal" {
+            self.sink.emit(event, payload);
+            return;
+        }
+        let Some(conversation) = payload["conversation"].as_str().filter(|c| !c.is_empty()) else {
+            return;
+        };
+        let Ok(goal) = serde_json::from_value(payload["goal"].clone()) else {
+            return;
+        };
+        let stamp = self.lanes.stamp(conversation);
+        let _ = self.heard.send((conversation.to_string(), stamp, goal));
+    }
+}
+
 pub struct Core {
     registry: adapter::Registry,
     pub sessions: Arc<Sessions>,
@@ -130,7 +164,7 @@ pub struct Core {
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
-    goal_lanes: crate::goals::Lanes,
+    goal_lanes: Arc<crate::goals::Lanes>,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -512,7 +546,7 @@ impl Core {
             plugins,
             settings,
             session_store,
-            goal_lanes: crate::goals::Lanes::default(),
+            goal_lanes: Arc::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -698,7 +732,7 @@ impl Core {
             .ok_or_else(|| "no home directory".to_string())
     }
 
-    fn session_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
+    pub(crate) fn session_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
         self.session_store
             .as_ref()
             .ok_or_else(|| "no home directory".to_string())
@@ -756,7 +790,7 @@ impl Core {
         let wanted = caps.goals.unwrap_or_default();
         crate::goals::Goal::new(objective, budget, wanted, 0)?;
         let store = self.goal_store()?;
-        self.goal_lanes.run(conversation, || {
+        self.goal_lanes.ask(conversation, || {
             let first = crate::goals::engine_for(adapter, &wanted.into())
                 .ok_or("no engine runs this goal")?;
             let runs = match first.admit(&target)? {
@@ -824,7 +858,7 @@ impl Core {
     ) -> Result<bool, String> {
         let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
-        self.goal_lanes.run(conversation, || {
+        self.goal_lanes.ask(conversation, || {
             let Some(goal) = store.goal(conversation)? else {
                 return Ok(false);
             };
@@ -932,11 +966,11 @@ impl Core {
     /// one whose sessions take a goal, and a session named is an
     /// integrated session here.
     fn goal_target<'a>(
-        &self,
+        &'a self,
         conversation: &'a str,
         harness: &'a str,
         session: Option<&'a str>,
-    ) -> Result<(&dyn adapter::Harness, crate::goals::Target<'a>), String> {
+    ) -> Result<(&'a dyn adapter::Harness, crate::goals::Target<'a>), String> {
         if conversation.is_empty() {
             return Err("a goal belongs to a conversation, and none was named".to_string());
         }
@@ -961,6 +995,7 @@ impl Core {
                 conversation,
                 harness,
                 session,
+                sessions: &self.integrated,
             },
         ))
     }
@@ -1073,7 +1108,7 @@ impl Core {
         let (adapter, target) = self.goal_target(conversation, harness, session)?;
         let store = self.goal_store()?;
         let none = || "this session has no goal".to_string();
-        self.goal_lanes.run(conversation, || {
+        self.goal_lanes.ask(conversation, || {
             let before = store.goal(conversation)?.ok_or_else(none)?;
             Self::goal_named(&before, generation)?;
             let mut goal = before.clone();
@@ -1105,6 +1140,42 @@ impl Core {
                 Err(error) => Err(reconciled(error)),
             }
         })
+    }
+
+    /// `sink` with what an integrated session's agent tells of its own goal
+    /// kept with the conversation's goal; `sink` as it is without a session
+    /// store to keep it in.
+    pub(crate) fn goal_tap(&self, sink: Arc<dyn Sink>) -> Arc<dyn Sink> {
+        let Some(store) = self.session_store.clone() else {
+            return sink;
+        };
+        let lanes = Arc::clone(&self.goal_lanes);
+        let (heard, hearing) = std::sync::mpsc::channel::<GoalHeard>();
+        let keeping = Arc::clone(&lanes);
+        // Ends once the session's sink, the tap, is gone.
+        std::thread::spawn(move || {
+            for (conversation, stamp, goal) in hearing {
+                Self::goal_heard(&keeping, &store, &conversation, stamp, goal.as_ref());
+            }
+        });
+        Arc::new(GoalTap { sink, lanes, heard })
+    }
+
+    /// Keeps what an agent told of `conversation`'s goal, `heard`, with the
+    /// goal kept, unless a goal request began or ended since it was told
+    /// at `stamp`: that request's answer is the goal as the agent has it.
+    /// A store that cannot keep it leaves the goal as it was, to be told
+    /// again on the agent's next change or resume.
+    fn goal_heard(
+        lanes: &crate::goals::Lanes,
+        store: &crate::session_store::SessionStore,
+        conversation: &str,
+        stamp: u64,
+        heard: Option<&crate::goals::Heard>,
+    ) {
+        let _ = lanes.heard(conversation, stamp, || {
+            store.edit_goal(conversation, |kept| Ok(crate::goals::heard(kept, heard)))
+        });
     }
 
     /// Whether a switch of the settings is on, as stored, or as by default
@@ -1974,6 +2045,10 @@ impl Core {
         let sink = match self.limits_dir(agent, config_dir, &environment.vars) {
             Some(dir) => self.limits.tap(Arc::clone(&self.sink), agent, dir),
             None => Arc::clone(&self.sink),
+        };
+        let sink = match protocol.goals() {
+            Some(_) => self.goal_tap(sink),
+            None => sink,
         };
         let kept = Run {
             session: session.clone(),
@@ -4181,7 +4256,7 @@ mod tests {
             plugins: None,
             settings: None,
             session_store: None,
-            goal_lanes: crate::goals::Lanes::default(),
+            goal_lanes: Arc::default(),
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
