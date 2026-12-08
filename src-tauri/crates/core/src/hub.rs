@@ -97,6 +97,25 @@ pub enum Replay {
     Refused,
 }
 
+/// How a client joined: what it was replayed, the number of the latest
+/// event as it joined, and the ptys running then, each with the offsets its
+/// ring holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub replay: Replay,
+    pub latest: u64,
+    pub ptys: Vec<PtyAt>,
+}
+
+/// A running pty and the offsets of the first byte its ring holds and of
+/// the next it writes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PtyAt {
+    pub id: String,
+    pub start: u64,
+    pub end: u64,
+}
+
 /// What `pty_attach` answers: where the bytes sent start, and whether that
 /// is later than the offset asked for because the ring no longer held it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,35 +188,67 @@ impl Hub {
         closer: Option<Closer>,
         after: Option<u64>,
     ) -> (ClientId, Replay) {
+        self.join(writer, closer, after, 0, |_| None)
+    }
+
+    /// Takes a client as [`Hub::connect`] does, agreed on `protocol`, and
+    /// sends it the line `first` makes of how it joined ahead of anything
+    /// else: the answer to a hello, which says what the client missed. It
+    /// runs under the hub's lock, so it must not call into the core.
+    pub fn join(
+        &self,
+        writer: Box<dyn Write + Send>,
+        closer: Option<Closer>,
+        after: Option<u64>,
+        protocol: u32,
+        first: impl FnOnce(&Joined) -> Option<String>,
+    ) -> (ClientId, Replay) {
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
         let id = state.next_client;
         state.next_client += 1;
         state.empty_since = None;
-        let replay = match after {
-            None => Replay::Fresh,
-            Some(after) => {
-                self.trim(&mut state, Instant::now());
-                match state.tail(after) {
-                    Some(lines) => {
-                        let events = lines.len();
-                        // The log is bounded, so its tail goes in whatever
-                        // the queue's own limit.
-                        for line in lines {
-                            queue.put(line, usize::MAX);
-                        }
-                        Replay::Tail { events }
-                    }
-                    None => Replay::Refused,
-                }
-            }
+        self.trim(&mut state, Instant::now());
+        let (replay, lines) = match after {
+            None => (Replay::Fresh, Vec::new()),
+            Some(after) => match state.tail(after) {
+                Some(lines) => (
+                    Replay::Tail {
+                        events: lines.len(),
+                    },
+                    lines,
+                ),
+                None => (Replay::Refused, Vec::new()),
+            },
         };
+        let joined = Joined {
+            replay: replay.clone(),
+            latest: state.next_seq - 1,
+            ptys: state
+                .rings
+                .iter()
+                .filter(|(_, ring)| ring.ended.is_none())
+                .map(|(pty, ring)| PtyAt {
+                    id: pty.clone(),
+                    start: ring.start,
+                    end: ring.end(),
+                })
+                .collect(),
+        };
+        // The answer and the log's tail are bounded, so they go in whatever
+        // the queue's own limit.
+        if let Some(line) = first(&joined) {
+            queue.put(line.into(), usize::MAX);
+        }
+        for line in lines {
+            queue.put(line, usize::MAX);
+        }
         state.clients.insert(
             id,
             Client {
                 queue: Arc::clone(&queue),
                 closer,
-                protocol: 0,
+                protocol,
             },
         );
         drop(state);
