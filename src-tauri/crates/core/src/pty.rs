@@ -40,6 +40,18 @@ struct Session {
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The child's pid, for asking the OS where it is working.
     pid: Option<u32>,
+    /// Whether the child is the user's shell, as in the terminal panel,
+    /// rather than an agent or a command started on its own.
+    shell: bool,
+}
+
+/// What the idle limit reads of a pty: whether it is a shell at its prompt,
+/// which is when the shell itself is the terminal's foreground process
+/// group. A shell running a command, or any other child, is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub id: String,
+    pub at_prompt: bool,
 }
 
 #[derive(Default)]
@@ -58,6 +70,52 @@ impl Sessions {
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
     }
+
+    /// Marks a pty as the user's shell.
+    pub fn mark_shell(&self, id: &str) {
+        if let Some(session) = self.inner.lock().expect("sessions lock").get_mut(id) {
+            session.shell = true;
+        }
+    }
+
+    /// Every pty here, each with whether it is a shell at its prompt.
+    pub fn standings(&self) -> Vec<Standing> {
+        self.inner
+            .lock()
+            .expect("sessions lock")
+            .iter()
+            .map(|(id, session)| Standing {
+                id: id.clone(),
+                at_prompt: session.shell && at_prompt(session),
+            })
+            .collect()
+    }
+
+    /// The ids of every pty here.
+    pub fn ids(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .expect("sessions lock")
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Whether the child is the terminal's foreground process group, so that
+/// nothing it started has the terminal. Where the OS will not say, it is
+/// taken as busy.
+#[cfg(unix)]
+fn at_prompt(session: &Session) -> bool {
+    match (session.master.process_group_leader(), session.pid) {
+        (Some(leader), Some(pid)) => u32::try_from(leader).is_ok_and(|leader| leader == pid),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn at_prompt(_: &Session) -> bool {
+    false
 }
 
 fn next_id() -> String {
@@ -115,6 +173,7 @@ pub fn spawn(
             writer,
             killer,
             pid,
+            shell: false,
         },
     );
 

@@ -3449,6 +3449,12 @@ impl Core {
         !self.integrated.ids().is_empty()
     }
 
+    /// Every integrated session not being stopped, each with its
+    /// conversation and whether it is at work.
+    pub fn integrated_standings(&self) -> Vec<crate::integrated::Standing> {
+        crate::integrated::standings(&self.integrated)
+    }
+
     /// Stops every integrated session, and waits a few seconds for them to
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
@@ -3472,14 +3478,28 @@ impl Core {
     ) -> Result<String, String> {
         let environment = env::environment();
         let command = shell::command(project, &environment.vars);
-        pty::spawn(
+        let id = pty::spawn(
             Arc::clone(&self.sink),
             Arc::clone(&self.sessions),
             command,
             size(cols, rows),
             output,
             (),
-        )
+        )?;
+        self.sessions.mark_shell(&id);
+        Ok(id)
+    }
+
+    /// Every pty, each with whether it is a shell at its prompt.
+    pub fn pty_standings(&self) -> Vec<pty::Standing> {
+        self.sessions.standings()
+    }
+
+    /// Kills every pty: for a daemon asked to stop.
+    pub fn pty_kill_all(&self) {
+        for id in self.sessions.ids() {
+            let _ = pty::kill(&self.sessions, &id);
+        }
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's
