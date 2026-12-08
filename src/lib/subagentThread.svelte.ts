@@ -54,3 +54,57 @@ export function provideThreadOpener(opener: ThreadOpener | null) {
 export function threadOpener(): ThreadOpener | null {
   return getContext<ThreadOpener | null | undefined>(OPENER) ?? null;
 }
+
+/** What a read of a subagent's conversation came to. */
+export type ThreadRead<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+/**
+ * Reads a subagent's conversation one read at a time. A read asked for
+ * while another is out waits as the one that follows it: a poll does not
+ * wait, and is dropped, while a read that must see the latest records does,
+ * and its answer replaces that of the read it follows. An answer lands
+ * only for the thread last asked for, and never once the reader is
+ * disposed.
+ */
+export function threadReader<T>(read: (thread: string) => Promise<T>, apply: (outcome: ThreadRead<T>) => void) {
+  let current: string | null = null;
+  let running = false;
+  let pending: string | null = null;
+  let disposed = false;
+
+  async function run(thread: string) {
+    running = true;
+    let outcome: ThreadRead<T>;
+    try {
+      outcome = { ok: true, value: await read(thread) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    running = false;
+    if (disposed) return;
+    if (pending !== null) {
+      const next = pending;
+      pending = null;
+      void run(next);
+      return;
+    }
+    if (thread === current) apply(outcome);
+  }
+
+  return {
+    /** Asks for a read of the thread: `follow` has it wait for the read
+        out now, where a poll is dropped. */
+    request(thread: string, follow = false) {
+      if (disposed) return;
+      const switched = thread !== current;
+      current = thread;
+      if (!running) void run(thread);
+      else if (follow || switched) pending = thread;
+    },
+    /** Lets no answer land from now on. */
+    dispose() {
+      disposed = true;
+      pending = null;
+    },
+  };
+}
