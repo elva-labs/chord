@@ -26,7 +26,9 @@
 //! from the user. A try is each time the goal was found not met and work
 //! went on, so the cap stops every engine at the same point. A check that
 //! finds it not met is recorded apart from the try, which is counted only
-//! once work did go on.
+//! once work did go on. The turns a harness that runs goals of its own
+//! starts by itself are not counted as tries, so the cap does not stop
+//! them.
 //!
 //! Every field of a kept goal defaults on read, and fields and values it
 //! does not know are kept through writes, so the store is read by the

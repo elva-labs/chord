@@ -4557,6 +4557,77 @@ fn a_codex_without_goals_chats_on_and_refuses_goal_requests_leaving_the_goal_kep
 }
 
 #[test]
+fn codex_goes_on_with_a_goal_by_itself_and_chord_counts_none_of_its_turns_as_tries() {
+    use crate::goals::GoalStatus;
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&codex_goal("ship", "active", None, (0, 0), (1000, 1000))),
+        "await go".into(),
+        // Six turns Codex starts on its own for the goal, with no message
+        // from the user between them.
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-1","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (100, 1), (1000, 1001))),
+        done("goal-1", "completed"),
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-2","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (200, 2), (1000, 1002))),
+        done("goal-2", "completed"),
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-3","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (300, 3), (1000, 1003))),
+        done("goal-3", "completed"),
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-4","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (400, 4), (1000, 1004))),
+        done("goal-4", "completed"),
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-5","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (500, 5), (1000, 1005))),
+        done("goal-5", "completed"),
+        notify(
+            "turn/started",
+            &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"goal-6","status":"inProgress","items":[]}}}}"#),
+        ),
+        goal_updated(&codex_goal("ship", "active", None, (600, 6), (1000, 1006))),
+        done("goal-6", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-goes-on");
+    let h = goal_session(&core, "goal-goes-on", &scenario, |_| {});
+    h.until_type("ready");
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+        .unwrap();
+    std::fs::write(h.dir.join("go"), "").unwrap();
+    let went_on = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.tokens_used == 600)
+    })
+    .unwrap();
+    // Chord's cap of five tries in a row does not hold Codex's own turns:
+    // none is counted, and Codex is not paused after the fifth.
+    assert_eq!(went_on.generation, set.generation);
+    assert_eq!((went_on.tries, went_on.paused), (0, false));
+    assert_eq!(went_on.status, GoalStatus::Active);
+    assert_eq!(h.sent("thread/goal/set").len(), 1);
+    h.stop();
+}
+
+#[test]
 fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
     let scenario = [
         ready_scenario(),

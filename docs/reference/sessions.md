@@ -1892,7 +1892,10 @@ it is stuck, when its budget is spent and when a usage limit holds it.
 Chord keeps each change Codex tells, with the tokens and time Codex says
 it spent, and the window hears of it as a goal changed. Pause and Resume
 are Codex's own paused and active: a paused goal gets no more work from
-Codex. A goal Chord stopped after its tries is paused in Codex too. Codex
+Codex. Codex goes on with an active goal by itself, turn after turn, and
+in this version Chord counts none of those turns as tries, so the cap of
+five tries in a row below does not stop a Codex goal: Pause, its budget and
+Codex's own judgement do. A goal Chord stopped is paused in Codex too. Codex
 gives no reason when it finds a goal not met, so a Codex goal has no last
 check.
 
