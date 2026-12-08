@@ -47,6 +47,12 @@ pub(crate) struct State {
     pub offline: bool,
     /// Records by kind and id.
     pub records: BTreeMap<(String, String), Record>,
+    /// The kind each page of records was listed for, in order, `None`
+    /// for a page of every kind.
+    pub listed: Vec<Option<String>>,
+    /// Kinds whose every page of records names a next one, as a listing
+    /// longer than a client reads.
+    pub unending: BTreeSet<String>,
     /// The change feed, from position 1.
     pub feed: Vec<FeedItem>,
     /// Changes answered per page of the feed.
@@ -669,17 +675,21 @@ impl State {
             }
             (Method::Get, ["records"]) => {
                 let kind = query_value(query, "kind");
+                self.listed.push(kind.clone());
                 let records = self
                     .records
                     .values()
                     .filter(|record| kind.as_deref().is_none_or(|kind| record.kind == kind))
                     .cloned()
                     .collect();
+                let next = kind
+                    .filter(|kind| self.unending.contains(kind))
+                    .map(|_| "more".to_string());
                 json(
                     200,
                     &RecordPage {
                         records,
-                        next: None,
+                        next,
                         feed: self.feed.len() as u64,
                     },
                 )
