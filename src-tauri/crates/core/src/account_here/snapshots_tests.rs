@@ -2237,8 +2237,9 @@ fn cleanup_does_not_delete_a_stream_adopted_after_candidate_selection() {
     assert!(candidates.contains(&uploaded.stream.unwrap()));
     assert!(publish_conversation_test(&engine, &project, &uploaded));
     drop(lease);
+    let generation = w.here.inner().slot().generation;
     w.here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
@@ -2281,8 +2282,9 @@ fn cleanup_completion_preserves_a_newer_persisted_delete_backoff() {
     let inner = w.here.inner().clone();
     let worker_engine = engine.clone();
     let worker = std::thread::spawn(move || {
+        let generation = inner.slot().generation;
         inner.execute_snapshot_jobs(
-            &worker_engine,
+            (&worker_engine, generation),
             None,
             SnapshotLimits::default(),
             Vec::new(),
@@ -2321,8 +2323,9 @@ fn cleanup_does_not_clear_backoff_while_a_locked_stream_is_still_pending() {
     engine.add_pending_delete_stream(orphan).unwrap();
     let retry = (Some(T0), 3);
     engine.set_stream_delete_retry(retry).unwrap();
+    let generation = w.here.inner().slot().generation;
     w.here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
@@ -2412,8 +2415,9 @@ fn fetchable(engine: &Engine, snap: &WorkSnapshot) -> bool {
 fn sweep(here: &AccountHere, now: u64, fed: Option<u64>) {
     let engine = here.inner().slot().engine.clone().unwrap();
     let tasks = engine.stream_tasks(now, fed).unwrap();
+    let generation = here.inner().slot().generation;
     here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
@@ -2552,8 +2556,9 @@ fn the_delete_retry_waits_for_not_before_and_spares_the_stream_work_names() {
     let listed = engine.stream_tasks(now, Some(now)).unwrap().pending_deletes;
     assert!(!listed.contains(&first_id), "{listed:?}");
     // The pass checks the time again for a stream handed to it anyway.
+    let generation = w.here.inner().slot().generation;
     w.here.inner().execute_snapshot_jobs(
-        &engine,
+        (&engine, generation),
         None,
         SnapshotLimits::default(),
         Vec::new(),
@@ -2813,4 +2818,190 @@ fn a_snapshot_worker_that_panics_while_deleting_leaves_the_scheduler_free() {
             .is_some()
             && w.work_snapshot().0.and_then(|snap| snap.stream) != before
     });
+}
+
+/// Sends once when dropped, a panic included.
+struct SendOnDrop(std::sync::mpsc::Sender<()>);
+
+impl Drop for SendOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+/// Holds the next periodic worker for `engine` once it is admitted, until
+/// `release` sends; `ended` hears when its run is over, a panic included.
+struct HeldRun {
+    reached: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    ended: std::sync::mpsc::Receiver<()>,
+    key: usize,
+}
+
+impl HeldRun {
+    fn on(engine: &Arc<Engine>) -> HeldRun {
+        let (reach, reached) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (end, ended) = std::sync::mpsc::channel();
+        let gates = std::sync::Mutex::new(Some((reach, released, end)));
+        let key = Arc::as_ptr(engine) as usize;
+        super::AROUND_EXECUTE.lock().unwrap().insert(
+            key,
+            Arc::new(move |run: &mut dyn FnMut()| {
+                let taken = gates.lock().unwrap().take();
+                let Some((reach, released, end)) = taken else {
+                    return run();
+                };
+                let _end = SendOnDrop(end);
+                let _ = reach.send(());
+                let _ = released.recv_timeout(Duration::from_secs(60));
+                run();
+            }),
+        );
+        HeldRun {
+            reached,
+            release,
+            ended,
+            key,
+        }
+    }
+}
+
+impl Drop for HeldRun {
+    fn drop(&mut self) {
+        super::AROUND_EXECUTE.lock().unwrap().remove(&self.key);
+    }
+}
+
+/// Makes a snapshot of the world's one checkout due now.
+fn snapshot_due(w: &SnapWorld, file: &str) {
+    fs::write(w.repo.join(file), format!("// {file}\n")).unwrap();
+    let now = w.clock.now();
+    let mut slot = w.here.inner().slot();
+    let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+    entry.ran_since_snapshot = true;
+    entry.turn_end_due = Some(now);
+    entry.last_taken_at = None;
+}
+
+/// The account's generation moves on, and its worker holds the scheduler,
+/// the delete reservation and the checkout's upload, as a replacement
+/// account's worker would. Gives the stream the entry names.
+fn a_newer_generation_holds_everything(w: &SnapWorld) -> Option<Id> {
+    let mut slot = w.here.inner().slot();
+    slot.generation += 1;
+    slot.snapshots.working = true;
+    slot.snapshots.deleting = true;
+    let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
+    entry.uploading = true;
+    entry.stream
+}
+
+fn assert_the_newer_holds_survive(w: &SnapWorld, stream: Option<Id>) {
+    let slot = w.here.inner().slot();
+    assert!(slot.snapshots.working, "the scheduler hold was freed");
+    assert!(slot.snapshots.deleting, "the delete reservation was freed");
+    let entry = slot.snapshots.checkouts.values().next().unwrap();
+    assert!(entry.uploading, "the upload reservation was freed");
+    assert_eq!(entry.stream, stream, "a stale completion updated the entry");
+}
+
+/// A periodic worker admitted with cleanup and an upload is held before its
+/// run while the account's generation moves on and the newer generation
+/// takes every hold. The old worker then runs, or dies deleting.
+fn an_old_worker_held_before_its_run(name: &str, panics: bool) {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new(name);
+    let first = snapshot_with(&w, "v1.rs", true);
+    snapshot_with(&w, "v2.rs", false);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let due = not_before(&engine, &stream_of(&first)).expect("journaled");
+    if panics {
+        let path = format!("/v1/transcripts/{}", stream_of(&first));
+        w.server.hook(move |request| {
+            if request.method == Method::Delete && request.path() == path {
+                panic!("the old worker dies while deleting");
+            }
+        });
+    }
+    w.clock.advance(due - w.clock.now() + 60_000);
+    feed_taken_in(&w.here, &w.clock, due);
+    snapshot_due(&w, "v3.rs");
+
+    let run = HeldRun::on(&engine);
+    drop(held);
+    w.here.run_snapshots_now();
+    run.reached.recv_timeout(Duration::from_secs(60)).unwrap();
+    {
+        let slot = w.here.inner().slot();
+        assert!(slot.snapshots.deleting, "the cleanup was not admitted");
+        assert!(slot.snapshots.checkouts.values().all(|e| e.uploading));
+    }
+
+    let stream = a_newer_generation_holds_everything(&w);
+    run.release.send(()).unwrap();
+    run.ended.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_the_newer_holds_survive(&w, stream);
+}
+
+#[test]
+fn an_old_worker_held_before_its_run_frees_none_of_a_newer_generations_holds() {
+    an_old_worker_held_before_its_run("old-worker-runs", false);
+}
+
+#[test]
+fn an_old_worker_that_panics_after_a_generation_change_frees_none_of_its_holds() {
+    an_old_worker_held_before_its_run("old-worker-panics", true);
+}
+
+/// A periodic worker is uploading when the account's generation moves on
+/// and the newer generation reserves the same checkout. The old upload
+/// then ends, or dies.
+fn a_generation_change_during_an_upload(name: &str, panics: bool) {
+    use crate::account_signin::http::Method;
+
+    let w = SnapWorld::new(name);
+    snapshot_with(&w, "v1.rs", true);
+    let held = hold_worker(&w.here);
+    let engine = w.here.inner().slot().engine.clone().unwrap();
+    let (reach, reached) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let gates = std::sync::Mutex::new(Some((reach, released)));
+    w.server.hook(move |request| {
+        if request.method == Method::Post && request.path().ends_with("/segments") {
+            let taken = gates.lock().unwrap().take();
+            if let Some((reach, released)) = taken {
+                let _ = reach.send(());
+                let _ = released.recv_timeout(Duration::from_secs(60));
+                if panics {
+                    panic!("the old upload dies");
+                }
+            }
+        }
+    });
+    snapshot_due(&w, "v2.rs");
+
+    let run = HeldRun::on(&engine);
+    drop(held);
+    w.here.run_snapshots_now();
+    run.reached.recv_timeout(Duration::from_secs(60)).unwrap();
+    run.release.send(()).unwrap();
+    reached.recv_timeout(Duration::from_secs(60)).unwrap();
+
+    let stream = a_newer_generation_holds_everything(&w);
+    release.send(()).unwrap();
+    run.ended.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_the_newer_holds_survive(&w, stream);
+}
+
+#[test]
+fn an_upload_that_ends_after_a_generation_change_leaves_the_newer_reservation() {
+    a_generation_change_during_an_upload("upload-ends-across-generations", false);
+}
+
+#[test]
+fn an_upload_that_panics_after_a_generation_change_leaves_the_newer_reservation() {
+    a_generation_change_during_an_upload("upload-panics-across-generations", true);
 }

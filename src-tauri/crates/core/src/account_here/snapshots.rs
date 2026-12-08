@@ -295,17 +295,20 @@ impl Drop for DeletingGuard<'_> {
     }
 }
 
-/// Clears `uploading` on a checkout and wakes waiters if a worker panics.
+/// Clears `uploading` on a checkout and wakes waiters if a worker panics,
+/// while the slot is of the generation the upload was reserved in.
 struct UploadLockGuard<'a> {
     inner: &'a Inner,
+    generation: u64,
     checkout: PathBuf,
     armed: bool,
 }
 
 impl<'a> UploadLockGuard<'a> {
-    fn new(inner: &'a Inner, checkout: PathBuf) -> Self {
+    fn new(inner: &'a Inner, generation: u64, checkout: PathBuf) -> Self {
         Self {
             inner,
+            generation,
             checkout,
             armed: true,
         }
@@ -321,6 +324,9 @@ impl Drop for UploadLockGuard<'_> {
         if self.armed {
             {
                 let mut slot = self.inner.slot();
+                if slot.generation != self.generation {
+                    return;
+                }
                 if let Some(entry) = slot.snapshots.checkouts.get_mut(&self.checkout) {
                     entry.uploading = false;
                 }
@@ -637,6 +643,7 @@ impl Inner {
             )
         };
 
+        let reserved: Vec<PathBuf> = snap_jobs.iter().map(|job| job.checkout.clone()).collect();
         let inner = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("account-snapshots".into())
@@ -645,21 +652,31 @@ impl Inner {
                     inner: &inner,
                     generation,
                 };
-                inner.execute_snapshot_jobs(
-                    &engine,
-                    runner.as_ref(),
-                    limits,
-                    since_jobs,
-                    (tasks.pending_deletes, fed),
-                    snap_jobs,
-                );
+                let run = || {
+                    inner.execute_snapshot_jobs(
+                        (&engine, generation),
+                        runner.as_ref(),
+                        limits,
+                        since_jobs,
+                        (tasks.pending_deletes, fed),
+                        snap_jobs,
+                    )
+                };
+                #[cfg(test)]
+                around_execute(&engine, run);
+                #[cfg(not(test))]
+                run();
             });
         if spawned.is_err() {
             let mut slot = self.slot();
-            slot.snapshots.working = false;
-            slot.snapshots.deleting = false;
-            for entry in slot.snapshots.checkouts.values_mut() {
-                entry.uploading = false;
+            if slot.generation == generation {
+                slot.snapshots.working = false;
+                slot.snapshots.deleting = false;
+                for checkout in &reserved {
+                    if let Some(entry) = slot.snapshots.checkouts.get_mut(checkout) {
+                        entry.uploading = false;
+                    }
+                }
             }
         }
     }
@@ -687,7 +704,7 @@ impl Inner {
             }
         }
         let moving = self.checkouts_moving();
-        let (engine, limits, jobs, wait_checkouts) = {
+        let (engine, generation, limits, jobs, wait_checkouts) = {
             let mut slot = self.slot();
             let Some(engine) = slot.engine.clone() else {
                 return true;
@@ -750,7 +767,13 @@ impl Inner {
             if wait_checkouts.is_empty() {
                 return true;
             }
-            (engine, slot.snapshots.limits, jobs, wait_checkouts)
+            (
+                engine,
+                slot.generation,
+                slot.snapshots.limits,
+                jobs,
+                wait_checkouts,
+            )
         };
 
         let flush_done = Arc::new(AtomicBool::new(jobs.is_empty()));
@@ -762,7 +785,8 @@ impl Inner {
                 .spawn(move || {
                     let mut any_stamped = false;
                     for job in jobs {
-                        let mut guard = UploadLockGuard::new(&inner, job.checkout.clone());
+                        let mut guard =
+                            UploadLockGuard::new(&inner, generation, job.checkout.clone());
                         let outcome = run_one_job(&engine, &job, limits, &*inner.time);
                         if matches!(
                             outcome,
@@ -773,7 +797,7 @@ impl Inner {
                         ) {
                             any_stamped = true;
                         }
-                        inner.apply_job_done(&job.checkout, outcome);
+                        inner.apply_job_done(generation, &job.checkout, outcome);
                         guard.disarm();
                         inner.poke();
                     }
@@ -785,6 +809,9 @@ impl Inner {
                 });
             if spawned.is_err() {
                 let mut slot = self.slot();
+                if slot.generation != generation {
+                    return false;
+                }
                 for path in &wait_checkouts {
                     if let Some(entry) = slot.snapshots.checkouts.get_mut(path) {
                         entry.uploading = false;
@@ -971,14 +998,13 @@ impl Inner {
 
     fn execute_snapshot_jobs(
         &self,
-        engine: &Engine,
+        (engine, generation): (&Engine, u64),
         runner: Option<&Arc<crate::account_sync::Runner>>,
         limits: SnapshotLimits,
         since_jobs: Vec<(PathBuf, String, u64)>,
         (pending_deletes, fed): (Vec<Id>, Option<u64>),
         snap_jobs: Vec<SnapJob>,
     ) {
-        let generation = self.slot().generation;
         let deleting = DeletingGuard(self, generation);
         let mut queued = QueuedGuard {
             inner: self,
@@ -1050,7 +1076,7 @@ impl Inner {
             queued
                 .checkouts
                 .retain(|checkout| *checkout != job.checkout);
-            let mut guard = UploadLockGuard::new(self, job.checkout.clone());
+            let mut guard = UploadLockGuard::new(self, generation, job.checkout.clone());
             let outcome = run_one_job(engine, &job, limits, &*self.time);
             match &outcome {
                 JobDone::Cleared { stamped: s, .. } => {
@@ -1066,7 +1092,7 @@ impl Inner {
                 }
                 _ => {}
             }
-            self.apply_job_done(&job.checkout, outcome);
+            self.apply_job_done(generation, &job.checkout, outcome);
             guard.disarm();
             self.poke();
         }
@@ -1092,8 +1118,14 @@ impl Inner {
         }
     }
 
-    fn apply_job_done(&self, checkout: &Path, outcome: JobDone) {
+    /// Records how a snapshot reserved in `generation` ended, unless the
+    /// account changed since: the checkout's entry then belongs to a newer
+    /// generation, which may be uploading it itself.
+    fn apply_job_done(&self, generation: u64, checkout: &Path, outcome: JobDone) {
         let mut slot = self.slot();
+        if slot.generation != generation {
+            return;
+        }
         let mut queued_delete_at: Option<u64> = None;
         if let Some(entry) = slot.snapshots.checkouts.get_mut(checkout) {
             entry.uploading = false;
@@ -1515,6 +1547,36 @@ pub(super) struct At(pub(super) u64);
 impl Time for At {
     fn now(&self) -> u64 {
         self.0
+    }
+}
+
+/// What a test does around a periodic snapshot worker's run, from after it
+/// was admitted to when the run ends, by the engine it runs for. The hook
+/// is handed the run and calls it.
+#[cfg(test)]
+pub(super) type AroundExecute = Arc<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
+
+#[cfg(test)]
+pub(super) static AROUND_EXECUTE: std::sync::Mutex<BTreeMap<usize, AroundExecute>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn around_execute(engine: &Arc<Engine>, run: impl FnOnce()) {
+    // Taken with the hooks unlocked, since a hook may block or panic.
+    let found = AROUND_EXECUTE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(Arc::as_ptr(engine) as usize))
+        .cloned();
+    let mut run = Some(run);
+    let mut once = || {
+        if let Some(run) = run.take() {
+            run();
+        }
+    };
+    match found {
+        Some(hook) => hook(&mut once),
+        None => once(),
     }
 }
 
