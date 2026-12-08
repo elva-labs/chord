@@ -24,7 +24,15 @@ pub(super) struct CoreSeat {
     pub(super) runs: Arc<Mutex<HashMap<String, Run>>>,
     pub(super) registry: crate::adapter::Registry,
     pub(super) home: Option<PathBuf>,
+    /// What judges in a test in place of a harness's judge.
+    #[cfg(test)]
+    pub(super) judging: Judging,
 }
+
+/// A judge a test puts in place of a harness's, where it put one.
+#[cfg(test)]
+pub(crate) type Judging =
+    Arc<Mutex<Option<Box<dyn Fn(&Turn) -> Result<Answer, String> + Send + Sync>>>>;
 
 /// What goal work is carried out with, keeping goals in `store`, in
 /// order per conversation by `lanes`.
@@ -67,6 +75,10 @@ impl CoreSeat {
 impl Seat for CoreSeat {
     fn goal(&self, conversation: &str) -> Option<Goal> {
         self.store.as_ref()?.goal(conversation).ok().flatten()
+    }
+
+    fn peek(&self, conversation: &str) -> Option<Goal> {
+        self.store.as_ref()?.peek_goal(conversation)
     }
 
     fn report(
@@ -130,6 +142,15 @@ impl Seat for CoreSeat {
     }
 
     fn judge(&self, session: &str, turn: &Turn) -> Result<Answer, String> {
+        #[cfg(test)]
+        if let Some(judge) = self
+            .judging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            return judge(turn);
+        }
         let run = self.run(session).ok_or("the session is not running")?;
         let home = self.home.as_deref().ok_or("no home directory")?;
         let vars = crate::env::environment().vars.clone();
@@ -297,13 +318,13 @@ mod tests {
     use crate::goals::MOST_TRIES;
     use crate::scratch::Scratch;
 
-    /// A store with a goal Chord runs for `c1`.
     /// A desk keeping goals in `store`, in order by `lanes`, for a turn's
     /// report.
     fn reported(store: &Arc<SessionStore>, lanes: &Arc<Lanes>) -> crate::goal_watch::Desk {
         desk(store, lanes, &Arc::default())
     }
 
+    /// A store with a goal Chord runs for `c1`.
     fn store_with(
         name: &str,
         change: impl FnOnce(&mut Goal),
@@ -574,6 +595,23 @@ mod tests {
         );
         assert!(owed(&restarted).is_none());
         assert_eq!(restarted.goal("c1").unwrap().unwrap(), read);
+    }
+
+    /// The goal loop's peek at a goal answers while the store's lock is
+    /// held, as a goal request holds it while the session it waits on
+    /// says something: the goal as last written, its setting and engine.
+    #[test]
+    fn a_peek_at_the_goal_answers_while_the_store_is_held() {
+        let (_home, store, goal) = store_with("goal-peek-held", |goal| goal.tries = 2);
+        let (peeked, _) = store
+            .hold_goal("c1", |_| (store.peek_goal("c1"), None))
+            .unwrap();
+        let peeked = peeked.unwrap();
+        assert_eq!(
+            (peeked.generation, peeked.engine.known()),
+            (goal.generation, Some(GoalEngine::Chord))
+        );
+        assert!(store.peek_goal("c2").is_none());
     }
 
     /// The goal a reservation paused goes on once the user resumes it.

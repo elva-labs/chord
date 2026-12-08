@@ -316,6 +316,13 @@ fn a_message_of_the_user_s_counts_tries_afresh_and_chord_s_own_does_not() {
     );
     assert_eq!(seat.kept().tries, 1);
 
+    // A command of the harness's own goal, as the watch of its goal sends.
+    hear(
+        &goals,
+        json!({"id": "int-1", "type": "message", "message": "m-goal", "state": "sent", "text": "/goal clear", "images": [], "goal": true}),
+    );
+    assert_eq!(seat.kept().tries, 1);
+
     hear(
         &goals,
         json!({"id": "int-1", "type": "message", "message": "m-user", "state": "sent", "text": "try the other way", "images": []}),

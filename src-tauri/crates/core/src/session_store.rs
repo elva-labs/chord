@@ -1134,6 +1134,17 @@ impl SessionStore {
         Ok(self.get()?.data.goals.get(id).cloned())
     }
 
+    /// The goal kept for conversation `id` as the store's file last had
+    /// it, read without the store's lock and without applying what is
+    /// owed to it: every write replaces the file whole, so a read sees
+    /// one write or the one before it. None where the file cannot be read.
+    pub fn peek_goal(&self, id: &str) -> Option<Goal> {
+        match read_file(&resolve_path(&self.path)) {
+            Found::Whole(data) => data.goals.get(id).cloned(),
+            Found::Missing | Found::Unreadable(_) => None,
+        }
+    }
+
     /// Writes the try owed to the goal of conversation `id`, if one is.
     /// Where it cannot be written, says why.
     pub fn settle_goal(&self, id: &str) -> Result<(), String> {
@@ -1152,7 +1163,9 @@ impl SessionStore {
     /// Chord on the store changes the goal meanwhile. `hold` hands back a
     /// goal to keep in place of the one it was given, or None to leave the
     /// store as it is; a goal written is told to the window as
-    /// [`Self::edit_goal`] tells it.
+    /// [`Self::edit_goal`] tells it. A try owed to the goal is written
+    /// first, as [`Self::edit_goal`] does: where it cannot be, `hold` is
+    /// not run and the answer says why.
     pub fn hold_goal<R>(
         &self,
         id: &str,

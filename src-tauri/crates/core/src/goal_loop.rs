@@ -17,7 +17,10 @@
 //! time for a session. Each is taken with the goal's generation as it was
 //! when it was said, and a turn's end with the session's revision, so that
 //! a goal cleared or set again meanwhile, or a turn that is no longer the
-//! last, is never acted on.
+//! last, is never acted on. That generation is peeked at, as
+//! [`Seat::peek`] says, never read under the store's lock: a session's
+//! events may go out while a goal request holds that lock and waits on
+//! the session.
 //!
 //! Every turn that ends counts its tokens and time for its goal. A turn
 //! the usage limit refused leaves the goal waiting for the limit, and the
@@ -92,6 +95,15 @@ pub enum Refused {
 pub trait Seat: Send + Sync {
     /// The goal kept for `conversation`, if any.
     fn goal(&self, conversation: &str) -> Option<Goal>;
+
+    /// The goal kept for `conversation` as the store last wrote it, read
+    /// without waiting for the store's lock, which a goal request may
+    /// hold while it waits on the session whose event is heard. A try
+    /// owed to the goal is not applied: what it changes is never the
+    /// goal's setting or its engine.
+    fn peek(&self, conversation: &str) -> Option<Goal> {
+        self.goal(conversation)
+    }
 
     /// Makes `change` to the goal of `conversation` while it is the
     /// setting `generation` names, in order with the goal's requests.
@@ -268,10 +280,11 @@ impl GoalLoop {
         })
     }
 
-    /// The generation of the goal Chord runs for `conversation`, now.
+    /// The generation of the goal Chord runs for `conversation`, now, as
+    /// peeked at.
     fn chord_goal(&self, conversation: &str) -> Option<String> {
         self.seat
-            .goal(conversation)
+            .peek(conversation)
             .filter(|goal| goal.engine.known() == Some(GoalEngine::Chord))
             .map(|goal| goal.generation)
     }
@@ -358,7 +371,9 @@ impl GoalLoop {
                         } else {
                             heard.queued.remove(&message);
                         }
-                        if payload["text"].is_string() && !own {
+                        // A command of the harness's own goal, as the
+                        // watch of its goal sends one, is not the user's.
+                        if payload["text"].is_string() && !own && payload["goal"] != true {
                             heard.revision += 1;
                             heard.held = None;
                             let conversation = heard.conversation.clone()?;

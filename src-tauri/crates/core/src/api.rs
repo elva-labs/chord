@@ -136,6 +136,9 @@ pub struct Core {
     goal_lanes: Arc<crate::goals::Lanes>,
     /// Chord's goal loop, which hears the integrated sessions' turns.
     goal_loop: Arc<crate::goal_loop::GoalLoop>,
+    /// What judges in a test in place of a harness's judge.
+    #[cfg(test)]
+    judging: goal_seat::Judging,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
         any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -514,6 +517,8 @@ impl Core {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        #[cfg(test)]
+        let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: session_store.clone(),
             lanes: Arc::clone(&goal_lanes),
@@ -521,6 +526,8 @@ impl Core {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: home.clone(),
+            #[cfg(test)]
+            judging: Arc::clone(&judging),
         }));
         Self {
             registry,
@@ -534,6 +541,8 @@ impl Core {
             session_store,
             goal_lanes,
             goal_loop,
+            #[cfg(test)]
+            judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
@@ -965,6 +974,46 @@ impl Core {
         self.goal_desk()?.report(conversation, generation, change)
     }
 
+    /// Has `judge` judge every goal Chord's judge runs, for a test.
+    #[cfg(test)]
+    pub(crate) fn judge_with(
+        &self,
+        judge: impl Fn(&crate::judge::Turn) -> Result<crate::judge::Answer, String>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        *self.judging.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::new(judge));
+    }
+
+    /// What a request `ask` about `done`, the goal of `conversation` that
+    /// the store kept before it, makes of the engine and the store once it
+    /// failed with `error`, as [`Core::goal_reconciled`] does for a goal
+    /// request, for a test. Answers with the error as the request would.
+    #[cfg(test)]
+    pub(crate) fn goal_reconcile(
+        &self,
+        conversation: &str,
+        harness: &str,
+        session: Option<&str>,
+        ask: crate::goals::Ask,
+        done: &crate::goals::Goal,
+        error: &str,
+    ) -> Result<String, String> {
+        let (adapter, target) = self.goal_target(conversation, harness, session)?;
+        let store = self.goal_store()?;
+        let engine =
+            crate::goals::engine_for(adapter, &done.engine).ok_or("no engine runs this goal")?;
+        let undo = GoalUndo {
+            engine,
+            ask,
+            done: Some(done),
+        };
+        Ok(self.goal_lanes.run(conversation, || {
+            Self::goal_reconciled(adapter, &target, store, Some(done), undo, error.to_string())
+        }))
+    }
+
     /// The integrated sessions it runs, for a test that starts one itself.
     #[cfg(test)]
     pub(crate) fn integrated_sessions(&self) -> Arc<crate::integrated::Sessions> {
@@ -1136,6 +1185,9 @@ impl Core {
             }
             (failed, restored)
         };
+        // Where the store cannot be held, as where a try owed to the goal
+        // cannot be written, the engine is left with the goal as the
+        // request read it, without the store's lock.
         let (failed, kept) = store
             .hold_goal(target.conversation, reconcile)
             .unwrap_or_else(|_| (reconcile(before.cloned()).0, Ok(())));
@@ -1256,6 +1308,29 @@ impl Core {
                 Err(error) => Err(reconciled(error)),
             }
         })
+    }
+
+    /// `sink` for an integrated session of `harness`, with `conversation`
+    /// its conversation as far as known at its start, as every goal is
+    /// kept through: the watch of [`Core::goal_tap`] where the harness
+    /// runs goals of its own, and Chord's goal loop, which hears each turn
+    /// of every session, around it.
+    pub(crate) fn goals_tap(
+        &self,
+        sink: Arc<dyn Sink>,
+        harness: &str,
+        conversation: Option<String>,
+    ) -> Arc<dyn Sink> {
+        let native = self
+            .registry
+            .adapter_for(harness)
+            .is_some_and(|adapter| adapter.goals().is_some());
+        let sink = if native {
+            self.goal_tap(sink, harness, conversation)
+        } else {
+            sink
+        };
+        self.goal_loop.tap(sink)
     }
 
     /// `sink` for an integrated session of `harness`, a harness that runs
@@ -2153,12 +2228,7 @@ impl Core {
             Some(dir) => self.limits.tap(Arc::clone(&self.sink), agent, dir),
             None => Arc::clone(&self.sink),
         };
-        let sink = match adapter.goals() {
-            Some(_) => self.goal_tap(sink, agent, session.clone()),
-            None => sink,
-        };
-        // Chord's goal loop hears each turn of the session.
-        let sink = self.goal_loop.tap(sink);
+        let sink = self.goals_tap(sink, agent, session.clone());
         let kept = Run {
             session: session.clone(),
             compaction: Some(compaction),
@@ -4363,6 +4433,8 @@ pub(crate) mod tests {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
+        #[cfg(test)]
+        let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: None,
             lanes: Arc::clone(&goal_lanes),
@@ -4370,6 +4442,7 @@ pub(crate) mod tests {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: Some(home.to_path_buf()),
+            judging: Arc::clone(&judging),
         }));
         Core {
             registry,
@@ -4384,6 +4457,8 @@ pub(crate) mod tests {
             session_store: None,
             goal_lanes,
             goal_loop,
+            #[cfg(test)]
+            judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
                 not(target_env = "musl")
