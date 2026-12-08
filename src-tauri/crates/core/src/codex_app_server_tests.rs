@@ -6642,3 +6642,95 @@ fn a_resumed_session_takes_up_a_subagent_of_its_conversation_set_working() {
     let reading = read(&mut driver, child_asks(202, "stranger", json!(null)));
     assert!(reading.events.is_empty());
 }
+
+#[test]
+fn a_subagent_whose_run_ended_asks_only_once_set_working_again() {
+    let ended_by: [(&str, Value); 3] = [
+        (
+            "a close",
+            collab(
+                "close",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+        ),
+        (
+            "a wait",
+            collab(
+                "wa",
+                "wait",
+                json!({"child-1": {"status": "completed", "message": "Done."}}),
+            ),
+        ),
+        (
+            "its turn",
+            notification(
+                "turn/completed",
+                json!({"threadId": "child-1", "turn": {"id": "ct", "status": "completed", "items": [], "error": null}}),
+            ),
+        ),
+    ];
+    for (how, end) in ended_by {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        events(
+            &mut driver,
+            &[
+                spawn(
+                    "item/completed",
+                    "sp",
+                    json!({"child-1": {"status": "running"}}),
+                ),
+                end,
+            ],
+        );
+        let late = read(&mut driver, child_elicits(203, "child-1"));
+        assert!(late.events.is_empty(), "{how}: {:?}", late.events);
+        assert!(
+            written(&late.writes)
+                .iter()
+                .any(|line| line["id"] == 203 && line.get("result").is_some()),
+            "{how}: declined"
+        );
+
+        // Given more to do, it may ask under that call.
+        let mut again = collab("more", "followupTask", json!({"child-1": {}}));
+        again["method"] = json!("item/started");
+        again["params"]["item"]["status"] = json!("inProgress");
+        events(&mut driver, &[again]);
+        let asked = read(&mut driver, child_elicits(204, "child-1"));
+        assert!(
+            matches!(&asked.events[..], [Event::PermissionAsked { parent: Some(parent), .. }] if parent == "more"),
+            "{how}: {:?}",
+            asked.events
+        );
+    }
+    // Its own thread starting a turn again is new work too.
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(
+        &mut driver,
+        &[
+            spawn(
+                "item/completed",
+                "sp",
+                json!({"child-1": {"status": "running"}}),
+            ),
+            collab(
+                "close",
+                "closeAgent",
+                json!({"child-1": {"status": "shutdown"}}),
+            ),
+            notification(
+                "turn/started",
+                json!({"threadId": "child-1", "turn": {"id": "ct2", "status": "inProgress", "items": []}}),
+            ),
+        ],
+    );
+    let asked = read(&mut driver, child_elicits(205, "child-1"));
+    assert!(
+        matches!(&asked.events[..], [Event::PermissionAsked { .. }]),
+        "{:?}",
+        asked.events
+    );
+}

@@ -940,9 +940,20 @@ struct Child {
     /// Its last run's task is still told as at work.
     open: bool,
     /// It works for the session's turn that runs, which started it or set
-    /// it working again: only then are its requests and its own thread's
-    /// word this session's.
+    /// it working again: only then are its own thread's turns this
+    /// session's.
     active: bool,
+    /// A call has given it more to do since its last run ended, which no
+    /// run has taken up yet.
+    pending: bool,
+}
+
+impl Child {
+    /// It may ask the user: while it works for the turn that runs and has
+    /// a run at work, or more to do that a run is yet to take up.
+    fn may_ask(&self) -> bool {
+        self.active && (self.open || self.pending)
+    }
 }
 
 /// How a subagent's state as Codex gives it ends its task, or None while
@@ -2679,6 +2690,7 @@ impl AppServer {
         // working.
         for child in self.children.values_mut() {
             child.active = false;
+            child.pending = false;
         }
         self.roles.clear();
         self.ended = self.turn.take().or(text(&turn["id"]));
@@ -2953,6 +2965,7 @@ impl AppServer {
                 let child = self.known_child(&thread, call);
                 child.active = true;
                 if !child.open {
+                    child.pending = true;
                     child.call = call.to_string();
                     child.prompt = text(&item["prompt"]);
                 }
@@ -2971,6 +2984,7 @@ impl AppServer {
                     named: self.roles.remove(&thread).unwrap_or_default(),
                     open: false,
                     active: true,
+                    pending: false,
                 },
             );
             self.start_run(&thread, out);
@@ -3024,6 +3038,7 @@ impl AppServer {
                 named: Named::default(),
                 open: false,
                 active: false,
+                pending: false,
             });
         if let Some(named) = named {
             child.named = named;
@@ -3038,6 +3053,7 @@ impl AppServer {
             return;
         };
         child.open = true;
+        child.pending = false;
         let task = run_task(thread, &child.call, &child.runs);
         child.runs.push(task.clone());
         out.events.push(Event::TaskStarted {
@@ -3068,6 +3084,7 @@ impl AppServer {
             return;
         };
         child.open = false;
+        child.pending = false;
         out.events.push(Event::TaskFinished {
             task: child
                 .runs
@@ -3082,13 +3099,12 @@ impl AppServer {
     }
 
     /// The call that set working the subagent whose thread a message
-    /// names, where it is one of this session's that works for the turn
-    /// that runs.
+    /// names, where it is one of this session's that may ask now.
     fn child_of(&self, params: &Value) -> Option<String> {
         let thread = params["threadId"].as_str()?;
         self.children
             .get(thread)
-            .filter(|child| child.active)
+            .filter(|child| child.may_ask())
             .map(|child| child.call.clone())
     }
 
