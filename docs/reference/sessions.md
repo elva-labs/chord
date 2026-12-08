@@ -1907,7 +1907,8 @@ as a fresh setting, with what Codex spent on it and none of Chord's tries,
 shows as set by the harness, and a request made for the goal before it is
 refused. A pause or resume Codex carries out on a goal changed in its
 terminal meanwhile is refused, and the goal Codex answered with is kept
-as such a fresh setting. A goal Chord kept that the thread no longer has is cleared, and
+as such a fresh setting. Where another Chord set the goal again or cleared
+it meanwhile, Codex is instead left with the goal the store keeps. A goal Chord kept that the thread no longer has is cleared, and
 Chord's own goal takes what Codex spent on it meanwhile. Codex's news of the goal is taken in the order Codex told it:
 what it told before the answer to one of Chord's requests is passed over,
 and what it told after, such as the goal met or changed in the terminal a
