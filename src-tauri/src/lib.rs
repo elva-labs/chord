@@ -1914,6 +1914,7 @@ fn goal_request(
             let conversation = params["conversation"].as_str().unwrap_or_default();
             let harness = params["harness"].as_str().unwrap_or_default();
             let session = params["session"].as_str();
+            let generation = params["generation"].as_str().unwrap_or_default();
             match method {
                 "goal_set" => value(core.goal_set(
                     conversation,
@@ -1922,9 +1923,13 @@ fn goal_request(
                     params["objective"].as_str().unwrap_or_default(),
                     params["budget"].as_u64(),
                 )?),
-                "goal_clear" => value(core.goal_clear(conversation, harness, session)?),
-                "goal_pause" => value(core.goal_pause(conversation, harness, session)?),
-                _ => value(core.goal_resume(conversation, harness, session)?),
+                "goal_clear" => {
+                    value(core.goal_clear(conversation, harness, session, generation)?)
+                }
+                "goal_pause" => {
+                    value(core.goal_pause(conversation, harness, session, generation)?)
+                }
+                _ => value(core.goal_resume(conversation, harness, session, generation)?),
             }
         }
         Route::Remote { host, .. } => {
@@ -1956,7 +1961,7 @@ async fn goal_set(
     blocking(move || goal_request(core, remotes, &project, "goal_set", params)).await
 }
 
-/// Clears the goal of a conversation.
+/// Clears the goal of a conversation, the setting of it `generation` names.
 #[tauri::command]
 async fn goal_clear(
     core: State<'_, Arc<Core>>,
@@ -1965,13 +1970,14 @@ async fn goal_clear(
     conversation: String,
     harness: String,
     session: Option<String>,
+    generation: String,
 ) -> Result<Value, String> {
     let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
-    let params = json!({ "conversation": conversation, "harness": harness, "session": session });
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
     blocking(move || goal_request(core, remotes, &project, "goal_clear", params)).await
 }
 
-/// Pauses the goal of a conversation: no more goal turns after the running one.
+/// Pauses the goal of a conversation: no more goal turns after the running one, the setting of it `generation` names.
 #[tauri::command]
 async fn goal_pause(
     core: State<'_, Arc<Core>>,
@@ -1980,13 +1986,14 @@ async fn goal_pause(
     conversation: String,
     harness: String,
     session: Option<String>,
+    generation: String,
 ) -> Result<Value, String> {
     let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
-    let params = json!({ "conversation": conversation, "harness": harness, "session": session });
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
     blocking(move || goal_request(core, remotes, &project, "goal_pause", params)).await
 }
 
-/// Resumes the goal of a conversation.
+/// Resumes the goal of a conversation, the setting of it `generation` names.
 #[tauri::command]
 async fn goal_resume(
     core: State<'_, Arc<Core>>,
@@ -1995,9 +2002,10 @@ async fn goal_resume(
     conversation: String,
     harness: String,
     session: Option<String>,
+    generation: String,
 ) -> Result<Value, String> {
     let (core, remotes) = (Arc::clone(&core), Arc::clone(&remotes));
-    let params = json!({ "conversation": conversation, "harness": harness, "session": session });
+    let params = json!({ "conversation": conversation, "harness": harness, "session": session, "generation": generation });
     blocking(move || goal_request(core, remotes, &project, "goal_resume", params)).await
 }
 

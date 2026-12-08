@@ -558,7 +558,8 @@ struct SessionStoreUpdateParams {
 
 /// A request about a conversation's goal: the conversation, the harness it
 /// runs on and the integrated session running it, where one is, with the
-/// objective and budget a set gives.
+/// objective and budget a set gives, and the setting of the goal a clear,
+/// pause or resume is for.
 #[derive(Deserialize)]
 struct GoalParams {
     conversation: String,
@@ -566,9 +567,20 @@ struct GoalParams {
     #[serde(default)]
     session: Option<String>,
     #[serde(default)]
+    generation: Option<String>,
+    #[serde(default)]
     objective: String,
     #[serde(default)]
     budget: Option<u64>,
+}
+
+impl GoalParams {
+    /// The setting of the goal a request about an existing goal is for.
+    fn generation(&self) -> Result<&str, String> {
+        self.generation
+            .as_deref()
+            .ok_or_else(|| "name the setting of the goal the request is for".to_string())
+    }
 }
 
 #[derive(Deserialize)]
@@ -1269,15 +1281,30 @@ pub fn dispatch(
         }
         "goal_clear" => {
             let p: GoalParams = parse(params)?;
-            value(core.goal_clear(&p.conversation, &p.harness, p.session.as_deref())?)
+            value(core.goal_clear(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
         }
         "goal_pause" => {
             let p: GoalParams = parse(params)?;
-            value(core.goal_pause(&p.conversation, &p.harness, p.session.as_deref())?)
+            value(core.goal_pause(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
         }
         "goal_resume" => {
             let p: GoalParams = parse(params)?;
-            value(core.goal_resume(&p.conversation, &p.harness, p.session.as_deref())?)
+            value(core.goal_resume(
+                &p.conversation,
+                &p.harness,
+                p.session.as_deref(),
+                p.generation()?,
+            )?)
         }
         "run_end" => {
             let p: RunParams = parse(params)?;
@@ -2534,7 +2561,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let conversation = "protocol-goal-codex";
-        let codex = json!({ "conversation": conversation, "harness": "codex" });
 
         // A goal is kept in the store, which must be there first.
         assert!(goal(
@@ -2572,6 +2598,11 @@ mod tests {
         let stored = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
         assert_eq!(stored["data"]["goals"][conversation], set);
 
+        // A request about the goal names the setting of it it is for.
+        let unnamed = json!({ "conversation": conversation, "harness": "codex" });
+        assert!(goal("goal_pause", unnamed).is_err());
+        let codex = json!({ "conversation": conversation, "harness": "codex",
+                            "generation": set["generation"] });
         let paused = goal("goal_pause", codex.clone()).unwrap();
         assert_eq!(paused["paused"], json!(true));
         assert_eq!(told().len(), 1);
@@ -2589,7 +2620,19 @@ mod tests {
         assert_eq!(events[0].1, json!({ "conversation": conversation }));
         assert_eq!(goal("goal_clear", codex.clone()).unwrap(), json!(false));
         assert!(goal("goal_pause", codex.clone()).is_err());
-        assert!(goal("goal_resume", codex).is_err());
+        assert!(goal("goal_resume", codex.clone()).is_err());
+
+        // A clear made for a goal since set again leaves the new one.
+        let again = goal(
+            "goal_set",
+            json!({ "conversation": conversation, "harness": "codex", "objective": "ship" }),
+        )
+        .unwrap();
+        told();
+        assert!(goal("goal_clear", codex).is_err());
+        assert!(told().is_empty());
+        let stored = dispatch(&core, "session_store_get", Value::Null, no_output).unwrap();
+        assert_eq!(stored["data"]["goals"][conversation], again);
 
         // The stub stands in for Codex's own goals and took each request.
         let asked: Vec<crate::goals::Ask> = crate::goals::NATIVE
@@ -2598,7 +2641,10 @@ mod tests {
             .map(|recorded| recorded.ask)
             .collect();
         use crate::goals::Ask;
-        assert_eq!(asked, [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear]);
+        assert_eq!(
+            asked,
+            [Ask::Set, Ask::Pause, Ask::Resume, Ask::Clear, Ask::Set]
+        );
         let first = &crate::goals::NATIVE.asked(conversation)[0];
         assert_eq!(first.harness, "codex");
         assert_eq!(first.session, None);
