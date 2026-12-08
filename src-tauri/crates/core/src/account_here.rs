@@ -717,6 +717,8 @@ struct Slot {
     this_label: Option<String>,
     /// When the machines were last listed and when each was last seen.
     machines: elsewhere::Machines,
+    /// Whether the account holds this machine's running version.
+    version: version::Version,
     /// The sessions the window holds, and when they are written.
     held: elsewhere::Held,
     /// Work-snapshot scheduling and upload state per checkout.
@@ -1354,6 +1356,7 @@ impl Inner {
             slot.asked = None;
             slot.asked_after = None;
             slot.looked = None;
+            slot.version = version::Version::default();
             slot.runner.replace(runner)
         };
         if let Some(before) = before {
@@ -1581,6 +1584,7 @@ impl Inner {
                 while let Some(inner) = weak.upgrade() {
                     inner.look();
                     inner.list_machines_if_wanted();
+                    inner.announce_version_if_due();
                     inner.write_sessions_if_due();
                     inner.act_on_moves_if_due();
                     inner.run_snapshots_if_due();
@@ -2049,6 +2053,8 @@ mod setup;
 #[path = "account_here/snapshots.rs"]
 mod snapshots;
 mod streams;
+#[path = "account_here/version.rs"]
+mod version;
 
 pub use afterwards::{MovedAwayView, Stage as MoveStage};
 pub use continuing::{
