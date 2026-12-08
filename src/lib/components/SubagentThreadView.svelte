@@ -99,7 +99,7 @@
     root={session.cwd ?? session.project}
     {intro}
     agent={harnessLabel(session.agent)}
-    sender={() => ({ id: null, name: parent, key: null })}
+    sender={() => ({ id: null, name: parent, key: null, asked: true })}
   />
   <div class="foot">
     <div class="held" data-testid="subagent-thread-held">
