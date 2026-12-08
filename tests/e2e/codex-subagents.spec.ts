@@ -130,6 +130,12 @@ test.describe("Codex's own subagents", () => {
     );
     expect(over).toBe(true);
     await expect(view(page).getByTestId("subagent-thread-held")).toContainText("Write to it there.");
+    // A long name for the session stays on one line, whole in the tooltip.
+    const back = view(page).getByTestId("subagent-thread-back");
+    await expect(back).toHaveAttribute("title", `Back to ${parent}`);
+    await expect(view(page).getByTestId("subagent-thread-parent")).toHaveAttribute("title", parent!);
+    expect((await back.boundingBox())!.height).toBeLessThan(30);
+    expect((await view(page).getByTestId("subagent-thread-held").boundingBox())!.height).toBeLessThan(60);
 
     // The header names it under its session, with its kind.
     const header = page.locator(`${AGENT} > header`);
@@ -175,6 +181,62 @@ test.describe("Codex's own subagents", () => {
     await expect(step.getByTestId("step-subagent")).toContainText("explorer");
     await step.getByTestId("step-thread-link").click();
     await expect(view(page)).toHaveAttribute("data-thread", "child-map");
+  });
+
+  test("the session under an open subagent takes no keyboard, and has it back when it closes", async ({ page }) => {
+    await working(page);
+    await childThread(page, "child-map", MAP);
+    await spawn(page, "child-map", MAP, "explorer");
+    const sends = () => agent(page, `return f.calls.filter((c) => c.method === "send").length;`) as Promise<number>;
+    const before = await sends();
+    await row(page, MAP).click();
+    await expect(view(page)).toBeVisible();
+    // The keyboard starts in it, and the session's composer is out of reach.
+    await expect(view(page)).toBeFocused();
+    await expect(shown(page)).toHaveAttribute("inert", "");
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press("Tab");
+      const within = await page.evaluate(() => {
+        const at = document.activeElement;
+        return at === null || at === document.body ? "body" : at.closest("[data-testid='conversation']") !== null ? "session" : "other";
+      });
+      expect(within).not.toBe("session");
+    }
+    await page.keyboard.type("Not for the session");
+    await page.keyboard.press("Enter");
+    expect(await sends()).toBe(before);
+    await expect(view(page)).toBeVisible();
+
+    // Back, with the keyboard still in it, leads it to the composer.
+    await view(page).getByTestId("subagent-thread-back").focus();
+    await page.keyboard.press("Enter");
+    await expect(view(page)).toHaveCount(0);
+    await expect(shown(page)).not.toHaveAttribute("inert", /.*/);
+    await expect(input(page)).toBeFocused();
+    await expect(input(page)).toHaveValue("");
+  });
+
+  test("reads a subagent's conversation one read at a time, and none after it is left", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await working(page);
+    await childThread(page, "child-map", MAP);
+    await spawn(page, "child-map", MAP, "explorer");
+    const reads = () =>
+      agent(page, `return f.calls.filter((c) => c.method === "history" && c.options.session === "child-map").length;`) as Promise<number>;
+    await agent(page, `f.holdHistory();`);
+    await row(page, MAP).click();
+    await expect(view(page)).toBeVisible();
+    // The polls that come while the first read is out are not started.
+    await page.waitForTimeout(8500);
+    expect(await reads()).toBe(1);
+    // Left while the read is out, its answer lands on nothing.
+    await view(page).getByTestId("subagent-thread-back").click();
+    await expect(view(page)).toHaveCount(0);
+    await agent(page, `f.releaseHistory();`);
+    await page.waitForTimeout(4500);
+    expect(await reads()).toBe(1);
+    expect(errors).toEqual([]);
   });
 
   for (const appearance of ["light", "dark"] as const) {
