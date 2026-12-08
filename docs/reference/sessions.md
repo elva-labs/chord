@@ -1927,11 +1927,14 @@ is a goal of Claude Code's own, kept in place of Chord's with its last
 check and tries. Chord's goal is set in the session where the transcript
 holds none or an older one, and one Chord paused or stopped is cleared
 there. A transcript that is there and cannot be read changes nothing. A
-goal cleared from the window is remembered with its setting, or with the
-set Chord asked for and had no answer to: the session's start clears that
-setting in Claude Code where it still holds it, including the first
-setting of the objective since that set was asked, and takes up only a
-setting made after it.
+goal cleared from the window is remembered with its setting, and with the
+messages that carried each set or resume of it Claude Code had not
+answered: the session's start clears that setting in Claude Code where it
+still holds it, or a setting one of those messages made, carried out after
+the clear, and takes up a setting made after it. Claude Code's transcript
+writes each `/goal` command under the id of the message that carried it,
+right after the setting it made, so a setting typed in the terminal is told
+from one of Chord's even with the same objective.
 
 After the fifth try Chord stops the turn and clears the goal in the
 session, before Claude Code's own limit of nine checks in a row is

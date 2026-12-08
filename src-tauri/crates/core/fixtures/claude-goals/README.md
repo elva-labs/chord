@@ -39,6 +39,8 @@ Both versions behaved the same unless said otherwise. `/goal <condition>` is not
 - `clear-midturn`: the goal turn finished first and met the goal (`met:true`, 1 iteration; 2.1.336: 18588 ms, 1160 tokens; 2.1.337: 24456 ms, 1377), and the count message was folded into that same turn. The `/goal clear` answered after the turn ended, with `No goal set` because the met goal was already gone, and no cleared sentinel. So the capture shows the clear waiting for the running turn but not a clear that removes a live goal.
 - `hooks-off`: no model work. The synthetic answer and result are `/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).` with `num_turns` 0.
 
+A `/goal` command is written to the transcript as a `user` entry whose content starts `<command-name>/goal</command-name>`, right after the `goal_status` sentinel of the setting it made, with the `uuid` of the stdin message that carried it, also for a command that waited behind a running turn. The sanitized fixtures hide that, as their uuids are replaced; it was checked on 2.1.337 by sending four commands with known uuids.
+
 Differences between the versions: 2.1.337 transcripts add `api-request-route` records and a `deferred_tools_record` attachment, and more `rate_limit_event` lines on stdout. No goal behavior differs; counts of not-met rounds and durations vary run to run.
 
 ## What reads them
