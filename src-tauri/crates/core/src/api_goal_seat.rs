@@ -25,31 +25,28 @@ pub(super) struct CoreSeat {
     pub(super) registry: crate::adapter::Registry,
     pub(super) home: Option<PathBuf>,
     pub(super) limits: Arc<crate::limits::Limits>,
+    /// What judges in a test in place of a harness's judge.
+    #[cfg(all(test, unix))]
+    pub(super) judging: Judging,
 }
 
-/// Makes `change` to the goal of `conversation` while it is the setting
-/// `generation` names, in its lane, so it waits for any request for it
-/// being carried out. A try owed to the goal is counted first, in the
-/// store's write. None where the goal was since cleared or set again.
-pub(super) fn reported(
-    store: &SessionStore,
-    lanes: &Lanes,
-    conversation: &str,
-    generation: &str,
-    change: impl FnOnce(&mut Goal),
-) -> Result<Option<Goal>, String> {
-    lanes.run(conversation, || {
-        let mut reported = None;
-        store.edit_goal(conversation, |kept| match kept {
-            Some(mut kept) if kept.generation == generation => {
-                change(&mut kept);
-                reported = Some(kept.clone());
-                Ok(Some(kept))
-            }
-            kept => Ok(kept),
-        })?;
-        Ok(reported)
-    })
+/// A judge a test puts in place of a harness's, where it put one.
+#[cfg(all(test, unix))]
+pub(crate) type Judging =
+    Arc<Mutex<Option<Box<dyn Fn(&Turn) -> Result<Answer, String> + Send + Sync>>>>;
+
+/// What goal work is carried out with, keeping goals in `store`, in
+/// order per conversation by `lanes`.
+fn desk(
+    store: &Arc<SessionStore>,
+    lanes: &Arc<Lanes>,
+    sessions: &Arc<crate::integrated::Sessions>,
+) -> crate::goal_watch::Desk {
+    crate::goal_watch::Desk {
+        lanes: Arc::clone(lanes),
+        store: Arc::clone(store),
+        sessions: Arc::clone(sessions),
+    }
 }
 
 impl CoreSeat {
@@ -81,6 +78,10 @@ impl Seat for CoreSeat {
         self.store.as_ref()?.goal(conversation).ok().flatten()
     }
 
+    fn peek(&self, conversation: &str) -> Option<Goal> {
+        self.store.as_ref()?.peek_goal(conversation)
+    }
+
     fn report(
         &self,
         conversation: &str,
@@ -88,9 +89,7 @@ impl Seat for CoreSeat {
         change: &mut dyn FnMut(&mut Goal),
     ) -> Result<Option<Goal>, String> {
         let store = self.store.as_ref().ok_or("no home directory")?;
-        reported(store, &self.lanes, conversation, generation, |goal| {
-            change(goal)
-        })
+        desk(store, &self.lanes, &self.integrated).report(conversation, generation, change)
     }
 
     fn waits(&self, session: &str, conversation: &str) -> Option<Wait> {
@@ -148,6 +147,15 @@ impl Seat for CoreSeat {
     }
 
     fn judge(&self, session: &str, turn: &Turn) -> Result<Answer, String> {
+        #[cfg(all(test, unix))]
+        if let Some(judge) = self
+            .judging
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            return judge(turn);
+        }
         let run = self.run(session).ok_or("the session is not running")?;
         let home = self.home.as_deref().ok_or("no home directory")?;
         let vars = crate::env::environment().vars.clone();
@@ -315,13 +323,22 @@ mod tests {
     use crate::goals::MOST_TRIES;
     use crate::scratch::Scratch;
 
+    /// A desk keeping goals in `store`, in order by `lanes`, for a turn's
+    /// report.
+    fn reported(store: &Arc<SessionStore>, lanes: &Arc<Lanes>) -> crate::goal_watch::Desk {
+        desk(store, lanes, &Arc::default())
+    }
+
     /// A store with a goal Chord runs for `c1`.
-    fn store_with(name: &str, change: impl FnOnce(&mut Goal)) -> (Scratch, SessionStore, Goal) {
+    fn store_with(
+        name: &str,
+        change: impl FnOnce(&mut Goal),
+    ) -> (Scratch, Arc<SessionStore>, Goal) {
         let home = Scratch::new(name);
-        let store = SessionStore::new(
+        let store = Arc::new(SessionStore::new(
             home.path(),
             Arc::new(crate::events::testing::Recorder::default()),
-        );
+        ));
         store
             .hand_over(crate::session_store::SessionData::default())
             .unwrap();
@@ -585,6 +602,23 @@ mod tests {
         assert_eq!(restarted.goal("c1").unwrap().unwrap(), read);
     }
 
+    /// The goal loop's peek at a goal answers while the store's lock is
+    /// held, as a goal request holds it while the session it waits on
+    /// says something: the goal as last written, its setting and engine.
+    #[test]
+    fn a_peek_at_the_goal_answers_while_the_store_is_held() {
+        let (_home, store, goal) = store_with("goal-peek-held", |goal| goal.tries = 2);
+        let (peeked, _) = store
+            .hold_goal("c1", |_| (store.peek_goal("c1"), None))
+            .unwrap();
+        let peeked = peeked.unwrap();
+        assert_eq!(
+            (peeked.generation, peeked.engine.known()),
+            (goal.generation, Some(GoalEngine::Chord))
+        );
+        assert!(store.peek_goal("c2").is_none());
+    }
+
     /// The goal a reservation paused goes on once the user resumes it.
     #[test]
     fn a_reserved_line_pauses_the_goal_and_resume_lets_lines_go_again() {
@@ -700,22 +734,15 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(&staging).unwrap();
 
-        let restarted = SessionStore::new(
+        let restarted = Arc::new(SessionStore::new(
             home.path(),
             Arc::new(crate::events::testing::Recorder::default()),
-        );
+        ));
         assert_eq!(restarted.goal("c1").unwrap().unwrap().tries, 3);
-        let usage = reported(
-            &restarted,
-            &Lanes::default(),
-            "c1",
-            &goal.generation,
-            |goal| {
-                goal.tokens_used += 10;
-            },
-        )
-        .unwrap()
-        .unwrap();
+        let usage = reported(&restarted, &Arc::default())
+            .report("c1", &goal.generation, |goal| goal.tokens_used += 10)
+            .unwrap()
+            .unwrap();
         assert_eq!((usage.tries, usage.tokens_used), (3, 10));
         assert_eq!(written_tries(&restarted), 3);
         assert!(owed(&restarted).is_none());
@@ -727,15 +754,14 @@ mod tests {
     #[test]
     fn a_report_counts_the_owed_try_before_its_own_change() {
         let (_home, store, goal) = store_with("goal-report-owed", |goal| goal.tries = 2);
-        let lanes = Lanes::default();
+        let lanes = Arc::default();
         let staging = unwritable(&store);
         line(&store, &goal, &mut 0).unwrap();
         std::fs::remove_dir_all(&staging).unwrap();
-        let usage = reported(&store, &lanes, "c1", &goal.generation, |goal| {
-            goal.tokens_used += 10;
-        })
-        .unwrap()
-        .unwrap();
+        let usage = reported(&store, &lanes)
+            .report("c1", &goal.generation, |goal| goal.tokens_used += 10)
+            .unwrap()
+            .unwrap();
         assert_eq!((usage.tries, usage.tokens_used), (3, 10));
         assert!(owed(&store).is_none());
 
@@ -744,7 +770,8 @@ mod tests {
         let staging = unwritable(&store);
         line(&store, &goal, &mut 0).unwrap();
         std::fs::remove_dir_all(&staging).unwrap();
-        let wrote = reported(&store, &lanes, "c1", &goal.generation, Goal::user_wrote)
+        let wrote = reported(&store, &lanes)
+            .report("c1", &goal.generation, Goal::user_wrote)
             .unwrap()
             .unwrap();
         assert_eq!(wrote.tries, 0);

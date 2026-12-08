@@ -41,17 +41,21 @@ fn open(codex_home: &Path) -> Option<Connection> {
 }
 
 /// A thread as listed. Sessions run non-interactively (`codex exec`) are left
-/// out, as Codex's own picker leaves them out; so are archived ones.
+/// out, as Codex's own picker leaves them out; so are archived ones, and
+/// the threads of Codex's own subagents, which are reached from the session
+/// that started them.
 /// The project's own threads and those run anywhere under it, a worktree
 /// most of all.
 const LIST: &str = "SELECT id, name, title, first_user_message, updated_at, tokens_used, cwd, rollout_path \
                     FROM threads WHERE (cwd = ?1 OR cwd LIKE ?2) AND archived = 0 AND source <> 'exec' \
+                    AND source NOT LIKE '{\"subagent\"%' \
                     ORDER BY updated_at DESC";
 
 /// The same listing from an index that does not say where a thread's rollout
 /// is: its threads are listed all the same, dated by the index alone.
 const LIST_WITHOUT_ROLLOUT: &str = "SELECT id, name, title, first_user_message, updated_at, tokens_used, cwd, NULL \
                     FROM threads WHERE (cwd = ?1 OR cwd LIKE ?2) AND archived = 0 AND source <> 'exec' \
+                    AND source NOT LIKE '{\"subagent\"%' \
                     ORDER BY updated_at DESC";
 
 /// Newest first. A project Codex has never been used in has none.
@@ -175,7 +179,8 @@ pub fn started_since(
     connection
         .query_row(
             "SELECT id, name, title, first_user_message FROM threads \
-             WHERE cwd = ?1 AND created_at >= ?2 ORDER BY created_at DESC LIMIT 1",
+             WHERE cwd = ?1 AND created_at >= ?2 AND source NOT LIKE '{\"subagent\"%' \
+             ORDER BY created_at DESC LIMIT 1",
             rusqlite::params![cwd, since as i64],
             |row| Ok((row.get(0)?, name_of(row.get(1)?, row.get(2)?, row.get(3)?))),
         )
@@ -654,11 +659,22 @@ mod tests {
                 ("e", P, "", "archived", "x", 14, 50, 1, "cli"),
                 ("f", P, "", "exec run", "x", 15, 60, 0, "exec"),
                 ("g", P, "", "", "", 16, 70, 0, "cli"),
+                (
+                    "h",
+                    P,
+                    "",
+                    "a subagent's",
+                    "x",
+                    17,
+                    80,
+                    0,
+                    r#"{"subagent":{"thread_spawn":{"parent_thread_id":"b","depth":1}}}"#,
+                ),
             ],
         );
         let found = list(&dir, Path::new(P));
         let ids: Vec<&str> = found.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["g", "b", "c", "a"]);
+        assert_eq!(ids, ["g", "b", "c", "a"], "no subagent's thread is listed");
         assert_eq!(found[1].title.as_deref(), Some("given name"));
         assert_eq!(found[2].title.as_deref(), Some("just a prompt"));
         assert_eq!(found[3].title.as_deref(), Some("Refactor billing"));
@@ -765,11 +781,23 @@ mod tests {
             &[
                 ("before", P, "", "earlier", "x", 100, 100, 0, "cli"),
                 ("after", P, "", "", "", 205, 205, 0, "cli"),
+                (
+                    "its-subagent",
+                    P,
+                    "",
+                    "",
+                    "",
+                    206,
+                    206,
+                    0,
+                    r#"{"subagent":{"thread_spawn":{"parent_thread_id":"after","depth":1}}}"#,
+                ),
             ],
         );
         assert_eq!(
             started_since(&dir, Path::new(P), 200),
-            Some(("after".to_string(), None))
+            Some(("after".to_string(), None)),
+            "the thread spawned, never one of its subagents'"
         );
         assert_eq!(started_since(&dir, Path::new(P), 300), None);
         assert_eq!(started_since(&dir, Path::new("/nope"), 0), None);

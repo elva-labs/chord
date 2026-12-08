@@ -64,6 +64,7 @@ pub mod carry;
 mod carry_files;
 pub mod chats;
 mod claude_carry;
+pub mod claude_goals;
 pub mod claude_harness;
 pub mod claude_history;
 pub mod claude_install;
@@ -94,6 +95,7 @@ pub mod files;
 pub mod foreign_db;
 pub mod git;
 pub mod goal_loop;
+pub mod goal_watch;
 pub mod goals;
 pub mod going_on;
 #[cfg(test)]

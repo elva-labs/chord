@@ -2882,6 +2882,7 @@ impl Driver for AcpDriver {
             Control::RewindFiles { .. } | Control::Revert { .. } => {
                 Err(format!("{label} cannot go back through Chord"))
             }
+            Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
         }
     }
 

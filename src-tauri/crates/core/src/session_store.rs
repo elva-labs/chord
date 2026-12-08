@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{Goal, GoalChanged, GoalCleared, Owed, GOAL_CHANGED, GOAL_CLEARED};
+use crate::goals::{Goal, GoalChanged, GoalCleared, GoalGone, Owed, GOAL_CHANGED, GOAL_CLEARED};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -127,6 +127,11 @@ pub struct SessionData {
     /// Each conversation's goal, by conversation id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub goals: BTreeMap<String, Goal>,
+    /// Each conversation's goal that went since one was last kept, by
+    /// conversation id, so that the harness's setting of it is cleared
+    /// rather than taken up again as its session next starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone_goals: BTreeMap<String, GoalGone>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -147,6 +152,7 @@ impl Default for SessionData {
             quarantined: BTreeSet::new(),
             tombstones: BTreeMap::new(),
             goals: BTreeMap::new(),
+            gone_goals: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -956,6 +962,7 @@ impl SessionStore {
         held.quarantined.clear();
         held.tombstones.clear();
         held.goals.clear();
+        held.gone_goals.clear();
         held.revision = 0;
 
         let _guard = self
@@ -1111,10 +1118,31 @@ impl SessionStore {
         })
     }
 
+    /// Whether a goal can be kept: the store was handed over and can be
+    /// read. Says why not where it cannot.
+    pub fn keeps_goals(&self) -> Result<(), String> {
+        let stored = self.get()?;
+        if !stored.stored || stored.unreadable {
+            return Err("the session store is not there to keep a goal in".to_string());
+        }
+        Ok(())
+    }
+
     /// The goal kept for conversation `id`, if any, with what is owed to
     /// it applied, as [`SessionStore::get`] does.
     pub fn goal(&self, id: &str) -> Result<Option<Goal>, String> {
         Ok(self.get()?.data.goals.get(id).cloned())
+    }
+
+    /// The goal kept for conversation `id` as the store's file last had
+    /// it, read without the store's lock and without applying what is
+    /// owed to it: every write replaces the file whole, so a read sees
+    /// one write or the one before it. None where the file cannot be read.
+    pub fn peek_goal(&self, id: &str) -> Option<Goal> {
+        match read_file(&resolve_path(&self.path)) {
+            Found::Whole(data) => data.goals.get(id).cloned(),
+            Found::Missing | Found::Unreadable(_) => None,
+        }
     }
 
     /// Writes the try owed to the goal of conversation `id`, if one is.
@@ -1123,30 +1151,36 @@ impl SessionStore {
         self.edit_goal(id, Ok).map(|_| ())
     }
 
+    /// The goal of conversation `id` that went since one was last kept,
+    /// if any.
+    pub fn goal_gone(&self, id: &str) -> Result<Option<GoalGone>, String> {
+        Ok(self.get()?.data.gone_goals.get(id).cloned())
+    }
+
     /// Answers what `hold` makes of the goal kept for conversation `id`,
     /// read under the cross-process lock, which is held until `hold`
-    /// returns, so that no other Chord on the store changes the goal
-    /// meanwhile, with a try owed to it counted. Nothing is written.
+    /// returns and what it hands back to keep is written, so that no other
+    /// Chord on the store changes the goal meanwhile. `hold` hands back a
+    /// goal to keep in place of the one it was given, or None to leave the
+    /// store as it is; a goal written is told to the window as
+    /// [`Self::edit_goal`] tells it. A try owed to the goal is written
+    /// first, as [`Self::edit_goal`] does: where it cannot be, `hold` is
+    /// not run and the answer says why.
     pub fn hold_goal<R>(
         &self,
         id: &str,
-        hold: impl FnOnce(Option<Goal>) -> R,
-    ) -> Result<R, String> {
-        let _guard = self
-            .writing
-            .lock()
-            .map_err(|_| "the session store is stuck")?;
-        let target = resolve_path(&self.path);
-        let _file_lock = lock_resolved(&target)?;
-        match read_file(&target) {
-            Found::Whole(mut data) => {
-                self.settle_owed(&target, &mut data);
-                Ok(hold(data.goals.get(id).cloned()))
-            }
-            Found::Missing => {
-                Err("the session store has not been initialized yet; hand over first".into())
-            }
-            Found::Unreadable(reason) => Err(reason),
+        hold: impl FnOnce(Option<Goal>) -> (R, Option<Goal>),
+    ) -> Result<(R, Result<(), String>), String> {
+        let mut answer = None;
+        let kept = self.edit_goal(id, |kept| {
+            let (held, next) = hold(kept.clone());
+            answer = Some(held);
+            Ok(next.or(kept))
+        });
+        match (answer, kept) {
+            (Some(held), kept) => Ok((held, kept.map(|_| ()))),
+            (None, Err(error)) => Err(error),
+            (None, Ok(_)) => Err("the session store did not hold the goal".into()),
         }
     }
 
@@ -1205,7 +1239,9 @@ impl SessionStore {
     /// leaves the store as it was. A try owed to the goal is written
     /// first, and while it cannot be, nothing is changed and the answer
     /// says why. A change is written and told to the window; the answer is
-    /// the goal kept after it.
+    /// the goal kept after it. A goal kept in place of another, or after
+    /// one went, keeps the messages of that one's commands that had no
+    /// answer, as [`Goal::replacing`] says.
     pub fn edit_goal(
         &self,
         id: &str,
@@ -1280,7 +1316,7 @@ impl SessionStore {
         }
         let kept = data.goals.get(id).cloned();
         let mut owing = false;
-        let next = edit(kept.clone(), &mut |debt| {
+        let mut next = edit(kept.clone(), &mut |debt| {
             match debt {
                 Some(debt) => owed.insert(id.to_string(), debt.clone()),
                 None => owed.remove(id),
@@ -1288,6 +1324,17 @@ impl SessionStore {
             owing = debt.is_some();
             write_owed(&target, &owed)
         })?;
+        if let Some(goal) = next.as_mut() {
+            match &kept {
+                Some(before) if before.generation != goal.generation => goal.replacing(before),
+                Some(_) => {}
+                None => {
+                    if let Some(gone) = data.gone_goals.get(id) {
+                        goal.replacing_gone(gone);
+                    }
+                }
+            }
+        }
         if let Some(goal) = &next {
             if goal.objective.is_empty() {
                 return Err("a goal needs an objective".into());
@@ -1296,10 +1343,30 @@ impl SessionStore {
         if next == kept {
             return Ok(next);
         }
-        match &next {
-            Some(goal) => data.goals.insert(id.to_string(), goal.clone()),
-            None => data.goals.remove(id),
-        };
+        match (&next, kept) {
+            (Some(goal), _) => {
+                data.goals.insert(id.to_string(), goal.clone());
+                data.gone_goals.remove(id);
+            }
+            (None, Some(gone)) => {
+                data.goals.remove(id);
+                data.gone_goals.insert(
+                    id.to_string(),
+                    GoalGone {
+                        setting: gone.native.as_ref().and_then(|native| native.setting),
+                        asked: gone
+                            .native
+                            .as_ref()
+                            .map(|native| native.messages().cloned().collect())
+                            .unwrap_or_default(),
+                        generation: gone.generation,
+                        objective: gone.objective,
+                        at: crate::integrated::now_millis(),
+                    },
+                );
+            }
+            (None, None) => {}
+        }
         data.revision = data.revision.saturating_add(1);
         write_atomic_resolved(&target, &render(&data)?)?;
         self.told(&data, id, next.as_ref());

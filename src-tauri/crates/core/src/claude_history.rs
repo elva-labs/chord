@@ -1071,6 +1071,7 @@ impl Reader {
     /// when the agent has said nothing in it yet.
     fn said(&mut self, id: String, text: String, images: Vec<Image>) {
         self.ran = None;
+        let goal = images.is_empty() && crate::claude_goals::args(&text).is_some();
         if self
             .turn
             .as_ref()
@@ -1082,6 +1083,7 @@ impl Reader {
                 error: None,
                 text: Some(text),
                 images,
+                goal,
             });
             return;
         }
@@ -1092,6 +1094,7 @@ impl Reader {
             error: None,
             text: Some(text),
             images,
+            goal,
         });
         self.begin(vec![id]);
     }
@@ -1422,6 +1425,23 @@ impl Reader {
                     turn.over = true;
                 }
             }
+            // The agent's answer to a goal command.
+            Some("local_command") if entry["commandRun"]["command"] == "goal" => {
+                let content = entry["content"].as_str().unwrap_or_default();
+                let said = inside(content, "<local-command-stdout>", "</local-command-stdout>")
+                    .or_else(|| {
+                        inside(content, "<local-command-stderr>", "</local-command-stderr>")
+                    })
+                    .unwrap_or(content);
+                let args = entry["commandRun"]["args"].as_str().unwrap_or_default();
+                if let Some(said) = crate::claude_goals::answered(args.trim(), &unescape(said)) {
+                    self.push(Event::Goal {
+                        said,
+                        command: None,
+                        setting: None,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -1430,6 +1450,18 @@ impl Reader {
     /// the turn it was in.
     fn attachment(&mut self, entry: &Value, uuid: Option<&str>) {
         let attached = &entry["attachment"];
+        // A check of the goal. A record that the goal was set or cleared
+        // repeats the agent's answer to the command, read as its own line.
+        if let Some((said, _)) = crate::claude_goals::record(entry) {
+            if attached["sentinel"] != true {
+                self.push(Event::Goal {
+                    said,
+                    command: None,
+                    setting: None,
+                });
+            }
+            return;
+        }
         if attached["type"] != "queued_command" || flagged(entry, "isMeta") {
             return;
         }
@@ -1457,6 +1489,7 @@ impl Reader {
                 error: None,
                 text: Some(text),
                 images,
+                goal: false,
             }),
             None => self.said(id, text, images),
         }

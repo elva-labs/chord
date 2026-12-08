@@ -1559,6 +1559,25 @@ describe("an integrated session behind its row", () => {
     expect(session.note).toBe("The review is back.");
   });
 
+  it("takes what the agent tells of its goal while idle for nothing new", async () => {
+    const { session, handle } = await started();
+    attention.focused = false;
+    send(session.key, "go");
+    fake.turn(handle, "All green.");
+    attention.focused = true;
+    sessions.active = session.key;
+    viewed(session.key);
+    attention.focused = false;
+
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    fake.emit(handle, { type: "goal", said: { kind: "shown", text: "No goal set" } });
+    fake.emit(handle, { type: "goalReport", conversation: "thread-1", goal: null, order: 1 });
+    fake.endTurn(handle);
+    expect(session.working).toBe(false);
+    expect(session.unread).toBe(false);
+    expect(session.note).toBeNull();
+  });
+
   it("shows the line its last turn ended on when marked unread, and none once a message is sent", async () => {
     const { session, handle } = await started();
     attention.focused = false;
