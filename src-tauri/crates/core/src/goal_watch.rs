@@ -23,8 +23,9 @@
 //!   a new setting of the harness's own, even with the objective it had; a
 //!   goal cleared goes; a goal refused is kept and goes to Chord's judge.
 //! - A command of the engine's the session dropped is settled: a set or
-//!   resume leaves the goal paused, as the harness does not run it; a
-//!   clear or pause is sent once more.
+//!   resume leaves the goal paused, as the harness does not run it; the
+//!   harness's goal is then cleared, once, where the goal kept wants none
+//!   of the harness's running, and left where one set since wants it.
 //! - A check that finds the goal not met is the last check. Work on it is
 //!   then one more try once the agent goes on, as the harness sends it on
 //!   by itself; a check after five tries in a row stops the goal, and the
@@ -32,19 +33,23 @@
 //!   paused while the harness still runs it, until its clear is answered.
 //! - Met and impossible end it, with the checks, tokens and time the
 //!   harness counted for its setting, added to what the goal spent before
-//!   that setting began. Each turn's output tokens and time count towards
-//!   the goal while the harness runs it, before that.
+//!   that setting began, which the goal keeps with the setting. Each
+//!   turn's output tokens and time count towards the goal whose setting
+//!   ran the turn, before that.
 //! - A message of the user's counts the tries afresh.
 //! - A goal the harness would not take goes to Chord's judge, which runs it
 //!   from then on, as does one a session whose harness has no goals of its
 //!   own starts with.
 //! - As a session starts, the harness's record and Chord's goal are made to
-//!   agree, by which is newer, the harness's on a tie: a goal the harness
-//!   set since is kept, as it goes on or as it ended; one it cleared since
-//!   goes; one it met or found impossible ends so, with what it counted;
-//!   Chord's goal is set in the harness where the harness holds none or an
-//!   older one; and one Chord paused or stopped is cleared there. A record
-//!   that could not be read changes nothing.
+//!   agree by which of the harness's settings Chord's goal is. That
+//!   setting, or the one Chord asked for, brings the goal up to its tries
+//!   and last check, and ends it as it ended. A setting after it is the
+//!   harness's own goal, even with the same objective, kept as it goes on
+//!   or as it ended, or gone where it was cleared. Chord's goal is set in
+//!   the harness where the harness holds none or an older one, and one
+//!   Chord paused or stopped is cleared there. A goal that went from the
+//!   store has its setting cleared in the harness, not taken up again. A
+//!   record that could not be read changes nothing.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -54,8 +59,8 @@ use serde_json::Value;
 
 use crate::events::Sink;
 use crate::goals::{
-    engine_for, judge, Ask, Goal, GoalCheck, GoalEngine, GoalOrigin, GoalSaid, GoalStatus, Held,
-    Lanes, Sent, Target, Verdict,
+    engine_for, judge, Ask, Goal, GoalCheck, GoalEngine, GoalGone, GoalOrigin, GoalSaid,
+    GoalStatus, Held, Lanes, NativeSetting, Sent, Target, Verdict, MOST_TRIES,
 };
 
 /// What goal work is carried out with: the lanes that keep it in order per
@@ -332,11 +337,18 @@ impl Watch {
         let mut native = None;
         match sent {
             Some(sent) => self.run(|conversation, _, _| {
-                let kept = desk.store.goal(conversation)?;
-                let spent = kept
-                    .filter(|kept| kept.generation == sent.generation)
-                    .map(|kept| spent_of(&kept))
-                    .unwrap_or_default();
+                let mut spent = Spent::default();
+                desk.change(conversation, &sent.generation, |goal| {
+                    spent = spent_of(goal);
+                    let at = goal.native.as_ref().map_or_else(now_ms, |native| native.at);
+                    goal.native = Some(NativeSetting {
+                        setting,
+                        asked: false,
+                        at,
+                        tokens_before: spent.tokens,
+                        seconds_before: spent.seconds,
+                    });
+                })?;
                 native = Some(Native {
                     generation: sent.generation,
                     spent,
@@ -344,7 +356,12 @@ impl Watch {
                 Ok(())
             }),
             None => self.run(|conversation, _, target| {
-                let goal = harness_goal(objective, Some(GoalEngine::Native), None)?;
+                let mut goal = harness_goal(objective, Some(GoalEngine::Native), None)?;
+                goal.native = Some(NativeSetting {
+                    setting,
+                    at: now_ms(),
+                    ..NativeSetting::default()
+                });
                 replaced(&desk, conversation, target, &goal)?;
                 native = Some(Native {
                     generation: goal.generation,
@@ -491,7 +508,9 @@ impl Watch {
     }
 
     /// A turn ended having spent what it did, which counts towards the
-    /// goal while it goes on or the harness runs it.
+    /// goal that ran it: for a goal of the harness's own, the setting of
+    /// Chord's goal the harness ran, and for one Chord's judge runs, the
+    /// goal while it goes on.
     fn spent(&self, spent: Spent) {
         if spent.tokens == 0 && spent.seconds == 0 {
             return;
@@ -502,8 +521,12 @@ impl Watch {
             let Some(kept) = desk.store.goal(conversation)? else {
                 return Ok(());
             };
-            let runs = running.as_deref() == Some(kept.generation.as_str());
-            if kept.status != GoalStatus::Active || !(kept.goes_on() || runs) {
+            let runs = if native(&kept) {
+                running.as_deref() == Some(kept.generation.as_str())
+            } else {
+                kept.goes_on()
+            };
+            if kept.status != GoalStatus::Active || !runs {
                 return Ok(());
             }
             desk.change(conversation, &kept.generation, |goal| {
@@ -531,51 +554,53 @@ impl Watch {
     }
 
     /// The session dropped `message`: where it carried a command of the
-    /// engine's, what the command was for is settled. A set or resume of
-    /// the goal still kept leaves it paused, as the harness does not run
-    /// it; a clear or pause goes once more.
+    /// engine's, what the command was for is settled against the goal kept
+    /// now. A set or resume of the goal still kept leaves it paused, as the
+    /// harness does not run it. The harness's goal is then cleared where
+    /// the goal kept wants none of the harness's running; where it wants
+    /// one, the command that sets it went after the one dropped, and the
+    /// clear would undo it.
     fn dropped(&self, message: &str) {
         let Some(sent) = self.sent(message) else {
             return;
         };
         let desk = self.desk.clone();
         self.run(|conversation, harness, target| {
-            let kept = desk
-                .store
-                .goal(conversation)?
-                .filter(|kept| kept.generation == sent.generation);
-            match sent.ask {
-                Ask::Set | Ask::Resume => {
-                    if kept.is_some_and(|kept| kept.goes_on()) {
-                        desk.change(conversation, &sent.generation, |goal| {
-                            goal.pause(crate::api::now_secs());
-                        })?;
+            if matches!(sent.ask, Ask::Set | Ask::Resume) {
+                desk.change(conversation, &sent.generation, |goal| {
+                    if goal.goes_on() {
+                        goal.pause(crate::api::now_secs());
                     }
-                    Ok(())
-                }
-                Ask::Clear | Ask::Pause => {
-                    let goal = kept.unwrap_or_else(|| Goal {
-                        generation: sent.generation.clone(),
-                        engine: GoalEngine::Native.into(),
-                        ..Goal::default()
-                    });
-                    match engine_for(harness, &goal.engine) {
-                        Some(engine) => engine.again(target, &sent, &goal),
-                        None => Ok(()),
+                    if let Some(native) = goal.native.as_mut() {
+                        native.asked = false;
                     }
-                }
+                })?;
+            }
+            let kept = desk.store.goal(conversation)?;
+            if kept.is_some_and(|kept| native(&kept) && kept.goes_on()) {
+                return Ok(());
+            }
+            let goal = Goal {
+                generation: sent.generation.clone(),
+                engine: GoalEngine::Native.into(),
+                ..Goal::default()
+            };
+            match engine_for(harness, &goal.engine) {
+                Some(engine) => engine.again(target, &sent, &goal),
+                None => Ok(()),
             }
         });
     }
 
     /// The session started with its harness's record holding `held`, as
-    /// its `setting`: the harness and Chord are made to agree.
+    /// its `setting`: the harness and Chord are made to agree, by which
+    /// setting of the harness's Chord's goal is.
     fn holds(&mut self, held: Option<Held>, readable: bool, takes: bool, setting: Option<u64>) {
         if !readable {
             return;
         }
         let desk = self.desk.clone();
-        let mut known: Option<String> = None;
+        let mut known: Option<Native> = None;
         let runs = held.as_ref().is_some_and(|held| held.ended.is_none());
         self.run(|conversation, harness, target| {
             let kept = desk.store.goal(conversation)?;
@@ -585,10 +610,34 @@ impl Watch {
                 }
                 return Ok(());
             }
+            let Some(held) = &held else {
+                if let Some(kept) = kept.filter(|kept| native(kept) && kept.goes_on()) {
+                    asked(&desk, conversation, harness, target, &kept)?;
+                }
+                return Ok(());
+            };
             let Some(kept) = kept else {
-                if let Some(goal) = held.as_ref().map(adopted_from).transpose()?.flatten() {
+                let gone = desk.store.goal_gone(conversation)?;
+                if let Some(gone) = gone.filter(|gone| went_after(gone, held, setting)) {
+                    if runs {
+                        let goal = Goal {
+                            objective: gone.objective,
+                            generation: gone.generation,
+                            engine: GoalEngine::Native.into(),
+                            ..Goal::default()
+                        };
+                        if let Some(engine) = engine_for(harness, &goal.engine) {
+                            engine.ask(target, Ask::Clear, &goal)?;
+                        }
+                    }
+                    return Ok(());
+                }
+                if let Some(goal) = adopted_from(held, setting)? {
                     replaced(&desk, conversation, target, &goal)?;
-                    known = Some(goal.generation);
+                    known = Some(Native {
+                        generation: goal.generation,
+                        spent: Spent::default(),
+                    });
                 }
                 return Ok(());
             };
@@ -596,75 +645,170 @@ impl Watch {
                 return Ok(());
             }
             let engine = engine_for(harness, &kept.engine).ok_or("no engine runs this goal")?;
-            let Some(held) = &held else {
-                if kept.goes_on() {
-                    engine.ask(target, Ask::Set, &kept)?;
+            match standing(&kept, held, setting) {
+                Standing::Same => {
+                    let before = kept
+                        .native
+                        .as_ref()
+                        .map_or_else(Spent::default, |native| Spent {
+                            tokens: native.tokens_before,
+                            seconds: native.seconds_before,
+                        });
+                    let Some(kept) = desk.change(conversation, &kept.generation, |goal| {
+                        caught_up(goal, held, setting);
+                    })?
+                    else {
+                        return Ok(());
+                    };
+                    known = Some(Native {
+                        generation: kept.generation.clone(),
+                        spent: before,
+                    });
+                    match held.ended.as_deref() {
+                        None => {
+                            if !kept.goes_on() {
+                                engine.stop(target, &kept)?;
+                            }
+                        }
+                        Some(GoalSaid::Cleared { .. }) => {
+                            let since =
+                                held.ended_at.unwrap_or(0) >= kept.updated_at.saturating_mul(1000);
+                            if kept.goes_on() && since {
+                                removed(&desk, conversation, &kept.generation)?;
+                            } else if kept.goes_on() {
+                                asked(&desk, conversation, harness, target, &kept)?;
+                            }
+                        }
+                        Some(ended) => {
+                            if kept.status == GoalStatus::Active {
+                                ended_with(&desk, conversation, ended, &kept, before)?;
+                            }
+                        }
+                    }
                 }
-                return Ok(());
-            };
-            let same = held.objective == kept.objective;
-            let newer = held
-                .at
-                .map_or(same, |at| at >= kept.set_at.saturating_mul(1000));
-            if newer && same {
-                known = Some(kept.generation.clone());
-                match held.ended.as_deref() {
-                    None => {
-                        if let Some(check) =
-                            held.check.as_deref().filter(|_| kept.last_check.is_none())
-                        {
-                            desk.change(conversation, &kept.generation, |goal| {
-                                goal.last_check =
-                                    Some(GoalCheck::new(check, crate::api::now_secs()));
-                            })?;
-                        }
-                        if !kept.goes_on() {
-                            engine.stop(target, &kept)?;
-                        }
-                    }
-                    Some(GoalSaid::Cleared { .. }) => {
-                        let since =
-                            held.ended_at.unwrap_or(0) >= kept.updated_at.saturating_mul(1000);
-                        if kept.goes_on() && since {
-                            removed(&desk, conversation, &kept.generation)?;
-                        } else if kept.goes_on() {
-                            engine.ask(target, Ask::Set, &kept)?;
-                        }
-                    }
-                    Some(ended) => {
-                        if kept.status == GoalStatus::Active {
-                            ended_with(&desk, conversation, ended, &kept, Spent::default())?;
-                        }
-                    }
-                }
-            } else if newer {
-                match adopted_from(held)? {
+                Standing::Newer => match adopted_from(held, setting)? {
                     Some(goal) => {
                         replaced(&desk, conversation, target, &goal)?;
-                        known = Some(goal.generation);
+                        known = Some(Native {
+                            generation: goal.generation,
+                            spent: Spent::default(),
+                        });
                     }
                     None => removed(&desk, conversation, &kept.generation)?,
+                },
+                Standing::Older => {
+                    if kept.goes_on() {
+                        asked(&desk, conversation, harness, target, &kept)?;
+                    } else if runs {
+                        engine.stop(target, &kept)?;
+                    }
                 }
-            } else if kept.goes_on() {
-                engine.ask(target, Ask::Set, &kept)?;
-            } else if runs {
-                engine.stop(target, &kept)?;
             }
             Ok(())
         });
-        if let (Some(setting), Some(generation)) = (setting, known) {
-            self.settings.insert(
-                setting,
-                Native {
-                    generation,
-                    spent: Spent::default(),
-                },
-            );
+        if let (Some(setting), Some(native)) = (setting, known) {
+            self.settings.insert(setting, native);
             if runs {
                 self.running = Some(setting);
             }
         }
     }
+}
+
+/// How the harness's last setting stands to Chord's goal.
+enum Standing {
+    /// It is the setting that runs Chord's goal, or the one Chord asked
+    /// for and had no answer to.
+    Same,
+    /// A setting of the harness's own since Chord's goal was set there or
+    /// asked for, even with the same objective.
+    Newer,
+    /// One from before.
+    Older,
+}
+
+/// How `held`, the harness's `setting`, stands to `kept`, Chord's goal.
+fn standing(kept: &Goal, held: &Held, setting: Option<u64>) -> Standing {
+    let link = kept.native.as_ref();
+    let mine = link.and_then(|link| link.setting);
+    if let (Some(mine), Some(setting)) = (mine, setting) {
+        if setting == mine {
+            return Standing::Same;
+        }
+        if setting < mine {
+            return Standing::Older;
+        }
+    }
+    if mine.is_some() && setting.is_some() {
+        return Standing::Newer;
+    }
+    // Chord's goal has no setting of the harness's yet: one set since it
+    // was asked for is the answer, where Chord's command went with that
+    // objective, and otherwise the harness's own.
+    let asked_at = link.map_or(kept.set_at.saturating_mul(1000), |link| link.at);
+    let since = held.at.is_some_and(|at| at >= asked_at);
+    let answered = link.is_some_and(|link| link.asked) && held.objective == kept.objective;
+    match (since, answered) {
+        (true, true) => Standing::Same,
+        (true, false) => Standing::Newer,
+        (false, _) => Standing::Older,
+    }
+}
+
+/// Brings `goal` up to what the harness's record says of its `setting`,
+/// `held`, which runs it: that setting, its tries since the user last
+/// wrote, and its last check where newer than the one kept.
+fn caught_up(goal: &mut Goal, held: &Held, setting: Option<u64>) {
+    let native = goal.native.get_or_insert_with(|| NativeSetting {
+        at: held.at.unwrap_or_else(now_ms),
+        tokens_before: goal.tokens_used,
+        seconds_before: goal.seconds_used,
+        ..NativeSetting::default()
+    });
+    native.setting = setting.or(native.setting);
+    native.asked = false;
+    if goal.status == GoalStatus::Active {
+        goal.tries = held.tries.min(MOST_TRIES);
+    }
+    if let Some(check) = &held.check {
+        let at = held
+            .check_at
+            .map_or_else(crate::api::now_secs, |ms| ms / 1000);
+        if goal.last_check.as_ref().is_none_or(|last| at >= last.at) {
+            goal.last_check = Some(GoalCheck::new(check.trim(), at));
+        }
+    }
+}
+
+/// Whether `gone`, Chord's goal that went, went after `held`, the
+/// harness's `setting`: that setting is one Chord's goal ran or one from
+/// before it went.
+fn went_after(gone: &GoalGone, held: &Held, setting: Option<u64>) -> bool {
+    match (gone.setting, setting) {
+        (Some(ran), Some(setting)) => setting <= ran,
+        _ => held.at.is_none_or(|at| at <= gone.at),
+    }
+}
+
+/// Sets `kept` in the harness, keeping the setting it asked for.
+fn asked(
+    desk: &Desk,
+    conversation: &str,
+    harness: &dyn crate::adapter::Harness,
+    target: &Target,
+    kept: &Goal,
+) -> Result<(), String> {
+    let engine = engine_for(harness, &kept.engine).ok_or("no engine runs this goal")?;
+    let taken = engine.ask(target, Ask::Set, kept)?;
+    desk.change(conversation, &kept.generation, |goal| {
+        goal.native = taken.native;
+    })?;
+    Ok(())
+}
+
+/// Now, in milliseconds since the epoch.
+fn now_ms() -> u64 {
+    crate::integrated::now_millis()
 }
 
 /// Whether the harness's own goals run `goal`.
@@ -695,19 +839,25 @@ fn harness_goal(
     Ok(goal)
 }
 
-/// The goal the harness's record holds as `held`, as it goes on or as it
-/// ended, with its last check and what it counted; None for one it
-/// cleared.
-fn adopted_from(held: &Held) -> Result<Option<Goal>, String> {
+/// The goal the harness's record holds as `held`, its `setting`, as it
+/// goes on or as it ended, with its last check, its tries and what it
+/// counted; None for one it cleared.
+fn adopted_from(held: &Held, setting: Option<u64>) -> Result<Option<Goal>, String> {
     if matches!(held.ended.as_deref(), Some(GoalSaid::Cleared { .. })) {
         return Ok(None);
     }
     let now = crate::api::now_secs();
     let mut goal = harness_goal(&held.objective, None, held.at)?;
+    goal.native = Some(NativeSetting {
+        setting,
+        at: held.at.unwrap_or_else(now_ms),
+        ..NativeSetting::default()
+    });
     if let Some(check) = &held.check {
-        goal.last_check = Some(GoalCheck::new(check, now));
+        let at = held.check_at.map_or(now, |ms| ms / 1000);
+        goal.last_check = Some(GoalCheck::new(check.trim(), at));
     }
-    goal.tries = held.checks.min(crate::goals::MOST_TRIES);
+    goal.tries = held.tries.min(MOST_TRIES);
     if let Some(ended) = held.ended.as_deref() {
         ending(&mut goal, ended, Spent::default(), now);
     }

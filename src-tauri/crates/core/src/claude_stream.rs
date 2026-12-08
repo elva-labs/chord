@@ -2086,7 +2086,7 @@ impl Stream {
 
     /// The goal's records the transcript gained since last read, opened
     /// once the session is known; None where it could not be read.
-    fn goal_records(&mut self) -> Option<Vec<(GoalSaid, Option<u64>)>> {
+    fn goal_records(&mut self) -> Option<Vec<crate::claude_goals::Entry>> {
         if self.records.is_none() && !self.session.is_empty() {
             if let Some((dir, project)) = &self.records_at {
                 self.records = Some(crate::claude_goals::Records::new(
@@ -2121,7 +2121,12 @@ impl Stream {
         let records = records.unwrap_or_default();
         self.sentinels += records
             .iter()
-            .filter(|(said, _)| matches!(said, GoalSaid::Set { .. }))
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    crate::claude_goals::Entry::Said(GoalSaid::Set { .. }, _)
+                )
+            })
             .count() as u64;
         self.setting = self.sentinels;
         let held = crate::claude_goals::held(&records);
@@ -2146,7 +2151,10 @@ impl Stream {
         if self.records_at.is_none() {
             return;
         }
-        for (said, _) in self.goal_records().unwrap_or_default() {
+        for entry in self.goal_records().unwrap_or_default() {
+            let crate::claude_goals::Entry::Said(said, _) = entry else {
+                continue;
+            };
             match said {
                 GoalSaid::Set { .. } => self.sentinels += 1,
                 GoalSaid::Met { .. } | GoalSaid::Failed { .. } => {
@@ -8676,6 +8684,8 @@ mod tests {
                     at: Some(1_796_726_501_000),
                     checks: 1,
                     check: Some("not yet".into()),
+                    check_at: Some(1_796_726_501_000),
+                    tries: 0,
                     ended: None,
                     ended_at: None,
                 }),

@@ -175,6 +175,10 @@ pub struct Goal {
     /// The user paused it: the running turn finishes and no more goal
     /// turns start until Resume.
     pub paused: bool,
+    /// The harness's own setting that runs it, for a goal the harness's
+    /// own goals run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeSetting>,
     /// When it was set, in seconds since the epoch.
     pub set_at: u64,
     /// When it last changed, in seconds since the epoch.
@@ -182,6 +186,40 @@ pub struct Goal {
     /// Fields a later version of Chord wrote.
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Which of the harness's settings of its goal runs a goal of Chord's,
+/// and what the goal had spent as that setting began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NativeSetting {
+    /// Which setting it is, as the session's record counts them from its
+    /// first; None until the harness answers the command that sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<u64>,
+    /// Whether Chord sent the command that sets it and has not yet heard
+    /// its answer.
+    pub asked: bool,
+    /// When Chord asked for it, or the harness set it, in milliseconds
+    /// since the epoch.
+    pub at: u64,
+    /// The output tokens and seconds the goal had spent as it began.
+    pub tokens_before: u64,
+    pub seconds_before: u64,
+}
+
+/// A goal that went from the store, as kept so that the harness's setting
+/// of it is not taken up again as the session next starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalGone {
+    pub generation: String,
+    pub objective: String,
+    /// The harness's setting that ran it, where one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<u64>,
+    /// When it went, in milliseconds since the epoch.
+    pub at: u64,
 }
 
 /// Whether work may go on for a goal found not met.
@@ -303,6 +341,20 @@ impl Goal {
         verdict
     }
 
+    /// Set or resumed in the harness's own goals at `at`, in milliseconds
+    /// since the epoch: a setting of its own begins there, from what it
+    /// spent so far, once the harness answers; `sent` says whether the
+    /// command that sets it went to a session.
+    pub fn asked_natively(&mut self, sent: bool, at: u64) {
+        self.native = Some(NativeSetting {
+            setting: None,
+            asked: sent,
+            at,
+            tokens_before: self.tokens_used,
+            seconds_before: self.seconds_used,
+        });
+    }
+
     /// Whether a goal turn may start for it now: active and not paused.
     pub fn goes_on(&self) -> bool {
         !self.paused && self.status == GoalStatus::Active
@@ -384,8 +436,10 @@ pub trait Engine: Send + Sync {
         None
     }
 
-    /// Sends again a command of this engine's the session dropped, as
-    /// `sent` was. Nothing for an engine that sends none.
+    /// Clears the harness's own goal after the session dropped a command
+    /// of this engine's, as `sent` was, where Chord's goal no longer wants
+    /// one running there; once for each command. Nothing for an engine
+    /// that sends none.
     fn again(&self, _target: &Target, _sent: &Sent, _goal: &Goal) -> Result<(), String> {
         Ok(())
     }
@@ -449,15 +503,20 @@ pub enum GoalSaid {
 }
 
 /// A harness's last setting of a goal, as its record keeps it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Held {
     pub objective: String,
     /// When it was set, in milliseconds since the epoch, where known.
     pub at: Option<u64>,
-    /// The checks that found it not met since, and the last one's reason.
+    /// The checks that found it not met since, and the last one's reason
+    /// with when it was given, in milliseconds since the epoch.
     pub checks: u32,
     pub check: Option<String>,
+    pub check_at: Option<u64>,
+    /// The tries in a row since the user last wrote: checks that found it
+    /// not met after which the agent went on working.
+    pub tries: u32,
     /// What ended it, met, failed or cleared, and when, in milliseconds
     /// since the epoch; none while it goes on.
     pub ended: Option<Box<GoalSaid>>,

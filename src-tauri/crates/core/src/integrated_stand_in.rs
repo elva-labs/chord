@@ -2815,6 +2815,74 @@ fn a_goal_claude_code_refuses_goes_to_chord_s_judge_from_the_window_or_the_compo
 }
 
 #[test]
+fn a_clear_claude_code_dropped_is_not_sent_again_over_the_goal_set_since() {
+    let set = |objective: &str| {
+        [
+            format!(r#"expect "/goal {objective}""#),
+            TAKE.to_string(),
+            INIT.to_string(),
+            goal_answer(&format!("Goal set: {objective}")),
+            goal_record(&format!(
+                r#""met":false,"sentinel":true,"condition":"{objective}""#
+            )),
+            DONE.to_string(),
+        ]
+    };
+    // A pause's clear, held until the next request is in, then dropped.
+    let dropped_clear = |release: &str| {
+        [
+            r#"expect "/goal clear""#.to_string(),
+            format!("await {release}"),
+            r#"reply {"type":"command_lifecycle","command_uuid":"@UUID@","state":"cancelled"}"#
+                .to_string(),
+        ]
+    };
+    let mut steps = vec![READY_WITH_GOALS.to_string()];
+    steps.extend(set("A"));
+    steps.extend(dropped_clear("release-1"));
+    steps.extend(set("B"));
+    steps.extend(dropped_clear("release-2"));
+    steps.extend(set("B"));
+    steps.push("drain".to_string());
+    let (_home, core, h) = goal_session("goal-obsolete-clear", &steps.join("\n"));
+    let harness = crate::claude_harness::ID;
+    h.until_type("ready");
+    let a = core
+        .goal_set(&h.session, harness, Some(&h.id), "A", None)
+        .unwrap();
+    h.until(|event| event["type"] == "goal" && event["said"]["kind"] == "set");
+    h.until_type("turnEnded");
+    // Paused, then replaced before the pause's clear is dropped.
+    core.goal_pause(&h.session, harness, Some(&h.id), &a.generation)
+        .unwrap();
+    let b = core
+        .goal_set(&h.session, harness, Some(&h.id), "B", None)
+        .unwrap();
+    std::fs::write(h.dir.join("release-1"), "go").unwrap();
+    h.until(|event| event["type"] == "goal" && event["said"]["objective"] == "B");
+    // Paused and resumed before the pause's clear is dropped.
+    core.goal_pause(&h.session, harness, Some(&h.id), &b.generation)
+        .unwrap();
+    core.goal_resume(&h.session, harness, Some(&h.id), &b.generation)
+        .unwrap();
+    std::fs::write(h.dir.join("release-2"), "go").unwrap();
+    let kept = goal_until(&core, &h.session, |goal| {
+        goal.and_then(|goal| goal.native.as_ref())
+            .is_some_and(|native| native.setting == Some(3))
+    })
+    .unwrap();
+    assert!(
+        kept.generation == b.generation && kept.goes_on(),
+        "{kept:?}"
+    );
+    // Claude Code's own goal is B: the dropped clears went once each,
+    // and the script's end holds no clear after B's last set.
+    assert_eq!(sent_holding(&h, "/goal clear"), 2);
+    assert_eq!(sent_holding(&h, "/goal B"), 2);
+    h.stop();
+}
+
+#[test]
 fn a_claude_code_without_the_goal_command_has_chord_s_judge_run_the_goal() {
     let ready = READY_WITH_GOALS.replace(
         r#",{"name":"goal","description":"Set a goal","argumentHint":"[condition]"}"#,

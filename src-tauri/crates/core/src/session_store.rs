@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{Goal, GoalChanged, GoalCleared, GOAL_CHANGED, GOAL_CLEARED};
+use crate::goals::{Goal, GoalChanged, GoalCleared, GoalGone, GOAL_CHANGED, GOAL_CLEARED};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -120,6 +120,11 @@ pub struct SessionData {
     /// Each conversation's goal, by conversation id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub goals: BTreeMap<String, Goal>,
+    /// Each conversation's goal that went since one was last kept, by
+    /// conversation id, so that the harness's setting of it is cleared
+    /// rather than taken up again as its session next starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub gone_goals: BTreeMap<String, GoalGone>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
@@ -140,6 +145,7 @@ impl Default for SessionData {
             quarantined: BTreeSet::new(),
             tombstones: BTreeMap::new(),
             goals: BTreeMap::new(),
+            gone_goals: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -905,6 +911,7 @@ impl SessionStore {
         held.quarantined.clear();
         held.tombstones.clear();
         held.goals.clear();
+        held.gone_goals.clear();
         held.revision = 0;
 
         let _guard = self
@@ -1064,6 +1071,12 @@ impl SessionStore {
         Ok(self.get()?.data.goals.get(id).cloned())
     }
 
+    /// The goal of conversation `id` that went since one was last kept,
+    /// if any.
+    pub fn goal_gone(&self, id: &str) -> Result<Option<GoalGone>, String> {
+        Ok(self.get()?.data.gone_goals.get(id).cloned())
+    }
+
     /// Answers what `hold` makes of the goal kept for conversation `id`,
     /// read under the cross-process lock, which is held until `hold`
     /// returns, so that no other Chord on the store changes the goal
@@ -1129,10 +1142,25 @@ impl SessionStore {
         if next == kept {
             return Ok(next);
         }
-        match &next {
-            Some(goal) => data.goals.insert(id.to_string(), goal.clone()),
-            None => data.goals.remove(id),
-        };
+        match (&next, kept) {
+            (Some(goal), _) => {
+                data.goals.insert(id.to_string(), goal.clone());
+                data.gone_goals.remove(id);
+            }
+            (None, Some(gone)) => {
+                data.goals.remove(id);
+                data.gone_goals.insert(
+                    id.to_string(),
+                    GoalGone {
+                        setting: gone.native.as_ref().and_then(|native| native.setting),
+                        generation: gone.generation,
+                        objective: gone.objective,
+                        at: crate::integrated::now_millis(),
+                    },
+                );
+            }
+            (None, None) => {}
+        }
         data.revision = data.revision.saturating_add(1);
         write_atomic_resolved(&target, &render(&data)?)?;
         self.announce(&data);

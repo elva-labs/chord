@@ -11,6 +11,10 @@ use crate::goals::{GoalSaid, Held};
 /// The versions captured, oldest first.
 const VERSIONS: &[&str] = &["2.1.336", "2.1.337"];
 
+/// The tries in a row the `failed` scenario ends with: after the user's
+/// second message, nine checks, the agent working after all but the last.
+const TRIES_AFTER_THE_USER_WROTE: u32 = 8;
+
 fn fixture(version: &str, scenario: &str, kind: &str) -> Vec<Value> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/claude-goals")
@@ -263,7 +267,7 @@ fn the_transcript_holds_each_scenario_s_last_setting_and_its_end() {
     let held = |version: &str, scenario: &str| -> Option<Held> {
         let records: Vec<_> = fixture(version, scenario, "transcript")
             .iter()
-            .filter_map(crate::claude_goals::record)
+            .filter_map(crate::claude_goals::entry)
             .collect();
         crate::claude_goals::held(&records)
     };
@@ -291,7 +295,10 @@ fn the_transcript_holds_each_scenario_s_last_setting_and_its_end() {
             (failed.checks as usize, failed.ended.is_none()),
             (not_met, true)
         );
-        assert!(failed.check.is_some());
+        assert!(failed.check.is_some() && failed.check_at.is_some());
+        // The user wrote once between the checks: the tries count from
+        // there, each a check the agent worked after, the last one not.
+        assert_eq!(failed.tries, TRIES_AFTER_THE_USER_WROTE, "{version}");
         let cleared = held(version, "clear").unwrap();
         assert!(matches!(
             cleared.ended.as_deref(),

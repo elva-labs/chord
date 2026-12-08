@@ -23,7 +23,7 @@
 //! turn. It stops one that had its tries by stopping the turn and clearing
 //! it there.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -169,22 +169,78 @@ pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
     Some((said, at))
 }
 
-/// The last setting of the goal `records` hold, in the transcript's order,
+/// What a transcript entry is to the goal: a record of it, with when in
+/// milliseconds since the epoch, a message the user wrote, or the agent at
+/// work in the main thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entry {
+    Said(GoalSaid, Option<u64>),
+    Wrote,
+    Worked,
+}
+
+/// What transcript entry `entry` is to the goal; None for one that is
+/// nothing to it.
+pub(crate) fn entry(entry: &Value) -> Option<Entry> {
+    if let Some((said, at)) = record(entry) {
+        return Some(Entry::Said(said, at));
+    }
+    if entry["isSidechain"] == true {
+        return None;
+    }
+    match entry["type"].as_str()? {
+        "assistant" if entry["message"]["model"] != "<synthetic>" => Some(Entry::Worked),
+        "user" if entry["isMeta"] != true && entry["isSynthetic"] != true => {
+            let content = &entry["message"]["content"];
+            let text = match content {
+                Value::String(text) => text.as_str(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .find(|block| block["type"] == "text")
+                    .and_then(|block| block["text"].as_str())?,
+                _ => return None,
+            };
+            let command = text.trim_start().starts_with("<command-")
+                || text.trim_start().starts_with("<local-command");
+            (!command).then_some(Entry::Wrote)
+        }
+        _ => None,
+    }
+}
+
+/// The last setting of the goal `entries` hold, in the transcript's order,
 /// and what became of it. The first end of a setting is its end: a clear
-/// after it was met changes nothing.
-pub(crate) fn held(records: &[(GoalSaid, Option<u64>)]) -> Option<Held> {
+/// after it was met changes nothing. A check that found it not met is a
+/// try once the agent works after it; a message of the user's counts the
+/// tries afresh.
+pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
     let mut held: Option<Held> = None;
-    for (said, at) in records {
+    let mut pending = false;
+    for entry in entries {
+        let (said, at) = match entry {
+            Entry::Said(said, at) => (said, at),
+            Entry::Wrote => {
+                if let Some(held) = held.as_mut() {
+                    held.tries = 0;
+                }
+                pending = false;
+                continue;
+            }
+            Entry::Worked => {
+                if let Some(held) = held.as_mut().filter(|held| pending && held.ended.is_none()) {
+                    held.tries = held.tries.saturating_add(1);
+                }
+                pending = false;
+                continue;
+            }
+        };
         let begun = |objective: &str| Held {
             objective: objective.to_string(),
-            at: None,
-            checks: 0,
-            check: None,
-            ended: None,
-            ended_at: None,
+            ..Held::default()
         };
         match said {
             GoalSaid::Set { objective } => {
+                pending = false;
                 held = Some(Held {
                     at: *at,
                     ..begun(objective)
@@ -194,25 +250,21 @@ pub(crate) fn held(records: &[(GoalSaid, Option<u64>)]) -> Option<Held> {
                 let going = held
                     .as_mut()
                     .filter(|held| held.ended.is_none() && held.objective == *objective);
-                match going {
-                    Some(going) => {
-                        going.checks = going.checks.saturating_add(1);
-                        going.check = Some(reason.clone());
-                    }
-                    None => {
-                        held = Some(Held {
-                            checks: 1,
-                            check: Some(reason.clone()),
-                            ..begun(objective)
-                        });
-                    }
-                }
+                let going = match going {
+                    Some(going) => going,
+                    None => held.insert(begun(objective)),
+                };
+                going.checks = going.checks.saturating_add(1);
+                going.check = Some(reason.clone());
+                going.check_at = *at;
+                pending = true;
             }
             GoalSaid::Met { objective, .. }
             | GoalSaid::Failed { objective, .. }
             | GoalSaid::Cleared {
                 objective: Some(objective),
             } => {
+                pending = false;
                 let going = held.as_mut().filter(|held| held.objective == *objective);
                 let going = match going {
                     Some(going) => going,
@@ -229,10 +281,14 @@ pub(crate) fn held(records: &[(GoalSaid, Option<u64>)]) -> Option<Held> {
     held
 }
 
-/// The most of a transcript read past where the last read ended.
-const READ_KEEP: u64 = 8 * 1024 * 1024;
+/// Whether a transcript line may be an entry [`entry`] keeps, found
+/// without reading it whole.
+fn may_be_entry(line: &[u8]) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+    has(GOAL_STATUS.as_bytes()) || has(br#""type":"user""#) || has(br#""type":"assistant""#)
+}
 
-/// A session's transcript, read for the goal's records as it grows.
+/// A session's transcript, read for the goal's entries as it grows.
 pub(crate) struct Records {
     /// The account's configuration folder, the project and the session,
     /// by which the transcript is found once there is one.
@@ -255,11 +311,11 @@ impl Records {
         }
     }
 
-    /// The records written since the last read, in order: none where
-    /// there is no transcript yet, and None where there is one that could
-    /// not be read. A transcript that grew past [`READ_KEEP`] since is read
-    /// from that far before its end.
-    pub(crate) fn since(&mut self) -> Option<Vec<(GoalSaid, Option<u64>)>> {
+    /// The entries written since the last read, in order, the first read
+    /// from the transcript's start: none where there is no transcript yet,
+    /// and None where there is one that could not be read. A line not yet
+    /// whole waits for the next read.
+    pub(crate) fn since(&mut self) -> Option<Vec<Entry>> {
         if self.path.is_none() {
             self.path = crate::claude_history::find(&self.dir, &self.project, None, &self.session);
         }
@@ -273,28 +329,31 @@ impl Records {
         if length < self.read {
             self.read = 0;
         }
-        let from = self.read.max(length.saturating_sub(READ_KEEP));
-        if file.seek(SeekFrom::Start(from)).is_err() {
+        if file.seek(SeekFrom::Start(self.read)).is_err() {
             return None;
         }
-        let mut bytes = Vec::new();
-        if file.take(length - from).read_to_end(&mut bytes).is_err() {
-            return None;
+        let mut reader = BufReader::new(file.take(length - self.read));
+        let mut line = Vec::new();
+        let mut entries = Vec::new();
+        loop {
+            line.clear();
+            let Ok(read) = reader.read_until(b'\n', &mut line) else {
+                return None;
+            };
+            if read == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            self.read += read as u64;
+            if may_be_entry(&line) {
+                if let Some(found) = serde_json::from_slice::<Value>(&line)
+                    .ok()
+                    .and_then(|value| entry(&value))
+                {
+                    entries.push(found);
+                }
+            }
         }
-        let whole = bytes
-            .iter()
-            .rposition(|&b| b == b'\n')
-            .map_or(0, |at| at + 1);
-        self.read = from + whole as u64;
-        let marker = GOAL_STATUS.as_bytes();
-        Some(
-            bytes[..whole]
-                .split(|&b| b == b'\n')
-                .filter(|line| line.windows(marker.len()).any(|w| w == marker))
-                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-                .filter_map(|entry| record(&entry))
-                .collect(),
-        )
+        Some(entries)
     }
 }
 
@@ -316,9 +375,9 @@ impl Goals {
 
     /// Sends the goal command with `args` to the session running the
     /// target's conversation, where one is there, for the request `sent`
-    /// was. A conversation with none has its goal set as its session next
-    /// starts. A session whose Claude Code has no goal command takes no
-    /// goal; clearing one there is nothing.
+    /// was, and says whether it went. A conversation with none has its
+    /// goal set as its session next starts. A session whose Claude Code has
+    /// no goal command takes no goal; clearing one there is nothing.
     fn send(
         &self,
         target: &Target,
@@ -326,15 +385,15 @@ impl Goals {
         ask: Ask,
         goal: &Goal,
         again: bool,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some((sessions, session)) = target.live() else {
-            return Ok(());
+            return Ok(false);
         };
         if crate::integrated::offers(sessions, session, "goal") == Some(false) {
             if matches!(ask, Ask::Set | Ask::Resume) {
                 return Err("this version of Claude Code has no /goal command".to_string());
             }
-            return Ok(());
+            return Ok(false);
         }
         let message = uuid::Uuid::new_v4().to_string();
         let sent = Sent {
@@ -358,7 +417,7 @@ impl Goals {
         if done.is_err() {
             self.sent(&message);
         }
-        done
+        done.map(|()| true)
     }
 }
 
@@ -388,10 +447,15 @@ impl Engine for Goals {
                     ));
                 }
                 if goal.goes_on() {
-                    self.send(target, &goal.objective, ask, goal, false)?;
+                    let sent = self.send(target, &goal.objective, ask, goal, false)?;
+                    let mut taken = goal.clone();
+                    taken.asked_natively(sent, crate::integrated::now_millis());
+                    return Ok(taken);
                 }
             }
-            Ask::Clear | Ask::Pause => self.send(target, "clear", ask, goal, false)?,
+            Ask::Clear | Ask::Pause => {
+                self.send(target, "clear", ask, goal, false)?;
+            }
         }
         Ok(goal.clone())
     }
@@ -405,6 +469,7 @@ impl Engine for Goals {
             );
         }
         self.send(target, "clear", Ask::Clear, goal, false)
+            .map(|_| ())
     }
 
     fn sent(&self, message: &str) -> Option<Sent> {
@@ -416,13 +481,13 @@ impl Engine for Goals {
         Some(kept.remove(at).1)
     }
 
-    /// A clear the session dropped is sent once more; a set it dropped is
-    /// not, as the user stopped what it waited behind.
+    /// The clear goes as `/goal clear`, after anything sent before it.
     fn again(&self, target: &Target, sent: &Sent, goal: &Goal) -> Result<(), String> {
-        if sent.again || !matches!(sent.ask, Ask::Clear | Ask::Pause) {
+        if sent.again {
             return Ok(());
         }
-        self.send(target, "clear", sent.ask, goal, true)
+        self.send(target, "clear", Ask::Clear, goal, true)
+            .map(|_| ())
     }
 }
 
@@ -584,6 +649,52 @@ mod tests {
     }
 
     #[test]
+    fn a_check_is_a_try_once_the_agent_works_after_it_and_the_user_counts_them_afresh() {
+        let not_met = |reason: &str| {
+            entry(&status(
+                json!({"type":"goal_status","met":false,"condition":"ship","reason":reason}),
+            ))
+            .unwrap()
+        };
+        let set = entry(&status(
+            json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}),
+        ))
+        .unwrap();
+        let work =
+            entry(&json!({"type":"assistant","message":{"model":"m","content":[]}})).unwrap();
+        let wrote =
+            entry(&json!({"type":"user","message":{"role":"user","content":"go on"}})).unwrap();
+        // Neither a command, a hook's feedback, a tool's result, the
+        // harness's own answer nor a subagent's work is the user or the
+        // agent at work.
+        for nothing in [
+            json!({"type":"user","message":{"content":"<command-name>/goal</command-name>"}}),
+            json!({"type":"user","isMeta":true,"message":{"content":"Stop hook feedback:"}}),
+            json!({"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}),
+            json!({"type":"assistant","message":{"model":"<synthetic>","content":[]}}),
+            json!({"type":"assistant","isSidechain":true,"message":{"model":"m","content":[]}}),
+        ] {
+            assert_eq!(entry(&nothing), None, "{nothing}");
+        }
+        let entries = [
+            set,
+            not_met("one"),
+            work.clone(),
+            not_met("two"),
+            work.clone(),
+            wrote,
+            not_met("three"),
+            work,
+            not_met("four"),
+        ];
+        let held = held(&entries).unwrap();
+        assert_eq!(
+            (held.checks, held.tries, held.check.as_deref()),
+            (4, 1, Some("four"))
+        );
+    }
+
+    #[test]
     fn the_records_are_read_as_the_transcript_grows() {
         let home = crate::scratch::Scratch::new("claude-goals-records");
         let project = home.join("project");
@@ -605,7 +716,10 @@ mod tests {
             .since()
             .unwrap()
             .into_iter()
-            .map(|(said, _)| said)
+            .filter_map(|entry| match entry {
+                Entry::Said(said, _) => Some(said),
+                _ => None,
+            })
             .collect();
         assert_eq!(
             read,
@@ -626,7 +740,7 @@ mod tests {
         std::fs::write(&file, &written).unwrap();
         assert!(matches!(
             records.since().unwrap().as_slice(),
-            [(GoalSaid::Met { .. }, _)]
+            [Entry::Said(GoalSaid::Met { .. }, _)]
         ));
     }
 }
