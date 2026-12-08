@@ -10,7 +10,11 @@
 //! unless the account renewed its own meanwhile. Only a login the
 //! account's settings keep in its login file is carried: one kept in the
 //! system keyring or any other store is not, nor is a login file left
-//! beside it. Skills outside a Codex home are given no instructions
+//! beside it. The store is read from the account's `config.toml` alone:
+//! one an administrator sets in Codex's managed configuration, such as
+//! `/etc/codex/managed_config.toml` or managed preferences on macOS, is
+//! not seen, and the account's login file is carried as though it kept
+//! its login in it. Skills outside a Codex home are given no instructions
 //! either. Codex's catalog entry for a model decides which tools the model
 //! is given, so the run is given a catalog of its own: the account's entry
 //! for the model with the judge's instructions as its base instructions,
