@@ -634,7 +634,11 @@ impl Antigravity {
         if let Some(file) = &own.start_file {
             command.env(START_VAR, file);
         }
-        if let Some(account) = ctx.config_dir.filter(|_| ANTIGRAVITY_HARNESS.moves_home()) {
+        // An account whose home is the user's own runs as the user's.
+        let account = ctx.config_dir.filter(|account| {
+            ANTIGRAVITY_HARNESS.moves_home() && own.home.as_deref() != Some(*account)
+        });
+        if let Some(account) = account {
             let home = own
                 .home
                 .as_deref()
@@ -687,6 +691,11 @@ impl Harness for Antigravity {
         let runs_under = ctx
             .home
             .map(|home| crate::account::run_home(self.describe(), home, ctx.config_dir));
+        if let Some((home, at)) = ctx.home.zip(runs_under.as_deref()) {
+            if let Err(error) = crate::antigravity_install::bring_home(home, at, ctx.vars) {
+                eprintln!("Antigravity CLI's hooks under {}: {error}", at.display());
+            }
+        }
         Ok(Start::new(AntigravityStart {
             trusted: ctx.home.is_some_and(|home| user_trusts(home, ctx.project)),
             permission: runs_under

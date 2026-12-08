@@ -373,6 +373,15 @@ impl Description {
         !self.dir_var.is_empty()
     }
 
+    /// The directory a start under an account is given for this harness:
+    /// the one the account names, unless it is blank or no variable moves
+    /// this harness's directory on the machine that runs it. A window
+    /// describes the harness by its own machine, so a project on another
+    /// one may be sent a directory that machine has no use for.
+    pub fn account_dir<'a>(&self, dir: Option<&'a str>) -> Option<&'a str> {
+        dir.filter(|dir| !dir.trim().is_empty() && self.takes_account_dir())
+    }
+
     /// Whether an account's directory for it is a home of its own, which
     /// it runs under, rather than its configuration directory.
     pub fn moves_home(&self) -> bool {

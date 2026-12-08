@@ -320,7 +320,12 @@ impl Protocol for Acp {
             command.env(ROLE_VAR, ORCHESTRATOR_ROLE);
         }
         command.env(VIEW_VAR, CONVERSATION_VIEW);
-        if let (Some(check), Some(account)) = (profile.account_home, launch.config_dir) {
+        // An account whose home is the user's own runs as the user's
+        // account, whose login may be in the keychain rather than the home.
+        let account = launch
+            .config_dir
+            .filter(|account| launch.home != Some(*account));
+        if let (Some(check), Some(account)) = (profile.account_home, account) {
             let home = launch
                 .home
                 .ok_or("there is no home folder to run an account's session from")?;

@@ -1365,16 +1365,20 @@ fn a_conversation_under_an_account_s_home_needs_its_login_and_runs_under_it() {
         )
     );
 
-    // With no account, nothing of the kind is given.
-    let own = crate::antigravity_acp::ANTIGRAVITY_ACP
-        .command(&Launch {
-            home: Some(&home),
-            project: &scratch,
-            ..launch(&env)
-        })
-        .unwrap();
-    assert!(!own
-        .command
-        .get_envs()
-        .any(|(key, _)| key == "CHORD_HOME" || key == "ZDOTDIR"));
+    // With no account, or one whose home is the user's own, whose login
+    // may be in the keychain, nothing of the kind is given or asked.
+    for config_dir in [None, Some(home.as_path())] {
+        let own = crate::antigravity_acp::ANTIGRAVITY_ACP
+            .command(&Launch {
+                config_dir,
+                home: Some(&home),
+                project: &scratch,
+                ..launch(&env)
+            })
+            .unwrap();
+        assert!(!own
+            .command
+            .get_envs()
+            .any(|(key, _)| key == "CHORD_HOME" || key == "ZDOTDIR"));
+    }
 }

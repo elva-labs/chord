@@ -31,12 +31,14 @@
 //! says, where `agy` reads the same two files under that home. So the set
 //! and the entry are written there too, as they are under the user's home,
 //! for each account whose home has a folder of `agy`'s, which a sign-in
-//! there makes; Chord notes each such home, and takes them out of every
-//! noted home when they go. The commands are the same in every home: they
-//! name the user's home, where the session log and the daemon are, and the
-//! daemon finds the user's files by the variable a session under an
-//! account's home is given, as [`crate::account_home`] says. Nothing is written where `agy` is not found.
-//! A lock file beside the note is held across each change, so that two
+//! there makes, and for an account's home a session is started under, as
+//! [`bring_home`] says, so one signed in later has them too. Chord notes
+//! each such home, and takes them out of every noted home when they go.
+//! The commands are the same in every home: they name the user's home,
+//! where the session log and the daemon are, and the daemon finds the
+//! user's files by the variable a session under an account's home is
+//! given, as [`crate::account_home`] says. Nothing is written where `agy`
+//! is not found. A lock file beside the note is held across each change, so that two
 //! Chords on one machine do not write over each other's.
 //!
 //! Nothing is written on Windows, where Antigravity CLI is not set up: the
@@ -208,6 +210,42 @@ fn account_homes(ctx: &InstallCtx) -> Vec<PathBuf> {
         .skip(1)
         .filter(|other| other.join(ANTIGRAVITY_DIR).is_dir())
         .collect()
+}
+
+/// Brings the hooks file and the servers file under the account's home
+/// `at` in line with the user's home `home`: Chord's set where the user's
+/// home holds it, and its server entry where that holds it, with `at`
+/// noted, under the hold. A start under an account's home asks for this,
+/// so a home signed in after the install last ran has them before `agy`
+/// runs there. Nothing for the user's own home, where `agy` is not found,
+/// or where the user's home holds neither.
+pub(crate) fn bring_home(
+    home: &Path,
+    at: &Path,
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    if at == home || !installable(env) {
+        return Ok(());
+    }
+    let with_set = set_in_place(home);
+    let with_server = server_in_place_at(home, home);
+    if (!with_set || set_in_place_at(home, at)) && (!with_server || server_in_place_at(home, at)) {
+        return Ok(());
+    }
+    let _held = hold(home)?;
+    if with_set {
+        let set = hook_set(home);
+        edit(&hooks_path(at), &[SET], |text| {
+            json_text::set(text, &[], SET, &set).map(Some)
+        })?;
+    }
+    if with_server {
+        let server = server_entry(home);
+        edit(&servers_path(at), &["mcpServers", SET], |text| {
+            json_text::set(text, &["mcpServers"], SET, &server).map(Some)
+        })?;
+    }
+    note_homes(home, &[at.to_path_buf()])
 }
 
 /// Where the `SessionStart` hook writes the id of a new conversation, a

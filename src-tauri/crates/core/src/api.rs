@@ -1764,9 +1764,7 @@ impl Core {
         };
         // An account names no directory for a harness that no variable
         // moves, so none is made or given for it.
-        let config_dir = config_dir
-            .filter(|dir| !dir.trim().is_empty())
-            .filter(|_| adapter.describe().takes_account_dir());
+        let config_dir = adapter.describe().account_dir(config_dir);
         let model = model.filter(|model| !model.trim().is_empty());
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
@@ -2066,6 +2064,9 @@ impl Core {
         let protocol = adapter
             .integrated()
             .ok_or_else(|| format!("{agent} cannot run as an integrated session"))?;
+        // An account names no directory for a harness that no variable
+        // moves on this machine, whatever the window that sent it runs on.
+        let config_dir = adapter.describe().account_dir(config_dir);
         let environment = env::environment();
         let opened = project.to_string_lossy().to_string();
         let instructions = instructions.filter(|text| !text.trim().is_empty());
@@ -2079,7 +2080,6 @@ impl Core {
             .session
             .clone()
             .or_else(|| adapter.takes_id().then(new_session_id));
-        let config_dir = config_dir.filter(|dir| !dir.trim().is_empty());
         let model = model.filter(|model| !model.trim().is_empty());
         let mut start = adapter.start(&adapter::StartCtx {
             home: self.home.as_deref(),
@@ -7955,6 +7955,102 @@ pub(crate) mod tests {
         );
         assert_eq!(reads(), 1);
         assert_eq!(plan_of(read), Some(dir.to_string_lossy().to_string()));
+    }
+
+    /// A conversation harness that keeps the account directory each start
+    /// is given, and refuses the start once it has. Its description says
+    /// whether a variable moves its directory on the machine running it.
+    struct Remote(&'static adapter::Description);
+    static GIVEN_DIRS: std::sync::Mutex<Vec<(String, Option<String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    const KEPT_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("kept"),
+        dir_var: Cow::Borrowed(""),
+        ..SIGNING_HARNESS
+    };
+    const MOVED_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("moved"),
+        dir_var: Cow::Borrowed("HOME"),
+        ..SIGNING_HARNESS
+    };
+
+    impl adapter::Harness for Remote {
+        fn describe(&self) -> &adapter::Description {
+            self.0
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+            Some(&crate::antigravity_acp::ANTIGRAVITY_ACP)
+        }
+        fn start(&self, ctx: &adapter::StartCtx) -> Result<adapter::Start, String> {
+            GIVEN_DIRS
+                .lock()
+                .unwrap()
+                .push((self.0.id.to_string(), ctx.config_dir.map(str::to_string)));
+            Err("recorded".into())
+        }
+    }
+
+    /// A window describes a harness by its own machine, so one whose
+    /// account moves the harness's home may send a directory to a core
+    /// where nothing moves it. That core starts the conversation with none.
+    #[test]
+    fn a_conversation_is_given_an_account_directory_only_where_a_variable_moves_it() {
+        let mut registry = crate::adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(Remote(&KEPT_HARNESS)))
+            .unwrap();
+        registry
+            .register(std::sync::Arc::new(Remote(&MOVED_HARNESS)))
+            .unwrap();
+        let home = Scratch::new("api-integrated-account-dir");
+        let core = core_at_with_registry(&home, registry);
+        for agent in ["kept", "moved"] {
+            let started = core.integrated_start(
+                agent,
+                &home,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("~/.gemini-work"),
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                false,
+                Default::default(),
+                None,
+                None,
+                None,
+            );
+            assert_eq!(started.err().as_deref(), Some("recorded"), "{agent}");
+        }
+        let given = GIVEN_DIRS.lock().unwrap().clone();
+        assert_eq!(
+            given,
+            [
+                ("kept".to_string(), None),
+                ("moved".to_string(), Some("~/.gemini-work".to_string())),
+            ]
+        );
     }
 
     /// The plan a limits event says, where it is one.
