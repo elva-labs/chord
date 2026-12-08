@@ -969,7 +969,7 @@ fn reads_a_goal_s_command_answer_and_checks_as_goal_lines() {
         .items
         .iter()
         .filter_map(|said| match &said.event {
-            Event::Goal { said } => Some(said.clone()),
+            Event::Goal { said, .. } => Some(said.clone()),
             _ => None,
         })
         .collect();
@@ -986,6 +986,7 @@ fn reads_a_goal_s_command_answer_and_checks_as_goal_lines() {
             GoalSaid::Met {
                 objective: goal.into(),
                 reason: "c.txt holds three".into(),
+                iterations: Some(2),
                 tokens: Some(997),
                 seconds: Some(9),
             },
@@ -1010,6 +1011,6 @@ fn reads_a_refused_goal_as_refused() {
     let history = read(&path);
     assert!(history.items.iter().any(|said| matches!(
         &said.event,
-        Event::Goal { said: GoalSaid::Refused { objective, .. } } if objective == "The file e.txt exists"
+        Event::Goal { said: GoalSaid::Refused { objective, .. }, .. } if objective == "The file e.txt exists"
     )));
 }

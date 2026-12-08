@@ -943,7 +943,7 @@ export type IntegratedEventBody =
   | { type: "compacting" }
   /** What the agent said of the session's goal, drawn as a goal line in
       place of the lines that carried it. */
-  | { type: "goal"; said: GoalSaid }
+  | { type: "goal"; said: GoalSaid; command?: string; setting?: number }
   /** `asked` when the user or the window asked for it, `full` when the
       context window was full. */
   | {
@@ -3193,9 +3193,35 @@ export type GoalSaid =
   | { kind: "cleared"; objective: string | null }
   | { kind: "shown"; text: string }
   | { kind: "notMet"; objective: string; reason: string }
-  | { kind: "met"; objective: string; reason: string; tokens: number | null; seconds: number | null }
-  | { kind: "failed"; objective: string; reason: string }
-  | { kind: "holds"; last: GoalSaid | null; at: number | null };
+  | {
+      kind: "met";
+      objective: string;
+      reason: string;
+      iterations: number | null;
+      tokens: number | null;
+      seconds: number | null;
+    }
+  | {
+      kind: "failed";
+      objective: string;
+      reason: string;
+      iterations: number | null;
+      tokens: number | null;
+      seconds: number | null;
+    }
+  | { kind: "holds"; held: GoalHeld | null; readable: boolean; takes: boolean };
+
+/** A harness's last setting of a goal as its record keeps it: when it was
+    set, in milliseconds since the epoch, the checks that found it not met
+    since and the last one's reason, and what ended it and when. */
+export interface GoalHeld {
+  objective: string;
+  at: number | null;
+  checks: number;
+  check: string | null;
+  ended: GoalSaid | null;
+  endedAt: number | null;
+}
 
 export interface GoalTarget {
   project: string;

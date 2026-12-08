@@ -28,7 +28,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use crate::goals::{Ask, Engine, Goal, GoalEngine, GoalSaid, Target};
+use std::sync::Mutex;
+
+use crate::goals::{Ask, Engine, Goal, GoalEngine, GoalSaid, Held, Sent, Target};
 
 /// The command that sets, clears and shows a session's goal.
 pub const COMMAND: &str = "/goal";
@@ -115,8 +117,8 @@ pub(crate) fn fed(said: &str, objective: &str) -> Option<(String, String)> {
     Some((reason, rest.trim().to_string()))
 }
 
-/// What a transcript entry says of the goal, with when, in seconds since
-/// the epoch; None for an entry that is no record of it.
+/// What a transcript entry says of the goal, with when, in milliseconds
+/// since the epoch; None for an entry that is no record of it.
 pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
     let status = &entry["attachment"];
     if entry["type"] != "attachment" || status["type"] != GOAL_STATUS {
@@ -129,6 +131,11 @@ pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
         .trim()
         .to_string();
     let met = status["met"] == true;
+    let iterations = status["iterations"]
+        .as_u64()
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+    let tokens = status["tokens"].as_u64();
+    let seconds = status["durationMs"].as_u64().map(|ms| (ms + 500) / 1000);
     let said = if status["sentinel"] == true {
         if met {
             GoalSaid::Cleared {
@@ -141,19 +148,85 @@ pub(crate) fn record(entry: &Value) -> Option<(GoalSaid, Option<u64>)> {
         GoalSaid::Met {
             objective,
             reason,
-            tokens: status["tokens"].as_u64(),
-            seconds: status["durationMs"].as_u64().map(|ms| (ms + 500) / 1000),
+            iterations,
+            tokens,
+            seconds,
         }
     } else if status["failed"] == true {
-        GoalSaid::Failed { objective, reason }
+        GoalSaid::Failed {
+            objective,
+            reason,
+            iterations,
+            tokens,
+            seconds,
+        }
     } else {
         GoalSaid::NotMet { objective, reason }
     };
     let at = entry["timestamp"]
         .as_str()
-        .and_then(crate::claude_history::millis)
-        .map(|ms| ms / 1000);
+        .and_then(crate::claude_history::millis);
     Some((said, at))
+}
+
+/// The last setting of the goal `records` hold, in the transcript's order,
+/// and what became of it. The first end of a setting is its end: a clear
+/// after it was met changes nothing.
+pub(crate) fn held(records: &[(GoalSaid, Option<u64>)]) -> Option<Held> {
+    let mut held: Option<Held> = None;
+    for (said, at) in records {
+        let begun = |objective: &str| Held {
+            objective: objective.to_string(),
+            at: None,
+            checks: 0,
+            check: None,
+            ended: None,
+            ended_at: None,
+        };
+        match said {
+            GoalSaid::Set { objective } => {
+                held = Some(Held {
+                    at: *at,
+                    ..begun(objective)
+                });
+            }
+            GoalSaid::NotMet { objective, reason } => {
+                let going = held
+                    .as_mut()
+                    .filter(|held| held.ended.is_none() && held.objective == *objective);
+                match going {
+                    Some(going) => {
+                        going.checks = going.checks.saturating_add(1);
+                        going.check = Some(reason.clone());
+                    }
+                    None => {
+                        held = Some(Held {
+                            checks: 1,
+                            check: Some(reason.clone()),
+                            ..begun(objective)
+                        });
+                    }
+                }
+            }
+            GoalSaid::Met { objective, .. }
+            | GoalSaid::Failed { objective, .. }
+            | GoalSaid::Cleared {
+                objective: Some(objective),
+            } => {
+                let going = held.as_mut().filter(|held| held.objective == *objective);
+                let going = match going {
+                    Some(going) => going,
+                    None => held.insert(begun(objective)),
+                };
+                if going.ended.is_none() {
+                    going.ended = Some(Box::new(said.clone()));
+                    going.ended_at = *at;
+                }
+            }
+            _ => {}
+        }
+    }
+    held
 }
 
 /// The most of a transcript read past where the last read ended.
@@ -182,18 +255,19 @@ impl Records {
         }
     }
 
-    /// The records written since the last read, in order. A transcript
-    /// that grew past [`READ_KEEP`] since is read from that far before its
-    /// end.
-    pub(crate) fn since(&mut self) -> Vec<(GoalSaid, Option<u64>)> {
+    /// The records written since the last read, in order: none where
+    /// there is no transcript yet, and None where there is one that could
+    /// not be read. A transcript that grew past [`READ_KEEP`] since is read
+    /// from that far before its end.
+    pub(crate) fn since(&mut self) -> Option<Vec<(GoalSaid, Option<u64>)>> {
         if self.path.is_none() {
             self.path = crate::claude_history::find(&self.dir, &self.project, None, &self.session);
         }
         let Some(path) = &self.path else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let Ok(mut file) = std::fs::File::open(path) else {
-            return Vec::new();
+            return None;
         };
         let length = file.metadata().map(|m| m.len()).unwrap_or(0);
         if length < self.read {
@@ -201,11 +275,11 @@ impl Records {
         }
         let from = self.read.max(length.saturating_sub(READ_KEEP));
         if file.seek(SeekFrom::Start(from)).is_err() {
-            return Vec::new();
+            return None;
         }
         let mut bytes = Vec::new();
         if file.take(length - from).read_to_end(&mut bytes).is_err() {
-            return Vec::new();
+            return None;
         }
         let whole = bytes
             .iter()
@@ -213,40 +287,95 @@ impl Records {
             .map_or(0, |at| at + 1);
         self.read = from + whole as u64;
         let marker = GOAL_STATUS.as_bytes();
-        bytes[..whole]
-            .split(|&b| b == b'\n')
-            .filter(|line| line.windows(marker.len()).any(|w| w == marker))
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .filter_map(|entry| record(&entry))
-            .collect()
+        Some(
+            bytes[..whole]
+                .split(|&b| b == b'\n')
+                .filter(|line| line.windows(marker.len()).any(|w| w == marker))
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .filter_map(|entry| record(&entry))
+                .collect(),
+        )
     }
 }
 
 /// Claude Code's own goals, run through its session.
-pub struct Goals;
+pub struct Goals {
+    /// The commands sent and not yet answered or dropped, by the message
+    /// that carried each, the last [`Goals::KEPT`] of them.
+    sent: Mutex<Vec<(String, Sent)>>,
+}
 
 /// The engine Claude Code's own goals go through.
-pub static GOALS: Goals = Goals;
+pub static GOALS: Goals = Goals {
+    sent: Mutex::new(Vec::new()),
+};
 
 impl Goals {
-    /// Sends `line` to the session running the target's conversation,
-    /// where one is there. A conversation with none has its goal set as
-    /// its session next starts.
-    fn send(target: &Target, line: &str) -> Result<(), String> {
+    /// How many unanswered commands it keeps.
+    const KEPT: usize = 256;
+
+    /// Sends the goal command with `args` to the session running the
+    /// target's conversation, where one is there, for the request `sent`
+    /// was. A conversation with none has its goal set as its session next
+    /// starts. A session whose Claude Code has no goal command takes no
+    /// goal; clearing one there is nothing.
+    fn send(
+        &self,
+        target: &Target,
+        args: &str,
+        ask: Ask,
+        goal: &Goal,
+        again: bool,
+    ) -> Result<(), String> {
         let Some((sessions, session)) = target.live() else {
             return Ok(());
         };
+        if crate::integrated::offers(sessions, session, "goal") == Some(false) {
+            if matches!(ask, Ask::Set | Ask::Resume) {
+                return Err("this version of Claude Code has no /goal command".to_string());
+            }
+            return Ok(());
+        }
         let message = uuid::Uuid::new_v4().to_string();
-        crate::integrated::send(sessions, session, &message, line, &[])
+        let sent = Sent {
+            conversation: target.conversation.to_string(),
+            generation: goal.generation.clone(),
+            ask,
+            again,
+        };
+        {
+            let mut kept = self
+                .sent
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if kept.len() == Self::KEPT {
+                kept.remove(0);
+            }
+            kept.push((message.clone(), sent));
+        }
+        let line = format!("{COMMAND} {args}");
+        let done = crate::integrated::send(sessions, session, &message, &line, &[]);
+        if done.is_err() {
+            self.sent(&message);
+        }
+        done
     }
 }
 
 impl Engine for Goals {
-    /// Every session is taken: one whose hooks are off, or whose folder is
-    /// not trusted, refuses the goal as it is set, which then goes to
-    /// Chord's judge.
-    fn admit(&self, _target: &Target) -> Result<GoalEngine, String> {
-        Ok(GoalEngine::Native)
+    /// A session whose Claude Code has no goal command goes to Chord's
+    /// judge. Every other is taken: one whose hooks are off, or whose
+    /// folder is not trusted, refuses the goal as it is set, which then
+    /// goes to the judge; one not running has it set as it starts, and
+    /// handed to the judge there where it cannot take it.
+    fn admit(&self, target: &Target) -> Result<GoalEngine, String> {
+        let offered = target
+            .live()
+            .and_then(|(sessions, session)| crate::integrated::offers(sessions, session, "goal"));
+        Ok(match offered {
+            Some(false) => GoalEngine::Chord,
+            _ => GoalEngine::Native,
+        })
     }
 
     fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, String> {
@@ -259,15 +388,15 @@ impl Engine for Goals {
                     ));
                 }
                 if goal.goes_on() {
-                    Self::send(target, &format!("{COMMAND} {}", goal.objective))?;
+                    self.send(target, &goal.objective, ask, goal, false)?;
                 }
             }
-            Ask::Clear | Ask::Pause => Self::send(target, &format!("{COMMAND} clear"))?,
+            Ask::Clear | Ask::Pause => self.send(target, "clear", ask, goal, false)?,
         }
         Ok(goal.clone())
     }
 
-    fn stop(&self, target: &Target, _goal: &Goal) -> Result<(), String> {
+    fn stop(&self, target: &Target, goal: &Goal) -> Result<(), String> {
         if let Some((sessions, session)) = target.live() {
             let _ = crate::integrated::control(
                 sessions,
@@ -275,7 +404,25 @@ impl Engine for Goals {
                 &crate::integrated::Control::Interrupt,
             );
         }
-        Self::send(target, &format!("{COMMAND} clear"))
+        self.send(target, "clear", Ask::Clear, goal, false)
+    }
+
+    fn sent(&self, message: &str) -> Option<Sent> {
+        let mut kept = self
+            .sent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = kept.iter().position(|(m, _)| m == message)?;
+        Some(kept.remove(at).1)
+    }
+
+    /// A clear the session dropped is sent once more; a set it dropped is
+    /// not, as the user stopped what it waited behind.
+    fn again(&self, target: &Target, sent: &Sent, goal: &Goal) -> Result<(), String> {
+        if sent.again || !matches!(sent.ask, Ask::Clear | Ask::Pause) {
+            return Ok(());
+        }
+        self.send(target, "clear", sent.ask, goal, true)
     }
 }
 
@@ -374,7 +521,7 @@ mod tests {
 
     #[test]
     fn the_transcript_s_records_say_each_judgment() {
-        let at = Some(1_796_726_376);
+        let at = Some(1_796_726_376_913);
         let set =
             status(json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"}));
         assert_eq!(
@@ -404,6 +551,7 @@ mod tests {
             GoalSaid::Met {
                 objective: "ship".into(),
                 reason: "done".into(),
+                iterations: Some(1),
                 tokens: Some(997),
                 seconds: Some(10),
             }
@@ -415,7 +563,10 @@ mod tests {
             record(&failed).unwrap().0,
             GoalSaid::Failed {
                 objective: "ship".into(),
-                reason: "only the user can".into()
+                reason: "only the user can".into(),
+                iterations: Some(3),
+                tokens: Some(5),
+                seconds: Some(0),
             }
         );
         let cleared =
@@ -450,14 +601,19 @@ mod tests {
         )));
         std::fs::write(&file, &written).unwrap();
         let mut records = Records::new(home.to_path_buf(), project, "s1");
-        let read: Vec<GoalSaid> = records.since().into_iter().map(|(said, _)| said).collect();
+        let read: Vec<GoalSaid> = records
+            .since()
+            .unwrap()
+            .into_iter()
+            .map(|(said, _)| said)
+            .collect();
         assert_eq!(
             read,
             [GoalSaid::Set {
                 objective: "ship".into()
             }]
         );
-        assert!(records.since().is_empty());
+        assert!(records.since().unwrap().is_empty());
         // A line not yet whole waits for its end.
         let met = line(status(
             json!({"type":"goal_status","met":true,"condition":"ship","reason":"done"}),
@@ -465,11 +621,11 @@ mod tests {
         let (head, tail) = met.split_at(20);
         written.push_str(head);
         std::fs::write(&file, &written).unwrap();
-        assert!(records.since().is_empty());
+        assert!(records.since().unwrap().is_empty());
         written.push_str(tail);
         std::fs::write(&file, &written).unwrap();
         assert!(matches!(
-            records.since().as_slice(),
+            records.since().unwrap().as_slice(),
             [(GoalSaid::Met { .. }, _)]
         ));
     }

@@ -484,8 +484,17 @@ pub enum Event {
     /// The process is gone. Nothing follows it.
     Ended { code: Option<i32>, clean: bool },
     /// What the agent said of the session's goal, drawn as a goal line in
-    /// place of the lines that carried it.
-    Goal { said: crate::goals::GoalSaid },
+    /// place of the lines that carried it. `command` is the message of a
+    /// goal command it answers; `setting` counts the goals the agent set in
+    /// the session, its record's included, and names the one it says this
+    /// of.
+    Goal {
+        said: crate::goals::GoalSaid,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        command: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        setting: Option<u64>,
+    },
     /// The session went back to before `message`, a message of the user's:
     /// with `conversation`, the message and everything after it left the
     /// conversation; `files` are those put back as they were before it,
@@ -1203,6 +1212,9 @@ pub struct Reading {
     /// or speaks a version the driver cannot: it is ended, with this said
     /// once as an error after the events.
     pub fatal: Option<(ErrorKind, String)>,
+    /// The driver wants [`Driver::later`] after this long, to look again
+    /// at what the agent writes elsewhere than its stdout.
+    pub again: Option<Duration>,
 }
 
 /// One session's side of an agent's protocol. It holds whatever the agent's
@@ -1232,6 +1244,12 @@ pub trait Driver: Send {
     /// The line that sends the user's message, under the window's id. An
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
+
+    /// What the driver makes of looking again, as a reading asked by
+    /// [`Reading::again`]. Nothing by default.
+    fn later(&mut self) -> Reading {
+        Reading::default()
+    }
 
     /// Whether a message of `text` is a command about the session's goal,
     /// which the agent answers with goal lines and the window draws as one.
@@ -1749,6 +1767,19 @@ impl Tracker {
             Some("a subagent is still at work")
         } else {
             None
+        }
+    }
+
+    /// Whether the agent offers `command`, as it said when it was ready;
+    /// None before then, or where it named no commands at all.
+    fn offers(&self, command: &str) -> Option<bool> {
+        match &self.ready {
+            Some(Event::Ready { commands, .. }) if !commands.is_empty() => Some(
+                commands
+                    .iter()
+                    .any(|c| c.name == command || c.aliases.iter().any(|a| a == command)),
+            ),
+            _ => None,
         }
     }
 
@@ -2341,6 +2372,9 @@ struct Machine {
     /// Where a message handed over is told to the watch that gives up on
     /// it, with when it is due; None where nothing watches.
     handovers: Option<Sender<(String, Instant)>>,
+    /// Where the driver's wish to look again is told to the watch that
+    /// wakes it then; None where nothing watches.
+    laters: Option<Sender<Instant>>,
     /// Control requests waiting for their reply, by key.
     replies: HashMap<String, Sender<Result<Value, String>>>,
     /// Told when the agent is ready, for the watchdog that bounds the wait.
@@ -2388,6 +2422,7 @@ impl Machine {
             replying: HashMap::new(),
             handed: None,
             handovers: None,
+            laters: None,
             replies: HashMap::new(),
             ready,
             ended: false,
@@ -2568,6 +2603,9 @@ impl Live {
 
     /// Acts on what the driver made of a line.
     fn absorb(&self, machine: &mut Machine, reading: Reading) {
+        if let (Some(after), Some(laters)) = (reading.again, &machine.laters) {
+            let _ = laters.send(Instant::now() + after);
+        }
         for line in reading.writes {
             // Nothing waits on these: the agent is reading, since it just
             // asked, and a failure shows as the session ending.
@@ -3160,6 +3198,16 @@ impl Live {
     /// Gives up on a message handed over, or steered into the running
     /// turn, that the agent has not named in time: it is dropped, and the
     /// next one held goes.
+    /// Lets the driver look again, as it asked.
+    fn later(&self) {
+        let mut machine = self.machine.lock().expect("machine lock");
+        if machine.ended {
+            return;
+        }
+        let reading = machine.driver.later();
+        self.absorb(&mut machine, reading);
+    }
+
     fn overdue(&self, message: &str) {
         let mut machine = self.machine.lock().expect("machine lock");
         if machine.ended || self.stopping.load(Ordering::SeqCst) {
@@ -3439,6 +3487,7 @@ pub fn start(
         .expect("sessions lock")
         .insert(id.clone(), Arc::clone(&live));
     watch_handovers(&live);
+    watch_laters(&live);
 
     std::thread::spawn({
         let id = id.clone();
@@ -3502,6 +3551,23 @@ pub fn start(
     });
 
     Ok(started)
+}
+
+/// Wakes a session's driver when it asked to look again. The watch ends
+/// with the session.
+fn watch_laters(live: &Arc<Live>) {
+    let (laters, due) = mpsc::channel::<Instant>();
+    live.machine.lock().expect("machine lock").laters = Some(laters);
+    let live = Arc::downgrade(live);
+    std::thread::spawn(move || {
+        for at in due {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            let Some(live) = live.upgrade() else {
+                return;
+            };
+            live.later();
+        }
+    });
 }
 
 /// Watches the messages a session hands over, and gives up on each the
@@ -4444,6 +4510,15 @@ pub fn rest(sessions: &Sessions, id: &str) -> Result<(), String> {
 
 /// The conversation a session is on, as the agent named it when it was
 /// ready.
+/// Whether a session's agent offers `command`, as it said when it was
+/// ready; None for a session not here or not ready, or whose agent named no
+/// commands.
+pub fn offers(sessions: &Sessions, id: &str, command: &str) -> Option<bool> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.tracker.offers(command)
+}
+
 pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");

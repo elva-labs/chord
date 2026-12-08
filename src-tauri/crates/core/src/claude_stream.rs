@@ -671,9 +671,18 @@ struct Stream {
     /// What the Stop hooks said as the running turn was about to end.
     stop_said: StopSaid,
     /// What follows the goal command in each message sent that is one,
-    /// until the agent is done with it, and that of the one it runs.
+    /// until the agent is done with it, and the message and that of the
+    /// one it runs.
     goal_commands: HashMap<String, String>,
-    answering: Option<String>,
+    answering: Option<(String, String)>,
+    /// The goals the agent set in the session, its transcript's before it
+    /// started included, as its answers say, and as the transcript's
+    /// records say, which a record read later is held to.
+    setting: u64,
+    sentinels: u64,
+    /// The reads of the transcript left for a goal's end written after
+    /// the turn's result.
+    rereads: u8,
     /// The session's goal as the agent last said it holds one.
     objective: Option<String>,
     /// The account's configuration folder and the project, by which the
@@ -1364,6 +1373,9 @@ impl Stream {
             stop_said: StopSaid::default(),
             goal_commands: HashMap::new(),
             answering: None,
+            setting: 0,
+            sentinels: 0,
+            rereads: 0,
             objective: None,
             records_at: None,
             records: None,
@@ -1924,8 +1936,15 @@ impl Stream {
             self.refused = usage_limit(line);
         }
         if parent.is_none() && message["model"] == SYNTHETIC_MODEL {
-            if let Some(said) = self.goal_answer(&text_of(&message["content"])) {
-                out.events.push(Event::Goal { said });
+            if let Some((said, command)) = self.goal_answer(&text_of(&message["content"])) {
+                if matches!(said, GoalSaid::Set { .. }) {
+                    self.setting += 1;
+                }
+                out.events.push(Event::Goal {
+                    said,
+                    command: Some(command),
+                    setting: Some(self.setting),
+                });
                 return;
             }
         }
@@ -2035,17 +2054,18 @@ impl Stream {
         self.fed(line, parent.as_deref(), out);
     }
 
-    /// What the agent's own answer `said` says of the goal, where it
-    /// answers the goal command it runs.
-    fn goal_answer(&mut self, said: &str) -> Option<GoalSaid> {
-        let args = self.answering.take()?;
+    /// What the agent's own answer `said` says of the goal, with the
+    /// message of the command it answers, where it answers the goal
+    /// command it runs.
+    fn goal_answer(&mut self, said: &str) -> Option<(GoalSaid, String)> {
+        let (message, args) = self.answering.take()?;
         match crate::claude_goals::answered(&args, said) {
             Some(said) => {
                 self.heard(&said);
-                Some(said)
+                Some((said, message))
             }
             None => {
-                self.answering = Some(args);
+                self.answering = Some((message, args));
                 None
             }
         }
@@ -2065,8 +2085,8 @@ impl Stream {
     }
 
     /// The goal's records the transcript gained since last read, opened
-    /// once the session is known.
-    fn goal_records(&mut self) -> Vec<(GoalSaid, Option<u64>)> {
+    /// once the session is known; None where it could not be read.
+    fn goal_records(&mut self) -> Option<Vec<(GoalSaid, Option<u64>)>> {
         if self.records.is_none() && !self.session.is_empty() {
             if let Some((dir, project)) = &self.records_at {
                 self.records = Some(crate::claude_goals::Records::new(
@@ -2076,44 +2096,93 @@ impl Stream {
                 ));
             }
         }
-        self.records
-            .as_mut()
-            .map(|records| records.since())
-            .unwrap_or_default()
+        match self.records.as_mut() {
+            Some(records) => records.since(),
+            None => Some(Vec::new()),
+        }
     }
 
-    /// Tells the last the transcript says of the goal, as the session
-    /// starts, which Chord's goal and the agent's are made to agree by.
+    /// Tells what the transcript holds of the goal as the session starts,
+    /// its last setting and what became of it, which Chord's goal and the
+    /// agent's are made to agree by, and whether this Claude Code has the
+    /// goal command at all.
     fn tell_goal_held(&mut self, out: &mut Reading) {
-        if self.records_at.is_none() {
+        let takes =
+            self.listed.is_empty() || self.listed.iter().any(|command| command.name == "goal");
+        if self.records_at.is_none() && takes {
             return;
         }
-        let (last, at) = match self.goal_records().pop() {
-            Some((said, at)) => (Some(said), at),
-            None => (None, None),
+        let records = if self.records_at.is_some() {
+            self.goal_records()
+        } else {
+            None
         };
-        if let Some(said) = &last {
-            self.heard(said);
+        let readable = records.is_some();
+        let records = records.unwrap_or_default();
+        self.sentinels += records
+            .iter()
+            .filter(|(said, _)| matches!(said, GoalSaid::Set { .. }))
+            .count() as u64;
+        self.setting = self.sentinels;
+        let held = crate::claude_goals::held(&records);
+        match &held {
+            Some(held) if held.ended.is_none() => self.objective = Some(held.objective.clone()),
+            _ => self.objective = None,
         }
         out.events.push(Event::Goal {
             said: GoalSaid::Holds {
-                last: last.map(Box::new),
-                at,
+                held,
+                readable,
+                takes,
             },
+            command: None,
+            setting: Some(self.setting),
         });
     }
 
-    /// Tells how the goal's checks in the turn ended, met or failed, which
-    /// only the transcript records.
+    /// Tells how the goal's checks ended, met or failed, which only the
+    /// transcript records, each for the setting of the goal it ended.
     fn tell_goal_ended(&mut self, out: &mut Reading) {
         if self.records_at.is_none() {
             return;
         }
-        for (said, _) in self.goal_records() {
-            if matches!(said, GoalSaid::Met { .. } | GoalSaid::Failed { .. }) {
-                self.heard(&said);
-                out.events.push(Event::Goal { said });
+        for (said, _) in self.goal_records().unwrap_or_default() {
+            match said {
+                GoalSaid::Set { .. } => self.sentinels += 1,
+                GoalSaid::Met { .. } | GoalSaid::Failed { .. } => {
+                    if self.sentinels == self.setting {
+                        self.heard(&said);
+                    }
+                    out.events.push(Event::Goal {
+                        said,
+                        command: None,
+                        setting: Some(self.sentinels),
+                    });
+                }
+                _ => {}
             }
+        }
+    }
+
+    /// How long after a turn's result the transcript is read again for a
+    /// goal's end written after it, and how many times.
+    const REREAD_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
+    const REREADS: u8 = 3;
+
+    /// Reads the transcript again for the goal's end, as a turn's result
+    /// asked, while the goal goes on and reads are left.
+    fn reread(&mut self, out: &mut Reading) {
+        if self.rereads == 0 {
+            return;
+        }
+        self.tell_goal_ended(out);
+        self.rereads = if self.objective.is_some() {
+            self.rereads - 1
+        } else {
+            0
+        };
+        if self.rereads > 0 {
+            out.again = Some(Self::REREAD_AFTER);
         }
     }
 
@@ -2135,6 +2204,8 @@ impl Stream {
             if let Some((reason, rest)) = crate::claude_goals::fed(&said, &objective) {
                 out.events.push(Event::Goal {
                     said: GoalSaid::NotMet { objective, reason },
+                    command: None,
+                    setting: Some(self.setting),
                 });
                 if rest.is_empty() {
                     return;
@@ -2394,6 +2465,9 @@ impl Stream {
             // what it still lists in the background, is running.
             Some("session_state_changed") if line["state"] == "idle" => {
                 self.lose(out, |task| !task.background || task.unlisted);
+                if self.objective.is_some() {
+                    self.tell_goal_ended(out);
+                }
             }
             _ => {}
         }
@@ -2416,7 +2490,7 @@ impl Stream {
                 // it: what is sent after it goes into that turn as into any.
                 self.offered.remove(message);
                 if let Some(args) = self.goal_commands.get(message) {
-                    self.answering = Some(args.clone());
+                    self.answering = Some((message.to_string(), args.clone()));
                 }
                 self.took(message, out);
             }
@@ -2511,8 +2585,13 @@ impl Stream {
             }
         });
         // Met before the turn's end, which counts what it spent only
-        // towards a goal still active.
+        // towards a goal still active. One written after the result is
+        // read for a few times more.
         self.tell_goal_ended(out);
+        if self.objective.is_some() && self.records_at.is_some() {
+            self.rereads = Self::REREADS;
+            out.again = Some(Self::REREAD_AFTER);
+        }
         out.events.push(Event::TurnEnded {
             outcome,
             error,
@@ -3080,6 +3159,12 @@ impl Driver for Stream {
 
     fn goal_command(&self, text: &str) -> bool {
         crate::claude_goals::args(text).is_some()
+    }
+
+    fn later(&mut self) -> Reading {
+        let mut out = Reading::default();
+        self.reread(&mut out);
+        out
     }
 
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String> {
@@ -6659,6 +6744,22 @@ mod tests {
     }
 
     fn opened(stream: &mut Stream, account: Value, applied: Value) -> Vec<Event> {
+        opened_offering(
+            stream,
+            account,
+            applied,
+            json!([{"name":"compact","description":"Compact","argumentHint":""},
+                   {"name":"goal","description":"Goal","argumentHint":"[condition]"}]),
+        )
+    }
+
+    /// [`opened`], with the agent offering `commands`.
+    fn opened_offering(
+        stream: &mut Stream,
+        account: Value,
+        applied: Value,
+        commands: Value,
+    ) -> Vec<Event> {
         let lines = stream.opening();
         assert!(lines[0].contains("\"initialize\"") && lines[1].contains("\"get_settings\""));
         let mut out = events(
@@ -6670,7 +6771,7 @@ mod tests {
                 "models":[
                     {"value":"haiku","resolvedModel":"claude-haiku","displayName":"Haiku","description":"fast"},
                     {"value":"sonnet","resolvedModel":"claude-sonnet","displayName":"Sonnet","supportedEffortLevels":["low","high"]}],
-                "commands":[{"name":"compact","description":"Compact","argumentHint":""}]}}}),
+                "commands":commands}}}),
             ],
         );
         assert!(out.is_empty(), "ready waits for the settings: {out:?}");
@@ -8182,7 +8283,7 @@ mod tests {
     fn goals_said(out: &[Event]) -> Vec<GoalSaid> {
         out.iter()
             .filter_map(|event| match event {
-                Event::Goal { said } => Some(said.clone()),
+                Event::Goal { said, .. } => Some(said.clone()),
                 _ => None,
             })
             .collect()
@@ -8353,7 +8454,9 @@ mod tests {
                 matches!(
                     event,
                     Event::Goal {
-                        said: GoalSaid::Met { .. }
+                        said: GoalSaid::Met { .. },
+                        setting: Some(1),
+                        ..
                     }
                 )
             })
@@ -8368,6 +8471,7 @@ mod tests {
             [GoalSaid::Met {
                 objective: GOAL.into(),
                 reason: "c.txt holds three".into(),
+                iterations: Some(2),
                 tokens: Some(997),
                 seconds: Some(9),
             }]
@@ -8375,6 +8479,172 @@ mod tests {
         assert!(stream.objective.is_none());
         // Read once.
         assert!(goals_said(&events(&mut stream, &[result()])).is_empty());
+    }
+
+    /// A stream that has told what its transcript holds, offering the goal
+    /// command.
+    fn opened_with_goals(stream: &mut Stream) -> Vec<Event> {
+        opened_offering(
+            stream,
+            json!({"apiProvider":"firstParty"}),
+            json!({}),
+            json!([{"name":"compact","description":"Compact","argumentHint":""},
+                   {"name":"goal","description":"Goal","argumentHint":"[condition]"}]),
+        )
+    }
+
+    #[test]
+    fn a_goal_command_s_answer_names_its_message_and_the_setting() {
+        let home = crate::scratch::Scratch::new("claude-stream-goal-settings");
+        let (mut stream, transcript) = with_transcript(&home);
+        std::fs::write(
+            &transcript,
+            goal_status(
+                json!({"type":"goal_status","met":false,"sentinel":true,"condition":"old"}),
+            ),
+        )
+        .unwrap();
+        let out = opened_with_goals(&mut stream);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Event::Goal {
+                said: GoalSaid::Holds { .. },
+                setting: Some(1),
+                ..
+            }
+        )));
+        let out = goal_set(&mut stream);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Event::Goal { said: GoalSaid::Set { .. }, command: Some(command), setting: Some(2) }
+                if command == M1
+        )));
+        // Its check is of that setting.
+        let out = events(&mut stream, &[hook_feedback(&format!("[{GOAL}]: not yet"))]);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Event::Goal {
+                said: GoalSaid::NotMet { .. },
+                command: None,
+                setting: Some(2)
+            }
+        )));
+        // A met record of the setting before, written only now, is that
+        // setting's, and leaves the goal the agent holds.
+        std::fs::write(
+            &transcript,
+            goal_status(
+                json!({"type":"goal_status","met":false,"sentinel":true,"condition":"old"}),
+            ) + &goal_status(
+                json!({"type":"goal_status","met":true,"condition":"old","reason":"done"}),
+            ) + &goal_status(
+                json!({"type":"goal_status","met":false,"sentinel":true,"condition":GOAL}),
+            ),
+        )
+        .unwrap();
+        let out = events(&mut stream, &[result()]);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Event::Goal {
+                said: GoalSaid::Met { .. },
+                setting: Some(1),
+                ..
+            }
+        )));
+        assert_eq!(stream.objective.as_deref(), Some(GOAL));
+    }
+
+    #[test]
+    fn a_goal_s_end_written_after_the_result_is_read_again_until_it_is_there() {
+        let home = crate::scratch::Scratch::new("claude-stream-goal-late");
+        let (mut stream, transcript) = with_transcript(&home);
+        opened_with_goals(&mut stream);
+        goal_set(&mut stream);
+        let set =
+            goal_status(json!({"type":"goal_status","met":false,"sentinel":true,"condition":GOAL}));
+        std::fs::write(&transcript, &set).unwrap();
+        let mut out = Reading::default();
+        stream.result(&result(), &mut out);
+        assert!(goals_said(&out.events)
+            .iter()
+            .all(|said| !matches!(said, GoalSaid::Met { .. })));
+        assert_eq!(out.again, Some(Stream::REREAD_AFTER));
+        // Half the line is there: nothing yet, and it looks again.
+        let met = goal_status(
+            json!({"type":"goal_status","met":true,"condition":GOAL,"reason":"done","iterations":1,"durationMs":1000,"tokens":10}),
+        );
+        let (head, tail) = met.split_at(30);
+        std::fs::write(&transcript, set.clone() + head).unwrap();
+        let later = stream.later();
+        assert!(later.events.is_empty());
+        assert_eq!(later.again, Some(Stream::REREAD_AFTER));
+        std::fs::write(&transcript, set.clone() + head + tail).unwrap();
+        let later = stream.later();
+        assert!(matches!(
+            later.events.as_slice(),
+            [Event::Goal {
+                said: GoalSaid::Met { .. },
+                setting: Some(1),
+                ..
+            }]
+        ));
+        // Read once, and no more looking once the goal is done.
+        assert_eq!(later.again, None);
+        let later = stream.later();
+        assert!(later.events.is_empty() && later.again.is_none());
+
+        // A goal that never ends there is looked for a bounded number of
+        // times.
+        let home = crate::scratch::Scratch::new("claude-stream-goal-late-none");
+        let (mut stream, transcript) = with_transcript(&home);
+        opened_with_goals(&mut stream);
+        goal_set(&mut stream);
+        std::fs::write(&transcript, &set).unwrap();
+        let mut out = Reading::default();
+        stream.result(&result(), &mut out);
+        let mut looks = 0;
+        while stream.later().again.is_some() {
+            looks += 1;
+            assert!(looks < 10);
+        }
+        assert_eq!(looks, usize::from(Stream::REREADS) - 1);
+        // The agent going idle reads it too.
+        std::fs::write(&transcript, set + &met).unwrap();
+        let out = events(
+            &mut stream,
+            &[json!({"type":"system","subtype":"session_state_changed","state":"idle"})],
+        );
+        assert!(matches!(
+            goals_said(&out).as_slice(),
+            [GoalSaid::Met { .. }]
+        ));
+    }
+
+    #[test]
+    fn an_agent_without_the_goal_command_says_it_takes_no_goal() {
+        let home = crate::scratch::Scratch::new("claude-stream-goal-none-offered");
+        let (mut stream, _) = with_transcript(&home);
+        let out = opened_offering(
+            &mut stream,
+            json!({"apiProvider":"firstParty"}),
+            json!({}),
+            json!([{"name":"compact","description":"Compact","argumentHint":""}]),
+        );
+        assert_eq!(
+            goals_said(&out),
+            [GoalSaid::Holds {
+                held: None,
+                readable: true,
+                takes: false,
+            }]
+        );
+        // Its chat goes on as ever.
+        stream.message(M1, "hello", &[]).unwrap();
+        let out = events(&mut stream, &[lifecycle(M1, "started"), init(), result()]);
+        assert!(out
+            .iter()
+            .any(|event| matches!(event, Event::TurnEnded { .. })));
+        assert!(goals_said(&out).is_empty());
     }
 
     #[test]
@@ -8389,19 +8659,20 @@ mod tests {
                 ),
         )
         .unwrap();
-        let out = opened(
-            &mut stream,
-            json!({"apiProvider":"firstParty","subscriptionType":"pro"}),
-            json!({}),
-        );
+        let out = opened_with_goals(&mut stream);
         assert_eq!(
             goals_said(&out),
             [GoalSaid::Holds {
-                last: Some(Box::new(GoalSaid::NotMet {
+                held: Some(crate::goals::Held {
                     objective: GOAL.into(),
-                    reason: "not yet".into(),
-                })),
-                at: Some(1_796_726_501),
+                    at: Some(1_796_726_501_000),
+                    checks: 1,
+                    check: Some("not yet".into()),
+                    ended: None,
+                    ended_at: None,
+                }),
+                readable: true,
+                takes: true,
             }]
         );
         // The goal the transcript holds is the one its checks are of.
@@ -8414,13 +8685,31 @@ mod tests {
         // A session with no transcript yet holds none.
         let home = crate::scratch::Scratch::new("claude-stream-goal-none");
         let (mut stream, _) = with_transcript(&home);
-        let out = opened(&mut stream, json!({"apiProvider":"firstParty"}), json!({}));
+        let out = opened_with_goals(&mut stream);
         assert_eq!(
             goals_said(&out),
             [GoalSaid::Holds {
-                last: None,
-                at: None
+                held: None,
+                readable: true,
+                takes: true,
             }]
         );
+        // One whose transcript is there and cannot be read says nothing
+        // either way.
+        let home = crate::scratch::Scratch::new("claude-stream-goal-unreadable");
+        let (mut stream, transcript) = with_transcript(&home);
+        std::fs::write(&transcript, "").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&transcript, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let out = opened_with_goals(&mut stream);
+        assert!(matches!(
+            goals_said(&out).as_slice(),
+            [GoalSaid::Holds {
+                readable: false,
+                ..
+            }]
+        ));
     }
 }

@@ -1434,7 +1434,11 @@ impl Reader {
                     .unwrap_or(content);
                 let args = entry["commandRun"]["args"].as_str().unwrap_or_default();
                 if let Some(said) = crate::claude_goals::answered(args.trim(), &unescape(said)) {
-                    self.push(Event::Goal { said });
+                    self.push(Event::Goal {
+                        said,
+                        command: None,
+                        setting: None,
+                    });
                 }
             }
             _ => {}
@@ -1449,7 +1453,11 @@ impl Reader {
         // repeats the agent's answer to the command, read as its own line.
         if let Some((said, _)) = crate::claude_goals::record(entry) {
             if attached["sentinel"] != true {
-                self.push(Event::Goal { said });
+                self.push(Event::Goal {
+                    said,
+                    command: None,
+                    setting: None,
+                });
             }
             return;
         }

@@ -292,6 +292,17 @@ impl Goal {
         self.tries = 0;
     }
 
+    /// [`Goal::next_try`] for a goal its harness still runs, as one paused
+    /// while the harness's own work on it goes on in the running turn: the
+    /// pause holds no work back there, so its tries still count and stop
+    /// it.
+    pub fn next_running_try(&mut self, at: u64) -> Verdict {
+        let paused = std::mem::replace(&mut self.paused, false);
+        let verdict = self.next_try(at);
+        self.paused = paused;
+        verdict
+    }
+
     /// Whether a goal turn may start for it now: active and not paused.
     pub fn goes_on(&self) -> bool {
         !self.paused && self.status == GoalStatus::Active
@@ -325,10 +336,13 @@ pub struct Target<'a> {
 
 impl Target<'_> {
     /// The integrated session running the conversation, with the sessions
-    /// it is among, while it is there.
+    /// it is among, while it is there and runs this conversation, as it
+    /// said once it was ready. One not ready yet is none: it is told the
+    /// goal as it is ready.
     pub fn live(&self) -> Option<(&crate::integrated::Sessions, &str)> {
         let (sessions, session) = (self.sessions?, self.session?);
-        sessions.holds(session).then_some((sessions, session))
+        let runs = crate::integrated::conversation(sessions, session).ok()?;
+        (runs == self.conversation).then_some((sessions, session))
     }
 }
 
@@ -362,6 +376,19 @@ pub trait Engine: Send + Sync {
     fn stop(&self, _target: &Target, _goal: &Goal) -> Result<(), String> {
         Ok(())
     }
+
+    /// The command this engine sent as `message`, once: a session's answer
+    /// to it is the engine's own request carried out, not a change of the
+    /// user's. None for a message it did not send.
+    fn sent(&self, _message: &str) -> Option<Sent> {
+        None
+    }
+
+    /// Sends again a command of this engine's the session dropped, as
+    /// `sent` was. Nothing for an engine that sends none.
+    fn again(&self, _target: &Target, _sent: &Sent, _goal: &Goal) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What a session said of its goal, in the harness's own words, which the
@@ -385,23 +412,68 @@ pub enum GoalSaid {
     Shown { text: String },
     /// A check found `objective` not met, for `reason`; work goes on.
     NotMet { objective: String, reason: String },
-    /// A check found `objective` met, for `reason`, with the tokens and
-    /// seconds spent on it, where the harness counts them.
+    /// A check found `objective` met, for `reason`, with the checks, the
+    /// output tokens and the seconds this setting of it took, where the
+    /// harness counts them.
     Met {
         objective: String,
         reason: String,
+        #[serde(default)]
+        iterations: Option<u32>,
         tokens: Option<u64>,
         seconds: Option<u64>,
     },
-    /// A check found `objective` cannot be met, for `reason`.
-    Failed { objective: String, reason: String },
-    /// As a session starts, the last its harness's own record says of
-    /// the goal, and when, in seconds since the epoch; none where it says
-    /// nothing. Not a line of the thread.
-    Holds {
-        last: Option<Box<GoalSaid>>,
-        at: Option<u64>,
+    /// A check found `objective` cannot be met, for `reason`, with what
+    /// this setting of it took as for [`GoalSaid::Met`].
+    Failed {
+        objective: String,
+        reason: String,
+        #[serde(default)]
+        iterations: Option<u32>,
+        #[serde(default)]
+        tokens: Option<u64>,
+        #[serde(default)]
+        seconds: Option<u64>,
     },
+    /// As a session starts, what its harness's own record says of the
+    /// goal: its last setting there and what became of it, none where the
+    /// record holds none. `readable` is false where the record was there
+    /// and could not be read, so it says nothing either way. `takes` is
+    /// false where this version of the harness has no goals of its own.
+    /// Not a line of the thread.
+    Holds {
+        held: Option<Held>,
+        readable: bool,
+        takes: bool,
+    },
+}
+
+/// A harness's last setting of a goal, as its record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Held {
+    pub objective: String,
+    /// When it was set, in milliseconds since the epoch, where known.
+    pub at: Option<u64>,
+    /// The checks that found it not met since, and the last one's reason.
+    pub checks: u32,
+    pub check: Option<String>,
+    /// What ended it, met, failed or cleared, and when, in milliseconds
+    /// since the epoch; none while it goes on.
+    pub ended: Option<Box<GoalSaid>>,
+    pub ended_at: Option<u64>,
+}
+
+/// A command an engine sent a session for a goal request, which the
+/// session answers by the message that carried it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub conversation: String,
+    /// The setting of the goal the request was for.
+    pub generation: String,
+    pub ask: Ask,
+    /// Whether it is sent again for one the session dropped.
+    pub again: bool,
 }
 
 /// A request an engine took, as [`Stub`] records it.

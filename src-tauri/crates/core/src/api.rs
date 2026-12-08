@@ -445,7 +445,7 @@ impl Core {
         Self::at_home_with_registry(sink, home_directory(), registry)
     }
 
-    fn at_home_with_registry(
+    pub(crate) fn at_home_with_registry(
         sink: Arc<dyn Sink>,
         home: Option<PathBuf>,
         registry: adapter::Registry,
@@ -698,7 +698,7 @@ impl Core {
             .ok_or_else(|| "no home directory".to_string())
     }
 
-    fn session_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
+    pub(crate) fn session_store(&self) -> Result<&Arc<crate::session_store::SessionStore>, String> {
         self.session_store
             .as_ref()
             .ok_or_else(|| "no home directory".to_string())
@@ -915,9 +915,15 @@ impl Core {
         self.goal_desk()?.report(conversation, generation, change)
     }
 
+    /// The integrated sessions it runs, for a test that starts one itself.
+    #[cfg(test)]
+    pub(crate) fn integrated_sessions(&self) -> Arc<crate::integrated::Sessions> {
+        Arc::clone(&self.integrated)
+    }
+
     /// What goal work is carried out with, once the session store is there
     /// and readable.
-    fn goal_desk(&self) -> Result<crate::goal_watch::Desk, String> {
+    pub(crate) fn goal_desk(&self) -> Result<crate::goal_watch::Desk, String> {
         Ok(crate::goal_watch::Desk {
             lanes: Arc::clone(&self.goal_lanes),
             store: Arc::clone(self.goal_store()?),
@@ -949,9 +955,7 @@ impl Core {
             ));
         }
         if let Some(session) = session {
-            if !self.integrated.holds(session) {
-                return Err(format!("no session {session} runs here"));
-            }
+            self.goal_session(conversation, harness, session)?;
         }
         Ok((
             adapter,
@@ -962,6 +966,32 @@ impl Core {
                 sessions: Some(&self.integrated),
             },
         ))
+    }
+
+    /// Refuses an integrated `session` named for a goal request that is not
+    /// here, or that runs another harness or another conversation than the
+    /// request names, before anything is sent to it.
+    fn goal_session(&self, conversation: &str, harness: &str, session: &str) -> Result<(), String> {
+        if !self.integrated.holds(session) {
+            return Err(format!("no session {session} runs here"));
+        }
+        let run = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(session)
+            .map(|run| (run.agent.clone(), run.session.clone()));
+        if let Some((agent, _)) = run.as_ref().filter(|(agent, _)| agent != harness) {
+            return Err(format!("session {session} runs {agent}, not {harness}"));
+        }
+        let runs = crate::integrated::conversation(&self.integrated, session)
+            .ok()
+            .or_else(|| run.and_then(|(_, started)| started));
+        match runs {
+            Some(runs) if runs == conversation => Ok(()),
+            Some(_) => Err(format!("session {session} runs another conversation")),
+            None => Err(format!("session {session} is not ready yet")),
+        }
     }
 
     /// The session store goals are kept in, once it is there and readable,
@@ -8224,11 +8254,19 @@ mod tests {
     /// A goal engine a test scripts: it records each request and admits a
     /// conversation named `off-…` as one whose own goals are off, which
     /// Chord's judge then runs.
+    ///
+    /// It sends its session commands as Claude Code's engine does: a set
+    /// or resume of a goal that goes on sets it there, a clear or pause
+    /// and a stop clear it. Each waits in `outbox`, by its message, for
+    /// the test to answer it as a session would, the objective set or
+    /// None for a clear.
     #[derive(Default)]
     struct Scripted {
         asked: Mutex<Vec<(String, crate::goals::Ask, String)>>,
         on_ask: Mutex<Option<OnAsk>>,
         stopped: Mutex<Vec<String>>,
+        outbox: Mutex<std::collections::VecDeque<(String, Option<String>)>>,
+        sent: Mutex<Vec<(String, crate::goals::Sent)>>,
     }
 
     impl Scripted {
@@ -8244,6 +8282,39 @@ mod tests {
 
         fn on_ask(&self, on_ask: OnAsk) {
             *self.on_ask.lock().unwrap() = Some(on_ask);
+        }
+
+        /// Sends the session a command for `ask` of `goal`, `objective` to
+        /// set or None to clear.
+        fn send(
+            &self,
+            target: &crate::goals::Target,
+            ask: crate::goals::Ask,
+            goal: &crate::goals::Goal,
+            objective: Option<String>,
+            again: bool,
+        ) {
+            let message = format!("sent-{}", uuid::Uuid::new_v4());
+            self.sent.lock().unwrap().push((
+                message.clone(),
+                crate::goals::Sent {
+                    conversation: target.conversation.to_string(),
+                    generation: goal.generation.clone(),
+                    ask,
+                    again,
+                },
+            ));
+            self.outbox.lock().unwrap().push_back((message, objective));
+        }
+
+        /// The commands sent and not yet answered, oldest first.
+        fn waiting(&self) -> Vec<Option<String>> {
+            self.outbox
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(_, objective)| objective.clone())
+                .collect()
         }
     }
 
@@ -8268,21 +8339,49 @@ mod tests {
                 goal.generation.clone(),
             ));
             let on_ask = self.on_ask.lock().unwrap().clone();
-            match on_ask {
-                Some(on_ask) => on_ask(ask, goal),
-                None => Ok(goal.clone()),
+            let taken = match on_ask {
+                Some(on_ask) => on_ask(ask, goal)?,
+                None => goal.clone(),
+            };
+            match ask {
+                crate::goals::Ask::Set | crate::goals::Ask::Resume => {
+                    if goal.goes_on() {
+                        self.send(target, ask, goal, Some(goal.objective.clone()), false);
+                    }
+                }
+                _ => self.send(target, ask, goal, None, false),
             }
+            Ok(taken)
         }
 
         fn stop(
             &self,
             target: &crate::goals::Target,
-            _goal: &crate::goals::Goal,
+            goal: &crate::goals::Goal,
         ) -> Result<(), String> {
             self.stopped
                 .lock()
                 .unwrap()
                 .push(target.conversation.to_string());
+            self.send(target, crate::goals::Ask::Clear, goal, None, false);
+            Ok(())
+        }
+
+        fn sent(&self, message: &str) -> Option<crate::goals::Sent> {
+            let mut sent = self.sent.lock().unwrap();
+            let at = sent.iter().position(|(m, _)| m == message)?;
+            Some(sent.remove(at).1)
+        }
+
+        fn again(
+            &self,
+            target: &crate::goals::Target,
+            sent: &crate::goals::Sent,
+            goal: &crate::goals::Goal,
+        ) -> Result<(), String> {
+            if !sent.again {
+                self.send(target, sent.ask, goal, None, true);
+            }
             Ok(())
         }
     }
@@ -8914,35 +9013,117 @@ mod tests {
         )
     }
 
-    fn goal_line(said: crate::goals::GoalSaid) -> Value {
-        let mut payload = serde_json::to_value(crate::integrated::Event::Goal { said }).unwrap();
+    /// A goal line of the session, answering `command` where it names one,
+    /// about the harness's `setting`.
+    fn said_line(
+        said: crate::goals::GoalSaid,
+        command: Option<&str>,
+        setting: Option<u64>,
+    ) -> Value {
+        let mut payload = serde_json::to_value(crate::integrated::Event::Goal {
+            said,
+            command: command.map(str::to_string),
+            setting,
+        })
+        .unwrap();
         payload["id"] = json!("int-1");
         payload
     }
 
-    fn not_met(objective: &str) -> Value {
-        goal_line(crate::goals::GoalSaid::NotMet {
-            objective: objective.into(),
-            reason: "not yet".into(),
-        })
+    /// A session of the scripted harness as Claude Code's answers its goal
+    /// commands: in the order sent, each set a setting of its own.
+    #[derive(Default)]
+    struct Claude {
+        setting: u64,
+        holds: Option<String>,
+        typed: u32,
+    }
+
+    impl Claude {
+        /// The answer to the oldest command the engine sent.
+        fn answer(&mut self, engine: &Scripted) -> Value {
+            let (message, objective) = engine.outbox.lock().unwrap().pop_front().unwrap();
+            self.reply(&message, objective)
+        }
+
+        /// Answers every command the engine sent, in order.
+        fn answer_all(&mut self, engine: &Scripted, hear: &mut impl FnMut(Value)) {
+            while !engine.outbox.lock().unwrap().is_empty() {
+                hear(self.answer(engine));
+            }
+        }
+
+        /// The answer to a goal command the user typed in the session.
+        fn typed(&mut self, objective: Option<&str>) -> Value {
+            self.typed += 1;
+            let message = format!("typed-{}", self.typed);
+            self.reply(&message, objective.map(str::to_string))
+        }
+
+        fn reply(&mut self, message: &str, objective: Option<String>) -> Value {
+            use crate::goals::GoalSaid;
+            let said = match objective {
+                Some(objective) => {
+                    self.setting += 1;
+                    self.holds = Some(objective.clone());
+                    GoalSaid::Set { objective }
+                }
+                None => GoalSaid::Cleared {
+                    objective: self.holds.take(),
+                },
+            };
+            said_line(said, Some(message), Some(self.setting))
+        }
+
+        /// A line about the setting it holds now.
+        fn says(&self, said: crate::goals::GoalSaid) -> Value {
+            said_line(said, None, Some(self.setting))
+        }
+
+        fn not_met(&self, objective: &str) -> Value {
+            self.says(crate::goals::GoalSaid::NotMet {
+                objective: objective.into(),
+                reason: "not yet".into(),
+            })
+        }
     }
 
     fn went_on() -> Value {
         json!({"id":"int-1","type":"text","block":"b1","parent":null,"text":"on it","done":true})
     }
 
+    fn turn_ended(tokens: u64, ms: u64) -> Value {
+        json!({"id":"int-1","type":"turnEnded","outcome":"done","usage":{"outputTokens":tokens},"durationMs":ms})
+    }
+
     fn kept_goal(core: &Core, conversation: &str) -> Option<crate::goals::Goal> {
         core.session_store().unwrap().goal(conversation).unwrap()
+    }
+
+    /// A goal set through the core and taken by the session.
+    fn set_and_taken(
+        core: &Core,
+        engine: &Scripted,
+        claude: &mut Claude,
+        hear: &mut impl FnMut(Value),
+        objective: &str,
+    ) -> crate::goals::Goal {
+        let goal = core
+            .goal_set("c1", "goaled", None, objective, None)
+            .unwrap();
+        claude.answer_all(engine, hear);
+        goal
     }
 
     #[test]
     fn a_check_not_met_counts_a_try_once_work_goes_on_and_stops_the_goal_at_the_cap() {
         use crate::goals::{GoalStatus, MOST_TRIES};
         let (_home, core, engine) = goaled_core("api-goal-watch-tries");
-        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
         let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
         // A check with no work after it is no try.
-        hear(not_met("ship"));
+        hear(claude.not_met("ship"));
         assert_eq!(kept_goal(&core, "c1").unwrap().tries, 0);
         hear(went_on());
         assert_eq!(kept_goal(&core, "c1").unwrap().tries, 1);
@@ -8952,133 +9133,629 @@ mod tests {
         );
         assert_eq!(kept_goal(&core, "c1").unwrap().tries, 0);
         // A goal command is no message of the user's.
-        hear(not_met("ship"));
+        hear(claude.not_met("ship"));
         hear(went_on());
         hear(
             json!({"id":"int-1","type":"message","message":"m2","state":"sent","text":"/goal","goal":true}),
         );
         assert_eq!(kept_goal(&core, "c1").unwrap().tries, 1);
         for _ in 1..MOST_TRIES {
-            hear(not_met("ship"));
+            hear(claude.not_met("ship"));
             hear(went_on());
         }
         let kept = kept_goal(&core, "c1").unwrap();
         assert_eq!((kept.tries, kept.status), (MOST_TRIES, GoalStatus::Active));
         assert!(engine.stopped.lock().unwrap().is_empty());
-        hear(not_met("ship"));
+        hear(claude.not_met("ship"));
         assert_eq!(kept_goal(&core, "c1").unwrap().status, GoalStatus::Stopped);
         assert_eq!(*engine.stopped.lock().unwrap(), ["c1"]);
+        assert_eq!(engine.waiting(), [None]);
         // A check of another objective is none of this goal's.
-        hear(not_met("other"));
+        hear(claude.not_met("other"));
         hear(went_on());
         assert_eq!(kept_goal(&core, "c1").unwrap().tries, MOST_TRIES);
     }
 
     #[test]
-    fn a_met_goal_ends_with_what_the_harness_counted() {
-        use crate::goals::{GoalSaid, GoalStatus};
-        let (_home, core, _engine) = goaled_core("api-goal-watch-met");
-        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+    fn a_pause_waiting_for_the_running_turn_still_caps_the_harness_s_work() {
+        use crate::goals::{GoalStatus, MOST_TRIES};
+        for paused_after in [MOST_TRIES - 2, MOST_TRIES] {
+            let (_home, core, engine) = goaled_core("api-goal-watch-pause-cap");
+            let mut hear = watched(&core, "c1");
+            let mut claude = Claude::default();
+            let goal = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+            for _ in 0..paused_after {
+                hear(claude.not_met("ship"));
+                hear(went_on());
+            }
+            // The pause's clear waits for the running turn, in which the
+            // harness goes on with the goal.
+            core.goal_pause("c1", "goaled", None, &goal.generation)
+                .unwrap();
+            assert_eq!(engine.waiting(), [None]);
+            for _ in paused_after..MOST_TRIES {
+                hear(claude.not_met("ship"));
+                hear(went_on());
+            }
+            assert_eq!(kept_goal(&core, "c1").unwrap().tries, MOST_TRIES);
+            assert!(engine.stopped.lock().unwrap().is_empty());
+            hear(claude.not_met("ship"));
+            let kept = kept_goal(&core, "c1").unwrap();
+            assert_eq!((kept.status, kept.paused), (GoalStatus::Stopped, true));
+            assert_eq!(*engine.stopped.lock().unwrap(), ["c1"]);
+            // The pause's clear, then the stop's.
+            assert_eq!(engine.waiting(), [None, None]);
+            claude.answer_all(&engine, &mut hear);
+            assert_eq!(claude.holds, None);
+            // Once the harness let it go, a pause holds its work back.
+            let resumed = core
+                .goal_resume("c1", "goaled", None, &goal.generation)
+                .unwrap();
+            assert_eq!((resumed.status, resumed.tries), (GoalStatus::Active, 0));
+            claude.answer_all(&engine, &mut hear);
+            core.goal_pause("c1", "goaled", None, &goal.generation)
+                .unwrap();
+            claude.answer_all(&engine, &mut hear);
+            hear(claude.not_met("ship"));
+            hear(went_on());
+            assert_eq!(kept_goal(&core, "c1").unwrap().tries, 0);
+        }
+    }
+
+    #[test]
+    fn answers_to_the_engine_s_commands_change_nothing_however_late_they_come() {
+        use crate::goals::GoalStatus;
+        let (_home, core, engine) = goaled_core("api-goal-watch-late-answers");
         let mut hear = watched(&core, "c1");
-        hear(
-            json!({"id":"int-1","type":"turnEnded","outcome":"done","usage":{"outputTokens":40},"durationMs":3000}),
-        );
+        let mut claude = Claude::default();
+        let a = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+        // Pause and resume before the session answered the pause's clear.
+        core.goal_pause("c1", "goaled", None, &a.generation)
+            .unwrap();
+        core.goal_resume("c1", "goaled", None, &a.generation)
+            .unwrap();
+        assert_eq!(engine.waiting(), [None, Some("ship".to_string())]);
+        claude.answer_all(&engine, &mut hear);
         let kept = kept_goal(&core, "c1").unwrap();
-        assert_eq!((kept.tokens_used, kept.seconds_used), (40, 3));
-        hear(goal_line(GoalSaid::Met {
+        assert_eq!(
+            (kept.generation.as_str(), kept.status, kept.paused),
+            (a.generation.as_str(), GoalStatus::Active, false)
+        );
+        assert_eq!(claude.holds.as_deref(), Some("ship"));
+        // The harness's setting answered last is this goal's: its checks
+        // count.
+        hear(claude.not_met("ship"));
+        hear(went_on());
+        assert_eq!(kept_goal(&core, "c1").unwrap().tries, 1);
+
+        // Two replacements answered only once both are kept.
+        core.goal_set("c1", "goaled", None, "lint", None).unwrap();
+        let b = core.goal_set("c1", "goaled", None, "test", None).unwrap();
+        claude.answer_all(&engine, &mut hear);
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.objective.as_str(), kept.generation.as_str()),
+            ("test", b.generation.as_str())
+        );
+        assert_eq!(claude.holds.as_deref(), Some("test"));
+
+        // A clear answered after another goal was set leaves that goal.
+        core.goal_clear("c1", "goaled", None, &b.generation)
+            .unwrap();
+        let c = core.goal_set("c1", "goaled", None, "docs", None).unwrap();
+        hear(claude.answer(&engine));
+        assert_eq!(kept_goal(&core, "c1").unwrap().generation, c.generation);
+        claude.answer_all(&engine, &mut hear);
+        assert_eq!(kept_goal(&core, "c1").unwrap().generation, c.generation);
+        assert_eq!(claude.holds.as_deref(), Some("docs"));
+    }
+
+    #[test]
+    fn a_failed_store_s_compensation_answered_late_leaves_the_goal_kept() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-watch-compensated");
+        let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        let a = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+        // Another Chord sets the goal again while this one sets "lint".
+        let store = Arc::clone(core.session_store().unwrap());
+        let other = {
+            let mut other =
+                crate::goals::Goal::new("docs", None, crate::goals::GoalEngine::Native, now_secs())
+                    .unwrap();
+            other.origin = crate::goals::GoalOrigin::User.into();
+            other
+        };
+        let theirs = other.clone();
+        engine.on_ask(Arc::new(move |ask, goal| {
+            if ask == Ask::Set && goal.objective == "lint" {
+                let theirs = theirs.clone();
+                store.edit_goal("c1", move |_| Ok(Some(theirs))).unwrap();
+            }
+            Ok(goal.clone())
+        }));
+        assert!(core.goal_set("c1", "goaled", None, "lint", None).is_err());
+        engine.on_ask(Arc::new(|_, goal| Ok(goal.clone())));
+        // The set, its clear, and the goal kept set again.
+        assert_eq!(
+            engine.waiting(),
+            [Some("lint".to_string()), None, Some("docs".to_string())]
+        );
+        claude.answer_all(&engine, &mut hear);
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(kept.generation, other.generation);
+        assert_ne!(kept.generation, a.generation);
+        assert_eq!(claude.holds.as_deref(), Some("docs"));
+    }
+
+    #[test]
+    fn a_command_the_session_dropped_is_settled() {
+        let (_home, core, engine) = goaled_core("api-goal-watch-dropped");
+        let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        let dropped = |message: &str| json!({"id":"int-1","type":"message","message":message,"state":"dropped","goal":true});
+        let next = |engine: &Scripted| engine.outbox.lock().unwrap().pop_front().unwrap().0;
+        // A set the session dropped leaves the goal paused.
+        let a = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        hear(dropped(&next(&engine)));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert!(kept.paused);
+        assert_eq!(kept.generation, a.generation);
+        core.goal_resume("c1", "goaled", None, &a.generation)
+            .unwrap();
+        claude.answer_all(&engine, &mut hear);
+        // A clear the session dropped goes once more, and no more.
+        core.goal_pause("c1", "goaled", None, &a.generation)
+            .unwrap();
+        hear(dropped(&next(&engine)));
+        assert_eq!(engine.waiting(), [None]);
+        hear(dropped(&next(&engine)));
+        assert!(engine.waiting().is_empty());
+        assert_eq!(claude.holds.as_deref(), Some("ship"));
+        assert!(kept_goal(&core, "c1").unwrap().paused);
+        // A message of the user's the session dropped is none of these.
+        hear(dropped("m-user"));
+        assert!(engine.waiting().is_empty());
+    }
+
+    #[test]
+    fn a_line_about_a_setting_since_replaced_changes_nothing() {
+        use crate::goals::{GoalOrigin, GoalSaid, GoalStatus};
+        let (_home, core, engine) = goaled_core("api-goal-watch-stale");
+        let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        let a = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+        let first = claude.setting;
+        // Set again with the same objective before the first's end is
+        // heard: the end is the first setting's.
+        let again = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        assert_ne!(again.generation, a.generation);
+        let met = GoalSaid::Met {
             objective: "ship".into(),
             reason: "shipped".into(),
+            iterations: Some(2),
+            tokens: Some(500),
+            seconds: Some(4),
+        };
+        hear(said_line(met.clone(), None, Some(first)));
+        hear(said_line(
+            GoalSaid::NotMet {
+                objective: "ship".into(),
+                reason: "stale".into(),
+            },
+            None,
+            Some(first),
+        ));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.status, kept.tokens_used, kept.last_check),
+            (GoalStatus::Active, 0, None)
+        );
+        claude.answer_all(&engine, &mut hear);
+        hear(claude.says(met));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.generation.as_str(), kept.status, kept.tokens_used),
+            (again.generation.as_str(), GoalStatus::Met, 500)
+        );
+
+        // The user typing the objective the goal has, paused or not, sets
+        // it afresh as the harness's.
+        for pause in [false, true] {
+            let b = set_and_taken(&core, &engine, &mut claude, &mut hear, "lint");
+            if pause {
+                core.goal_pause("c1", "goaled", None, &b.generation)
+                    .unwrap();
+                claude.answer_all(&engine, &mut hear);
+            }
+            hear(claude.typed(Some("lint")));
+            let kept = kept_goal(&core, "c1").unwrap();
+            assert_ne!(kept.generation, b.generation);
+            assert_eq!(
+                (
+                    kept.objective.as_str(),
+                    kept.paused,
+                    kept.status,
+                    kept.origin.known()
+                ),
+                ("lint", false, GoalStatus::Active, Some(GoalOrigin::Harness))
+            );
+            // A request the window made for the setting before is refused.
+            assert!(core
+                .goal_pause("c1", "goaled", None, &b.generation)
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn a_met_or_failed_goal_ends_with_what_the_harness_counted_across_pauses() {
+        use crate::goals::{GoalSaid, GoalStatus};
+        let (_home, core, engine) = goaled_core("api-goal-watch-met");
+        let mut hear = watched(&core, "c1");
+        let mut claude = Claude::default();
+        let goal = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+        hear(turn_ended(40, 3000));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!((kept.tokens_used, kept.seconds_used), (40, 3));
+        // Paused and resumed: the harness counts its new setting afresh.
+        core.goal_pause("c1", "goaled", None, &goal.generation)
+            .unwrap();
+        claude.answer_all(&engine, &mut hear);
+        // A turn of the user's while it is paused is none of the goal's.
+        hear(turn_ended(10, 1000));
+        core.goal_resume("c1", "goaled", None, &goal.generation)
+            .unwrap();
+        claude.answer_all(&engine, &mut hear);
+        hear(claude.says(GoalSaid::Met {
+            objective: "ship".into(),
+            reason: "shipped".into(),
+            iterations: Some(3),
             tokens: Some(997),
             seconds: Some(9),
         }));
-        hear(
-            json!({"id":"int-1","type":"turnEnded","outcome":"done","usage":{"outputTokens":40},"durationMs":3000}),
-        );
+        hear(turn_ended(40, 3000));
         let kept = kept_goal(&core, "c1").unwrap();
         assert_eq!(
-            (kept.status, kept.tokens_used, kept.seconds_used),
-            (GoalStatus::Met, 997, 9)
+            (kept.status, kept.tokens_used, kept.seconds_used, kept.tries),
+            (GoalStatus::Met, 1037, 12, 2)
         );
+
+        // Failed keeps what it spent.
+        set_and_taken(&core, &engine, &mut claude, &mut hear, "lint");
+        hear(claude.says(GoalSaid::Failed {
+            objective: "lint".into(),
+            reason: "only the user can".into(),
+            iterations: Some(3),
+            tokens: Some(997),
+            seconds: Some(9),
+        }));
+        hear(turn_ended(990, 9000));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.status, kept.tries, kept.tokens_used, kept.seconds_used),
+            (GoalStatus::Stuck, 2, 997, 9)
+        );
+        assert_eq!(kept.last_check.unwrap().reason, "only the user can");
     }
 
     #[test]
     fn a_refused_goal_goes_to_chord_s_judge() {
-        use crate::goals::{GoalEngine, GoalSaid};
-        let (_home, core, _engine) = goaled_core("api-goal-watch-refused");
-        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        use crate::goals::{GoalEngine, GoalOrigin, GoalSaid};
+        let refusal = "/goal can't run while hooks are restricted";
+        let refused = |objective: &str| GoalSaid::Refused {
+            objective: objective.into(),
+            reason: refusal.into(),
+        };
+        // One the window set.
+        let (_home, core, engine) = goaled_core("api-goal-watch-refused");
         let mut hear = watched(&core, "c1");
-        hear(goal_line(GoalSaid::Refused {
-            objective: "ship".into(),
-            reason: "/goal can't run while hooks are restricted".into(),
-        }));
+        let goal = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        let (message, _) = engine.outbox.lock().unwrap().pop_front().unwrap();
+        hear(said_line(refused("ship"), Some(&message), Some(0)));
         let kept = kept_goal(&core, "c1").unwrap();
         assert_eq!(kept.engine.known(), Some(GoalEngine::Chord));
-        assert_eq!(kept.objective, "ship");
+        assert_eq!(
+            (kept.objective.as_str(), kept.generation.as_str()),
+            ("ship", goal.generation.as_str())
+        );
+        // One the user typed, with no goal kept or in place of one.
+        for kept_before in [false, true] {
+            let conversation = if kept_before { "c3" } else { "c2" };
+            if kept_before {
+                core.goal_set(conversation, "goaled", None, "lint", None)
+                    .unwrap();
+            }
+            let mut hear = watched(&core, conversation);
+            hear(said_line(refused("typed"), Some("typed-1"), Some(0)));
+            let kept = kept_goal(&core, conversation).unwrap();
+            assert_eq!(
+                (
+                    kept.objective.as_str(),
+                    kept.engine.known(),
+                    kept.origin.known()
+                ),
+                ("typed", Some(GoalEngine::Chord), Some(GoalOrigin::Harness))
+            );
+            assert!(crate::goals::JUDGE
+                .asked(conversation)
+                .iter()
+                .any(|asked| asked.generation == kept.generation));
+        }
     }
 
     #[test]
     fn a_goal_set_or_cleared_in_the_session_is_kept_as_the_harness_s() {
-        use crate::goals::{GoalOrigin, GoalSaid};
-        let (_home, core, _engine) = goaled_core("api-goal-watch-own");
+        use crate::goals::GoalOrigin;
+        let (_home, core, engine) = goaled_core("api-goal-watch-own");
         let mut hear = watched(&core, "c1");
-        hear(goal_line(GoalSaid::Set {
-            objective: "typed".into(),
-        }));
+        let mut claude = Claude::default();
+        hear(claude.typed(Some("typed")));
         let kept = kept_goal(&core, "c1").unwrap();
         assert_eq!(
             (kept.objective.as_str(), kept.origin.known()),
             ("typed", Some(GoalOrigin::Harness))
         );
-        hear(goal_line(GoalSaid::Cleared {
-            objective: Some("typed".into()),
-        }));
+        hear(claude.typed(None));
         assert_eq!(kept_goal(&core, "c1"), None);
         // One Chord paused stays as its pause clears it in the session.
-        let set = core.goal_set("c2", "goaled", None, "ship", None).unwrap();
-        core.goal_pause("c2", "goaled", None, &set.generation)
+        let set = set_and_taken(&core, &engine, &mut claude, &mut hear, "ship");
+        core.goal_pause("c1", "goaled", None, &set.generation)
             .unwrap();
-        let mut hear = watched(&core, "c2");
-        hear(goal_line(GoalSaid::Cleared {
-            objective: Some("ship".into()),
-        }));
-        assert!(kept_goal(&core, "c2").unwrap().paused);
+        claude.answer_all(&engine, &mut hear);
+        assert!(kept_goal(&core, "c1").unwrap().paused);
+        // The user's own clear takes it, paused or not.
+        hear(claude.typed(None));
+        assert_eq!(kept_goal(&core, "c1"), None);
+    }
+
+    /// A harness's record of a setting of `objective` at `at`, in
+    /// milliseconds, ended as `ended` says, at `ended_at`.
+    fn held(
+        objective: &str,
+        at: u64,
+        ended: Option<crate::goals::GoalSaid>,
+        ended_at: Option<u64>,
+    ) -> crate::goals::Held {
+        crate::goals::Held {
+            objective: objective.into(),
+            at: Some(at),
+            checks: 0,
+            check: None,
+            ended: ended.map(Box::new),
+            ended_at,
+        }
+    }
+
+    fn holds(held: Option<crate::goals::Held>) -> Value {
+        said_line(
+            crate::goals::GoalSaid::Holds {
+                held,
+                readable: true,
+                takes: true,
+            },
+            None,
+            Some(7),
+        )
     }
 
     #[test]
     fn a_session_s_start_makes_the_harness_and_chord_agree() {
         use crate::goals::{Ask, GoalSaid, GoalStatus};
+        let met = GoalSaid::Met {
+            objective: "ship".into(),
+            reason: "shipped".into(),
+            iterations: Some(2),
+            tokens: Some(5),
+            seconds: None,
+        };
         let (_home, core, engine) = goaled_core("api-goal-watch-holds");
         // The harness holds none: Chord's active goal is set there.
-        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        let goal = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
         let mut hear = watched(&core, "c1");
-        hear(goal_line(GoalSaid::Holds {
-            last: None,
-            at: None,
-        }));
+        hear(holds(None));
         assert_eq!(engine.asks("c1"), [Ask::Set, Ask::Set]);
-        // The harness found it met since.
-        let set_at = kept_goal(&core, "c1").unwrap().set_at;
-        hear(goal_line(GoalSaid::Holds {
-            last: Some(Box::new(GoalSaid::Met {
-                objective: "ship".into(),
-                reason: "shipped".into(),
-                tokens: Some(5),
-                seconds: None,
-            })),
-            at: Some(set_at + 1),
-        }));
-        assert_eq!(kept_goal(&core, "c1").unwrap().status, GoalStatus::Met);
+        // A record it could not read changes nothing.
+        hear(said_line(
+            GoalSaid::Holds {
+                held: None,
+                readable: false,
+                takes: true,
+            },
+            None,
+            Some(7),
+        ));
+        assert_eq!(engine.asks("c1").len(), 2);
+        // The harness found it met since, with what it counted.
+        let at = goal.set_at * 1000;
+        hear(holds(Some(held(
+            "ship",
+            at,
+            Some(met.clone()),
+            Some(at + 5),
+        ))));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.status, kept.tokens_used, kept.tries),
+            (GoalStatus::Met, 5, 1)
+        );
+
         // One Chord paused that the harness still holds is cleared there.
         let set = core.goal_set("c2", "goaled", None, "lint", None).unwrap();
         core.goal_pause("c2", "goaled", None, &set.generation)
             .unwrap();
         let mut hear = watched(&core, "c2");
-        hear(goal_line(GoalSaid::Holds {
-            last: Some(Box::new(GoalSaid::Set {
-                objective: "lint".into(),
-            })),
-            at: None,
-        }));
+        hear(holds(Some(held("lint", set.set_at * 1000, None, None))));
         assert_eq!(*engine.stopped.lock().unwrap(), ["c2"]);
+        // A pause's clear in the record leaves it paused.
+        let asked = engine.asks("c2").len();
+        hear(holds(Some(held(
+            "lint",
+            set.set_at * 1000,
+            Some(GoalSaid::Cleared {
+                objective: Some("lint".into()),
+            }),
+            Some(set.set_at * 1000 + 1),
+        ))));
+        assert!(kept_goal(&core, "c2").unwrap().paused);
+        assert_eq!(engine.asks("c2").len(), asked);
+
+        // The user cleared it in the harness's terminal since: it goes.
+        let set = core.goal_set("c3", "goaled", None, "docs", None).unwrap();
+        let mut hear = watched(&core, "c3");
+        let asked = engine.asks("c3").len();
+        let later = (set.updated_at + 1) * 1000;
+        hear(holds(Some(held(
+            "docs",
+            set.set_at * 1000,
+            Some(GoalSaid::Cleared {
+                objective: Some("docs".into()),
+            }),
+            Some(later),
+        ))));
+        assert_eq!(kept_goal(&core, "c3"), None);
+        assert_eq!(engine.asks("c3").len(), asked);
+
+        // A goal the harness set since, as late as the same second, ended
+        // or not, is kept in place of Chord's, with its last check.
+        for ended in [None, Some(met.clone())] {
+            let set = core.goal_set("c4", "goaled", None, "old", None).unwrap();
+            let mut hear = watched(&core, "c4");
+            let mut newer = held(
+                "ship",
+                set.set_at * 1000 + 999,
+                ended.clone(),
+                Some(set.set_at * 1000 + 999),
+            );
+            newer.checks = 2;
+            newer.check = Some("tests fail".into());
+            hear(holds(Some(newer)));
+            let kept = kept_goal(&core, "c4").unwrap();
+            assert_ne!(kept.generation, set.generation);
+            assert_eq!(kept.objective, "ship");
+            assert_eq!(kept.last_check.unwrap().reason, "tests fail");
+            let status = if ended.is_some() {
+                GoalStatus::Met
+            } else {
+                GoalStatus::Active
+            };
+            assert_eq!(kept.status, status);
+        }
+        // An older one of the harness's gives way to Chord's newer goal.
+        let set = core.goal_set("c5", "goaled", None, "new", None).unwrap();
+        let mut hear = watched(&core, "c5");
+        hear(holds(Some(held("ship", set.set_at * 1000 - 1, None, None))));
+        assert_eq!(kept_goal(&core, "c5").unwrap().generation, set.generation);
+        assert_eq!(engine.asks("c5"), [Ask::Set, Ask::Set]);
+
+        // With no goal kept, the harness's goal is taken up, ended or not.
+        let mut hear = watched(&core, "c6");
+        hear(holds(Some(held("ship", 1_000, Some(met), Some(2_000)))));
+        let kept = kept_goal(&core, "c6").unwrap();
+        assert_eq!((kept.status, kept.tokens_used), (GoalStatus::Met, 5));
+        let mut hear = watched(&core, "c7");
+        hear(holds(Some(held(
+            "ship",
+            1_000,
+            Some(GoalSaid::Cleared {
+                objective: Some("ship".into()),
+            }),
+            Some(2_000),
+        ))));
+        assert_eq!(kept_goal(&core, "c7"), None);
+    }
+
+    #[test]
+    fn a_session_whose_harness_has_no_goals_hands_the_goal_to_chord_s_judge() {
+        use crate::goals::{GoalEngine, GoalSaid};
+        let (_home, core, _engine) = goaled_core("api-goal-watch-no-goals");
+        let goal = core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        let mut hear = watched(&core, "c1");
+        hear(said_line(
+            GoalSaid::Holds {
+                held: None,
+                readable: true,
+                takes: false,
+            },
+            None,
+            Some(0),
+        ));
+        let kept = kept_goal(&core, "c1").unwrap();
+        assert_eq!(
+            (kept.engine.known(), kept.generation.as_str()),
+            (Some(GoalEngine::Chord), goal.generation.as_str())
+        );
+    }
+
+    /// A run of `agent`, as the core keeps one for a session it started.
+    fn run_of(agent: &str) -> Run {
+        Run {
+            agent: agent.into(),
+            project: PathBuf::new(),
+            cwd: None,
+            session: None,
+            token: None,
+            model: None,
+            mode: None,
+            effort: None,
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: None,
+            again: false,
+            last_chosen: LastChosen::default(),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_goal_request_naming_another_conversation_s_session_reaches_nothing() {
+        let (_home, core, engine) = goaled_core("api-goal-session-mismatch");
+        let vars = HashMap::new();
+        let started = crate::integrated::start(
+            Arc::new(Recorder::default()),
+            Arc::clone(&core.integrated),
+            &crate::integrated::tests::Minting,
+            &crate::integrated::tests::bare(&vars),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+        )
+        .unwrap();
+        let id = started.id.clone();
+        crate::integrated::tests::ready(&core.integrated, &id, "c-live");
+        let runs = "c-live".to_string();
+        // Another conversation's session.
+        let refused = core.goal_set("not-it", "goaled", Some(&id), "ship", None);
+        assert!(refused.unwrap_err().contains("another conversation"));
+        // A session of another harness.
+        core.runs
+            .lock()
+            .unwrap()
+            .insert(id.clone(), run_of("fixed"));
+        let refused = core.goal_set(&runs, "goaled", Some(&id), "ship", None);
+        assert!(refused.unwrap_err().contains("runs fixed"));
+        assert!(engine.asks("not-it").is_empty() && engine.asks(&runs).is_empty());
+        assert!(engine.waiting().is_empty());
+        assert_eq!(kept_goal(&core, "not-it"), None);
+        assert_eq!(kept_goal(&core, &runs), None);
+        // Its own conversation's, of its own harness, is taken.
+        core.runs
+            .lock()
+            .unwrap()
+            .insert(id.clone(), run_of("goaled"));
+        core.goal_set(&runs, "goaled", Some(&id), "ship", None)
+            .unwrap();
+        let _ = crate::integrated::stop(&core.integrated, &id);
     }
 }
