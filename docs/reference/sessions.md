@@ -1916,7 +1916,18 @@ where it is still the session's last turn, no message of the user's came
 after it, and the session waits on nothing: a question or a permission it
 asked, a message of the user's queued for the next turn, a session it
 started that is still at work, or a gate of its team's run that is open.
-A turn the user stopped, or one that failed, is not judged. A verdict is
+A turn the user stopped, or one that failed, is not judged.
+
+A turn that fails, or a line of Chord's the session refuses, which drops
+it with no turn, leaves nothing running for the goal. While the goal is
+active and not paused, the error is kept as its last check, saying that
+the goal goes on with the user's next message, and a continue line
+refused gives its try back. Where Chord's latest reading of the
+account's usage limits then has a window used up and not yet reset, the
+goal waits for the limit instead, and the next turn that ends done takes
+it up again.
+
+A verdict is
 taken up only while the turn judged is still the last: one that comes
 after the user wrote or another turn started is dropped, and that turn is
 judged in its place. The session counts what it takes up, each message or
@@ -2018,20 +2029,15 @@ goal's last check and sends nothing.
 
 An Antigravity CLI goal is Chord's, judged as above, and Chord's lines
 go to `agy` as prompts in the conversation, as a message of the user's
-does, so `agy` and its transcript take them for the user's. `agy`
-answers a prompt it refuses, as for its quota, with an error, which drops
-the line with no turn: a continue line's try stays counted, and the goal
-waits for the next turn that ends done, which the user's next message
-starts.
-A turn that fails is not judged. `agy` does not say which refusal was
-its usage limit, so its goal is never shown waiting for the limit.
+does, so `agy` and its transcript take them for the user's. A prompt
+`agy` refuses or a turn it fails, as for its quota, is not judged, and is
+kept as the goal's last check as above. `agy` never names a refusal as
+its usage limit, so whether the goal waits for the limit comes from
+Chord's own reading of the account's limits, which `agy usage` gives.
 
-A `/goal` the user types in an Antigravity CLI session is a message like
-any other: it goes to `agy`, which runs a goal of its own on it for as
-long as its model finds it not done. Chord does not keep, show, pause or
-clear that goal, and judges nothing for it. A goal Chord keeps for the
-conversation goes on beside it, and the message counts its tries afresh,
-as any message of the user's does.
+A `/goal` typed in `agy`'s own terminal goes to `agy`, which runs a goal
+of its own on it for as long as its model finds it not done. Chord does
+not keep, show, pause or clear that goal, and judges nothing for it.
 
 A goal Chord's judge runs that is set, or resumed, while its session is
 idle and waits on nothing is started with a line of Chord's giving the
