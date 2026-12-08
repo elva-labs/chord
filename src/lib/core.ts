@@ -645,6 +645,7 @@ export type IntegratedToolKind =
   | "web"
   | "mcp"
   | "agent"
+  | "subagents"
   | "other";
 
 export interface IntegratedPlanStep {

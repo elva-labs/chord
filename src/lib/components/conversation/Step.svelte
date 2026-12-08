@@ -44,11 +44,6 @@
   let open = $derived(folds().has(fold));
   const id = $props.id();
 
-  let title = $derived(
-    part.kind === "tool"
-      ? stepTitle(part, root)
-      : { lead: [part.done ? "Thought" : "Thinking"], object: null },
-  );
 
   const asking = askingCalls();
   const openThread = threadOpener();
@@ -77,6 +72,12 @@
 
   /** The subagent's own conversation, where it has one to open. */
   let thread = $derived(openThread !== null && run !== null ? run.task : null);
+
+  let title = $derived(
+    part.kind === "tool"
+      ? stepTitle(part, root, thread !== null)
+      : { lead: [part.done ? "Thought" : "Thinking"], object: null },
+  );
 
   let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet" } | null => {
     if (part.kind !== "tool") return null;

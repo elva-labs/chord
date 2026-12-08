@@ -498,6 +498,7 @@ function workbenchPhrase(
 export function stepTitle(
   call: ToolCall,
   root: string | null = null,
+  ownThread = false,
 ): Phrase {
   const running = !call.done;
   const input = call.inputDone ? call.input : partialInput(call.inputText);
@@ -530,8 +531,11 @@ export function stepTitle(
     }
     case "agent": {
       const description = field(input, "description") ?? firstLine(field(input, "prompt"));
+      if (ownThread) return { ...say("Starting a subagent for", "Started a subagent for", description), quoted: true };
       return say("Working with a subagent on", "A subagent worked on", description);
     }
+    case "subagents":
+      return subagentsTitle(input, running);
     case "mcp": {
       const named = mcpName(call.name);
       if (named === null) return say("Using", "Used", call.name);
@@ -543,6 +547,27 @@ export function stepTitle(
     }
     default:
       return say("Using", "Used", call.name);
+  }
+}
+
+/** A call on subagents the agent started, by its act: waiting on them,
+    writing to them, stopping or resuming them. */
+function subagentsTitle(input: unknown, running: boolean): Phrase {
+  const subagents = typeof input === "object" && input !== null ? (input as Record<string, unknown>).subagents : null;
+  const named = Array.isArray(subagents) ? subagents.length : 0;
+  const them = named > 1 ? plural(named, "subagent") : "a subagent";
+  const say = (now: string, then: string): Phrase => ({ lead: [`${running ? now : then} ${them}`], object: null });
+  switch (field(input, "act")) {
+    case "wait":
+      return say("Waiting on", "Waited on");
+    case "message":
+      return say("Sending a message to", "Sent a message to");
+    case "stop":
+      return say("Stopping", "Stopped");
+    case "resume":
+      return say("Resuming", "Resumed");
+    default:
+      return say("Working with", "Worked with");
   }
 }
 
@@ -917,6 +942,8 @@ export function glyph(tool: IntegratedToolKind | "thinking"): string {
       return "globe";
     case "agent":
       return "agent";
+    case "subagents":
+      return "wait";
     case "mcp":
       return "plug";
     case "thinking":

@@ -1548,11 +1548,21 @@ pub(crate) fn call_of(item: &Value) -> Option<(String, ToolKind, Value)> {
                 "effort": item["reasoningEffort"],
             }),
         ),
-        "collabAgentToolCall" => (
-            text(&item["tool"]).unwrap_or_else(|| kind.to_string()),
-            ToolKind::Other,
-            json!({ "subagents": item["receiverThreadIds"], "prompt": item["prompt"] }),
-        ),
+        "collabAgentToolCall" => {
+            let tool = text(&item["tool"]).unwrap_or_else(|| kind.to_string());
+            let act = match tool.as_str() {
+                "wait" => "wait",
+                "sendInput" => "message",
+                "closeAgent" => "stop",
+                "resumeAgent" => "resume",
+                _ => return Some((tool, ToolKind::Other, json!({ "prompt": item["prompt"] }))),
+            };
+            (
+                tool,
+                ToolKind::Subagents,
+                json!({ "act": act, "subagents": item["receiverThreadIds"], "prompt": item["prompt"] }),
+            )
+        }
         "webSearch" => (
             kind.to_string(),
             ToolKind::Web,

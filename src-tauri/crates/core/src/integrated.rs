@@ -742,6 +742,10 @@ pub enum ToolKind {
     Mcp,
     /// Starts a subagent.
     Agent,
+    /// Acts on subagents the agent started: its input says the act in
+    /// `act`, one of `wait`, `message`, `stop` or `resume`, names the
+    /// subagents' tasks in `subagents`, and holds any message in `prompt`.
+    Subagents,
     Other,
 }
 

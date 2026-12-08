@@ -5902,8 +5902,15 @@ fn codex_s_subagents_are_tasks_of_the_call_that_started_them() {
         )],
     );
     assert!(
-        matches!(&out[0], Event::ToolStarted { call, kind: ToolKind::Other, name, .. } if call == "wa" && name == "wait"),
+        matches!(&out[0], Event::ToolStarted { call, kind: ToolKind::Subagents, name, .. } if call == "wa" && name == "wait"),
         "{out:?}"
+    );
+    assert!(
+        out.iter().any(
+            |event| matches!(event, Event::ToolInput { call, input: Some(input), .. }
+            if call == "wa" && input["act"] == "wait" && input["subagents"] == json!(["child-1"]))
+        ),
+        "the wait says its act and the subagents it waits on: {out:?}"
     );
     assert_eq!(
         tasks(&out),
