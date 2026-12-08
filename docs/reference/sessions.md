@@ -1858,7 +1858,8 @@ one away, keeps them.
 A conversation can have a goal: an objective it works towards until it is
 met. Chord keeps it in the session store with the conversation, so it
 survives a resume and a restart of Chord, and the core alone changes it.
-The window sets, clears, pauses and resumes a goal by asking the core of
+The window sets, clears, pauses and resumes a goal, and changes its
+budget, by asking the core of
 the conversation's project, local or remote, and hears each change as a
 goal changed or a goal cleared, carrying the remote machine's name where
 the goal is kept there.
@@ -1866,11 +1867,15 @@ the goal is kept there.
 A goal keeps its objective, at most 4000 characters, where its work stands
 (active, met, stuck, stopped, budget spent, or waiting for a usage limit),
 whether the user set it or the harness did in its own terminal, who runs
-it, a budget of tokens where the harness keeps one, the tokens and time
+it, a budget of tokens where the harness keeps one, which is the most it
+may spend in all, the tokens and time
 spent on it, the last check that found it not met with why and when, the
 tries in a row it has had, and whether it is paused. Each time a goal is
 set it is a new setting of it, with nothing spent, no tries and no check,
-even with the same objective.
+even with the same objective. Its budget can be changed without setting it
+again: what was spent, the tries and the last check are kept, a budget at
+or below what was spent is refused, and a goal whose budget was spent is
+active again under the larger one.
 
 Who runs a goal is the harness's to say in its
 [description](../adapters.md#what-a-harness-can-do): its own goals, as
@@ -1883,11 +1888,14 @@ requests they are given and do no goal work: no check is made and no turn
 is started for such a goal.
 
 A Codex goal is Codex's own goal for the conversation's thread. It is
-set, cleared, paused and resumed only in a session running in Chord, and
-each request goes to the thread through that session. Setting a goal
+set, cleared, paused and resumed, and its budget changed, only in a
+session running in Chord, and each request goes to the thread through
+that session. Setting a goal
 clears any the thread had first, so a goal set again starts with nothing
-spent, and an active goal sets Codex to work on it at once. The budget of
-tokens is Codex's, and Codex decides by itself when the goal is met, when
+spent, and an active goal sets Codex to work on it at once. A budget
+changed is changed on the goal the thread has, which Codex keeps with
+what it spent on it, and the goal goes on where the larger budget leaves
+room. The budget of tokens is Codex's, and Codex decides by itself when the goal is met, when
 it is stuck, when its budget is spent and when a usage limit holds it.
 Chord keeps each change Codex tells, with the tokens and time Codex says
 it spent, and the window hears of it as a goal changed. Pause and Resume
@@ -1905,7 +1913,8 @@ with another objective than the one Chord keeps, or one set again since,
 was set or changed in Codex's own terminal: it takes the kept goal's place
 as a fresh setting, with what Codex spent on it and none of Chord's tries,
 shows as set by the harness, and a request made for the goal before it is
-refused. A pause or resume Codex carries out on a goal changed in its
+refused. A pause, resume or change of budget Codex carries out on a goal
+changed in its
 terminal meanwhile is refused, and the goal Codex answered with is kept
 as such a fresh setting. Where another Chord set the goal again or cleared
 it meanwhile, Codex is instead left with the goal the store keeps. A goal Chord kept that the thread no longer has is cleared, and
@@ -1923,7 +1932,8 @@ turn finish and starts no more turns for the goal until Resume, which
 also counts the tries afresh. There is no way to mark a goal met by hand.
 
 Requests for one conversation's goal are carried out one at a time, in
-order. A clear, pause or resume names the setting of the goal the window
+order. A clear, pause, resume or change of budget names the setting of
+the goal the window
 saw, and one made for a goal since set again, from this window or
 another, is refused before any engine is asked. A request the store then
 cannot keep, and one an engine may have carried out in part or whole
@@ -1965,6 +1975,17 @@ form closes the keyboard is back in the composer, or on Edit where the
 form was opened from the opened line and it is still open. A request the
 core refuses says why in the form, or under the line.
 
+On the goal there is, with its objective as it was, the form changes that
+goal's budget rather than setting a new goal. The budget is the goal's
+total: the hint under it says how much was spent so far, a budget at or
+below that is refused with "More than the 200k spent so far.", and the
+button reads Set budget. The goal keeps what was spent, its tries and when
+it was set, so a spent goal of 200k raised to 400k reads "200k of 400k".
+Raise budget opens the form this way with the budget the goal had, which
+is refused until a larger one is written, and Edit does the same once only
+the budget is changed. With another objective written, the form sets a new
+goal.
+
 Set, the goal is one line above the composer. A conversation that leads
 a team's run shows the run strip and the goal in one box, the run on top
 and the goal as its second line, each opening on its own; the box takes
@@ -1983,8 +2004,8 @@ goal is not simply at work, a word for where it stands:
 - Waits for the limit, with when the limit resets where the last turn
   cut short says.
 - Budget spent, with the tokens spent and Raise budget, which opens the
-  form filled with the keyboard in the budget, or Clear where the harness
-  keeps no budget.
+  form filled with the keyboard in the budget, as described below, or
+  Clear where the harness keeps no budget.
 
 Stuck, stopped and a spent budget draw the line's box in the warm colour.
 A click on the line opens it upward, the composer staying where it is: the
@@ -2003,7 +2024,9 @@ the keyboard on it; it does not stop the turn.
 The thread marks each change of the goal the window sees happen: Goal set,
 with its budget where it has one,
 Goal paused (with "this turn finishes, then no more" while a turn runs),
-Goal resumed, Goal met and Budget spent with what was spent, Stuck, Goal
+Goal resumed, Goal met and Budget spent with what was spent, Budget raised
+or Budget lowered with what was spent of the new budget, or "no limit",
+Stuck, Goal
 stopped after 5 tries, and Goal cleared, each where the conversation
 stood then. The checks made in one turn fold into one quiet line at that
 turn's end, such as "3 goal checks · not yet", which opens on each check's
