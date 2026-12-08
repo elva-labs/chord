@@ -218,6 +218,15 @@ impl SignIns {
         true
     }
 
+    /// Whether a sign-in's command runs.
+    pub fn running(&self) -> bool {
+        !self
+            .runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     /// Cancels every sign-in, and waits a moment for their commands to be
     /// gone: for the end of the app or the daemon.
     pub fn cancel_all(&self) {

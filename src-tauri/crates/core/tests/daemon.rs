@@ -1,6 +1,7 @@
-//! The daemon that outlives its connection, through `serve` as ssh runs it:
-//! each test runs its own daemon in a scratch home, and stops it with
-//! `chord-remote stop` when it is done, whatever happened.
+//! The daemon that outlives its connection, through `serve` as ssh runs it
+//! with a hello that asks for the daemon: each test runs its own daemon in
+//! a scratch home, and stops it with `chord-remote stop` when it is done,
+//! whatever happened.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -9,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use chord_core::daemon::{wait_gone, Place, Record};
+use chord_core::daemon::{wait_gone, Lock, Place, Record};
 use chord_core::protocol::{PROTOCOL, PROTOCOL_OLDEST};
 use chord_core::scratch::Scratch;
 use serde_json::{json, Value};
@@ -71,7 +72,6 @@ impl Home {
         let mut command = Command::new(BIN);
         command
             .args(args)
-            .env_remove("CHORD_REMOTE_INLINE")
             // No login shell to ask: the daemon's own PATH, with the
             // stand-in first, is the one agents are looked up on, and a
             // terminal runs the system's sh.
@@ -195,10 +195,21 @@ struct Front {
 impl Front {
     /// Sends a request and waits for its answer.
     fn call(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send(method, params);
+        self.answer(id)
+    }
+
+    /// Sends a request, and hands back its id.
+    fn send(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next;
         self.next += 1;
         let request = json!({ "id": id, "method": method, "params": params });
         writeln!(self.stdin.as_mut().unwrap(), "{request}").unwrap();
+        id
+    }
+
+    /// Waits for the answer to request `id`.
+    fn answer(&self, id: u64) -> Value {
         let heard = self
             .heard
             .until(|lines| lines.iter().any(|l| l["id"] == id));
@@ -206,13 +217,21 @@ impl Front {
     }
 
     fn hello(&mut self, resume: Option<(&str, u64)>) -> Value {
-        let mut params =
-            json!({ "client": "test", "label": "test", "protocol": [PROTOCOL_OLDEST, PROTOCOL] });
+        let id = self.send_hello(resume);
+        self.answer(id)["result"].clone()
+    }
+
+    fn send_hello(&mut self, resume: Option<(&str, u64)>) -> u64 {
+        let mut params = json!({
+            "client": "test",
+            "label": "test",
+            "protocol": [PROTOCOL_OLDEST, PROTOCOL],
+            "daemon": true,
+        });
         if let Some((instance, seq)) = resume {
             params["resume"] = json!({ "instance": instance, "seq": seq });
         }
-        let answer = self.call("hello", params);
-        answer["result"].clone()
+        self.send("hello", params)
     }
 
     /// The number of the latest event heard.
@@ -422,17 +441,28 @@ fn idle_sessions_stop_after_the_limit_and_then_the_daemon_ends() {
 fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not() {
     let mut home = Home::new("daemon-busy");
     home.limits = Some((1, 1));
-    let gone = home.fifo();
+    let fifo = home.fifo();
+    // Reads what the idle shell writes into the fifo, until the shell has
+    // gone and with it the fifo's writing end.
+    let held = std::thread::spawn(move || {
+        let mut said = String::new();
+        std::fs::File::open(&fifo)
+            .unwrap()
+            .read_to_string(&mut said)
+            .unwrap();
+        said
+    });
     let mut front = home.front();
     let instance = front.hello(None)["instance"].as_str().unwrap().to_string();
     let idle = shell(&mut front, &home.dir);
     let busy = shell(&mut front, &home.dir);
-    // The idle one says when it is hung up on, and stays at its prompt.
-    let trap = format!(
-        "trap 'echo gone > {}; exit' HUP; echo set\n",
-        gone.display()
+    // The idle one ignores the hangup and stays at its prompt, so it has
+    // to be killed outright, and holds the fifo open until then.
+    let data = format!(
+        "trap '' HUP; exec 3>{}; echo held >&3; echo set\n",
+        home.dir.join("gone").display()
     );
-    front.call("pty_write", json!({ "id": idle, "data": trap }));
+    front.call("pty_write", json!({ "id": idle, "data": data }));
     front
         .heard
         .until(|lines| bytes_of(lines, &idle).contains("set"));
@@ -445,8 +475,8 @@ fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not(
         .until(|lines| bytes_of(lines, &busy).contains("working"));
     let seq = front.latest();
     assert!(front.close().success());
-
-    assert_eq!(read_gone(gone), "gone");
+    let said = within("the idle shell's end", move || held.join().unwrap());
+    assert_eq!(said.trim(), "held");
 
     // Both were past the limit on the same reading; only the one at its
     // prompt was closed, and a client back from away hears why.
@@ -456,8 +486,11 @@ fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not(
     let heard = back.heard.until(|lines| {
         lines
             .iter()
-            .any(|l| l["event"] == "idle_stopped" && l["payload"]["id"] == idle.as_str())
+            .any(|l| l["event"] == "session_ended" && l["payload"]["id"] == idle.as_str())
     });
+    assert!(heard
+        .iter()
+        .any(|l| l["event"] == "idle_stopped" && l["payload"]["id"] == idle.as_str()));
     assert!(!heard
         .iter()
         .any(|l| l["event"] == "idle_stopped" && l["payload"]["id"] == busy.as_str()));
@@ -466,18 +499,86 @@ fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not(
     let status = home.command(&["status"]).output().unwrap();
     let status: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(status["ptys"], 1, "{status}");
+    // `status` is not a client: the one back is all that is attached.
+    assert_eq!(status["attached"], 1, "{status}");
     assert!(back.close().success());
+}
+
+#[test]
+fn a_daemon_killed_outright_is_replaced_by_the_next_login() {
+    let home = Home::new("daemon-killed");
+    let mut front = home.front();
+    let first = front.hello(None)["instance"].as_str().unwrap().to_string();
+    assert!(front.close().success());
+    let record = Record::read(&home.place()).unwrap();
+    let killed = Command::new("kill")
+        .args(["-9", &record.pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let place = home.place();
+    within("the killed daemon's end", move || wait_gone(&place)).unwrap();
+
+    // Its socket and record are left behind, and the next daemon clears them.
+    let mut front = home.front();
+    let second = front.hello(None)["instance"].as_str().unwrap().to_string();
+    assert_ne!(second, first);
+    assert!(front.close().success());
+}
+
+#[test]
+fn a_login_while_the_daemon_ends_waits_for_it_and_starts_the_next() {
+    let home = Home::new("daemon-ending");
+    let place = home.place();
+    // As a daemon that has let go of its socket and not yet of its lock.
+    let ending = Lock::take(&place.lock()).unwrap();
+    let mut front = home.front();
+    let id = front.send_hello(None);
+    let hello = within("the front's start", {
+        let start_lock = place.run.join("start.lock");
+        move || {
+            // The front holds the start lock while the daemon it started
+            // waits for the ending one's lock.
+            while Lock::try_take(&start_lock).unwrap().is_some() {
+                std::thread::yield_now();
+            }
+            drop(ending);
+            front.answer(id)
+        }
+    });
+    assert_eq!(hello["result"]["resumed"], false, "{hello}");
+    assert!(Record::read(&place).is_some());
+}
+
+#[test]
+fn an_attached_client_keeps_the_daemon_with_nothing_running() {
+    let mut home = Home::new("daemon-attached");
+    home.limits = Some((1, 1));
+    let mut front = home.front();
+    let instance = front.hello(None)["instance"].as_str().unwrap().to_string();
+    // What is tested is time passing with nobody leaving: several times the
+    // empty limit.
+    std::thread::sleep(Duration::from_secs(3));
+    let status = home.command(&["status"]).output().unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["instance"], instance.as_str(), "{status}");
+    assert_eq!(status["attached"], 1, "{status}");
+    assert!(front.close().success());
+    // Once it leaves, the daemon ends.
+    let place = home.place();
+    within("the daemon's end", move || wait_gone(&place)).unwrap();
 }
 
 #[test]
 fn a_front_of_another_build_replaces_an_idle_daemon_and_keeps_a_busy_one() {
     let home = Home::new("daemon-update");
     let place = home.place();
-    let pretend_older = || {
+    let pretend = |version: &str| {
         let mut record = Record::read(&place).unwrap();
-        record.version = "0.0.1".into();
+        record.version = version.into();
         std::fs::write(place.record(), serde_json::to_string(&record).unwrap()).unwrap();
     };
+    let pretend_older = || pretend("0.0.1");
 
     let mut front = home.front();
     let first = front.hello(None)["instance"].as_str().unwrap().to_string();
@@ -494,6 +595,17 @@ fn a_front_of_another_build_replaces_an_idle_daemon_and_keeps_a_busy_one() {
     let mut front = home.front();
     let third = front.hello(None)["instance"].as_str().unwrap().to_string();
     assert_eq!(third, second);
+    assert!(front.close().success());
+    home.stop();
+
+    // A newer one is never replaced by this build, idle or not.
+    let mut front = home.front();
+    let fourth = front.hello(None)["instance"].as_str().unwrap().to_string();
+    assert!(front.close().success());
+    pretend("999.0.0");
+    let mut front = home.front();
+    let fifth = front.hello(None)["instance"].as_str().unwrap().to_string();
+    assert_eq!(fifth, fourth);
     assert!(front.close().success());
 }
 

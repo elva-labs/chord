@@ -59,13 +59,6 @@ fn pairs_with_this_machine_by_token_and_runs_the_daemon_there() {
     assert_eq!(saved.host, "localhost");
     let target = saved.target();
 
-    // `serve` there reaches the daemon for the real home, starting one
-    // where none runs; one this test started is stopped at its end.
-    #[cfg(unix)]
-    let ran_before = chord_core::daemon::status(&real_home)
-        .ok()
-        .flatten()
-        .is_some();
     let mut command = chord_lib::remote::transport_for_test(&target, &files);
     let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
     let connection = Connection::open(
@@ -83,8 +76,4 @@ fn pairs_with_this_machine_by_token_and_runs_the_daemon_there() {
     let home_there = connection.call("home", Value::Null).unwrap();
     assert_eq!(home_there, Value::String(std::env::var("HOME").unwrap()));
     connection.close();
-    #[cfg(unix)]
-    if !ran_before {
-        chord_core::daemon::stop(&real_home).unwrap();
-    }
 }

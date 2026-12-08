@@ -1,6 +1,7 @@
 //! The daemon as the desktop app meets it: a process, lines in, lines out.
-//! These run `serve` in its own process, ending with its stdin, which is
-//! what the protocol needs; the daemon that outlives it has its own tests.
+//! With no hello asking for the daemon, `serve` runs the core in its own
+//! process and ends with its stdin; the daemon that outlives it has its own
+//! tests.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -19,7 +20,6 @@ use serde_json::Value;
 fn daemon(home: &Path) -> std::process::Child {
     Command::new(env!("CARGO_BIN_EXE_chord-remote"))
         .arg("serve")
-        .env("CHORD_REMOTE_INLINE", "1")
         .env("SHELL", "/bin/sh")
         .env("HOME", home)
         .stdin(Stdio::piped())
@@ -179,7 +179,6 @@ mod client {
         Connection::open(
             Command::new(env!("CARGO_BIN_EXE_chord-remote"))
                 .arg("serve")
-                .env("CHORD_REMOTE_INLINE", "1")
                 .env("SHELL", "/bin/sh")
                 .env("HOME", home),
             Box::new(move |event, payload| {
@@ -293,7 +292,6 @@ while read -r line; do :; done
         let connection = Connection::open(
             Command::new(env!("CARGO_BIN_EXE_chord-remote"))
                 .arg("serve")
-                .env("CHORD_REMOTE_INLINE", "1")
                 .env_remove("SHELL")
                 .env("HOME", &home)
                 .env("PATH", format!("{}:/usr/bin:/bin", dir.display())),

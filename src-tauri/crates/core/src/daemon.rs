@@ -22,6 +22,10 @@
 //! what is live, and the answer says it resumed. Otherwise the answer lists
 //! what runs, so the client can catch up from the sessions themselves.
 //!
+//! A connection reaches the daemon only where its hello asks for it with
+//! `daemon: true`; `serve` runs the core in its own process otherwise, and
+//! that core and its sessions end with the connection.
+//!
 //! With nobody attached, an integrated session that is not at work is
 //! stopped once the idle limit has passed for it, counted from the later of
 //! the moment it was last at work and the moment the last client left, and
@@ -68,6 +72,21 @@ pub const EMPTY_VAR: &str = "CHORD_REMOTE_EMPTY_SECONDS";
 /// terminal: `id`, `kind` (`integrated` or `pty`), and `limit` in seconds.
 pub const IDLE_STOPPED: &str = "idle_stopped";
 
+/// How long a front waits for a daemon it started to say it listens, and
+/// for another front starting one.
+const START_PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long a daemon starting waits for one that is ending to let go of
+/// the daemon's lock.
+const END_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long a terminal hung up on has to go before it is killed outright.
+const HANGUP_GRACE: Duration = Duration::from_secs(3);
+
+/// How often a front tries again where the daemon it reached closed the
+/// connection before answering, as one that is ending does.
+const FRONT_TRIES: usize = 3;
+
 /// The longest a socket's path may be here: macOS allows 104 bytes with
 /// the closing nul, Linux 108.
 const SOCKET_PATH_MOST: usize = 100;
@@ -101,10 +120,12 @@ impl Place {
         let socket = if socket.as_os_str().len() <= SOCKET_PATH_MOST {
             socket
         } else {
-            // Named for the home, so that two homes never share a daemon.
+            // Named for the home, so that two homes never share a daemon,
+            // and under `/tmp` whatever `TMPDIR` says, so that every login
+            // finds the same one.
             let digest = sha2::Sha256::digest(run.as_os_str().as_encoded_bytes());
             let short: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-            let folder = std::env::temp_dir().join(format!("chord-{}-{short}", own_uid()));
+            let folder = Path::new("/tmp").join(format!("chord-{}-{short}", own_uid()));
             private_folder(&folder)?;
             folder.join("daemon.sock")
         };
@@ -128,6 +149,27 @@ impl Place {
 
     pub fn log(&self) -> PathBuf {
         self.run.join("daemon.log")
+    }
+
+    /// The link the daemon's `SSH_AUTH_SOCK` names, which each login with
+    /// an agent points at its own. It sits beside the socket, whose path is
+    /// short enough for one.
+    pub fn agent_link(&self) -> PathBuf {
+        self.socket.with_file_name("agent.sock")
+    }
+
+    /// Adds a line to the log.
+    fn note(&self, line: &str) {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log())
+        {
+            let _ = writeln!(log, "[{at}] {line}");
+        }
     }
 }
 
@@ -208,6 +250,21 @@ impl Lock {
         }
     }
 
+    /// Takes the lock, waiting up to `patience` while another process holds
+    /// it; None where it is still held then.
+    pub fn take_within(path: &Path, patience: Duration) -> io::Result<Option<Lock>> {
+        let until = Instant::now() + patience;
+        loop {
+            if let Some(lock) = Self::try_take(path)? {
+                return Ok(Some(lock));
+            }
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Takes the lock where nobody holds it; None where somebody does.
     pub fn try_take(path: &Path) -> io::Result<Option<Lock>> {
         let file = Self::open(path)?;
@@ -229,6 +286,19 @@ pub fn wait_gone(place: &Place) -> Result<(), String> {
     Lock::take(&place.lock())
         .map(drop)
         .map_err(|e| format!("could not wait for the daemon: {e}"))
+}
+
+/// Waits up to `patience` until no daemon runs for `place`.
+fn wait_gone_within(place: &Place, patience: Duration) -> Result<(), String> {
+    match Lock::take_within(&place.lock(), patience) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(format!(
+            "the daemon did not end within {}s; {} may say why",
+            patience.as_secs(),
+            place.log().display()
+        )),
+        Err(error) => Err(format!("could not wait for the daemon: {error}")),
+    }
 }
 
 /// The uid of the process at the other end of a socket.
@@ -295,9 +365,17 @@ pub struct Served {
     /// What the idle limit stopped, latest last, for a client that was
     /// away.
     stopped: Mutex<VecDeque<Value>>,
-    quit: Mutex<Option<Quit>>,
+    gate: Mutex<Gate>,
     quitting: Condvar,
     log: Option<PathBuf>,
+}
+
+/// Whether the daemon is to end, and the connections it has taken: it
+/// ends for being empty only with none, and takes none once it is to end.
+#[derive(Default)]
+struct Gate {
+    quit: Option<Quit>,
+    connections: usize,
 }
 
 #[derive(Deserialize, Default)]
@@ -326,7 +404,7 @@ impl Served {
             joined: AtomicBool::new(false),
             idle: Mutex::new(idle),
             stopped: Mutex::new(VecDeque::new()),
-            quit: Mutex::new(None),
+            gate: Mutex::new(Gate::default()),
             quitting: Condvar::new(),
             log,
         })
@@ -373,8 +451,30 @@ impl Served {
             }
         });
         let first = requests.next()?;
+        if matches!(first.method.as_str(), STOP | RETIRE | STATUS) {
+            // `chord-remote` asking about the daemon: not a client of the
+            // hub, so it neither takes the first client's replay nor counts
+            // as attached.
+            let mut writer = writer;
+            let (answer, quit) = self.own(&first.method);
+            if let Ok(line) = serde_json::to_string(&Message::ok(first.id, answer)) {
+                let _ = writeln!(writer, "{line}").and_then(|()| writer.flush());
+            }
+            if quit {
+                self.end(Quit::Asked);
+            }
+            return None;
+        }
         let client = if first.method == "hello" {
-            self.greet(first, writer, closer)
+            match self.greet(first, writer, closer) {
+                Ok(client) => client,
+                Err(refused) => {
+                    // Refused: the answer says why, and nothing more is
+                    // taken from it.
+                    self.hub.flush(refused, Duration::from_secs(5));
+                    return Some(refused);
+                }
+            }
         } else {
             let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
             self.run(client, first);
@@ -387,13 +487,18 @@ impl Served {
     }
 
     /// Joins a client with its hello: resumed from where it was, where this
-    /// daemon still can, and told what runs where not.
+    /// daemon still can, and told what runs where not. A client whose hello
+    /// is refused is joined only to be told why, and handed back as Err.
+    ///
+    /// The answer's `seq` is the number the events after the answer follow
+    /// on from: where it resumed, or the first client's replay from the
+    /// start, what it gave; otherwise the latest event.
     fn greet(
         self: &Arc<Self>,
         hello: Request,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
-    ) -> ClientId {
+    ) -> Result<ClientId, ClientId> {
         let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
         if let Some(seconds) = params.idle_limit {
             let mut idle = self.idle.lock().expect("idle lock");
@@ -405,7 +510,7 @@ impl Served {
             Ok(answer) => answer,
             Err(error) => {
                 let line = serde_json::to_string(&Message::err(hello.id, error)).ok();
-                return self.hub.join(writer, closer, None, 0, |_| line).0;
+                return Err(self.hub.join(writer, closer, None, 0, |_| line).0);
             }
         };
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
@@ -432,8 +537,9 @@ impl Served {
         let instance = self.instance.clone();
         let (client, _) = self.hub.join(writer, closer, after, protocol, |joined| {
             let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
+            let replayed = matches!(joined.replay, Replay::Tail { .. });
             answer["instance"] = json!(instance);
-            answer["seq"] = json!(joined.latest);
+            answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
             answer["resumed"] = json!(resumed);
             if !resumed {
                 answer["sessions"] = json!({
@@ -444,7 +550,7 @@ impl Served {
             }
             serde_json::to_string(&Message::ok(id, answer)).ok()
         });
-        client
+        Ok(client)
     }
 
     /// Runs one request of a client's on a thread of its own, so a slow
@@ -452,29 +558,33 @@ impl Served {
     fn run(self: &Arc<Self>, client: ClientId, request: Request) {
         let served = Arc::clone(self);
         std::thread::spawn(move || match request.method.as_str() {
-            STOP | RETIRE | STATUS => served.own(client, request),
+            STOP | RETIRE | STATUS => {
+                let (answer, quit) = served.own(&request.method);
+                served.hub.answer(client, &Message::ok(request.id, answer));
+                if quit {
+                    served.hub.flush(client, Duration::from_secs(5));
+                    served.end(Quit::Asked);
+                }
+            }
             _ => served.hub.serve(&served.core, client, request),
         });
     }
 
-    /// The requests about the daemon itself.
-    fn own(&self, client: ClientId, request: Request) {
-        let (answer, quit) = match request.method.as_str() {
+    /// Answers a request about the daemon itself, and says whether the
+    /// daemon is to end for it.
+    fn own(&self, method: &str) -> (Value, bool) {
+        match method {
             STOP => {
                 self.stop_all();
                 (json!({ "stopped": true }), true)
             }
             RETIRE => {
                 let idle = self.core.integrated_standings().is_empty()
-                    && self.core.pty_standings().is_empty();
+                    && self.core.pty_standings().is_empty()
+                    && !self.core.sign_in_running();
                 (json!({ "retired": idle }), idle)
             }
             _ => (self.status(), false),
-        };
-        self.hub.answer(client, &Message::ok(request.id, answer));
-        if quit {
-            self.hub.flush(client, Duration::from_secs(5));
-            self.end(Quit::Asked);
         }
     }
 
@@ -496,52 +606,95 @@ impl Served {
     pub fn stop_all(&self) {
         self.core.sign_in_cancel_all();
         self.core.integrated_stop_all();
-        self.core.pty_kill_all();
+        self.core.pty_end_all(HANGUP_GRACE);
     }
 
     fn end(&self, why: Quit) {
-        let mut quit = self.quit.lock().expect("quit lock");
-        quit.get_or_insert(why);
+        let mut gate = self.gate.lock().expect("gate lock");
+        gate.quit.get_or_insert(why);
         self.quitting.notify_all();
+    }
+
+    /// Ends the daemon for being empty, where no connection is open and
+    /// nobody is attached; whether it did.
+    fn end_if_empty(&self) -> bool {
+        let mut gate = self.gate.lock().expect("gate lock");
+        if gate.connections > 0 || self.hub.attached() > 0 {
+            return false;
+        }
+        gate.quit.get_or_insert(Quit::Empty);
+        self.quitting.notify_all();
+        true
+    }
+
+    /// Takes a connection where the daemon is not ending; whether it did.
+    fn admit(&self) -> bool {
+        let mut gate = self.gate.lock().expect("gate lock");
+        if gate.quit.is_some() {
+            return false;
+        }
+        gate.connections += 1;
+        true
+    }
+
+    fn release(&self) {
+        let mut gate = self.gate.lock().expect("gate lock");
+        gate.connections = gate.connections.saturating_sub(1);
     }
 
     /// Waits until the daemon is to end, and says why.
     pub fn wait_quit(&self) -> Quit {
-        let quit = self.quit.lock().expect("quit lock");
-        let quit = self
+        let gate = self.gate.lock().expect("gate lock");
+        let gate = self
             .quitting
-            .wait_while(quit, |quit| quit.is_none())
-            .expect("quit lock");
-        quit.expect("set")
+            .wait_while(gate, |gate| gate.quit.is_none())
+            .expect("gate lock");
+        gate.quit.expect("set")
     }
 
     /// Waits up to `period` for the daemon to be told to end; whether it
     /// was.
     fn ended_within(&self, period: Duration) -> bool {
-        let quit = self.quit.lock().expect("quit lock");
-        let (quit, _) = self
+        let gate = self.gate.lock().expect("gate lock");
+        let (gate, _) = self
             .quitting
-            .wait_timeout_while(quit, period, |quit| quit.is_none())
-            .expect("quit lock");
-        quit.is_some()
+            .wait_timeout_while(gate, period, |gate| gate.quit.is_none())
+            .expect("gate lock");
+        gate.quit.is_some()
     }
 
     /// Accepts clients on `listener`, each of the same user, on a thread
-    /// of its own.
+    /// of its own. One that comes once the daemon is ending is closed
+    /// unanswered, and its front tries again.
     pub fn listen(self: &Arc<Self>, listener: UnixListener) {
         let served = Arc::clone(self);
         std::thread::spawn(move || {
             let own = own_uid();
             for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
+                let stream = match stream {
+                    Ok(stream) => stream,
+                    Err(error) => {
+                        // Out of descriptors, say: there is nothing to do
+                        // but wait for some to be let go.
+                        eprintln!("could not take a connection: {error}");
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                };
                 let peer = peer_uid(&stream);
                 let shown = format!("{peer:?}");
                 if !admits(peer, own) {
                     eprintln!("refused a connection from uid {shown}");
                     continue;
                 }
+                if !served.admit() {
+                    continue;
+                }
                 let served = Arc::clone(&served);
-                std::thread::spawn(move || served.socket_client(stream));
+                std::thread::spawn(move || {
+                    served.socket_client(stream);
+                    served.release();
+                });
             }
         });
     }
@@ -618,9 +771,11 @@ impl Served {
                     self.idle_stop(kind, &id, limit);
                 }
             }
-            if here.is_empty() && now.saturating_duration_since(last_work.max(empty_since)) >= empty
+            if here.is_empty()
+                && now.saturating_duration_since(last_work.max(empty_since)) >= empty
+                && self.end_if_empty()
             {
-                self.end(Quit::Empty);
+                return;
             }
         }
     }
@@ -637,12 +792,13 @@ impl Served {
             }
         }
         self.hub.emit(IDLE_STOPPED, told);
-        let done = if kind == "pty" {
-            self.core.pty_kill(id)
-        } else {
-            self.core.integrated_stop(id)
-        };
-        if let Err(error) = done {
+        if kind == "pty" {
+            // Killed outright where it ignores the hangup, on a thread of
+            // its own so the limit's reading goes on meanwhile.
+            let core = Arc::clone(&self.core);
+            let id = id.to_string();
+            std::thread::spawn(move || core.pty_end(&id, HANGUP_GRACE));
+        } else if let Err(error) = self.core.integrated_stop(id) {
             eprintln!("stopping {id} after the idle limit: {error}");
         }
     }
@@ -707,7 +863,9 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
             return 1;
         }
     };
-    let _lock = match Lock::try_take(&place.lock()) {
+    // A daemon that is ending lets go of it in a moment; one that runs
+    // holds it for good.
+    let _lock = match Lock::take_within(&place.lock(), END_PATIENCE) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!("a daemon already runs for this home");
@@ -764,20 +922,29 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
     let _ = std::fs::set_permissions(&place.socket, std::fs::Permissions::from_mode(0o600));
     served.listen(listener);
     served.watch(seconds_from(EMPTY_VAR, EMPTY_LIMIT));
+    eprintln!(
+        "listening: pid {}, version {}, instance {}, on {}",
+        record.pid,
+        record.version,
+        record.instance,
+        place.socket.display()
+    );
 
     // The front reads this one line; stdout is let go after it, so nothing
-    // keeps the front's pipe open.
-    println!("ready {}", served.instance());
-    let _ = io::stdout().flush();
+    // keeps the front's pipe open. A front gone already is no matter.
+    let _ =
+        writeln!(io::stdout(), "ready {}", served.instance()).and_then(|()| io::stdout().flush());
     if let Ok(nothing) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
         let _ = redirect(&nothing, libc::STDOUT_FILENO);
     }
 
     let why = served.wait_quit();
     eprintln!("ending: {why:?}");
+    // The socket goes first, so that a front from now on starts the next
+    // daemon, which waits for this one's lock.
     if Record::read(&place).is_some_and(|kept| kept.instance == record.instance) {
-        let _ = std::fs::remove_file(place.record());
         let _ = std::fs::remove_file(&place.socket);
+        let _ = std::fs::remove_file(place.record());
     }
     0
 }
@@ -821,7 +988,7 @@ pub fn stop(home: &Path) -> Result<bool, String> {
     if ask(&place, STOP)?.is_none() {
         return Ok(false);
     }
-    wait_gone(&place)?;
+    wait_gone_within(&place, START_PATIENCE)?;
     Ok(true)
 }
 
@@ -830,20 +997,61 @@ pub fn status(home: &Path) -> Result<Option<Value>, String> {
     ask(&Place::of(home)?, STATUS)
 }
 
-/// `chord-remote serve`: reaches the daemon for `home`, starting it with
-/// `exe` where none answers, and replacing one of another version where it
-/// runs nothing.
-pub fn front(exe: &Path, home: &Path) -> Result<UnixStream, String> {
+/// Whether the first line of a connection is a hello that asks for the
+/// daemon.
+pub fn asks_for_daemon(first: &str) -> bool {
+    serde_json::from_str::<Request>(first)
+        .is_ok_and(|request| request.method == "hello" && request.params["daemon"] == true)
+}
+
+/// `chord-remote serve` with a hello that asks for the daemon: reaches the
+/// daemon for `home`, starting it with `exe` where none answers and
+/// replacing an older one where it runs nothing, and sends it `hello`.
+/// Hands back the connection and the first of what the daemon said.
+pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8>), String> {
     let place = Place::of(home)?;
-    if let Some(stream) = reach(&place)? {
+    link_agent(&place);
+    for _ in 0..FRONT_TRIES {
+        let mut stream = connect(exe, &place)?;
+        if writeln!(stream, "{}", hello.trim_end()).is_err() {
+            continue;
+        }
+        let mut heard = vec![0u8; 64 * 1024];
+        match io::Read::read(&mut stream, &mut heard) {
+            Ok(read) if read > 0 => {
+                heard.truncate(read);
+                return Ok((stream, heard));
+            }
+            // Closed unanswered: the daemon is ending.
+            _ => place.note("the daemon closed a connection unanswered; trying again"),
+        }
+    }
+    Err(format!(
+        "the daemon closed the connection unanswered {FRONT_TRIES} times; {} may say why",
+        place.log().display()
+    ))
+}
+
+/// A connection to the running daemon, started where none answers.
+fn connect(exe: &Path, place: &Place) -> Result<UnixStream, String> {
+    if let Some(stream) = reach(place)? {
         return Ok(stream);
     }
-    let _starting = Lock::take(&place.start_lock())
-        .map_err(|e| format!("could not take the start lock: {e}"))?;
-    if let Some(stream) = reach(&place)? {
+    let _starting = match Lock::take_within(&place.start_lock(), START_PATIENCE * 2) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            return Err(format!(
+                "another login has been starting the daemon for {}s; {} may say why",
+                (START_PATIENCE * 2).as_secs(),
+                place.log().display()
+            ))
+        }
+        Err(error) => return Err(format!("could not take the start lock: {error}")),
+    };
+    if let Some(stream) = reach(place)? {
         return Ok(stream);
     }
-    start(exe, &place)?;
+    start(exe, place)?;
     UnixStream::connect(&place.socket).map_err(|e| {
         format!(
             "the daemon started but its socket does not answer: {e}; {} may say why",
@@ -852,8 +1060,26 @@ pub fn front(exe: &Path, home: &Path) -> Result<UnixStream, String> {
     })
 }
 
+/// Points the daemon's agent link at this login's `SSH_AUTH_SOCK`, where
+/// it has one, so that what the daemon starts from now on reaches the
+/// agent of the latest login rather than that of one gone.
+fn link_agent(place: &Place) {
+    let Some(agent) = std::env::var_os("SSH_AUTH_SOCK") else {
+        return;
+    };
+    let link = place.agent_link();
+    if Path::new(&agent) == link {
+        return;
+    }
+    let partial = link.with_file_name(format!("agent.sock.{}", std::process::id()));
+    let _ = std::fs::remove_file(&partial);
+    if std::os::unix::fs::symlink(&agent, &partial).is_ok() {
+        let _ = std::fs::rename(&partial, &link);
+    }
+}
+
 /// A connection to the running daemon, where one answers and is this
-/// build, or another build at work. One of another build that runs
+/// build, a newer one, or an older one at work. An older one that runs
 /// nothing is asked to end, and None is handed back so this one starts.
 fn reach(place: &Place) -> Result<Option<UnixStream>, String> {
     let Ok(stream) = UnixStream::connect(&place.socket) else {
@@ -861,14 +1087,14 @@ fn reach(place: &Place) -> Result<Option<UnixStream>, String> {
     };
     // A daemon that answers has written its record first; one with none
     // readable is taken as it is.
-    let same = Record::read(place).is_none_or(|r| r.version == env!("CARGO_PKG_VERSION"));
-    if same {
+    let older = Record::read(place).is_some_and(|r| older(&r.version, env!("CARGO_PKG_VERSION")));
+    if !older {
         return Ok(Some(stream));
     }
     match ask(place, RETIRE) {
         Ok(Some(answer)) if answer["retired"] == true => {
             drop(stream);
-            wait_gone(place)?;
+            wait_gone_within(place, END_PATIENCE)?;
             Ok(None)
         }
         // At work, or too old to know the request: it stays.
@@ -876,49 +1102,125 @@ fn reach(place: &Place) -> Result<Option<UnixStream>, String> {
     }
 }
 
-/// Starts the daemon, detached, and waits until it listens. Under systemd,
-/// it is started in a scope of the user's own first, which outlives the
-/// login where the user lingers.
+/// Whether version `theirs` comes before `ours`, by semantic versioning's
+/// order. One that does not read as a version is not taken as older.
+fn older(theirs: &str, ours: &str) -> bool {
+    match (version_key(theirs), version_key(ours)) {
+        (Some(theirs), Some(ours)) => theirs < ours,
+        _ => false,
+    }
+}
+
+/// A part of a pre-release, ordered as semantic versioning orders them:
+/// numbers before words, numbers by value.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Number(u64),
+    Word(String),
+}
+
+/// The release numbers, then whether it is a release, which comes after
+/// any pre-release of it, then the pre-release's parts.
+type VersionKey = ([u64; 3], bool, Vec<Part>);
+
+fn version_key(version: &str) -> Option<VersionKey> {
+    let version = version.split('+').next()?;
+    let (release, pre) = match version.split_once('-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (version, None),
+    };
+    let mut numbers = release.split('.').map(|n| n.parse::<u64>().ok());
+    let key = [numbers.next()??, numbers.next()??, numbers.next()??];
+    if numbers.next().is_some() {
+        return None;
+    }
+    let parts = pre
+        .map(|pre| {
+            pre.split('.')
+                .map(|part| match part.parse::<u64>() {
+                    Ok(n) => Part::Number(n),
+                    Err(_) => Part::Word(part.to_string()),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((key, pre.is_none(), parts))
+}
+
+/// Starts the daemon, detached, and waits up to [`START_PATIENCE`] until it
+/// listens. Under systemd, it is started in a scope of the user's own
+/// first, which outlives the login where the user lingers. Each attempt
+/// and how it went is noted in the daemon's log.
 fn start(exe: &Path, place: &Place) -> Result<(), String> {
-    let mut tries = Vec::new();
+    let mut tries: Vec<(&str, Command)> = Vec::new();
     if cfg!(target_os = "linux") && std::env::var_os("XDG_RUNTIME_DIR").is_some() {
         let vars: HashMap<String, String> = std::env::vars().collect();
         if let Some(systemd_run) = crate::env::find_on_path(&vars, "systemd-run") {
             let mut command = Command::new(systemd_run);
             command.args(["--user", "--scope", "--quiet", "--collect", "--"]);
             command.arg(exe);
-            tries.push(command);
+            tries.push(("through systemd-run", command));
         }
     }
-    tries.push(Command::new(exe));
+    tries.push(("directly", Command::new(exe)));
     let mut said = String::new();
-    for mut command in tries {
+    for (how, mut command) in tries {
+        place.note(&format!("starting the daemon {how}: {}", exe.display()));
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(place.log())
             .map_err(|e| format!("could not open {}: {e}", place.log().display()))?;
-        let child = command
+        command
             .arg("daemon")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(log)
-            .spawn();
-        let mut child = match child {
+            .stderr(log);
+        // The login's own: a later login's would be different, and these
+        // would be wrong for everything the daemon starts after this one
+        // has gone. The agent is reached through the link a login points.
+        for var in ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"] {
+            command.env_remove(var);
+        }
+        if std::env::var_os("SSH_AUTH_SOCK").is_some() {
+            command.env("SSH_AUTH_SOCK", place.agent_link());
+        }
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 said = format!("could not start the daemon: {error}");
+                place.note(&said);
                 continue;
             }
         };
-        let mut line = String::new();
+        let (tell, heard) = std::sync::mpsc::channel();
         if let Some(stdout) = child.stdout.take() {
-            let _ = BufReader::new(stdout).read_line(&mut line);
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let _ = BufReader::new(stdout).read_line(&mut line);
+                let _ = tell.send(line);
+            });
         }
-        if line.starts_with("ready") {
-            return Ok(());
+        match heard.recv_timeout(START_PATIENCE) {
+            Ok(line) if line.starts_with("ready") => {
+                place.note(&format!("the daemon started {how}"));
+                return Ok(());
+            }
+            Ok(_) => {
+                let status = child.wait();
+                place.note(&format!(
+                    "the daemon started {how} ended unready: {status:?}"
+                ));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                place.note(&format!(
+                    "the daemon started {how} was not ready within {}s, and was stopped",
+                    START_PATIENCE.as_secs()
+                ));
+            }
         }
-        let _ = child.wait();
         said = format!(
             "the daemon did not start; {} may say why",
             place.log().display()
@@ -928,18 +1230,41 @@ fn start(exe: &Path, place: &Place) -> Result<(), String> {
 }
 
 /// Copies the front's stdin to the daemon and the daemon to its stdout,
-/// until the daemon closes the connection or stdout goes.
-pub fn pipe(stream: UnixStream) {
+/// `heard` first, until the daemon closes the connection or stdout goes.
+pub fn pipe(stream: UnixStream, heard: &[u8]) {
     if let Ok(mut up) = stream.try_clone() {
         std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut up);
+            let _ = relay(&mut io::stdin().lock(), &mut up);
             let _ = up.shutdown(std::net::Shutdown::Write);
         });
     }
     let mut down = stream;
     let mut stdout = io::stdout().lock();
-    let _ = io::copy(&mut down, &mut stdout);
-    let _ = stdout.flush();
+    if stdout
+        .write_all(heard)
+        .and_then(|()| stdout.flush())
+        .is_ok()
+    {
+        let _ = relay(&mut down, &mut stdout);
+    }
+}
+
+/// Copies `from` to `to` until `from` ends, writing each read on at once.
+/// Not `io::copy`: on Linux that splices between the pipe and the socket,
+/// and lines spliced so do not reach the other end while the connection
+/// stays open.
+fn relay(from: &mut impl io::Read, to: &mut impl Write) -> io::Result<()> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        to.write_all(&buffer[..read])?;
+        to.flush()?;
+    }
 }
 
 #[cfg(test)]
@@ -996,6 +1321,45 @@ mod tests {
         assert!(Lock::try_take(&path).unwrap().is_none());
         drop(held);
         assert!(Lock::try_take(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn versions_are_ordered_as_semantic_versioning_orders_them() {
+        assert!(older("0.9.9", "1.0.0"));
+        assert!(older("1.0.0-beta.9", "1.0.0-beta.20"));
+        assert!(older("1.0.0-beta.20", "1.0.0"));
+        assert!(older("1.0.0-alpha", "1.0.0-beta"));
+        assert!(!older("1.0.0", "1.0.0"));
+        assert!(!older("1.0.1", "1.0.0"));
+        assert!(!older("1.0.0", "1.0.0-beta.20"));
+        assert!(!older("not a version", "1.0.0"));
+    }
+
+    #[test]
+    fn a_socket_too_long_for_the_run_folder_is_under_tmp_whatever_tmpdir_says() {
+        let home = Scratch::new(&"daemon-long-".repeat(10));
+        let place = Place::of(&home).unwrap();
+        assert!(
+            place.socket.starts_with("/tmp"),
+            "{}",
+            place.socket.display()
+        );
+        assert!(place.socket.as_os_str().len() <= SOCKET_PATH_MOST);
+        assert!(place.agent_link().as_os_str().len() <= SOCKET_PATH_MOST);
+    }
+
+    #[test]
+    fn a_request_about_the_daemon_is_answered_without_joining_the_hub() {
+        let served = served();
+        let lines = Lines::default();
+        let asked = json!({ "id": 1, "method": STATUS }).to_string() + "\n";
+        let client = served.client(io::Cursor::new(asked), Box::new(lines.clone()), None);
+        assert!(client.is_none());
+        let heard = lines.until(|lines| !lines.is_empty());
+        assert_eq!(heard[0]["result"]["attached"], 0);
+        assert_eq!(served.hub.attached(), 0);
+        // The first client still gets the replay from the start.
+        assert!(!served.joined.load(Ordering::SeqCst));
     }
 
     /// Lines written to a client, parsed, for a test to wait on.

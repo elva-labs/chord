@@ -2758,6 +2758,11 @@ impl Core {
         self.sign_ins.cancel(id)
     }
 
+    /// Whether a sign-in's command runs.
+    pub fn sign_in_running(&self) -> bool {
+        self.sign_ins.running()
+    }
+
     /// Cancels every sign-in and waits a moment for their commands to be
     /// gone: for the end of the app or the daemon.
     pub fn sign_in_cancel_all(&self) {
@@ -3495,11 +3500,15 @@ impl Core {
         self.sessions.standings()
     }
 
-    /// Kills every pty: for a daemon asked to stop.
-    pub fn pty_kill_all(&self) {
-        for id in self.sessions.ids() {
-            let _ = pty::kill(&self.sessions, &id);
-        }
+    /// Ends every pty, killing outright those still there after `grace`:
+    /// for a daemon asked to stop.
+    pub fn pty_end_all(&self, grace: std::time::Duration) {
+        pty::end(&self.sessions, &self.sessions.ids(), grace);
+    }
+
+    /// Ends one pty as [`Core::pty_end_all`] does.
+    pub fn pty_end(&self, id: &str, grace: std::time::Duration) {
+        pty::end(&self.sessions, &[id.to_string()], grace);
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's

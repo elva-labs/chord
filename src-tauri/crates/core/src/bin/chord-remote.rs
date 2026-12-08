@@ -5,13 +5,13 @@
 //! out. The desktop app starts it over SSH and drives it exactly as it
 //! drives its own core; nothing on this side knows it is remote.
 //!
-//! On Unix, `serve` is a front for `chord-remote daemon`, which outlives
-//! the connection: it reaches the daemon's socket, starting the daemon
-//! where none answers, and pipes stdin and stdout to it. With
-//! `CHORD_REMOTE_INLINE` set, and on Windows, `serve` runs the core itself
-//! and ends when stdin does. Either way each request gets a thread, so a
-//! slow `git status` never holds up a keystroke bound for a pty, and what
-//! goes out goes through the core's hub.
+//! `serve` runs the core itself and ends when stdin does, stopping what it
+//! ran. On Unix, a connection whose hello asks for the daemon with
+//! `daemon: true` is piped instead to `chord-remote daemon`, which outlives
+//! the connection: `serve` reaches the daemon's socket, starting the daemon
+//! where none answers. Either way each request gets a thread, so a slow
+//! `git status` never holds up a keystroke bound for a pty, and what goes
+//! out goes through the core's hub.
 
 use std::io::BufRead;
 use std::sync::{Arc, Once};
@@ -25,8 +25,8 @@ use chord_core::Core;
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
 /// Runs the core in this process with stdout as the hub's one client,
-/// until stdin ends.
-fn inline(registry: chord_core::adapter::Registry) {
+/// until stdin ends: `first`, the line already read, and then the rest.
+fn inline(registry: chord_core::adapter::Registry, first: String, rest: impl BufRead) {
     let hub = Hub::new(Limits::default());
     let core = Arc::new(Core::with_registry(hub.clone(), registry));
     if let Err(error) = core.start() {
@@ -48,8 +48,8 @@ fn inline(registry: chord_core::adapter::Registry) {
     };
     let (client, _) = hub.connect(Box::new(std::io::stdout()), Some(cut_off), Some(0));
 
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
+    let lines = std::iter::once(Ok(first)).chain(rest.lines());
+    for line in lines {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
@@ -69,30 +69,35 @@ fn inline(registry: chord_core::adapter::Registry) {
     hub.flush(client, LAST_WORDS);
 }
 
-/// Set to run `serve` in this process, ending with stdin, rather than
-/// through the daemon: for tests about the protocol.
-#[cfg(unix)]
-const INLINE_VAR: &str = "CHORD_REMOTE_INLINE";
-
+/// Reads the connection's first line, and serves it and the rest here or
+/// through the daemon as it asks.
 fn serve(registry: chord_core::adapter::Registry) {
+    let mut stdin = std::io::stdin().lock();
+    let mut first = String::new();
+    if stdin.read_line(&mut first).is_err() {
+        first.clear();
+    }
     #[cfg(unix)]
-    if std::env::var_os(INLINE_VAR).is_none() {
+    if chord_core::daemon::asks_for_daemon(&first) {
         drop(registry);
-        front();
+        front(&first, stdin);
         return;
     }
-    inline(registry)
+    inline(registry, first, stdin)
 }
 
-/// Pipes stdio to the daemon, started where none runs.
+/// Pipes stdio to the daemon, started where none runs, `hello` first.
 #[cfg(unix)]
-fn front() {
+fn front(hello: &str, stdin: std::io::StdinLock<'static>) {
     let (Some(home), Ok(exe)) = (chord_core::api::home_directory(), std::env::current_exe()) else {
         eprintln!("no home directory, or no path to this program");
         std::process::exit(1);
     };
-    match chord_core::daemon::front(&exe, &home) {
-        Ok(stream) => chord_core::daemon::pipe(stream),
+    // Stdin's buffer is the process's own, so the pipe's own lock on it
+    // reads on from where this one stopped.
+    drop(stdin);
+    match chord_core::daemon::front(&exe, &home, hello) {
+        Ok((stream, heard)) => chord_core::daemon::pipe(stream, &heard),
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(1);
@@ -284,7 +289,11 @@ fn main() {
                 let status = (handler.run)(&registry, home.as_deref(), &args.collect::<Vec<_>>());
                 std::process::exit(status);
             }
-            eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            if cfg!(unix) {
+                eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            } else {
+                eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            }
             std::process::exit(2);
         }
     }

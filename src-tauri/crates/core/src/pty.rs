@@ -10,7 +10,8 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -57,6 +58,8 @@ pub struct Standing {
 #[derive(Default)]
 pub struct Sessions {
     inner: Mutex<HashMap<String, Session>>,
+    /// Told each time a pty goes.
+    gone: Condvar,
 }
 
 impl Sessions {
@@ -209,6 +212,7 @@ pub fn spawn(
             // hold the end back for as long as it lived.
             let _ = read_done.recv_timeout(std::time::Duration::from_secs(2));
             sessions.inner.lock().expect("sessions lock").remove(&id);
+            sessions.gone.notify_all();
 
             let (code, clean) = match status {
                 Ok(status) => {
@@ -263,6 +267,57 @@ pub fn pid(sessions: &Sessions, id: &str) -> Result<Option<u32>, String> {
     let guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get(id).ok_or("no such session")?;
     Ok(session.pid)
+}
+
+/// Hangs up on each of `ids` and waits up to `grace` for them to go. One
+/// still there then, which ignored the hangup, is killed outright with its
+/// process group and the terminal's foreground group.
+pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
+    for id in ids {
+        let _ = kill(sessions, id);
+    }
+    let until = Instant::now() + grace;
+    let mut guard = sessions.inner.lock().expect("sessions lock");
+    loop {
+        let left: Vec<&String> = ids.iter().filter(|id| guard.contains_key(*id)).collect();
+        if left.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if now >= until {
+            for id in left {
+                if let Some(session) = guard.get_mut(id) {
+                    kill_outright(session);
+                }
+            }
+            return;
+        }
+        guard = sessions
+            .gone
+            .wait_timeout(guard, until - now)
+            .expect("sessions lock")
+            .0;
+    }
+}
+
+#[cfg(unix)]
+fn kill_outright(session: &mut Session) {
+    let groups = [
+        session.pid.and_then(|pid| i32::try_from(pid).ok()),
+        session.master.process_group_leader(),
+    ];
+    for group in groups.into_iter().flatten().filter(|group| *group > 1) {
+        // SAFETY: killpg has no memory preconditions; a group already gone
+        // is an error that is of no interest here.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_outright(session: &mut Session) {
+    let _ = session.killer.kill();
 }
 
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {
