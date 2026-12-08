@@ -25,12 +25,12 @@ pub(super) struct CoreSeat {
     pub(super) registry: crate::adapter::Registry,
     pub(super) home: Option<PathBuf>,
     /// What judges in a test in place of a harness's judge.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) judging: Judging,
 }
 
 /// A judge a test puts in place of a harness's, where it put one.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) type Judging =
     Arc<Mutex<Option<Box<dyn Fn(&Turn) -> Result<Answer, String> + Send + Sync>>>>;
 
@@ -142,7 +142,7 @@ impl Seat for CoreSeat {
     }
 
     fn judge(&self, session: &str, turn: &Turn) -> Result<Answer, String> {
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         if let Some(judge) = self
             .judging
             .lock()

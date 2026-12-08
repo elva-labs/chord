@@ -137,7 +137,7 @@ pub struct Core {
     /// Chord's goal loop, which hears the integrated sessions' turns.
     goal_loop: Arc<crate::goal_loop::GoalLoop>,
     /// What judges in a test in place of a harness's judge.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     judging: goal_seat::Judging,
     /// The Chord account on this machine, none without a home directory.
     #[cfg(all(
@@ -517,7 +517,7 @@ impl Core {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: session_store.clone(),
@@ -526,7 +526,7 @@ impl Core {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: home.clone(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             judging: Arc::clone(&judging),
         }));
         Self {
@@ -541,7 +541,7 @@ impl Core {
             session_store,
             goal_lanes,
             goal_loop,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -975,7 +975,7 @@ impl Core {
     }
 
     /// Has `judge` judge every goal Chord's judge runs, for a test.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn judge_with(
         &self,
         judge: impl Fn(&crate::judge::Turn) -> Result<crate::judge::Answer, String>
@@ -990,7 +990,7 @@ impl Core {
     /// the store kept before it, makes of the engine and the store once it
     /// failed with `error`, as [`Core::goal_reconciled`] does for a goal
     /// request, for a test. Answers with the error as the request would.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn goal_reconcile(
         &self,
         conversation: &str,
@@ -4433,7 +4433,7 @@ pub(crate) mod tests {
         let integrated = Arc::new(crate::integrated::Sessions::default());
         let runs: Arc<Mutex<HashMap<String, Run>>> = Arc::default();
         let goal_lanes = Arc::new(crate::goals::Lanes::default());
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         let judging = goal_seat::Judging::default();
         let goal_loop = crate::goal_loop::GoalLoop::new(Arc::new(goal_seat::CoreSeat {
             store: None,
@@ -4442,6 +4442,7 @@ pub(crate) mod tests {
             runs: Arc::clone(&runs),
             registry: registry.clone(),
             home: Some(home.to_path_buf()),
+            #[cfg(unix)]
             judging: Arc::clone(&judging),
         }));
         Core {
@@ -4457,7 +4458,7 @@ pub(crate) mod tests {
             session_store: None,
             goal_lanes,
             goal_loop,
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             judging,
             #[cfg(all(
                 any(target_os = "macos", target_os = "windows", target_os = "linux"),
