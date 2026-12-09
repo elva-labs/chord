@@ -1334,6 +1334,31 @@ export async function installFakeCore(
             }
           );
         },
+        // The harness files in `~/.chord/harnesses`: what a test put in
+        // `__manifests`, or none. Each switch turned is kept in
+        // `__manifestSets` and changes the file's row as the core would;
+        // each ask for the folder is counted in `__manifestFolders`.
+        manifestHarnesses: async () => {
+          const w = window as unknown as { __manifests?: unknown[] };
+          return structuredClone(w.__manifests ?? []);
+        },
+        manifestHarnessSet: async (file: string, on: boolean) => {
+          const w = window as unknown as {
+            __manifests?: { file: string; on: boolean; changed: boolean; error?: string | null }[];
+            __manifestSets?: { file: string; on: boolean }[];
+          };
+          (w.__manifestSets ??= []).push({ file, on });
+          const row = (w.__manifests ?? []).find((candidate) => candidate.file === file);
+          if (!row) throw new Error(`${file} is not in the folder`);
+          if (on && row.error) throw new Error(`${file} cannot be turned on: ${row.error}`);
+          row.on = on;
+          row.changed = false;
+        },
+        manifestFolder: async () => {
+          const w = window as unknown as { __manifestFolders?: number };
+          w.__manifestFolders = (w.__manifestFolders ?? 0) + 1;
+          return "/Users/me/.chord/harnesses";
+        },
         // The window commands, in `__windowCommands` for a test to read.
         welcomeContinue: async (motion?: boolean, answered?: boolean) => {
           const w = window as unknown as { __windowCommands?: string[] };
