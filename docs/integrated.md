@@ -222,6 +222,11 @@ session's own back as configuration options once it has opened, and the
 session is ready only after that. A start that names no mode stays in the
 mode `agy` opened on. A message sent while a turn runs steers that turn.
 
+The conversation's goal is run by Chord's judge, whose lines go to `agy`
+as prompts, as the user's messages do. A `/goal` typed in `agy`'s own
+terminal runs a goal of `agy`'s that Chord does not keep. See
+[goals](reference/sessions.md#goals).
+
 The environment is the one a terminal session gets. Chord adds the session's
 token, the role where the session directs others, and a view that says the
 session is drawn as a conversation, which is how Chord's hooks, installed
@@ -267,18 +272,24 @@ from the project's up to the repository's root, which [the settings'
 Agents tab](reference/settings.md#agents) lists. It runs `agy models` to read
 the models and efforts it offers, which reaches no model and spends no quota.
 It never writes the sign-in, the rest of the settings, the Antigravity app's
-own folder, or a folder's `.agents`, which a team commits. It never runs `agy`
-under another home: that would move the home of every command the agent runs,
-so its git identity, SSH keys and `gh` login would change with it.
+own folder, or a folder's `.agents`, which a team commits. Under an account
+whose directory is a home of its own, all of this is in `.gemini` under that
+home instead, as [accounts](#accounts) says.
 
-### One login
+### Accounts
 
-All projects run on the one login of the user's own home, whatever account a
-project is on. Nothing but `HOME` moves `agy`'s folder, and a second sign-in
-is one keychain item under a fixed name, which a second sign-in may
-overwrite. [Accounts](reference/settings.md#agent-accounts) says what the settings
-show for it. The user signs in by running `agy` in a terminal; Chord never
-drives a sign-in, and a session that finds none says so as an error.
+Nothing but `HOME` moves `agy`'s folder. On macOS an account's directory for
+it is a home of its own: a conversation under the account runs `agy acp`
+with `HOME` set to it, reads its mode from the settings there, and lists
+its models, reads its limits and its past conversations under it. Its
+commands get the user's home back through a zsh startup folder of Chord's,
+as [accounts](reference/settings.md#agent-accounts) describes with what an
+account does and does not share. Elsewhere every project runs on the one
+login of the user's own home, whatever account it is on. The user signs in
+by running `agy`, or `HOME=<directory> agy` for an account, in a terminal;
+Chord never drives a sign-in. A conversation under an account whose home
+has no login is not started and says how to sign in, and a session that
+finds none otherwise says so as an error.
 
 ### Versions
 
@@ -752,7 +763,9 @@ naming the session and its kind:
   harness stops waiting for either.
 - **task started**, **task progress** and **task finished**, for subagents
   and background commands. A task the harness marks as housekeeping says so,
-  and a window may leave it out. A task ends completed, failed, stopped,
+  and a window may leave it out. A subagent's task may carry its kind, its
+  nickname and, where it works in a conversation of its own, that
+  conversation's id as its thread. A task ends completed, failed, stopped,
   or lost: ended with no word of how by the time the turn, or the harness's
   work as a whole, was over. A finished task says whether the harness
   reports it in a turn of its own.
@@ -782,7 +795,8 @@ naming the session and its kind:
   the main agent's Stop hook keeps it from stopping or fails, the notice
   says what the hook said, without its colour codes and cut to its first
   three lines: as information when it sent the agent back to work, as a
-  warning when it failed. A subagent's Stop hook is not told apart from
+  warning when it failed. A check of the session's goal that sent the
+  agent on is a goal line instead, left out of the notice. A subagent's Stop hook is not told apart from
   the main agent's in what the harness writes, so its notice says only
   that a stop hook reported a problem. When Chord's own hold sent a team's
   lead back, the notice says so in Chord's words, with the gate that
@@ -814,7 +828,13 @@ call of its own. A command the sandbox refuses comes as nothing at all, so
 the window shows only what the harness says of it.
 
 A subagent's text, tool calls, plans and requests name the tool call that
-started it, so the window can draw them under that call.
+started it, so the window can draw them under that call. That holds for
+Claude Code, whose subagents run nested inside the call. Codex keeps each
+of its subagents as a thread of its own, so none of its words reach the
+session as events; the session says only that the subagent started and
+ended, with its thread, and the window reads the thread's conversation
+from Codex's records. See [what has no event](#what-has-no-event) and
+[Codex's subagents](#codexs-subagents).
 
 Long content is cut down before it goes out, so that a whole file does not
 cross to the window, or over a connection to another machine, every time a
@@ -1469,8 +1489,10 @@ answered no, so Codex is not left holding it, and withdrawn with no
 answered event before it. A form an MCP server asks Codex to show is
 declined, with a notice that says so. A request on a line too long to read
 is answered no from what the start of the line says. What Codex says of a
-thread other than the session's own, such as one of its sub-agents, is
-left out, and a request from such a thread is answered no.
+thread other than the session's own is left out, except what its
+subagents' threads say of their runs and requests, as [Codex's
+subagents](#codexs-subagents) describes. A request from any other thread
+is answered no.
 
 The harness runs in a process group of its own. A harness the core ends, on a
 stop or after an error, is first asked to end with a termination signal,
@@ -1515,11 +1537,51 @@ the messages that waited, says what its last words on stderr were, and
 ends with **ended**, so a session never hangs and never brings down the
 core.
 
+## Codex's subagents
+
+Codex starts its own subagents as threads of their own, each naming the
+session's thread as its parent. The session follows them through Codex's
+calls on them. A call that starts one is the call it belongs to, and names
+its thread when it has started; the role Codex gave the thread, such as
+`explorer`, and its nickname are held from the thread's start until the
+call names it, and go out on the task. The call's start starts the
+subagent's first run as a task whose id is the thread. Each later run of
+work in the thread is a task of its own, under the call that set it
+working: a call that writes to it, gives it a follow-up task or resumes it
+starts the next run, and so does a thread that Codex gives as at work again
+after its run ended. Each such task is named by the thread and the call,
+and by a count where one call sets it working twice. A run ends with the
+first state Codex gives for the thread that says it ended.
+
+Codex's other calls on its subagents are steps of their own, of the kind
+`subagents`. Its input says the act in `act`: `wait` on them, `message`
+them, give them a `followup` task, `interrupt` their work, `stop` them for
+good, `resume` one that was stopped, or `list` them. It names the
+subagents' threads in `subagents` and holds any message in `prompt`.
+
+A subagent's requests are the session's to answer, under the call that
+started it, and dock in the session's conversation. Only a subagent at work
+for the turn that runs may ask: a request from any other thread is answered
+no. When a subagent's run ends, whichever of its turns asked, what it left
+asking is answered no and withdrawn.
+
+Subagents live as long as the turn. When the turn ends, one that Codex
+has not said ended ends with no word of how, its requests are withdrawn,
+and none works for the next turn until that turn sets it working. A
+history of a Codex conversation lays the same tasks from every call on its
+subagents in each turn.
+
+A subagent's own conversation is read as any Codex thread is, by its
+thread id, so each read starts a `codex app-server`. A thread that is a
+subagent's is left out of the conversations Codex lists for a project, and
+is never taken for the thread a session just started.
+
 ## What has no event
 
-Two things another harness offers have no event: the conversations of
-Codex's own sub-agents, which it keeps as threads of their own, and forms
-an MCP server asks the user to fill in from a schema. A question the harness
+Two things another harness offers have no event: the words and calls of
+Codex's own subagents, which it keeps as threads of their own and which the
+window reads from Codex's records, and forms an MCP server asks the user
+to fill in from a schema. A question the harness
 asks covers options and words of the user's own, not such a form.
 
 ## History

@@ -1355,3 +1355,392 @@ fn a_command_line_not_run_through_a_posix_shell_is_kept_whole() {
     assert_eq!(typed("/bin/sh -c ls"), "ls");
     assert_eq!(typed("/bin/zsh -lc 'unclosed"), "/bin/zsh -lc 'unclosed");
 }
+
+/// A start of a subagent read back names its subagent's thread as a task of
+/// the call, so the window can open it; one of a turn that is over has
+/// ended, as Codex last gave its state or with no word of how. A start in
+/// the turn that still runs leaves its subagent to the live session.
+#[test]
+fn a_subagent_s_start_reads_back_as_the_task_of_its_thread() {
+    let spawn = |id: &str, threads: &[&str], states: Value, at: u64| {
+        json!({
+            "type": "collabAgentToolCall", "id": id, "tool": "spawnAgent", "status": "completed",
+            "senderThreadId": THREAD, "receiverThreadIds": threads, "prompt": "Map the export.",
+            "model": "gpt-a", "reasoningEffort": "low", "agentsStates": states,
+            "startedAtMs": at, "completedAtMs": at + 5,
+        })
+    };
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![
+                turn(
+                    "t2",
+                    "inProgress",
+                    2_000,
+                    vec![spawn(
+                        "sp2",
+                        &["live"],
+                        json!({"live": {"status": "running"}}),
+                        2_000_100,
+                    )],
+                ),
+                turn(
+                    "t1",
+                    "completed",
+                    1_000,
+                    vec![spawn(
+                        "sp1",
+                        &["done", "unsaid"],
+                        json!({"done": {"status": "completed", "message": null}}),
+                        1_000_100,
+                    )],
+                ),
+            ],
+            None,
+        ),
+    )]);
+    let tasks: Vec<Value> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .filter(|event| event["type"] == "taskStarted" || event["type"] == "taskFinished")
+        .map(|event| json!([event["type"], event["task"], event["call"], event["status"]]))
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            json!(["taskStarted", "done", "sp1", null]),
+            json!(["taskStarted", "unsaid", "sp1", null]),
+            json!(["taskFinished", "done", "sp1", "completed"]),
+            json!(["taskFinished", "unsaid", "sp1", "lost"]),
+            json!(["taskStarted", "live", "sp2", null]),
+        ]
+    );
+    let call = history.items.iter().find_map(|said| match &said.event {
+        Event::ToolStarted { call, kind, .. } if call == "sp1" => Some(*kind),
+        _ => None,
+    });
+    assert_eq!(call, Some(ToolKind::Agent));
+}
+
+/// A call on subagents read back, as Codex keeps it.
+fn collab_item(id: &str, tool: &str, threads: &[&str], states: Value, at: u64) -> Value {
+    json!({
+        "type": "collabAgentToolCall", "id": id, "tool": tool, "status": "completed",
+        "senderThreadId": THREAD, "receiverThreadIds": threads,
+        "prompt": if tool == "spawnAgent" { json!("Map export") } else { Value::Null },
+        "model": null, "reasoningEffort": null, "agentsStates": states,
+        "startedAtMs": at, "completedAtMs": at + 5,
+    })
+}
+
+/// The runs a history tells of, as (event, task, call, status, summary,
+/// at).
+fn runs_of(history: &History) -> Vec<Value> {
+    history
+        .items
+        .iter()
+        .filter_map(|said| {
+            let event = serde_json::to_value(&said.event).unwrap();
+            (event["type"] == "taskStarted" || event["type"] == "taskFinished").then(|| {
+                json!([
+                    event["type"],
+                    event["task"],
+                    event["call"],
+                    event["status"],
+                    event["summary"],
+                    said.at
+                ])
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_subagent_s_later_state_in_its_turn_ends_its_run() {
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "t1",
+                "completed",
+                1000,
+                vec![
+                    collab_item(
+                        "sp",
+                        "spawnAgent",
+                        &["child"],
+                        json!({"child": {"status": "pendingInit", "message": null}}),
+                        1_000_100,
+                    ),
+                    collab_item(
+                        "wait",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "errored", "message": "no network"}}),
+                        1_000_200,
+                    ),
+                    collab_item(
+                        "close",
+                        "closeAgent",
+                        &["child"],
+                        json!({"child": {"status": "shutdown", "message": null}}),
+                        1_000_300,
+                    ),
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        runs_of(&history),
+        [
+            json!(["taskStarted", "child", "sp", null, null, 1_000_100]),
+            json!([
+                "taskFinished",
+                "child",
+                "sp",
+                "failed",
+                "no network",
+                1_000_205
+            ]),
+        ]
+    );
+}
+
+#[test]
+fn a_subagent_set_working_again_reads_back_as_the_live_session_tells_it() {
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![
+                turn(
+                    "t2",
+                    "completed",
+                    2000,
+                    vec![
+                        collab_item("again", "followupTask", &["child"], json!({}), 2_000_100),
+                        collab_item(
+                            "wa",
+                            "wait",
+                            &["child"],
+                            json!({"child": {"status": "running", "message": null}}),
+                            2_000_200,
+                        ),
+                    ],
+                ),
+                turn(
+                    "t1",
+                    "completed",
+                    1000,
+                    vec![
+                        collab_item(
+                            "sp",
+                            "spawnAgent",
+                            &["child"],
+                            json!({"child": {"status": "completed", "message": "Found it."}}),
+                            1_000_100,
+                        ),
+                        collab_item(
+                            "msg",
+                            "sendInput",
+                            &["child"],
+                            json!({"child": {"status": "running", "message": null}}),
+                            1_000_200,
+                        ),
+                        collab_item(
+                            "wait",
+                            "wait",
+                            &["child"],
+                            json!({"child": {"status": "completed", "message": "Tests pass."}}),
+                            1_000_300,
+                        ),
+                    ],
+                ),
+            ],
+            None,
+        ),
+    )]);
+    let runs: Vec<Value> = runs_of(&history)
+        .into_iter()
+        .map(|run| json!([run[0], run[1], run[2], run[3]]))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            json!(["taskStarted", "child", "sp", null]),
+            json!(["taskFinished", "child", "sp", "completed"]),
+            json!(["taskStarted", "child#msg", "msg", null]),
+            json!(["taskFinished", "child#msg", "msg", "completed"]),
+            // A later turn's run is under the call that set it working,
+            // and ends with that turn where nothing said it ended.
+            json!(["taskStarted", "child#again", "again", null]),
+            json!(["taskFinished", "child#again", "again", "lost"]),
+        ]
+    );
+    let threads: Vec<&str> = history
+        .items
+        .iter()
+        .filter_map(|said| match &said.event {
+            Event::TaskStarted { thread, .. } => thread.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(threads, ["child", "child", "child"]);
+}
+
+#[test]
+fn a_follow_up_done_by_the_time_its_call_returned_reads_back_as_a_run() {
+    let mut failed = collab_item(
+        "bad",
+        "followupTask",
+        &["child"],
+        json!({"child": {"status": "completed", "message": "Quick answer"}}),
+        1_000_400,
+    );
+    failed["status"] = json!("failed");
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "t1",
+                "completed",
+                1000,
+                vec![
+                    collab_item(
+                        "sp",
+                        "spawnAgent",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Found it."}}),
+                        1_000_100,
+                    ),
+                    collab_item(
+                        "msg",
+                        "sendInput",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Quick answer"}}),
+                        1_000_200,
+                    ),
+                    collab_item(
+                        "wa",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": null}}),
+                        1_000_300,
+                    ),
+                    // A call that failed gave it nothing to do.
+                    failed,
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        runs_of(&history),
+        [
+            json!(["taskStarted", "child", "sp", null, null, 1_000_100]),
+            json!([
+                "taskFinished",
+                "child",
+                "sp",
+                "completed",
+                "Found it.",
+                1_000_105
+            ]),
+            json!(["taskStarted", "child#msg", "msg", null, null, 1_000_200]),
+            json!([
+                "taskFinished",
+                "child#msg",
+                "msg",
+                "completed",
+                "Quick answer",
+                1_000_205
+            ]),
+        ]
+    );
+}
+
+#[test]
+fn work_given_to_a_busy_subagent_reads_back_as_its_next_run() {
+    let mut queued = collab_item(
+        "msg",
+        "sendMessage",
+        &["child"],
+        json!({"child": {"status": "running"}}),
+        1_000_200,
+    );
+    queued["prompt"] = json!("After the scan, check the tests.");
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![turn(
+                "t1",
+                "completed",
+                1000,
+                vec![
+                    collab_item(
+                        "sp",
+                        "spawnAgent",
+                        &["child"],
+                        json!({"child": {"status": "running"}}),
+                        1_000_100,
+                    ),
+                    queued,
+                    collab_item(
+                        "wa",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Scanned."}}),
+                        1_000_300,
+                    ),
+                    collab_item(
+                        "wb",
+                        "wait",
+                        &["child"],
+                        json!({"child": {"status": "completed", "message": "Tests pass."}}),
+                        1_000_400,
+                    ),
+                ],
+            )],
+            None,
+        ),
+    )]);
+    assert_eq!(
+        runs_of(&history),
+        [
+            json!(["taskStarted", "child", "sp", null, null, 1_000_100]),
+            json!([
+                "taskFinished",
+                "child",
+                "sp",
+                "completed",
+                "Scanned.",
+                1_000_305
+            ]),
+            json!(["taskStarted", "child#msg", "msg", null, null, 1_000_400]),
+            json!([
+                "taskFinished",
+                "child#msg",
+                "msg",
+                "completed",
+                "Tests pass.",
+                1_000_405
+            ]),
+        ]
+    );
+    let prompts: Vec<Value> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .filter(|event| event["type"] == "taskStarted")
+        .map(|event| event["prompt"].clone())
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            json!("Map export"),
+            json!("After the scan, check the tests.")
+        ]
+    );
+}

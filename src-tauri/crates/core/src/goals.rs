@@ -211,9 +211,19 @@ pub struct Goal {
     /// The tries in a row since the user last wrote, each a time it was
     /// found not met and work went on.
     pub tries: u32,
-    /// The user paused it: the running turn finishes and no more goal
-    /// turns start until Resume.
+    /// Which count of tries in a row [`Goal::tries`] is: fresh each time
+    /// the count begins again, so a try owed to an earlier count is never
+    /// laid over a later one that reached the same number. Empty for one
+    /// kept before goals had it.
+    pub streak: String,
+    /// Paused, by the user or by Chord for a goal line whose fate is not
+    /// known ([`UNKNOWN_LINE`], given as [`Goal::last_check`]): the running
+    /// turn finishes and no more goal turns start until Resume.
     pub paused: bool,
+    /// The harness's own setting that runs it, for a goal the harness's
+    /// own goals run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeSetting>,
     /// When it was set, in seconds since the epoch.
     pub set_at: u64,
     /// When it last changed, in seconds since the epoch.
@@ -221,6 +231,70 @@ pub struct Goal {
     /// Fields a later version of Chord wrote.
     #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Which of the harness's settings of its goal runs a goal of Chord's,
+/// and what the goal had spent as that setting began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NativeSetting {
+    /// Which setting it is, as the session's record counts them from its
+    /// first; None until the harness answers the command that sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<u64>,
+    /// Whether Chord sent the command that sets it and has not yet heard
+    /// its answer.
+    pub asked: bool,
+    /// When Chord asked for it, or the harness set it, in milliseconds
+    /// since the epoch.
+    pub at: u64,
+    /// The output tokens and seconds the goal had spent as it began.
+    pub tokens_before: u64,
+    pub seconds_before: u64,
+    /// The messages that carried the goal's requests for a setting since
+    /// the harness last answered its latest, apart from any it dropped: a
+    /// setting the harness's record says one of them made is the goal's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
+    /// The messages that carried requests of the goals this one replaced
+    /// whose latest the harness had not answered as it did: a setting one
+    /// of them made is older than this goal's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<String>,
+}
+
+impl NativeSetting {
+    /// The harness dropped the request `message` carried: it made no
+    /// setting.
+    pub fn dropped(&mut self, message: &str) {
+        self.requests.retain(|request| request != message);
+        self.replaced.retain(|request| request != message);
+    }
+
+    /// Every message whose command made a setting of this goal's or of one
+    /// it replaced, as far as it is known.
+    pub fn messages(&self) -> impl Iterator<Item = &String> {
+        self.requests.iter().chain(&self.replaced)
+    }
+}
+
+/// A goal that went from the store, as kept so that the harness's setting
+/// of it is not taken up again as the session next starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalGone {
+    pub generation: String,
+    pub objective: String,
+    /// The harness's setting that ran it, where one did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setting: Option<u64>,
+    /// The messages that carried its requests for a setting while the
+    /// harness had not answered the latest of them as it went: a setting
+    /// one of them made is its, carried out after it went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<String>,
+    /// When it went, in milliseconds since the epoch.
+    pub at: u64,
 }
 
 /// Whether work may go on for a goal found not met.
@@ -261,6 +335,7 @@ impl Goal {
         Ok(Self {
             objective: objective.to_string(),
             generation: uuid::Uuid::new_v4().to_string(),
+            streak: uuid::Uuid::new_v4().to_string(),
             engine: engine.into(),
             budget,
             set_at: now,
@@ -295,6 +370,26 @@ impl Goal {
         true
     }
 
+    /// Paused by Chord at `now` for a goal line that was about to go when
+    /// a Chord stopped, whether the session took it not known, with
+    /// [`UNKNOWN_LINE`] as its last check so the window says why. Says
+    /// whether that changed it.
+    pub fn pause_for_unknown_line(&mut self, now: u64) -> bool {
+        let told = self
+            .last_check
+            .as_ref()
+            .is_some_and(|check| check.reason == UNKNOWN_LINE);
+        if self.paused && told {
+            return false;
+        }
+        self.paused = true;
+        if !told {
+            self.last_check = Some(GoalCheck::new(UNKNOWN_LINE, now));
+        }
+        self.updated_at = now;
+        true
+    }
+
     /// Resumed by the user at `now`: no longer paused, its tries counted
     /// afresh, and one that stopped after its tries active again. Says
     /// whether that changed it.
@@ -304,7 +399,7 @@ impl Goal {
             return false;
         }
         self.paused = false;
-        self.tries = 0;
+        self.count_afresh();
         if stopped {
             self.status = GoalStatus::Active;
         }
@@ -366,7 +461,73 @@ impl Goal {
 
     /// The user wrote to the session: its tries are counted afresh.
     pub fn user_wrote(&mut self) {
+        self.count_afresh();
+    }
+
+    /// Its tries counted from none, as a fresh [`Goal::streak`].
+    fn count_afresh(&mut self) {
         self.tries = 0;
+        self.streak = uuid::Uuid::new_v4().to_string();
+    }
+
+    /// [`Goal::next_try`] for a goal its harness still runs, as one paused
+    /// while the harness's own work on it goes on in the running turn: the
+    /// pause holds no work back there, so its tries still count and stop
+    /// it.
+    pub fn next_running_try(&mut self, at: u64) -> Verdict {
+        let paused = std::mem::replace(&mut self.paused, false);
+        let verdict = self.next_try(at);
+        self.paused = paused;
+        verdict
+    }
+
+    /// Set or resumed in the harness's own goals at `at`, in milliseconds
+    /// since the epoch: a setting of its own begins there, from what it
+    /// spent so far, once the harness answers. `message` is the one that
+    /// carried the command to a session, none where it went to none.
+    pub fn asked_natively(&mut self, message: Option<String>, at: u64) {
+        let (mut requests, replaced) = self
+            .native
+            .take()
+            .map(|native| (native.requests, native.replaced))
+            .unwrap_or_default();
+        let asked = message.is_some();
+        requests.extend(message);
+        self.native = Some(NativeSetting {
+            setting: None,
+            asked,
+            at,
+            tokens_before: self.tokens_used,
+            seconds_before: self.seconds_used,
+            requests,
+            replaced,
+        });
+    }
+
+    /// Set in place of `before`, another setting of the goal: the commands
+    /// of `before`'s, kept until the harness answered the latest of them,
+    /// may still make a setting of its, which is then older than this one's.
+    pub fn replacing(&mut self, before: &Goal) {
+        if let Some(old) = before.native.as_ref() {
+            self.carry(old.messages());
+        }
+    }
+
+    /// Set after `gone` went: the commands of its kept as it went may still
+    /// make a setting of its, older than this one's.
+    pub fn replacing_gone(&mut self, gone: &GoalGone) {
+        self.carry(gone.asked.iter());
+    }
+
+    fn carry<'a>(&mut self, messages: impl Iterator<Item = &'a String>) {
+        let Some(native) = self.native.as_mut() else {
+            return;
+        };
+        for message in messages {
+            if !native.replaced.contains(message) {
+                native.replaced.push(message.clone());
+            }
+        }
     }
 
     /// Whether a goal turn may start for it now: active and not paused.
@@ -439,6 +600,23 @@ pub fn heard(kept: Option<Goal>, heard: Option<&Heard>) -> Option<Goal> {
     }
 }
 
+/// The time to ask a harness for a setting of a goal at, in milliseconds
+/// since the epoch: now, and later than any asked before, so that each
+/// request is known by it.
+pub fn asked_at() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::integrated::now_millis();
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let at = now.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, at, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return at,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 /// What an engine is asked to do with a session's goal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -474,6 +652,18 @@ pub struct Target<'a> {
     pub lanes: &'a Lanes,
 }
 
+impl Target<'_> {
+    /// The integrated session running the conversation, with the sessions
+    /// it is among, while it is there and runs this conversation, as it
+    /// said once it was ready. One not ready yet is none: it is told the
+    /// goal as it is ready.
+    pub fn live(&self) -> Option<(&crate::integrated::Sessions, &str)> {
+        let session = self.session?;
+        let runs = crate::integrated::conversation(self.sessions, session).ok()?;
+        (runs == self.conversation).then_some((self.sessions, session))
+    }
+}
+
 /// What runs a session's goal: a harness's own goals, or Chord's judge.
 ///
 /// Chord asks an engine for one conversation at a time, in order: the
@@ -497,6 +687,28 @@ pub trait Engine: Send + Sync {
     /// the generation and engine it was given. A refusal says whether the
     /// engine may have carried out some or all of the request all the same.
     fn ask(&self, target: &Target, ask: Ask, goal: &Goal) -> Result<Goal, Refusal>;
+
+    /// Stops the harness's own work on `goal` at once, as when it has had
+    /// its tries: Chord keeps the goal. Nothing for an engine whose turns
+    /// Chord starts itself.
+    fn stop(&self, _target: &Target, _goal: &Goal) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The command this engine sent as `message`, once: a session's answer
+    /// to it is the engine's own request carried out, not a change of the
+    /// user's. None for a message it did not send.
+    fn sent(&self, _message: &str) -> Option<Sent> {
+        None
+    }
+
+    /// Clears the harness's own goal after the session dropped a command
+    /// of this engine's, as `sent` was, where Chord's goal no longer wants
+    /// one running there; once for each command. Nothing for an engine
+    /// that sends none.
+    fn again(&self, _target: &Target, _sent: &Sent, _goal: &Goal) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Why an engine did not carry out a request.
@@ -550,6 +762,102 @@ impl From<&str> for Refusal {
     fn from(reason: &str) -> Self {
         reason.to_string().into()
     }
+}
+
+/// What a session said of its goal, in the harness's own words, which the
+/// window draws as goal lines in place of the lines that carried it, and
+/// which Chord keeps the goal by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum GoalSaid {
+    /// The harness took `objective` as the session's goal.
+    Set { objective: String },
+    /// The harness would not take `objective` as a goal, for `reason`, as
+    /// where its hooks are off or the folder is not trusted.
+    Refused { objective: String, reason: String },
+    /// The harness let its goal go: `objective`, or none where it had none.
+    Cleared { objective: Option<String> },
+    /// The harness's answer to being asked where its goal stands.
+    Shown { text: String },
+    /// A check found `objective` not met, for `reason`; work goes on.
+    NotMet { objective: String, reason: String },
+    /// A check found `objective` met, for `reason`, with the checks, the
+    /// output tokens and the seconds this setting of it took, where the
+    /// harness counts them.
+    Met {
+        objective: String,
+        reason: String,
+        #[serde(default)]
+        iterations: Option<u32>,
+        tokens: Option<u64>,
+        seconds: Option<u64>,
+    },
+    /// A check found `objective` cannot be met, for `reason`, with what
+    /// this setting of it took as for [`GoalSaid::Met`].
+    Failed {
+        objective: String,
+        reason: String,
+        #[serde(default)]
+        iterations: Option<u32>,
+        #[serde(default)]
+        tokens: Option<u64>,
+        #[serde(default)]
+        seconds: Option<u64>,
+    },
+    /// As a session starts, what its harness's own record says of the
+    /// goal: its last setting there and what became of it, none where the
+    /// record holds none. `readable` is false where the record was there
+    /// and could not be read, so it says nothing either way. `takes` is
+    /// false where this version of the harness has no goals of its own.
+    /// Not a line of the thread.
+    Holds {
+        held: Option<Held>,
+        readable: bool,
+        takes: bool,
+    },
+}
+
+/// A harness's last setting of a goal, as its record keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Held {
+    pub objective: String,
+    /// When it was set, in milliseconds since the epoch, where known.
+    pub at: Option<u64>,
+    /// The message that carried the command that set it, where the record
+    /// keeps it.
+    pub by: Option<String>,
+    /// The checks that found it not met since, and the last one's reason
+    /// with when it was given, in milliseconds since the epoch.
+    pub checks: u32,
+    pub check: Option<String>,
+    pub check_at: Option<u64>,
+    /// The tries in a row since the user last wrote: checks that found it
+    /// not met after which the agent went on working.
+    pub tries: u32,
+    /// What ended it, met, failed or cleared, and when, in milliseconds
+    /// since the epoch; none while it goes on.
+    pub ended: Option<Box<GoalSaid>>,
+    pub ended_at: Option<u64>,
+}
+
+/// A command an engine sent a session for a goal request, which the
+/// session answers by the message that carried it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub conversation: String,
+    /// The setting of the goal the request was for.
+    pub generation: String,
+    pub ask: Ask,
+    /// For a set or resume, when it was asked, in milliseconds since the
+    /// epoch: the [`NativeSetting::at`] of the request it carries out.
+    pub at: Option<u64>,
+    /// Whether it is sent again for one the session dropped.
+    pub again: bool,
 }
 
 /// A request an engine took, as [`Stub`] records it.
@@ -621,11 +929,10 @@ impl Engine for Stub {
     }
 }
 
-/// The engine Claude Code's own goals go through: a stub.
-pub static NATIVE: Stub = Stub::new(GoalEngine::Native);
-
 /// Chord's judge, which runs the goals of a harness with none of its own,
-/// and of a session whose harness's own goals are off: a stub.
+/// and of a session whose harness's own goals are off. It takes every
+/// request as given: the checks after each turn, and the lines that send a
+/// session on, are [`crate::goal_loop`]'s.
 pub static JUDGE: Stub = Stub::new(GoalEngine::Chord);
 
 /// Chord's judge.
@@ -668,6 +975,87 @@ pub fn undoing(ask: Ask) -> Ask {
 pub struct Lanes {
     held: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     heard: Mutex<HashMap<String, u64>>,
+}
+
+/// The try of a goal line, kept by the session store beside the goals
+/// under its lock: reserved before the line goes, marked as gone once the
+/// session took it, and dropped once the goal's new count of tries is
+/// written. It holds the goal's setting, its count of tries, and its tries
+/// before and after the line. Every write of the goal, by any Chord on the
+/// store and after a restart, counts a try that went first. A reservation
+/// found there was left by a Chord that stopped or failed between keeping
+/// it and hearing back from the session: whether the line went is not
+/// known, so it counts nothing and the goal is paused until Resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Owed {
+    pub generation: String,
+    #[serde(default)]
+    pub streak: String,
+    pub before: u32,
+    pub after: u32,
+    /// The session took the line. False while it is only reserved.
+    #[serde(default)]
+    pub went: bool,
+}
+
+/// Why a goal is paused for a reservation left beside it.
+pub const UNKNOWN_LINE: &str =
+    "a goal line was about to go and whether the session took it is not known";
+
+impl Owed {
+    /// The reservation of a line on `goal`, which goes from `goal` to
+    /// `after`.
+    pub fn of(goal: &Goal, after: &Goal) -> Self {
+        Self {
+            generation: goal.generation.clone(),
+            streak: goal.streak.clone(),
+            before: goal.tries,
+            after: after.tries,
+            went: false,
+        }
+    }
+
+    /// The same try, the session having taken its line.
+    pub fn gone(&self) -> Self {
+        Self {
+            went: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether it belongs on `goal` as it stands: the same setting and the
+    /// same count of tries, still where the line left it. A count begun
+    /// afresh since, or one that counted it already, is not.
+    pub fn belongs(&self, goal: &Goal) -> bool {
+        goal.generation == self.generation
+            && goal.streak == self.streak
+            && goal.tries == self.before
+    }
+
+    /// Applies it to `goal`, read under the store's lock where no line is
+    /// on its way, at `now`: a try whose line went is counted, and a
+    /// reservation that belongs there pauses it for [`UNKNOWN_LINE`].
+    /// Says whether it changed `goal`.
+    pub fn apply(&self, goal: &mut Goal, now: u64) -> bool {
+        if self.went {
+            self.settle(goal)
+        } else if self.belongs(goal) {
+            goal.pause_for_unknown_line(now)
+        } else {
+            false
+        }
+    }
+
+    /// Counts the try on `goal` where its line went and it belongs there.
+    /// Says whether it changed `goal`.
+    pub fn settle(&self, goal: &mut Goal) -> bool {
+        let counts = self.went && self.belongs(goal);
+        if counts {
+            goal.tries = self.after;
+        }
+        counts
+    }
 }
 
 impl Lanes {
@@ -832,6 +1220,45 @@ mod tests {
         assert_eq!(goal.tries, 1);
     }
 
+    /// Each count of tries has a streak of its own, so a try owed to one
+    /// count lands on that count only.
+    #[test]
+    fn a_try_owed_to_one_count_of_tries_lands_on_that_count_only() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
+        assert!(!goal.streak.is_empty());
+        let before = goal.clone();
+        let mut after = goal.clone();
+        after.went_on(1);
+        let reserved = Owed::of(&before, &after);
+        let owed = reserved.gone();
+
+        // Only reserved, the line may not have gone: nothing is counted.
+        let mut held = before.clone();
+        assert!(reserved.belongs(&held));
+        assert!(!reserved.settle(&mut held));
+        assert_eq!(held.tries, 0);
+
+        // Counted afresh by the user, then by Resume, and back at the same
+        // number: the owed try is not laid over it.
+        for afresh in [Goal::user_wrote as fn(&mut Goal), |goal| {
+            goal.resume(2);
+        }] {
+            let streak = goal.streak.clone();
+            goal.tries = 1;
+            afresh(&mut goal);
+            assert_ne!(goal.streak, streak);
+            assert!(!owed.settle(&mut goal));
+            assert_eq!(goal.tries, 0);
+        }
+
+        // On the count it belongs to, it is counted once.
+        let mut same = before.clone();
+        assert!(owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+        assert!(!owed.settle(&mut same));
+        assert_eq!(same.tries, 1);
+    }
+
     #[test]
     fn pause_keeps_the_goal_and_resume_goes_on_with_it() {
         let mut goal = Goal::new("ship", None, GoalEngine::Chord, 0).unwrap();
@@ -924,6 +1351,7 @@ mod tests {
     fn a_goal_is_written_in_the_window_s_words() {
         let goal = Goal {
             generation: "g1".into(),
+            streak: "s1".into(),
             last_check: Some(GoalCheck::new("tests fail", 4)),
             status: GoalStatus::BudgetSpent,
             ..Goal::new("ship", Some(10), GoalEngine::Native, 1).unwrap()
@@ -941,6 +1369,7 @@ mod tests {
                 "secondsUsed": 0,
                 "lastCheck": { "reason": "tests fail", "at": 4 },
                 "tries": 0,
+                "streak": "s1",
                 "paused": false,
                 "setAt": 1,
                 "updatedAt": 1,

@@ -22,6 +22,7 @@ pub mod account_devices;
     not(target_env = "musl")
 ))]
 pub mod account_here;
+pub mod account_home;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
     not(target_env = "musl")
@@ -64,9 +65,11 @@ pub mod carry;
 mod carry_files;
 pub mod chats;
 mod claude_carry;
+pub mod claude_goals;
 pub mod claude_harness;
 pub mod claude_history;
 pub mod claude_install;
+mod claude_judge;
 mod claude_place;
 pub mod claude_records;
 pub mod claude_stream;
@@ -77,6 +80,7 @@ mod codex_carry;
 pub mod codex_harness;
 pub mod codex_history;
 pub mod codex_install;
+mod codex_judge;
 pub mod codex_models;
 mod codex_place;
 pub mod codex_profiles;
@@ -91,6 +95,8 @@ pub mod executable;
 pub mod files;
 pub mod foreign_db;
 pub mod git;
+pub mod goal_loop;
+pub mod goal_watch;
 pub mod goals;
 pub mod going_on;
 #[cfg(test)]
@@ -99,9 +105,11 @@ mod harness_conformance;
 mod harness_literals;
 pub mod home;
 pub mod hook;
+pub mod hub;
 pub mod installer;
 pub mod integrated;
 pub(crate) mod json_text;
+pub mod judge;
 pub mod known;
 pub mod limits;
 pub mod mcp;
@@ -134,7 +142,7 @@ pub mod team;
 pub mod transcripts;
 pub mod usage;
 pub mod user_command;
-pub(crate) mod version;
+pub mod version;
 pub mod watch;
 // Fetched by the app on the user's machine only. A build against musl,
 // which is the daemon's, has no HTTPS client and serves no web images.

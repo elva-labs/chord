@@ -426,6 +426,7 @@ const MOVED_HARNESS: crate::adapter::Description = crate::adapter::Description {
     efforts: std::borrow::Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: std::borrow::Cow::Borrowed(""),
+    judge_models: std::borrow::Cow::Borrowed(&[]),
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
@@ -593,6 +594,7 @@ const TWIN_HARNESS: crate::adapter::Description = crate::adapter::Description {
     efforts: std::borrow::Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: std::borrow::Cow::Borrowed(""),
+    judge_models: std::borrow::Cow::Borrowed(&[]),
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
@@ -734,7 +736,7 @@ fn the_accounts_a_migration_reads_are_as_pinned() {
             registry
                 .harnesses()
                 .iter()
-                .filter(|harness| harness.takes_account_dir())
+                .filter(|harness| harness.takes_account_dir() && !harness.moves_home())
                 .map(|harness| format!("{}={:?}", harness.id, given(dirs, &harness.id)))
                 .collect::<Vec<_>>()
                 .join(" ")

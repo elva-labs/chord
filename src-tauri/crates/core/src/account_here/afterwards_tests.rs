@@ -256,6 +256,9 @@ impl Moved {
     }
 
     /// [`Self::publish_here`] for the sessions `tokens`, all in the checkout.
+    /// Each is written as the window holds it from [`Self::row`], so a
+    /// later pass of the window finds nothing of its own to write, and no
+    /// write of it is left to meet `b`'s claim in a conflict.
     fn publish_sessions(
         &self,
         tokens: &[&str],
@@ -269,7 +272,7 @@ impl Moved {
                 project: self.project.clone(),
                 title: Some("Storage meter".into()),
                 harness: "test-carrier".into(),
-                conversation: Some("c0ffee".into()),
+                conversation: None,
                 harness_account: None,
                 started: Some(T0),
                 last_turn: Some(T0 + 10),
@@ -415,6 +418,8 @@ impl Moved {
 
     /// Ticks until a move `wanted` accepts is acted on. Laying runs git
     /// many times over, which on a loaded machine takes minutes.
+    /// The worker saves the move done before it lets the moves go, so it
+    /// also waits for no worker to hold them, read after the view.
     fn done_where(&self, wanted: impl Fn(&MovedAwayView) -> bool) -> MovedAwayView {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
         while std::time::Instant::now() < deadline {
@@ -422,7 +427,9 @@ impl Moved {
                 .view()
                 .filter(|view| view.stage == Stage::Done && wanted(view))
             {
-                return view;
+                if !self.here.inner().slot().moves.working {
+                    return view;
+                }
             }
             self.tick();
             std::thread::sleep(Duration::from_millis(5));
@@ -432,6 +439,21 @@ impl Moved {
 
     fn branch_at(&self, name: &str) -> String {
         git(&self.repo, &["rev-parse", &format!("refs/heads/{name}")])
+    }
+
+    /// Saves the move as Chord left it when it stopped at `stage`, and has
+    /// it read again as after a restart. The watch thread reads the file
+    /// under the slot lock, so it is written under that lock too, and no
+    /// read sees it half written.
+    fn stopped_at(&self, stage: &str) {
+        let inner = self.here.inner();
+        let path = inner.moved_path();
+        let mut slot = inner.slot();
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"done\"", &format!("\"{stage}\""));
+        fs::write(&path, text).unwrap();
+        slot.moves.read = false;
     }
 
     fn kept_in_record(&self) -> Vec<String> {
@@ -1002,12 +1024,7 @@ fn a_move_is_acted_on_once_and_a_restart_mid_laying_offers_taking() {
     assert!(git(&moved.repo, &["branch", "--list", "chord/kept/*"]).is_empty());
 
     // Chord stopped while laying: it is not laid again by itself.
-    let path = moved.here.inner().moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"laying\"");
-    fs::write(&path, text).unwrap();
-    moved.here.inner().slot().moves.read = false;
+    moved.stopped_at("laying");
     until("the stop read", || {
         moved.tick();
         moved
@@ -1043,12 +1060,7 @@ fn a_restart_mid_laying_finds_the_branch_laying_kept() {
     let name =
         crate::continue_work::kept_name(Some("main"), &inner.machine_name(), inner.time.now());
     git(&moved.repo, &["branch", &name]);
-    let path = inner.moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"laying\"");
-    fs::write(&path, text).unwrap();
-    inner.slot().moves.read = false;
+    moved.stopped_at("laying");
     until("the kept branch found", || {
         moved.tick();
         moved.view().is_some_and(|view| view.kept.is_some())
@@ -1070,12 +1082,7 @@ fn a_restart_after_keeping_makes_no_second_branch() {
     let kept = first.kept.clone().expect("kept");
 
     // Chord stopped after the branch was made and saved, still keeping.
-    let path = moved.here.inner().moved_path();
-    let text = fs::read_to_string(&path)
-        .unwrap()
-        .replace("\"done\"", "\"keeping\"");
-    fs::write(&path, text).unwrap();
-    moved.here.inner().slot().moves.read = false;
+    moved.stopped_at("keeping");
     until("acted on again", || {
         moved.tick();
         moved.view().is_some_and(|view| view.stage == Stage::Done)
@@ -1198,6 +1205,15 @@ fn feed_taken_in(moved: &Moved, since: u64) {
     });
 }
 
+/// Waits until a pass of the window has written the sessions it holds to
+/// this machine's state.
+fn sessions_written(moved: &Moved) {
+    until("the window's sessions written", || {
+        let slot = moved.here.inner().slot();
+        slot.held.written_at.is_some() && !slot.held.writing
+    });
+}
+
 /// Runs the snapshot scheduler once and waits for its worker to end.
 fn cleanup(moved: &Moved) {
     let idle = || !moved.here.inner().slot().snapshots.working;
@@ -1215,6 +1231,10 @@ fn a_wake_past_the_grace_keeps_the_stream_taken_until_the_move_is_seen() {
     fs::write(moved.repo.join("README.md"), "hello, staged\n").unwrap();
     git(&moved.repo, &["add", "README.md"]);
     moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    // The window's write of the session is in before the snapshot's flush
+    // sends it, so no write of it is left over to meet `b`'s claim in a
+    // conflict, which would bring the move in without the feed.
+    sessions_written(&moved);
     let (key, snap) = moved.publish_here();
     // This machine's feed reads from here on wait at the gate, so none
     // brings the move before the test lets it.
@@ -1440,13 +1460,14 @@ fn a_move_worker_that_fails_to_start_takes_in_no_feed() {
 fn a_move_worker_that_panics_before_its_first_stage_takes_in_no_feed() {
     let moved = Moved::new("panic-before-stage");
     let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let once = panicked.clone();
+    let died = panicked.clone();
+    // Every worker dies, so that a later look, which the watch may make
+    // before or after the tick, leaves the move unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if !once.swap(true, Ordering::SeqCst) {
-                panic!("the move worker dies before its first stage");
-            }
+            died.store(true, Ordering::SeqCst);
+            panic!("the move worker dies before its first stage");
         }),
     );
     let took = moved_past_the_grace(&moved, &[TOKEN]);
@@ -1469,10 +1490,13 @@ fn a_batch_that_leaves_a_later_move_unhandled_takes_in_no_feed() {
     let moved = Moved::new("later-move");
     let calls = Arc::new(AtomicU64::new(0));
     let counted = calls.clone();
+    // Every move after the first dies, so that a later look, which the
+    // watch may make before or after the tick, leaves the second move
+    // unhandled too.
     super::BEFORE_ACT.lock().unwrap().insert(
         moved.repo.clone(),
         Arc::new(move || {
-            if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+            if counted.fetch_add(1, Ordering::SeqCst) >= 1 {
                 panic!("the move worker dies on the second move");
             }
         }),

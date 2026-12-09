@@ -68,6 +68,37 @@ fn answers_requests_by_id_and_ends_with_its_stdin() {
     assert!(status.success());
 }
 
+#[test]
+fn a_hello_agrees_a_protocol_or_says_which_side_to_update() {
+    use chord_core::protocol::{PROTOCOL, PROTOCOL_OLDEST};
+    let home = Scratch::new("serve-hello");
+    let mut child = daemon(&home);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+
+    let hello = |id: u32, oldest: u32, newest: u32| {
+        format!(
+            r#"{{"id":{id},"method":"hello","params":{{"client":"c","label":"test","protocol":[{oldest},{newest}]}}}}"#
+        )
+    };
+    writeln!(stdin, "{}", hello(1, PROTOCOL_OLDEST, PROTOCOL + 3)).unwrap();
+    writeln!(stdin, "{}", hello(2, PROTOCOL + 1, PROTOCOL + 3)).unwrap();
+
+    let mut answers = std::collections::HashMap::new();
+    while answers.len() < 2 {
+        let line = lines.next().expect("an answer").unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap();
+        answers.insert(value["id"].as_u64().unwrap(), value);
+    }
+    assert_eq!(answers[&1]["result"]["protocol"], PROTOCOL);
+    assert_eq!(answers[&1]["result"]["version"], env!("CARGO_PKG_VERSION"));
+    let refused = answers[&2]["error"].as_str().unwrap();
+    assert!(refused.ends_with("update chord-remote there"), "{refused}");
+
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
 #[cfg(unix)]
 #[test]
 fn streams_a_shell_s_output_and_its_end() {
@@ -390,4 +421,35 @@ fn installer_hook_subcommands_are_dispatched_without_usage_output() {
         assert!(output.stdout.is_empty(), "{command}");
         assert!(output.stderr.is_empty(), "{command}");
     }
+}
+
+/// A hook of a session under an account's home finds the user's files by
+/// the home Chord names to the daemon, not by the account's `HOME`.
+#[test]
+fn a_hook_under_an_account_s_home_writes_under_the_user_s() {
+    let home = Scratch::new("serve-account-home-user");
+    let account = Scratch::new("serve-account-home-account");
+    let log = home.join("log.jsonl");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chord-remote"))
+        .args(["antigravity-start", &*log.to_string_lossy()])
+        .env("HOME", &*account)
+        .env("CHORD_HOME", &*home)
+        .env("CHORD_SESSION", "the-token")
+        .env("ANTIGRAVITY_CONVERSATION_ID", "c1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"conversationId":"c1","rootConversationId":"c1","hookEventName":"SessionStart"}"#,
+        )
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let id = chord_core::antigravity_install::id_path(&home, "the-token");
+    assert_eq!(std::fs::read_to_string(id).unwrap(), "c1\n");
+    assert!(!chord_core::home::dir(&account).exists());
 }

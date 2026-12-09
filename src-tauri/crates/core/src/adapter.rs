@@ -82,6 +82,10 @@ pub struct Caps {
     pub default_model_only: bool,
     /// Its conversations say what their subagents are doing.
     pub knows_subagents: bool,
+    /// Its subagents are conversations of their own, each read from its
+    /// records as any of its conversations is, under the id its task
+    /// carries.
+    pub subagent_threads: bool,
     /// It names a terminal session in the terminal's title, so a title in
     /// its records is one the user gave.
     pub title_from_terminal: bool,
@@ -170,6 +174,7 @@ impl Caps {
         lists_models: false,
         default_model_only: false,
         knows_subagents: false,
+        subagent_threads: false,
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
@@ -229,7 +234,9 @@ pub struct Description {
     pub binary: Cow<'static, str>,
     /// The variable it reads its configuration directory from. Empty for a
     /// harness that no variable moves, which an account names no directory
-    /// for.
+    /// for. `HOME` for a harness that only the home moves: an account's
+    /// directory is then the home it runs under, and its configuration
+    /// directory is its default directory under that home.
     pub dir_var: Cow<'static, str>,
     /// Its configuration directory when that variable is not set, under the
     /// home.
@@ -247,6 +254,10 @@ pub struct Description {
     pub model_list_complete: bool,
     /// The prefix preceding a model family in a reported model name.
     pub model_prefix: Cow<'static, str>,
+    /// Its small models for one-shot work such as Chord's judge, most
+    /// preferred first. Empty for a harness that runs none.
+    #[serde(skip)]
+    pub judge_models: Cow<'static, [Cow<'static, str>]>,
     /// What the window calls its profiles, for a harness that has them.
     pub profiles: ProfileWords,
     /// The start tool's `agent` argument takes its id for the harness, as
@@ -364,6 +375,21 @@ impl Description {
     /// variable moves its directory.
     pub fn takes_account_dir(&self) -> bool {
         !self.dir_var.is_empty()
+    }
+
+    /// The directory a start under an account is given for this harness:
+    /// the one the account names, unless it is blank or no variable moves
+    /// this harness's directory on the machine that runs it. A window
+    /// describes the harness by its own machine, so a project on another
+    /// one may be sent a directory that machine has no use for.
+    pub fn account_dir<'a>(&self, dir: Option<&'a str>) -> Option<&'a str> {
+        dir.filter(|dir| !dir.trim().is_empty() && self.takes_account_dir())
+    }
+
+    /// Whether an account's directory for it is a home of its own, which
+    /// it runs under, rather than its configuration directory.
+    pub fn moves_home(&self) -> bool {
+        self.dir_var == HOME_VAR
     }
 
     pub fn mode(&self, id: &str) -> Option<&PermissionMode> {
@@ -785,6 +811,16 @@ pub const CODEX_TOOL_APPROVAL: &str = "approval_mode";
 pub const CODEX_TOOL_TIMEOUT: &str = "tool_timeout_sec";
 pub const CODEX_TOOL_SECONDS: u64 = crate::mcp::WATCH_CAP.as_secs() + 60;
 
+/// The home variable, which moves the whole home of the harness that an
+/// account points at it with, as [`Description::moves_home`] says.
+pub const HOME_VAR: &str = "HOME";
+
+/// The variable that names the user's own home to Chord's daemon, where the
+/// agent it runs under runs under another home: an account's, for a harness
+/// whose account is a home of its own. The daemon's tool server and hooks
+/// find the user's files by it.
+pub const USER_HOME_VAR: &str = "CHORD_HOME";
+
 /// The variable that names the session to the tools the agent starts: the
 /// token the workbench chose for it.
 pub const SESSION_VAR: &str = "CHORD_SESSION";
@@ -905,6 +941,12 @@ pub trait Harness: Send + Sync {
     /// How the harness runs a session's goal with goals of its own, for a
     /// harness whose caps say it runs them natively.
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
+        None
+    }
+
+    /// How the harness answers Chord's judge in one run on its smallest
+    /// model, for a harness that judges goals. See [`crate::judge`].
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
         None
     }
 
@@ -1667,7 +1709,11 @@ impl Harness for ClaudeCode {
     }
 
     fn goals(&self) -> Option<&dyn crate::goals::Engine> {
-        Some(&crate::goals::NATIVE)
+        Some(&crate::claude_goals::GOALS)
+    }
+
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::claude_judge::CLAUDE_CODE_JUDGE)
     }
 
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
@@ -1846,6 +1892,10 @@ impl Harness for Codex {
         self.integrated()?.goals()
     }
 
+    fn judge(&self) -> Option<&dyn crate::judge::Runner> {
+        Some(&crate::codex_judge::CODEX_JUDGE)
+    }
+
     fn signed_in(&self, ctx: &AccountCtx<'_>) -> Option<bool> {
         codex_signed_in(ctx.home, ctx.vars)
     }
@@ -1988,6 +2038,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[]),
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
@@ -2751,6 +2802,8 @@ mod tests {
         }
         if cfg!(target_os = "macos") {
             fixed[2]["setup"]["command"] = "brew install --cask antigravity-cli".into();
+            // An Antigravity CLI account is a home of its own on macOS.
+            fixed[2]["dirVar"] = "HOME".into();
         }
         assert_eq!(described, fixed);
         // The rest of what a description says of its parts, the

@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 
 use super::body::Body;
 use super::clock::Clock;
-use super::kinds::SCHEMA;
+use super::kinds::{Kind, KINDS, SCHEMA};
 use crate::account_crypto::wire::is_valid_record_id;
 use crate::account_crypto::wire::Id;
 use crate::home;
@@ -269,8 +269,21 @@ pub struct State {
     /// Local upload checkpoints keyed by the encrypted session record's id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub conversations: BTreeMap<String, super::conversations::Checkpoint>,
+    /// The kinds every build that read the feed up to `feed` knew. A
+    /// build that does not know this field keeps it as it came while it
+    /// moves the feed, so a position other than the one kept here means a
+    /// build that may have passed over any kind read the feed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds_read: Option<KindsRead>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
+}
+
+/// The kinds the feed was read for up to a position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindsRead {
+    pub kinds: Vec<String>,
+    pub feed: u64,
 }
 
 fn no_delete_retry(retry: &(Option<u64>, u32)) -> bool {
@@ -317,6 +330,7 @@ impl Default for State {
             conversations: BTreeMap::new(),
             stream_delete_retry: (None, 0),
             stream_delete_not_before: BTreeMap::new(),
+            kinds_read: None,
             rest: Map::new(),
         }
     }
@@ -358,6 +372,66 @@ impl State {
             .filter_map(|(_, mirror)| mirror.body.fields.get("snapshot"))
             .filter_map(|entry| entry.value.get("stream")?.as_str()?.parse::<Id>().ok())
             .any(|stream| stream == *id)
+    }
+
+    /// Moves the feed position to `feed` once this build has read the
+    /// feed from the position kept: the kinds read up to `feed` are those
+    /// read up to the position kept that this build knows as well, none
+    /// when what was read up to it is not known.
+    pub fn read_feed_to(&mut self, feed: u64) {
+        let kinds = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => read
+                .kinds
+                .iter()
+                .filter(|kind| super::kinds::find(kind).is_some())
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.feed = feed;
+        self.kinds_read = Some(KindsRead { kinds, feed });
+    }
+
+    /// Moves the feed position to `feed` once every kind this build knows
+    /// was listed from a listing that began at it or before.
+    pub fn listed_to(&mut self, feed: u64) {
+        self.feed = feed;
+        self.listed_all();
+    }
+
+    /// Notes that every kind this build knows was taken in up to the
+    /// position kept.
+    pub fn listed_all(&mut self) {
+        let every: Vec<&'static Kind> = KINDS.iter().collect();
+        self.read_kinds(&every);
+    }
+
+    /// Notes that `kinds` were taken in up to the position kept, beside
+    /// those already read up to it.
+    pub fn read_kinds(&mut self, kinds: &[&'static Kind]) {
+        let unread = self.kinds_unread();
+        let kinds = KINDS
+            .iter()
+            .filter(|kind| !unread.contains(kind) || kinds.contains(kind))
+            .map(|kind| kind.kind.to_string())
+            .collect();
+        self.kinds_read = Some(KindsRead {
+            kinds,
+            feed: self.feed,
+        });
+    }
+
+    /// The kinds this build knows that the feed was not read for up to
+    /// the position kept: every kind when what was read is not known.
+    pub fn kinds_unread(&self) -> Vec<&'static Kind> {
+        let read: &[String] = match &self.kinds_read {
+            Some(read) if read.feed == self.feed => &read.kinds,
+            _ => &[],
+        };
+        KINDS
+            .iter()
+            .filter(|kind| !read.iter().any(|known| known == kind.kind))
+            .collect()
     }
 
     pub fn mirror(&self, kind: &str, id: &str) -> Option<&Mirror> {

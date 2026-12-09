@@ -32,11 +32,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::adapter::{prepare_process, process, CODEX_HOME_VAR};
-use crate::codex_app_server::{call_of, finished, said, turned_down, OFFERED_INPUT};
+use crate::codex_app_server::{
+    call_of, child_ended, child_working, finished, receivers, run_task, said, spawned, turned_down,
+    OFFERED_INPUT,
+};
 use crate::env::find_on_path;
 use crate::integrated::{
     cut, now_millis, CommandState, CompactReason, Event, History, Image, MessageState, Outcome,
-    Said,
+    Said, TaskKind, TaskStatus,
 };
 use crate::short_lived::{Gone, Line, ShortLived};
 
@@ -558,6 +561,184 @@ fn unquoted(word: &str) -> Option<String> {
     Some(out)
 }
 
+/// A subagent of the session's thread as one turn's calls on it tell of
+/// it.
+struct Child {
+    /// The call its next or running run is under, and what it asked.
+    call: String,
+    prompt: Option<String>,
+    /// The tasks of the runs it has had, as the live session names them:
+    /// one started in an earlier turn counts as having had its first.
+    runs: Vec<String>,
+    /// Its last run is at work.
+    open: bool,
+    /// A call that did not fail gave it more to do since its last run,
+    /// which no run has taken up yet.
+    pending: bool,
+    /// The call, and what it asked, that gave it more to do while its run
+    /// was at work, which its next run takes up.
+    queued: Option<(String, Option<String>)>,
+}
+
+/// The subagents one turn's calls tell of, by their threads, followed as
+/// the live session follows them: each run of work a task of its own under
+/// the call that set it working, ended by the first state that says it
+/// ended, and one the turn left at work ended with it with no word of how.
+#[derive(Default)]
+struct Children(HashMap<String, Child>);
+
+impl Children {
+    fn follow(&mut self, item: &Value, call: &str, started: u64, ended: u64, out: &mut Vec<Said>) {
+        if item["type"] != "collabAgentToolCall" {
+            return;
+        }
+        let prompt = item["prompt"].as_str().map(str::to_string);
+        let failed = item["status"] == "failed";
+        if matches!(
+            item["tool"].as_str(),
+            Some("sendInput" | "sendMessage" | "followupTask" | "resumeAgent")
+        ) {
+            for thread in receivers(item) {
+                let child = self.0.entry(thread.clone()).or_insert_with(|| Child {
+                    call: call.to_string(),
+                    prompt: None,
+                    runs: vec![thread],
+                    open: false,
+                    pending: false,
+                    queued: None,
+                });
+                if !child.open {
+                    child.pending = !failed;
+                    child.call = call.to_string();
+                    child.prompt.clone_from(&prompt);
+                } else if !failed && child.call != call && child.queued.is_none() {
+                    child.queued = Some((call.to_string(), prompt.clone()));
+                }
+            }
+        }
+        for (thread, _) in spawned(item) {
+            if self.0.contains_key(&thread) {
+                continue;
+            }
+            self.0.insert(
+                thread.clone(),
+                Child {
+                    call: call.to_string(),
+                    prompt: prompt.clone(),
+                    runs: vec![],
+                    open: false,
+                    pending: false,
+                    queued: None,
+                },
+            );
+            self.start(&thread, started, out);
+        }
+        let states = item["agentsStates"].as_object().into_iter().flatten();
+        for (thread, state) in states {
+            let Some(status) = state["status"].as_str() else {
+                continue;
+            };
+            if let Some(status) = child_ended(status) {
+                // More to do it had already done by the time the call that
+                // gave it returned is a run that ended.
+                if self
+                    .0
+                    .get(thread)
+                    .is_some_and(|child| !child.open && child.pending)
+                {
+                    self.start(thread, started, out);
+                }
+                let summary = state["message"].as_str().map(str::to_string);
+                self.finish(thread, status, summary, ended, out);
+            } else if child_working(status) {
+                self.0.entry(thread.clone()).or_insert_with(|| Child {
+                    call: call.to_string(),
+                    prompt: prompt.clone(),
+                    runs: vec![thread.clone()],
+                    open: false,
+                    pending: false,
+                    queued: None,
+                });
+                self.start(thread, started, out);
+            }
+        }
+    }
+
+    fn start(&mut self, thread: &str, at: u64, out: &mut Vec<Said>) {
+        let Some(child) = self.0.get_mut(thread).filter(|child| !child.open) else {
+            return;
+        };
+        child.open = true;
+        child.pending = false;
+        let task = run_task(thread, &child.call, &child.runs);
+        child.runs.push(task.clone());
+        out.push(Said {
+            at,
+            model: None,
+            event: History::kept(Event::TaskStarted {
+                task,
+                call: Some(child.call.clone()),
+                kind: TaskKind::Agent,
+                description: None,
+                prompt: child.prompt.take(),
+                background: true,
+                ambient: false,
+                role: None,
+                nickname: None,
+                thread: Some(thread.to_string()),
+            }),
+        });
+    }
+
+    fn finish(
+        &mut self,
+        thread: &str,
+        status: TaskStatus,
+        summary: Option<String>,
+        at: u64,
+        out: &mut Vec<Said>,
+    ) {
+        let Some(child) = self.0.get_mut(thread).filter(|child| child.open) else {
+            return;
+        };
+        child.open = false;
+        out.push(Said {
+            at,
+            model: None,
+            event: History::kept(Event::TaskFinished {
+                task: child
+                    .runs
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| thread.to_string()),
+                call: Some(child.call.clone()),
+                status,
+                summary: summary.filter(|summary| !summary.trim().is_empty()),
+                reports: false,
+            }),
+        });
+        if let Some((call, prompt)) = child.queued.take() {
+            child.pending = true;
+            child.call = call;
+            child.prompt = prompt;
+        }
+    }
+
+    /// Ends what the turn left at work, as it ended.
+    fn end(&mut self, at: u64, out: &mut Vec<Said>) {
+        let mut open: Vec<String> = self
+            .0
+            .iter()
+            .filter(|(_, child)| child.open)
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        open.sort();
+        for thread in open {
+            self.finish(&thread, TaskStatus::Lost, None, at, out);
+        }
+    }
+}
+
 /// One turn as the events a session sends for it, each at the time Codex
 /// gives, or the last time known before it. The turn answers the first
 /// message of the user's that comes before anything of the agent's; a
@@ -616,6 +797,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                     error: None,
                     text: Some(text),
                     images,
+                    goal: false,
                 },
             );
             push(&mut out, now, Event::TurnStarted { messages: vec![id] });
@@ -623,6 +805,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
         None => push(&mut out, now, Event::TurnStarted { messages: vec![] }),
     }
     let mut open: Vec<String> = Vec::new();
+    let mut children = Children::default();
     for (at, item) in items.iter().enumerate() {
         let Some(id) = item["id"].as_str() else {
             continue;
@@ -645,6 +828,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                             error: None,
                             text: Some(text),
                             images,
+                            goal: false,
                         },
                     );
                 }
@@ -693,6 +877,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                         truncated: false,
                     },
                 );
+                children.follow(item, id, started, ended, &mut out);
                 if item["status"] == "inProgress" {
                     open.push(id.to_string());
                     continue;
@@ -718,6 +903,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
         return out;
     }
     let end = seconds(turn, "completedAt").map_or(now, |at| at.max(now));
+    children.end(end, &mut out);
     for call in open {
         push(
             &mut out,
@@ -759,6 +945,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
             total_cost_usd: None,
             duration_ms: turn["durationMs"].as_u64(),
             usage: None,
+            activity: None,
         },
     );
     out

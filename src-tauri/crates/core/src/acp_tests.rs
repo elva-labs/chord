@@ -1304,3 +1304,81 @@ fn the_handshake_uses_the_registered_descriptions_minimum() {
         assert_eq!(out.writes.is_empty(), refused, "{oldest:?}");
     }
 }
+
+/// A conversation under an account whose directory is a home of its own is
+/// refused while that home has no login, since `agy acp` would ask for one
+/// with no terminal to ask in. Once it has one, it runs under that home,
+/// names the user's to Chord's daemon and gives zsh Chord's startup folder.
+#[cfg(unix)]
+#[test]
+fn a_conversation_under_an_account_s_home_needs_its_login_and_runs_under_it() {
+    let scratch = crate::scratch::Scratch::new("acp-account-home");
+    let bin = scratch.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+    let env = HashMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
+    let home = scratch.join("ada");
+    let account = scratch.join("agy-work");
+    std::fs::create_dir_all(&account).unwrap();
+    let given = Launch {
+        config_dir: Some(&account),
+        home: Some(&home),
+        project: &scratch,
+        ..launch(&env)
+    };
+    let Err(refused) = crate::antigravity_acp::ANTIGRAVITY_ACP.command(&given) else {
+        panic!("a conversation under a home with no login started");
+    };
+    assert!(refused.starts_with("Antigravity CLI is not signed in under this account's home."));
+    assert!(refused.contains(&*account.to_string_lossy()), "{refused}");
+
+    let token = account.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(&token, "").unwrap();
+    let prepared = crate::antigravity_acp::ANTIGRAVITY_ACP
+        .command(&given)
+        .unwrap();
+    let envs: HashMap<String, String> = prepared
+        .command
+        .get_envs()
+        .filter_map(|(key, value)| {
+            Some((
+                key.to_string_lossy().into_owned(),
+                value?.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        envs.get("HOME"),
+        Some(&account.to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        envs.get("CHORD_HOME"),
+        Some(&home.to_string_lossy().into_owned())
+    );
+    assert_eq!(
+        envs.get("ZDOTDIR"),
+        Some(
+            &crate::account_home::zdotdir(&home)
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+
+    // With no account, or one whose home is the user's own, whose login
+    // may be in the keychain, nothing of the kind is given or asked.
+    for config_dir in [None, Some(home.as_path())] {
+        let own = crate::antigravity_acp::ANTIGRAVITY_ACP
+            .command(&Launch {
+                config_dir,
+                home: Some(&home),
+                project: &scratch,
+                ..launch(&env)
+            })
+            .unwrap();
+        assert!(!own
+            .command
+            .get_envs()
+            .any(|(key, _)| key == "CHORD_HOME" || key == "ZDOTDIR"));
+    }
+}

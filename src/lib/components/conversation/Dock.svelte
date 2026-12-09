@@ -6,6 +6,7 @@
   import { answer, questionDraft, reply } from "$lib/integrated.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { showCall } from "$lib/callShown.svelte";
+  import { aboutOf } from "$lib/subagents";
   import { goTo } from "$lib/workspace.svelte";
   import {
     address,
@@ -176,19 +177,17 @@
       which is the agent's text and drawn as it is. */
   function asker(parent: string | null): Piece[] {
     if (parent === null) return [agent];
-    const call = conversation?.call(parent);
-    const input = call?.input as Record<string, unknown> | null | undefined;
-    const description = typeof input?.description === "string" ? input.description : null;
+    const description = askerDescription(parent) || null;
     if (who !== null)
       return description === null ? ["A subagent"] : ["The subagent for “", { name: cut(description) }, "”"];
     return description === null ? [`A subagent of ${agent}'s`] : ["The subagent for “", { name: cut(description) }, "”"];
   }
 
-  /** What a subagent that asks was asked to do, as it wrote it. */
+  /** What a subagent that asks was asked to do, as it wrote it, as its
+      row on the sessions rail says it. */
   function askerDescription(parent: string | null): string {
-    if (parent === null) return "";
-    const input = conversation?.call(parent)?.input as Record<string, unknown> | null | undefined;
-    return typeof input?.description === "string" ? input.description : "";
+    const call = parent === null ? null : (conversation?.call(parent) ?? null);
+    return call === null ? "" : (aboutOf(call) ?? "");
   }
 
   /** Who asks, as a label, with what cannot be seen in it written out. */

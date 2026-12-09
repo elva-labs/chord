@@ -841,9 +841,9 @@ Signing in on a machine when the account already syncs elsewhere opens a dialog 
 
 A machine asking to join shows on every machine signed in: the mark says A machine asks to join and its popover opens on it, or once Chord is in front again when it was not. Opened by itself it does not take the keyboard: typing and Escape still reach the agent's terminal that has it, and a click in the popover gives its code field the keyboard, unless it selected the request's text. It shows the platform and Chord version of the machine asking and when it asked, and the same request stands at the top of the Chord account tab. Approve stays off until the six digits of the code are typed. The answer then shows in the same place: that it joined, under its name, or that the code did not match and nothing was shared. A machine turned away on another machine after Approve here, or whose request ran out after it, may have the account key, and the answer offers to make a new key. It says when the machine joined only when the window saw it join. Not me turns the request away and says someone else signed in to your GitHub account, with Open GitHub for its security settings; when that machine could have seen the account key, it offers to make a new key.
 
-The Chord account tab ends with the account key, hidden until Show, which asks the system who is there first. On Linux the system is polkit, which a package install sets up; where it cannot ask, as when Chord runs from the AppImage, Chord asks in place for your computer password, the one you sign in with, and the system checks it. A wrong password asks again, the third ends the ask with the system refusing for a while, and Cancel or Escape keeps the key hidden. What the system says while it checks, such as to place a finger on the reader, shows under the field. The dialog to save the first key asks the same way. Copy and Save as a file ask again only when the last answer is a minute old or more. Shown, it has Copy and Hide and hides itself after a minute or when Settings closes. A key copied is marked on macOS for clipboard history to leave out, and is taken off the clipboard as the key hides, if it is still there. Make a new key asks first: the key you saved stops working at once, your machines stay signed in, and a machine you removed can still read what it had already downloaded. It then lists the machines the new key goes to, this one first, each with when it was added, and the machines left out and why: removed, a certificate that does not verify, or taken out from the list, which removes the machine and can be undone with Put back until the key is made. When the machines change while the list is open, nothing is made and the list shows again. Once made, the new key is shown with Copy and Save as a file until I have saved it.
+The Chord account tab ends with the account key, hidden until Show, which asks the system who is there first. On Linux the system is polkit, which a package install sets up; where it cannot ask, as when Chord runs from the AppImage, Chord asks in place for your computer password, the one you sign in with, and the system checks it. A wrong password asks again, the third ends the ask with the system refusing for a while, and Cancel or Escape keeps the key hidden. What the system says while it checks, such as to place a finger on the reader, shows under the field. Only a wrong password counts toward those three. When the system cannot check the password at all, as where the login service's PAM file is missing or logins are shut for the system starting or stopping, Chord says so and names what to look at, and counts nothing; many such answers in a row end the ask too. The dialog to save the first key asks the same way. Copy and Save as a file ask again only when the last answer is a minute old or more. Shown, it has Copy and Hide and hides itself after a minute or when Settings closes. A key copied is marked on macOS for clipboard history to leave out, and is taken off the clipboard as the key hides, if it is still there. Make a new key asks first: the key you saved stops working at once, your machines stay signed in, and a machine you removed can still read what it had already downloaded. It then lists the machines the new key goes to, this one first, each with when it was added, and the machines left out and why: removed, a certificate that does not verify, or taken out from the list, which removes the machine and can be undone with Put back until the key is made. When the machines change while the list is open, nothing is made and the list shows again. Once made, the new key is shown with Copy and Save as a file until I have saved it.
 
-The Chord account tab stands apart at the foot of the Settings sidebar, under a rule, with the account's picture, or a person in outline signed out, beside two lines: Chord account, and under it the GitHub login, or Sign in signed out. The number of changes waiting for a yes shows at its end. In a window too short for every tab, the tabs above it scroll and it stays in place. The tab shows the account's GitHub name, or its login where it has none, with the login under it, and where the sync stands. Under that come the changes from other machines that wait for a yes, a switch for each of the two parts, the names made on two machines apart and merged into one, and the account's machines with the platform, the Chord version and when each was last seen. Another machine can be removed from there, after a question in its row; this machine cannot. A part last saved by a newer Chord is read only here, with Update Chord on its row. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
+The Chord account tab stands apart at the foot of the Settings sidebar, under a rule, with the account's picture, or a person in outline signed out, beside two lines: Chord account, and under it the GitHub login, or Sign in signed out. The number of changes waiting for a yes shows at its end. In a window too short for every tab, the tabs above it scroll and it stays in place. The tab shows the account's GitHub name, or its login where it has none, with the login under it, and where the sync stands. Under that come the changes from other machines that wait for a yes, a switch for each of the two parts, the names made on two machines apart and merged into one, and the account's machines with the platform, the Chord version and when each was last seen. Another machine can be removed from there, after a question in its row; this machine cannot. A part last saved by a newer Chord is read only here, with Update Chord on its row. A machine that updates takes in what the older Chord on it passed over: once a new Chord has started, it reads from the account again each kind of record the older one did not know, and every kind when an older Chord read the account last. A custom style sheet over 96 KiB stays on the machine while the rest of the look syncs. Sign out asks first, and is refused while the account key exists only on this machine.
 
 The machines end with Sign out everywhere, which asks first in its row. Every machine on the account stops syncing until it is signed in again with GitHub; each keeps what it holds and its account key, so signing in again needs no approval. Once done, the tab and the mark say Sign in again, and the tab says whether the account was signed out everywhere from this machine or another, and when this machine's sign-in could not be removed from its keychain. A machine that another has removed signs nobody out: it says so, and that it must sign in again first. When no answer comes, the machine reads the account to tell whether it went through. When that gets no answer either, nothing changes on the machine, syncing goes on, and the question says so with Try again, which is safe to ask twice.
 
@@ -875,7 +875,8 @@ The tab lists the accounts, Default first, each with where it keeps each
 harness. With none of your own yet, the card says so. Add account, the
 card's last row, opens a form in its place: a name, and under it a
 directory for each harness that the name suggests, `~/.claude-work` and
-`~/.codex-work` for an account called Work, shown as they will be. A pencil
+`~/.codex-work` for an account called Work, and on macOS `~/.gemini-work`
+for Antigravity CLI, shown as they will be. A pencil
 beside each opens it for editing, and a directory opened that way keeps
 what is typed into it while the others go on following the name. A directory left blank
 means the harness's own, so an account can be for one harness alone. Nothing
@@ -884,19 +885,51 @@ it follow the rest again.
 
 Naming an account does not log anything in. The directory is empty until
 the harness has been run with it once: in a terminal, with
-`CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, the harness asks
-for a login the first time and keeps it there. Whatever of the harness's
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` set to the directory, or `HOME` for
+Antigravity CLI, the harness asks for a login the first time and keeps it
+there. Whatever of the harness's
 global configuration the account should share, Claude Code's `CLAUDE.md`
 and skills most of all, is copied or linked in by hand.
 
-Antigravity CLI always runs on the login of the user's own home, whatever
-account a project is on. It takes no directory in an account, and the tab
-says so under the list. Nothing but `HOME` moves its folder, so a
-second login would mean running it under another home, which moves the home of
-every command the agent runs too: its git identity, SSH keys, `gh` login and
-caches. Its sign-in is also one keychain item with a fixed name, so whether a
-second sign-in stays apart from the first or overwrites it is not known, and
-under a moved home the login keychain is not found at all.
+On macOS an Antigravity CLI account is a home of its own. Antigravity CLI
+has no variable of its own that moves its folder, `.gemini`, so a session
+under the account runs with `HOME` set to the account's directory, and its
+login, settings and past conversations are all in `.gemini` under that
+home. Under any home but the user's the login keychain is not found, so a
+sign-in there keeps its login in a file in that folder and leaves the
+user's own login as it was. A conversation in Chord is not started under an
+account whose home has no login, since there is no terminal to ask for one
+in; a session in a terminal asks for it there.
+
+The commands the agent runs still run as the user's. Chord gives the
+session a zsh startup folder of its own, through `ZDOTDIR`, whose `.zshenv`
+sets `HOME` back to the user's home and `ZDOTDIR` back to what it was, then
+reads the user's own startup files. Antigravity CLI runs each command in
+`/bin/zsh`, whatever the user's shell, so a command has the user's home:
+their git identity, `gh` login, SSH configuration, package managers'
+settings and every other dotfile, as under Default. A command run in
+Antigravity CLI's sandbox cannot write under the user's home, under an
+account as under Default. Chord's tool server and hooks are told the user's home too, and
+find Chord's files by it. What the account does not share with the user's
+home:
+
+- Antigravity CLI's own configuration: its settings, the allow rules and
+  tool permission among them, and its MCP servers, hooks, agents, skills
+  and plugins, all read from `.gemini` under the account's home. Chord
+  writes its own hooks and tool server there once the account is signed
+  in, and again as a session starts under it, as [hooks](../hooks.md)
+  describes; anything else of the user's is
+  copied or linked in by hand. Whether a folder is trusted is read from the
+  user's own settings, as under Default.
+- What Antigravity CLI starts other than through zsh. An MCP server or
+  hook, the account's own or one a project's `.agents` folder names, runs
+  with the account's home: one run through `npx` finds the account's empty
+  npm cache, and one that calls `gh` finds no login.
+
+Elsewhere Antigravity CLI runs on the login of the user's own home whatever
+account a project is on, since no run has shown where a second login goes
+there. It takes no directory in an account, and the tab says so under the
+list.
 
 Under the list, Which account is chosen the way live updates are: one
 account for every project, and a fold of project overrides where a project

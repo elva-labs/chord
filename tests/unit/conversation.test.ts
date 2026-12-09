@@ -43,6 +43,7 @@ function outline(entries: Entry[]): string[] {
       return `agent:${entry.turn}:${entry.parts.map((part) => part.kind).join(",")}`;
     if (entry.kind === "note") return `note:${entry.tone}:${entry.text}`;
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
+    if (entry.kind === "team") return `team:${entry.text}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
 }
@@ -55,6 +56,22 @@ const agentParts = (conversation: Conversation, at = -1) => {
 };
 
 describe("a conversation, from the core's events", () => {
+  it("keeps a goal command and what the agent said of the goal out of the thread", () => {
+    const conversation = new Conversation(() => 1_000);
+    const apply = (event: Parameters<Conversation["apply"]>[0]) => conversation.apply(event);
+    apply({ type: "message", message: M1, state: "sent", error: null, text: "/goal ship it", images: [], goal: true });
+    apply({ type: "turnStarted", messages: [M1] });
+    apply({ type: "goal", said: { kind: "set", objective: "ship it" } });
+    apply({ type: "message", message: M1, state: "taken", error: null, text: "/goal ship it", images: [], goal: true });
+    apply({ type: "text", block: "b1", parent: null, text: "On it", done: true });
+    apply({ type: "goal", said: { kind: "notMet", objective: "ship it", reason: "not yet" } });
+    apply({ type: "message", message: M2, state: "sent", error: null, text: "also lint", images: [] });
+    expect(conversation.messages[M1].goal).toBe(true);
+    const drawn = outline(conversation.entries);
+    expect(drawn).not.toContain(`you:${M1}`);
+    expect(drawn.some((line) => line.startsWith("agent:"))).toBe(true);
+  });
+
   it("knows the session from ready: its id, settings and what it offers", () => {
     const { conversation } = played();
     expect(conversation.sessionId).toBe("integrated-session-1");

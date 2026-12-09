@@ -47,6 +47,12 @@ pub(crate) struct State {
     pub offline: bool,
     /// Records by kind and id.
     pub records: BTreeMap<(String, String), Record>,
+    /// The kind each page of records was listed for, in order, `None`
+    /// for a page of every kind.
+    pub listed: Vec<Option<String>>,
+    /// Kinds whose every page of records names a next one, as a listing
+    /// longer than a client reads.
+    pub unending: BTreeSet<String>,
     /// The change feed, from position 1.
     pub feed: Vec<FeedItem>,
     /// Changes answered per page of the feed.
@@ -669,17 +675,21 @@ impl State {
             }
             (Method::Get, ["records"]) => {
                 let kind = query_value(query, "kind");
+                self.listed.push(kind.clone());
                 let records = self
                     .records
                     .values()
                     .filter(|record| kind.as_deref().is_none_or(|kind| record.kind == kind))
                     .cloned()
                     .collect();
+                let next = kind
+                    .filter(|kind| self.unending.contains(kind))
+                    .map(|_| "more".to_string());
                 json(
                     200,
                     &RecordPage {
                         records,
-                        next: None,
+                        next,
                         feed: self.feed.len() as u64,
                     },
                 )
@@ -1210,8 +1220,9 @@ impl State {
     }
 }
 
-/// Holds the first request `matches` picks until released, with no lock
-/// held, so that another thread can go on meanwhile.
+/// Holds the first request `matches` picks until released or the gate is
+/// dropped, with no lock held, so that another thread can go on meanwhile.
+/// A request held when the gate is dropped, as when a test ends, goes on.
 pub(crate) struct Gate {
     reached: std::sync::mpsc::Receiver<()>,
     release: std::sync::mpsc::Sender<()>,
@@ -1229,8 +1240,8 @@ impl Gate {
             if matches(sent) {
                 let taken = held.lock().unwrap().take();
                 if let Some((reach, released)) = taken {
-                    reach.send(()).unwrap();
-                    released.recv().unwrap();
+                    let _ = reach.send(());
+                    let _ = released.recv();
                 }
             }
         });

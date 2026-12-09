@@ -1359,6 +1359,10 @@
             <button class="link undo" tabindex="-1" data-thread-item onclick={onUndo} data-testid="rewound-undo">Undo</button>
           {/if}
         </div>
+      {:else if entry.kind === "team"}
+        <div class="divider" data-testid="team-line">
+          <span><Plain text={entry.text} />, <time class="num">{dayName(entry.at)} {clock(entry.at)}</time></span>
+        </div>
       {:else if entry.kind === "compaction"}
         <div class="divider" data-testid="compaction">
           <span>
@@ -1473,6 +1477,7 @@
   <article
     class="msg you"
     class:from={from !== null}
+    class:asked={from?.asked === true}
     class:waiting={!said.placed}
     class:dropped={said.state === "dropped" || said.state === "failed"}
     data-testid="user-message"
@@ -1487,6 +1492,8 @@
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
         <b>You</b>
+      {:else if from.asked}
+        <i class="mark asker"></i><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span><span>asked</span>
       {:else}
         <span>From</span><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span>
         {#if from.key !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
@@ -1933,6 +1940,26 @@
     border-radius: 0;
     background: none;
     color: var(--ink-2);
+  }
+
+  /* What a subagent was asked by the session that started it: under that
+     session's name, in a quiet box across the row. */
+  .you.from.asked {
+    padding-left: 0;
+  }
+
+  .you.from.asked .bubble {
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-size: var(--conv-small);
+    line-height: 1.5;
+  }
+
+  .mark.asker {
+    flex: none;
+    background: var(--ink-3);
   }
 
   .you.from.waiting .bubble {

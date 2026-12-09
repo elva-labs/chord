@@ -16,7 +16,7 @@ use crate::account_crypto::{
     device::{certify, DeviceKeys},
     envelope::{open_label, seal_label},
     rotation::RemovedDevices,
-    wire::{Bytes, Id, Platform, RegisterDevice},
+    wire::{Bytes, Id, Platform, RegisterDevice, UpdateDevice},
 };
 use crate::account_signin::Client;
 use crate::account_store;
@@ -115,6 +115,25 @@ pub fn list(client: &Client) -> Result<Machines, Error> {
             })
             .collect(),
     })
+}
+
+/// Tells the account the version this machine runs, when the account
+/// holds another for it. Returns whether it was sent. A machine the
+/// account does not list is left alone.
+pub fn announce_version(client: &Client) -> Result<bool, Error> {
+    let (_, api, this) = client.account_snapshot()?;
+    let list = api.devices()?;
+    let Some(held) = list.devices.iter().find(|device| device.id == this) else {
+        return Ok(false);
+    };
+    if held.chord_version == CHORD_VERSION {
+        return Ok(false);
+    }
+    api.update_this_device(&UpdateDevice {
+        chord_version: Some(CHORD_VERSION.to_string()),
+        label: None,
+    })?;
+    Ok(true)
 }
 
 /// Removes another machine and remembers the intent, even on an uncertain

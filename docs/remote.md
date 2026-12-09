@@ -21,6 +21,23 @@ as it is. Each request gets a thread, so a slow `git status` never holds up
 a keystroke. It ends when stdin does, and with it every session it was
 running.
 
+**The hub** stands between the daemon's core and its clients. Answers go
+only to the client that asked, under the id it gave. Every event goes to
+every client with a sequence number, and the latest events, up to 4 MB or
+ten minutes, are kept so that a client can be sent what came after a number
+it names. Each pty keeps its last megabyte of output with the running byte
+offset; the client that started a pty hears it from the first byte, and
+`pty_attach` sends any other client the bytes from an offset, then the live
+ones. Nothing the hub sends waits on a client: each has a queue drained by a
+thread of its own. A client with 4 MB waiting is sent no more of a pty's
+bytes until it has drained, and then the rest from the ring, so a terminal
+that prints faster than the link carries skips ahead rather than slowing
+down. When a pty ends, a client still behind on it is sent, ahead of the
+end, as much of the last of its output as leaves no more than 8 MB
+waiting. One that falls 16 MB behind on events and answers is cut off, so
+a client that stops reading never holds up an agent. The daemon has one
+client, its stdout.
+
 **The connection** is the near end: the process that carries the lines,
 calls that block for their answer, events to a callback, and a pty's bytes
 to the output attached for it. Bytes that arrive before anyone attached are
@@ -59,7 +76,12 @@ line, `name` or `user@name`. The app runs the user's ssh client with the
 user's login environment, so agent keys, hardware keys, jump hosts and the
 ssh configuration all apply, the configuration's host names are offered as
 suggestions, and the daemon is put on the machine over the same connection
-when it is missing or old, from the builds the app carries.
+when it is missing or older than the app, from the builds the app carries.
+A newer daemon is left in place, so an app a release behind does not undo
+an update another one made. This holds from the release that brought
+protocol numbers on: an app from before it puts its own version in place
+of any other, and calls for the daemon to be updated when the daemon is the
+newer side.
 
 Every destination is checked to be a name and never a flag, since ssh reads
 an argument starting with `-` as an option and an option can name a command
@@ -87,8 +109,20 @@ on the machine, `brew install elva-labs/elva/chord-remote` does the
 same into its own bin, and `brew upgrade` keeps it current; the token from
 `connect` names whichever daemon printed it. Each release carries the
 builds as assets, for Linux x86_64 and aarch64 and both macOS
-architectures. The desktop refuses a daemon at another version than its
-own and says so, since the two speak the same protocol only when they match.
+architectures.
+
+## Versions
+
+The desktop and the daemon each speak a range of protocol numbers, kept
+apart from the app's version. The first request on a connection is a
+`hello` with the desktop's range; the daemon answers with the highest
+number both speak and its own version. When the ranges do not meet, the
+daemon refuses with both ranges and the side to update, and the desktop
+shows that and does not connect. A daemon from before protocol numbers does
+not know `hello`; the desktop then asks its version with `ping` and connects
+only when it is exactly the app's own, saying to update the daemon when it
+is not. How the numbers change from release to release is in
+[releases](release.md#the-protocol-between-the-desktop-and-the-daemon).
 
 The daemon was called `agent-workbench-remote` before Chord, and kept its files in `~/.agent-workbench`. On a machine with that folder, the daemon moves it over the way the desktop does its own, as [settings](reference/settings.md#an-install-from-before-chord) describes, and rewrites a pairing's line in `authorized_keys` to run it under its new name, the line's other options kept. The old build is removed once no line there runs it. It does so when the desktop puts it there over ssh, when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever it is run with `connect` or `serve`. A machine that gets it through Homebrew, and that was paired before, is moved over by running `chord-remote migrate` once there. When the move cannot finish, `chord-remote migrate` says why and exits with an error, which the desktop shows when it is the one that put the daemon there.
 

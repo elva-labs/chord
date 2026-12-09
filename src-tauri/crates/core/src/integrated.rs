@@ -219,6 +219,11 @@ pub enum Event {
         error: Option<String>,
         text: Option<String>,
         images: Vec<Image>,
+        /// The message is a command about the session's goal, which the
+        /// window draws as a goal line rather than as a message of the
+        /// user's. Left out when it is not.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        goal: bool,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -259,6 +264,11 @@ pub enum Event {
         total_cost_usd: Option<f64>,
         duration_ms: Option<u64>,
         usage: Option<Usage>,
+        /// The session's activity once the turn ended, which Chord's goal
+        /// loop names when it sends the session on after this turn; set
+        /// by the core as the turn's end is taken in, never by the agent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activity: Option<u64>,
     },
     /// Text from the agent, by block. While it streams `done` is false and
     /// `text` is the piece that just came; once the block is complete
@@ -382,6 +392,12 @@ pub enum Event {
     /// `ambient` marks housekeeping the agent does on its own account:
     /// it never keeps the session working, and a window may leave it out
     /// of the conversation.
+    /// `role` is a subagent's kind as its agent names it, where the agent
+    /// says it apart from the call that started it, and `nickname` the
+    /// name its agent gave it, where it gives one.
+    /// `thread` is the conversation of its own a subagent works in, where
+    /// it has one: each run of work in it is a task of its own, under the
+    /// call that set it working, and the first run's task is the thread.
     TaskStarted {
         task: String,
         call: Option<String>,
@@ -390,13 +406,21 @@ pub enum Event {
         prompt: Option<String>,
         background: bool,
         ambient: bool,
+        role: Option<String>,
+        nickname: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
-    /// A task is still at work. `tool` is the last tool it used.
+    /// A task is still at work. `tool` is the last tool it used, and
+    /// `role` and `nickname` its kind and name where the agent has only
+    /// now said them.
     TaskProgress {
         task: String,
         call: Option<String>,
         tool: Option<String>,
         description: Option<String>,
+        role: Option<String>,
+        nickname: Option<String>,
     },
     /// A task ended, with how and the agent's summary of it. `reports`
     /// says the agent reports it in a turn of its own, which it begins by
@@ -450,7 +474,7 @@ pub enum Event {
     /// `order` numbers it among the agent's goal reports and answers in
     /// the order they were read. The core keeps it with the goal and tells
     /// the window of the goal, not of this.
-    Goal {
+    GoalReport {
         conversation: String,
         goal: Option<crate::goals::Heard>,
         order: u64,
@@ -489,6 +513,18 @@ pub enum Event {
     Error { kind: ErrorKind, message: String },
     /// The process is gone. Nothing follows it.
     Ended { code: Option<i32>, clean: bool },
+    /// What the agent said of the session's goal, drawn as a goal line in
+    /// place of the lines that carried it. `command` is the message of a
+    /// goal command it answers; `setting` counts the goals the agent set in
+    /// the session, its record's included, and names the one it says this
+    /// of.
+    Goal {
+        said: crate::goals::GoalSaid,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        command: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        setting: Option<u64>,
+    },
     /// The session went back to before `message`, a message of the user's:
     /// with `conversation`, the message and everything after it left the
     /// conversation; `files` are those put back as they were before it,
@@ -748,6 +784,13 @@ pub enum ToolKind {
     Mcp,
     /// Starts a subagent.
     Agent,
+    /// Acts on subagents the agent started: its input says the act in
+    /// `act`, names the subagents' threads in `subagents`, and holds any
+    /// message in `prompt`. The acts are `wait` on them, `message` them,
+    /// give them a `followup` task, `interrupt` their work, `stop` them for
+    /// good, `resume` one that was stopped, and `list` them, which names
+    /// none.
+    Subagents,
     Other,
 }
 
@@ -961,6 +1004,7 @@ impl Event {
             error,
             text: None,
             images: vec![],
+            goal: false,
         }
     }
 
@@ -1222,6 +1266,9 @@ pub struct Reading {
     /// or speaks a version the driver cannot: it is ended, with this said
     /// once as an error after the events.
     pub fatal: Option<(ErrorKind, String)>,
+    /// The driver wants [`Driver::later`] after this long, to look again
+    /// at what the agent writes elsewhere than its stdout.
+    pub again: Option<Duration>,
 }
 
 /// One session's side of an agent's protocol. It holds whatever the agent's
@@ -1251,6 +1298,18 @@ pub trait Driver: Send {
     /// The line that sends the user's message, under the window's id. An
     /// error refuses the message: at once, or as dropped for one held.
     fn message(&mut self, message: &str, text: &str, images: &[Image]) -> Result<String, String>;
+
+    /// What the driver makes of looking again, as a reading asked by
+    /// [`Reading::again`]. Nothing by default.
+    fn later(&mut self) -> Reading {
+        Reading::default()
+    }
+
+    /// Whether a message of `text` is a command about the session's goal,
+    /// which the agent answers with goal lines and the window draws as one.
+    fn goal_command(&self, _text: &str) -> bool {
+        false
+    }
 
     /// For an agent that takes no message while a turn runs, the line that
     /// steers a held message into the running turn, under the window's id.
@@ -1676,6 +1735,10 @@ struct Tracker {
     resumed_at: Option<u64>,
     /// A turn has started in this run.
     turned: bool,
+    /// Moved on by each message or command taken and each turn that
+    /// starts, so that what was said of the session at one value is known
+    /// to be all there is while it holds.
+    activity: u64,
 }
 
 impl Tracker {
@@ -1707,6 +1770,7 @@ impl Tracker {
     /// waits behind something.
     fn send(&mut self, message: &str) -> Result<bool, String> {
         self.claim(message, "message")?;
+        self.activity += 1;
         let queued = self.turn || !self.pending.is_empty();
         self.pending.push(message.to_string());
         Ok(queued)
@@ -1765,6 +1829,19 @@ impl Tracker {
         }
     }
 
+    /// Whether the agent offers `command`, as it said when it was ready;
+    /// None before then, or where it named no commands at all.
+    fn offers(&self, command: &str) -> Option<bool> {
+        match &self.ready {
+            Some(Event::Ready { commands, .. }) if !commands.is_empty() => Some(
+                commands
+                    .iter()
+                    .any(|c| c.name == command || c.aliases.iter().any(|a| a == command)),
+            ),
+            _ => None,
+        }
+    }
+
     /// The conversation's id, as the agent said it when it was ready.
     fn conversation(&self) -> Option<String> {
         match &self.ready {
@@ -1801,7 +1878,7 @@ impl Tracker {
 
     /// Takes an event from the driver, fills in what the tracker knows, and
     /// hands back what goes out.
-    fn observe(&mut self, event: Event, out: &mut Vec<Event>) {
+    fn observe(&mut self, mut event: Event, out: &mut Vec<Event>) {
         if matches!(event, Event::Command { .. } | Event::CommandOutput { .. }) {
             out.extend(self.commanded(event));
             return;
@@ -1853,6 +1930,7 @@ impl Tracker {
                 }
                 self.turn = true;
                 self.turned = true;
+                self.activity += 1;
                 self.reporting = false;
                 self.pending.retain(|m| !messages.contains(m));
                 self.told.retain(|m, _| !messages.contains(m));
@@ -1895,6 +1973,9 @@ impl Tracker {
                 self.turn = false;
                 self.reporting = false;
                 self.compacting = false;
+                if let Event::TurnEnded { activity, .. } = &mut event {
+                    *activity = Some(self.activity);
+                }
             }
             Event::ToolStarted { call, parent, .. } => {
                 self.calls.insert(call.clone(), parent.clone());
@@ -2112,6 +2193,7 @@ impl Tracker {
                 total_cost_usd: None,
                 duration_ms: None,
                 usage: None,
+                activity: Some(self.activity),
             });
         }
         for asked in std::mem::take(&mut self.asking) {
@@ -2354,6 +2436,9 @@ struct Machine {
     /// Where a message handed over is told to the watch that gives up on
     /// it, with when it is due; None where nothing watches.
     handovers: Option<Sender<(String, Instant)>>,
+    /// Where the driver's wish to look again is told to the watch that
+    /// wakes it then; None where nothing watches.
+    laters: Option<Sender<Instant>>,
     /// Control requests waiting for their reply, by key.
     replies: HashMap<String, Sender<Result<Value, Unanswered>>>,
     /// Told when the agent is ready, for the watchdog that bounds the wait.
@@ -2401,6 +2486,7 @@ impl Machine {
             replying: HashMap::new(),
             handed: None,
             handovers: None,
+            laters: None,
             replies: HashMap::new(),
             ready,
             ended: false,
@@ -2581,6 +2667,9 @@ impl Live {
 
     /// Acts on what the driver made of a line.
     fn absorb(&self, machine: &mut Machine, reading: Reading) {
+        if let (Some(after), Some(laters)) = (reading.again, &machine.laters) {
+            let _ = laters.send(Instant::now() + after);
+        }
         for line in reading.writes {
             // Nothing waits on these: the agent is reading, since it just
             // asked, and a failure shows as the session ending.
@@ -3173,6 +3262,16 @@ impl Live {
     /// Gives up on a message handed over, or steered into the running
     /// turn, that the agent has not named in time: it is dropped, and the
     /// next one held goes.
+    /// Lets the driver look again, as it asked.
+    fn later(&self) {
+        let mut machine = self.machine.lock().expect("machine lock");
+        if machine.ended {
+            return;
+        }
+        let reading = machine.driver.later();
+        self.absorb(&mut machine, reading);
+    }
+
     fn overdue(&self, message: &str) {
         let mut machine = self.machine.lock().expect("machine lock");
         if machine.ended || self.stopping.load(Ordering::SeqCst) {
@@ -3452,6 +3551,7 @@ pub fn start(
         .expect("sessions lock")
         .insert(id.clone(), Arc::clone(&live));
     watch_handovers(&live);
+    watch_laters(&live);
 
     std::thread::spawn({
         let id = id.clone();
@@ -3515,6 +3615,23 @@ pub fn start(
     });
 
     Ok(started)
+}
+
+/// Wakes a session's driver when it asked to look again. The watch ends
+/// with the session.
+fn watch_laters(live: &Arc<Live>) {
+    let (laters, due) = mpsc::channel::<Instant>();
+    live.machine.lock().expect("machine lock").laters = Some(laters);
+    let live = Arc::downgrade(live);
+    std::thread::spawn(move || {
+        for at in due {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            let Some(live) = live.upgrade() else {
+                return;
+            };
+            live.later();
+        }
+    });
 }
 
 /// Watches the messages a session hands over, and gives up on each the
@@ -3938,7 +4055,52 @@ pub fn send(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, &[])
+    deliver(sessions, id, message, text, images, &[], None)
+}
+
+/// Sends Chord's own line `text` to the session as [`send`] does, only
+/// where the session runs `conversation`, is idle, asks nothing, holds no
+/// message and its activity is still `activity`: all checked in the step
+/// the line is written in, so that a message or command of the user's
+/// taken meanwhile, or a turn started, goes first and this line not at
+/// all.
+pub fn send_when_idle(
+    sessions: &Sessions,
+    id: &str,
+    conversation: &str,
+    activity: u64,
+    message: &str,
+    text: &str,
+) -> Result<(), String> {
+    deliver(
+        sessions,
+        id,
+        message,
+        text,
+        &[],
+        &[],
+        Some((conversation, activity)),
+    )
+}
+
+/// The session's activity as it stands: moved on by each message or
+/// command taken and each turn that starts.
+pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    Ok(machine.tracker.activity)
+}
+
+/// The state of the session and the conversation it runs, once it said,
+/// read as they stand without waiting for its news to go out.
+pub fn standing(sessions: &Sessions, id: &str) -> Result<(SessionState, Option<String>), String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    let conversation = match &machine.tracker.ready {
+        Some(Event::Ready { session_id, .. }) if !session_id.is_empty() => Some(session_id.clone()),
+        _ => None,
+    };
+    Ok((machine.tracker.state(), conversation))
 }
 
 /// Sends the user's message as [`send`] does, as their reply to the
@@ -3956,7 +4118,7 @@ pub fn reply_in_chat(
     text: &str,
     images: &[Image],
 ) -> Result<(), String> {
-    deliver(sessions, id, message, text, images, requests)
+    deliver(sessions, id, message, text, images, requests, None)
 }
 
 fn deliver(
@@ -3966,6 +4128,7 @@ fn deliver(
     text: &str,
     images: &[Image],
     replying: &[String],
+    idle_in: Option<(&str, u64)>,
 ) -> Result<(), String> {
     let live = sessions.get(id)?;
     if text.trim().is_empty() && images.is_empty() {
@@ -3975,6 +4138,26 @@ fn deliver(
         let mut machine = live.machine.lock().expect("machine lock");
         if machine.going_back {
             return Err(GOING_BACK.into());
+        }
+        if let Some((conversation, activity)) = idle_in {
+            match &machine.tracker.ready {
+                Some(Event::Ready { session_id, .. }) if session_id == conversation => {}
+                _ => {
+                    return Err(format!(
+                        "the session does not run conversation {conversation}"
+                    ))
+                }
+            }
+            if machine.tracker.state() != SessionState::Idle
+                || machine.running.is_some()
+                || !machine.held.is_empty()
+                || machine.handed.is_some()
+            {
+                return Err("the session is not idle".into());
+            }
+            if machine.tracker.activity != activity {
+                return Err("the session went on since".into());
+            }
         }
         // An agent that takes no message mid-turn may have no conversation
         // to take one into before it is ready, so it is held till then too.
@@ -4034,6 +4217,7 @@ fn deliver(
             error: None,
             text: Some(text.to_string()),
             images: images.to_vec(),
+            goal: images.is_empty() && machine.driver.goal_command(text),
         };
         machine
             .tracker
@@ -4117,6 +4301,7 @@ pub fn run(
         return Err(GOING_BACK.into());
     }
     machine.tracker.claim(command, "command")?;
+    machine.tracker.activity += 1;
     machine.hold(command, text, &[], true);
     if let Some(held) = machine.held.back_mut() {
         held.offered = offered;
@@ -4516,6 +4701,15 @@ pub fn rest(sessions: &Sessions, id: &str) -> Result<(), String> {
 
 /// The conversation a session is on, as the agent named it when it was
 /// ready.
+/// Whether a session's agent offers `command`, as it said when it was
+/// ready; None for a session not here or not ready, or whose agent named no
+/// commands.
+pub fn offers(sessions: &Sessions, id: &str, command: &str) -> Option<bool> {
+    let live = sessions.get(id).ok()?;
+    let machine = live.machine.lock().expect("machine lock");
+    machine.tracker.offers(command)
+}
+
 pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
@@ -4968,6 +5162,7 @@ pub(crate) mod tests {
             total_cost_usd: None,
             duration_ms: None,
             usage: None,
+            activity: None,
         }
     }
 
@@ -5097,6 +5292,9 @@ pub(crate) mod tests {
             prompt: None,
             background: true,
             ambient: false,
+            role: None,
+            nickname: None,
+            thread: None,
         };
         let (_, out) = tracked(vec![
             turn(&[]),
@@ -5129,6 +5327,9 @@ pub(crate) mod tests {
             prompt: None,
             background: true,
             ambient,
+            role: None,
+            nickname: None,
+            thread: None,
         };
         let (tracker, _) = tracked(vec![turn(&[]), task(true), ended()]);
         assert_eq!(tracker.state(), SessionState::Idle, "housekeeping");
@@ -5296,6 +5497,9 @@ pub(crate) mod tests {
                 prompt: None,
                 background: true,
                 ambient: false,
+                role: None,
+                nickname: None,
+                thread: None,
             },
             started("sub", Some("agent")),
             ended(),
@@ -5349,6 +5553,9 @@ pub(crate) mod tests {
                 prompt: None,
                 background: true,
                 ambient: false,
+                role: None,
+                nickname: None,
+                thread: None,
             },
             Event::TaskFinished {
                 task: "t".into(),
@@ -5838,6 +6045,88 @@ pub(crate) mod tests {
                 .map(|(_, payload)| payload.clone())
                 .collect()
         }
+    }
+
+    /// Chord's own line goes only to the conversation it names, on a
+    /// session that is idle, checked in the step it is written.
+    #[test]
+    fn a_line_sent_when_idle_goes_only_to_its_conversation_when_idle() {
+        let bench = Bench::new(fake());
+        let now = || activity(&bench.sessions, "int-bench").unwrap();
+        // Not ready: it runs no conversation yet.
+        assert!(send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go").is_err());
+        bench.live.take("ready c1");
+        // Another conversation's line, as for a crossed session id.
+        let crossed = send_when_idle(&bench.sessions, "int-bench", "c2", now(), M1, "go");
+        assert_eq!(
+            crossed,
+            Err("the session does not run conversation c2".into())
+        );
+        assert!(bench.next().is_none());
+        // A turn running: nothing goes, and nothing is held to go later.
+        bench.send(M2, "the user's");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M2}"));
+        let busy = send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go");
+        assert_eq!(busy, Err("the session is not idle".into()));
+        bench.live.take("end");
+        assert!(bench.next().is_none());
+        send_when_idle(&bench.sessions, "int-bench", "c1", now(), M1, "go").unwrap();
+        assert!(bench.next().is_some());
+        // A session gone.
+        assert!(send_when_idle(&bench.sessions, "int-gone", "c1", 0, M3, "go").is_err());
+    }
+
+    /// A turn's end says the session's activity as it ended. A line sent
+    /// on after that turn goes while nothing was taken and no turn started
+    /// since, and not once a message of the user's was taken, even when
+    /// the turn it started has ended and the session is idle again.
+    #[test]
+    fn a_line_after_a_turn_goes_only_while_the_session_did_nothing_since() {
+        let bench = Bench::new(fake());
+        let ended = || {
+            bench
+                .events()
+                .iter()
+                .rev()
+                .find(|event| event["type"] == "turnEnded")
+                .and_then(|event| event["activity"].as_u64())
+                .unwrap()
+        };
+        bench.live.take("ready c1");
+        bench.send(M1, "the user's");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M1}"));
+        bench.live.take("end");
+        let a = ended();
+        assert_eq!(activity(&bench.sessions, "int-bench").unwrap(), a);
+        // The user writes again and that turn runs and ends before the line
+        // after the first turn is sent.
+        bench.send(M2, "more");
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("start {M2}"));
+        bench.live.take("end");
+        let b = ended();
+        assert!(b > a);
+        assert_eq!(
+            send_when_idle(&bench.sessions, "int-bench", "c1", a, M3, "go on"),
+            Err("the session went on since".into())
+        );
+        assert!(bench.next().is_none());
+        // The line after the last turn goes.
+        send_when_idle(&bench.sessions, "int-bench", "c1", b, M3, "go on").unwrap();
+        assert!(bench.next().is_some());
+    }
+
+    /// A message taken moves the activity on at once, before any turn
+    /// starts or its news goes out.
+    #[test]
+    fn a_message_taken_moves_the_activity_on_at_once() {
+        let bench = Bench::new(fake());
+        bench.live.take("ready c1");
+        let before = activity(&bench.sessions, "int-bench").unwrap();
+        bench.send(M1, "the user's");
+        assert!(activity(&bench.sessions, "int-bench").unwrap() > before);
     }
 
     #[test]
@@ -6391,6 +6680,9 @@ pub(crate) mod tests {
             prompt: None,
             background: true,
             ambient,
+            role: None,
+            nickname: None,
+            thread: None,
         };
         let finish = |task: &str| Event::TaskFinished {
             task: task.into(),
@@ -7095,6 +7387,7 @@ pub(crate) mod tests {
             total_cost_usd: Some(0.5),
             duration_ms: Some(10),
             usage: Some(Usage::default()),
+            activity: None,
         };
         let value = serde_json::to_value(Payload {
             id: "int-1",

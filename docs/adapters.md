@@ -40,6 +40,7 @@ matching [capability](#what-a-harness-can-do) in the description, and the
 | [Installer](#hooks-and-the-tool-server) | Installs Chord's hooks and tool server into its configuration | `heard` | Its turns in a terminal are not heard to end, so no session starts it and no workflow names it. |
 | [Limits](#limits-and-what-a-start-gives-one-harness) | Reads an account's usage limits | none | No limits are read or kept for it. |
 | [Carry](#carrying-a-conversation) | Takes a conversation out and places it on another machine | `carries` | Its conversations cannot continue on another machine. |
+| [Judge](reference/sessions.md#chords-judge) | Answers Chord's goal judge in one run, given no tool, on the first small model its description's `judge_models` names that the account has | none | It is not chosen to judge a goal. |
 
 A conversation protocol gives the harness's name as the window is told it,
 the process to start with its arguments, environment and directory, and a
@@ -156,7 +157,7 @@ which has one entry for each mode described.
 | Session id    | Chosen by Chord, known from the first byte                 | Minted by Codex; the core watches for it                 | Minted by `agy`; Chord's hook hands it over with the first prompt |
 | Past sessions | Its transcripts under its configuration directory                  | Its SQLite index under its home                          | Its SQLite index under its folder |
 | Earlier messages | Read from the session's transcript                              | Read through its own app-server, from the thread's turns and items | Read from the conversation's transcript |
-| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | None; it runs on the login of the user's own home |
+| Account       | `CLAUDE_CONFIG_DIR`, its configuration directory                   | `CODEX_HOME`, its home                                   | `HOME` on macOS, a home of its own; none elsewhere |
 | Session name  | The terminal title, stripped of the glyph and its own name        | The thread's name, else its title, else the first prompt | The conversation's title, else its preview |
 | Fewer tokens  | `ENABLE_TOOL_SEARCH=true`, see [tokens](tokens.md#tool-search)      | Nothing                                                  | Nothing |
 | Workflow      | `--append-system-prompt-file`, `--disallowedTools`                 | `-c developer_instructions=…`, `-c features.multi_agent=false`, `-c features.multi_agent_v2.disable_native_tools=true`; in Chord, the same in the thread's start | A new conversation's system message from its first-prompt hook; in Chord, appended to its system prompt through the message that opens the conversation |
@@ -193,7 +194,8 @@ capability, with what the window does with it:
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
 | `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |
 | `terminalEffort` | Its terminal takes a reasoning effort on its command line. | Lets an effort chosen for a session reach a terminal start and resume. | no | no | yes |
-| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | no | no |
+| `knowsSubagents` | Its conversations say what their subagents do. | Lists a conversation's subagents under its row. | yes | yes | no |
+| `subagentThreads` | Its subagents are conversations of their own, each read from its records as any of its conversations is, under the id its task carries. | Opens a subagent's row as its own conversation, read only over its session's, where another harness's row opens its session at the call that started it. | no | yes | no |
 | `titleFromTerminal` | It names a terminal session in the terminal's title. | Names the row from the terminal's title, and takes a title in its records as one the user gave. | yes | no | no |
 | `turnModels` | Its record of a conversation names each turn's model. | Shows each turn under its model rather than the harness's name. | yes | no | yes |
 | `sendNow` | What sending waiting messages now does: interrupts the turn or steers it. | Says so on the button that sends them. | interrupts | steers | steers |
@@ -204,7 +206,7 @@ capability, with what the window does with it:
 | `quitPresses` | How many times its terminal is pressed Ctrl+C to quit it, for one that writes down state as it shuts down. 0 for one that is hung up on at once. | Quits a terminal session so. | 5 | 0 | 0 |
 | `asksBeforeStart` | Its terminal asks the user itself before another session is started, in each mode but full access. | Compares no mode of such a terminal before a start, and takes the mode it was started in for its mode. | no | yes | no |
 | `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
-| `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
+| `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
 A capability that names a part is true exactly when the harness has the
@@ -476,10 +478,15 @@ The conformance checks run every registered harness through the contract:
   needs an installer. `mintsOwnId` is the opposite of the harness taking
   an id. `reportsMode` needs `heard`; `acp`, `goesBack`,
   `goesOnAfterLimit`, `commands`, `compactsWhenAsked`,
-  `messageClosesQuestions` and `knowsSubagents` need a conversation;
-  `goesOnFromNotes`, `turnModels` and `turnUsage` need records; `filesBack`
+  `messageClosesQuestions`, `knowsSubagents` and `subagentThreads` need a
+  conversation;
+  `goesOnFromNotes`, `turnModels` and `turnUsage` need records;
+  `subagentThreads` needs `knowsSubagents` and records; `filesBack`
   needs `goesBack`; `restartsOnGoingBack` needs `goesBack` or
   `goesOnAfterLimit`; and `terminalEffort` needs an effort to give.
+  `goals` is `native` exactly when it has goals of its own, and any goal
+  needs a conversation; `goalBudget` needs goals of its own; and it judges
+  goals exactly when its description names small models to judge on.
 - Its start and its resume build a command, on Linux and macOS. The
   program is found by its binary on the PATH and run in the project, the
   session is named to Chord's tools, a resume names the session, a model
@@ -489,7 +496,10 @@ The conformance checks run every registered harness through the contract:
 - Its conversation, where it has one, opens and ends a turn, started and
   resumed, against a stand-in on Linux and macOS: it comes up under the id
   it was given, ends its turn done, ends cleanly, is not held once it ended
-  and tells of no error.
+  and tells of no error. Where it has goals, which Chord's judge may run,
+  it is ready under its conversation's id, its turn's end says the
+  session's activity, and the text the turn ended with is told whole,
+  which is what the judge reads and what a goal line is sent after.
 
 In the core, one test fails when a harness's id is written out as a string
 in code compiled outside tests and outside that harness's modules. A second
@@ -514,11 +524,17 @@ a directory for either or both, and a session under it is started with the
 harness's variable set to the account's directory for that harness, so the
 harness logs in, reads its settings and files its transcript there. An
 account with no directory for the harness leaves the variable as it is, and
-the harness uses its own. Antigravity CLI has no such variable, so no account
-names a directory for it and every session of it runs on the login of the
-user's own home. The past sessions a project lists are read from
-the same directory. The core is given directories rather than names, so a
-session on a remote machine runs under directories on that machine.
+the harness uses its own. Antigravity CLI has no such variable; only the
+home moves its folder. So on macOS its variable is `HOME`, an account's
+directory for it is the home it runs under, and its folder is `.gemini`
+under that home, with the user's home given back to the commands its agent
+runs, as [accounts](reference/settings.md#agent-accounts) describes.
+Elsewhere no account names a directory for it and every session of it runs
+on the login of the user's own home. The past sessions a project lists are
+read from the same directory. The core is given directories rather than names, so a
+session on a remote machine runs under directories on that machine, and a
+core drops a directory for a harness that no variable moves there, as a
+window on macOS may send one for Antigravity CLI to a Linux machine.
 
 An account holds its directories by harness id, in the core, in the
 settings, on the way to and from the window and in the window, so a harness
@@ -772,8 +788,9 @@ does not print is let through.
 
 `agy` takes no hooks and no tool server for one session. It reads both
 from global files under `~/.gemini/config`, which it shares with the
-Antigravity app, so Chord keeps its hooks and its server there, as
-[hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
+Antigravity app, so Chord keeps its hooks and its server there, and under
+each account's home that has been signed in or had a session started
+under it, as [hooks](hooks.md#what-is-installed) describes. Every hook does nothing for
 a session Chord did not start, or one it draws as a conversation.
 
 What a terminal session does:
@@ -817,9 +834,8 @@ What a terminal session does:
 
 What it does not do:
 
-- It runs on the user's own login, whatever account the project is on: no
-  variable moves its folder, only the home does, and a moved home moves
-  every other login the agent's commands use with it.
+- Off macOS it runs on the user's own login, whatever account the project
+  is on: no variable moves its folder, only the home does.
 - No mode, usage per turn or subagent is read of it, its slash commands
   are not listed, and its row is not named from the terminal's title,
   which says its state.

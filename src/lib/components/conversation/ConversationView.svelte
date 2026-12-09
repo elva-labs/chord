@@ -44,6 +44,7 @@
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { answerable, dockedFor } from "$lib/docked.svelte";
   import { markCall, shownCall, takeCall } from "$lib/callShown.svelte";
+  import { openSubagentThread, provideThreadOpener } from "$lib/subagentThread.svelte";
   import { foldKey, locate } from "$lib/thread";
   import type { Message } from "$lib/conversation.svelte";
   import Composer from "./Composer.svelte";
@@ -73,9 +74,13 @@
     session: Session;
     /** The session on screen in the pane. */
     active: boolean;
+    /** Something stands over it, such as a subagent's conversation: it
+        stays as it is and out of the keyboard's and the screen reader's
+        reach. */
+    covered?: boolean;
   }
 
-  let { session, active }: Props = $props();
+  let { session, active, covered = false }: Props = $props();
 
   let link = $derived(linkFor(session.key));
   let conversation = $derived(link.conversation);
@@ -131,6 +136,14 @@
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
+
+  // The steps that started a subagent with a conversation of its own lead
+  // to it.
+  provideThreadOpener(
+    capsOf(untrack(() => session.agent)).subagentThreads
+      ? (call, opened) => openSubagentThread({ key: session.key, call, thread: opened })
+      : null,
+  );
   /** The find bar stands over the thread. */
   let finding = $state(false);
   /** What waits in the dock: the session's own requests and those of the
@@ -490,6 +503,7 @@
 <div
   class="conv"
   class:active
+  inert={covered}
   class:tight={width > 0 && width <= 420}
   bind:this={view}
   bind:clientWidth={width}
