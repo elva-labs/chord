@@ -139,7 +139,7 @@ fn its_hooks_go_in_the_named_file_and_come_out_again() {
     assert!(!installer.hears_turns(&home, &project));
     installer.add_hooks(&ctx, &project, &[]).unwrap();
     assert!(installer.hears_turns(&home, &project));
-    assert!(installer.status(&ctx, &[project.clone()])[0].installed);
+    assert!(installer.status(&ctx, std::slice::from_ref(&project))[0].installed);
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     for event in ["UserPromptSubmit", "Stop", "StopFailure", "PermissionAsked"] {

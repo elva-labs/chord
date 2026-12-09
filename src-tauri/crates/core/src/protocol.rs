@@ -1582,8 +1582,13 @@ mod tests {
 
     #[test]
     fn manifests_are_listed_and_switched_on_for_the_next_start() {
-        let core = core();
-        let home = core.home().unwrap().to_path_buf();
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifests");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
         let folder = crate::manifest::folder(&home);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(

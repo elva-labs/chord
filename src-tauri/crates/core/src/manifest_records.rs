@@ -324,6 +324,7 @@ impl Told {
             error: None,
             text: Some(text),
             images: vec![],
+            goal: false,
         });
         self.turn = true;
         self.push(Event::TurnStarted { messages: vec![id] });
@@ -379,6 +380,7 @@ impl Told {
             total_cost_usd: None,
             duration_ms: None,
             usage: None,
+            activity: None,
         });
     }
 }

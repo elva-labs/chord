@@ -169,6 +169,7 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         (&FULL.replace("[conversation]\nprotocol = \"acp\"\nargs = [\"agent\", \"stdio\"]\nbusy = \"steers\"\ncompact = \"/compact\"\nreads_only_mode = \"plan\"\nenv = { KESTREL_HOOKS = \"0\" }\n", ""), "kestrel", "needs a [conversation]"),
         (&FULL.replace("events = {", "trust = \"own\"\nevents = {"), "kestrel", "hooks.trust \"own\""),
         (&FULL.replace("oldest = \"0.9.0\"", "oldest = \"soon\""), "kestrel", "is not a version"),
+        (&FULL.replace("KESTREL_HOME\"\n", "HOME\"\n"), "kestrel", "moves the whole home"),
     ];
     for (text, stem, expected) in cases {
         let said = error(text, stem);
@@ -276,7 +277,7 @@ fn a_registry_offers_a_turned_on_manifest_after_the_built_in_harnesses() {
     );
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    crate::executable::write(&bin.join("wren"), "#!/bin/sh\n").unwrap();
+    crate::executable::write(bin.join("wren"), "#!/bin/sh\n").unwrap();
     let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
     let listed = list(&home, &registry, &vars);
     let wren = listed

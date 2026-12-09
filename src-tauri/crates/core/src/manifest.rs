@@ -215,8 +215,10 @@ impl Manifest {
             efforts: list(&self.efforts),
             model_list_complete: false,
             model_prefix: Cow::Borrowed(""),
+            judge_models: Cow::Borrowed(&[]),
             profiles: ProfileWords::NONE,
             agent_alias: false,
+            goal_check: Cow::Borrowed(""),
             modes: Cow::Owned(self.modes.iter().map(Mode::described).collect()),
         }
     }
@@ -356,6 +358,11 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         ),
     };
     let dir_var = top.str("dir_var")?.unwrap_or_default();
+    if dir_var == crate::adapter::HOME_VAR {
+        return Err(format!(
+            "dir_var {dir_var:?} moves the whole home, which only a built-in harness can run its accounts under; name the harness's own variable, or leave it out"
+        ));
+    }
     let default_dir = top.str("default_dir")?.unwrap_or_else(|| format!(".{id}"));
     let install = top.str("install")?;
     let docs = top.required_str("docs")?;

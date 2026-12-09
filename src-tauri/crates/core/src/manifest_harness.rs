@@ -83,6 +83,7 @@ impl ManifestHarness {
                 own_tools: None,
                 trust: None,
                 compact: conversation.compact.as_deref().map(kept),
+                account_home: None,
             }));
             profile
         });
