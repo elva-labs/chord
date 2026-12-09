@@ -242,6 +242,19 @@
     margin: 0;
   }
 
+  /* A block holding a Run keeps its lines clear of the corner its Copy
+     takes, and wraps them, so the Run is always in sight and never under
+     the Copy. */
+  .md :global(.code:has(button.run) > pre) {
+    padding-right: calc(12px + 6px + 74px);
+    overflow-x: hidden;
+  }
+
+  .md :global(.code:has(button.run) pre code) {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
   .md :global(pre code) {
     padding: 0;
     background: none;
