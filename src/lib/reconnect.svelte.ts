@@ -190,6 +190,14 @@ export function truncatedFor(ptyId: string | null): boolean {
   return ptyId !== null && reconnect.truncated[ptyId] === true;
 }
 
+/** The line atop a terminal whose earlier output its machine no longer
+    keeps, or null. */
+export function keptLine(ptyId: string | null): string | null {
+  if (!truncatedFor(ptyId)) return null;
+  const host = ptyHost(ptyId as string);
+  return host === null ? null : `Earlier output is no longer kept on ${machineName(host)}`;
+}
+
 /** Tries a machine again now: one being tried, or one let go of. */
 export async function tryNow(host: string) {
   await core().remoteRetry(host);

@@ -208,13 +208,13 @@ describe("a machine that is back", () => {
   });
 
   it("hears of an idle stop on the tail too", () => {
-    sessions.all = [row("t", { kind: "pty", ptyId: `ssh://${HOST}#pty-4` })];
+    sessions.all = [row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` })];
     heardIdleStopped({ id: `ssh://${HOST}#pty-4`, kind: "pty", limit: 600 });
     expect(awayNote("t")).toBe("Stopped after 10 min idle");
   });
 
   it("ends the terminals that are gone, saying where they went", () => {
-    sessions.all = [row("t", { kind: "pty", ptyId: `ssh://${HOST}#pty-4` })];
+    sessions.all = [row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` })];
     dropped();
     heardState({ host: HOST, state: "connected", resumed: true, ended: [`ssh://${HOST}#pty-4`] });
     expect(sessions.all[0].status).toBe("crashed");

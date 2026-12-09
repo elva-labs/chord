@@ -3,6 +3,7 @@
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { hostOf } from "$lib/remote.svelte";
+  import { awayFoot, composerOff } from "$lib/reconnect.svelte";
   import { openSignInTerminal } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
@@ -420,8 +421,14 @@
       void loadProjectTeams(session.project);
   });
 
+  /** It ended on its machine while the window was away from it. */
+  let away = $derived(awayFoot(session.key, session.project));
+  /** Its machine is out of reach, and why it takes no message. */
+  let offLine = $derived(composerOff(session.project));
+
   /** Why the session is over, in a sentence. */
   let why = $derived.by(() => {
+    if (away !== null) return away;
     // The workflow it followed is lost: the error says so, and what to do.
     if (session.workflowLost !== null && session.error !== null) return session.error;
     if (session.status === "failed") return `${agent} could not start: ${session.error ?? "no reason was given"}.`;
@@ -641,7 +648,10 @@
     <div class="foot" data-foot style:--conv-width={width > 0 ? `${width}px` : null}>
       {#if over}
         <div class="ended" data-testid="session-ended">
-          <span class="why"><Plain text={why} /></span>
+          <span class="why"
+            ><Plain text={why} />{#if away !== null}<small class="why-more">Resume picks up the conversation where it ended.</small
+              >{/if}</span
+          >
           {#if session.workflowLost !== null}
             <!-- The workflow this session followed is gone with its copy:
                  going on without one is the user's to say. -->
@@ -687,7 +697,8 @@
           sessionKey={session.key}
           {conversation}
           agent={name}
-          ready={session.status === "running" && (link.handle !== null || link.restarting)}
+          ready={offLine === null && session.status === "running" && (link.handle !== null || link.restarting)}
+          {offLine}
           {active}
           onDock={toDock}
           onSendNow={sendWaiting}
@@ -817,6 +828,13 @@
   .why {
     flex: 1;
     min-width: 0;
+  }
+
+  .why-more {
+    display: block;
+    margin-top: 2px;
+    color: var(--ink-3);
+    font-size: var(--label-size);
   }
 
   .gate {

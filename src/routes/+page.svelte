@@ -19,6 +19,7 @@
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
+  import StopSessionsAsk from "$lib/components/StopSessionsAsk.svelte";
   import JoinAccount from "$lib/components/JoinAccount.svelte";
   import AccountSetUp from "$lib/components/AccountSetUp.svelte";
   import AccountDelete from "$lib/components/AccountDelete.svelte";
@@ -1358,6 +1359,7 @@
 <SettingsAsk />
 <AsksSaid />
 <LeaveAsk />
+<StopSessionsAsk />
 <RefusalBanner />
 <ChatsNotice />
 <UserStyles />

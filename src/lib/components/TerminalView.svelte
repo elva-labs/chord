@@ -11,6 +11,7 @@
   import { references } from "$lib/refs";
   import { layout, overlayHoldsKeyboard, questionHoldsKeyboard, sliding } from "$lib/layout.svelte";
   import { typed } from "$lib/sessions.svelte";
+  import { keptLine, terminalOff } from "$lib/reconnect.svelte";
   import {
     GridFit,
     WriteQueue,
@@ -239,7 +240,7 @@
         // xterm would send a bare carriage return, which is a send. ESC CR is
         // Meta+Enter to the agent, and Meta+Enter is a newline. Refused on
         // every phase: the keypress would otherwise send the return itself.
-        if (event.type === "keydown" && ptyId !== null) {
+        if (event.type === "keydown" && ptyId !== null && off === null) {
           typed(ptyId, "\x1b\r");
           core().write(ptyId, "\x1b\r").catch(() => {});
         }
@@ -273,7 +274,8 @@
     terminal.onData((data) => {
       // A write that fails is a process that has gone; the exit event is what
       // reports that, not every keystroke after it.
-      if (ptyId !== null) {
+      // Its machine out of reach takes no typing until it is back.
+      if (ptyId !== null && off === null) {
         typed(ptyId, data);
         core().write(ptyId, data).catch(() => {});
       }
@@ -443,10 +445,30 @@
       untrack(() => queueMicrotask(() => measure()));
     }
   });
+  /** Its machine is out of reach: why typing is off, along its foot. */
+  let off = $derived(terminalOff(ptyId));
+  /** Its machine no longer keeps its earlier output: said atop it. */
+  let kept = $derived(keptLine(ptyId));
+
+  /* The lines take rows from the grid, so it is measured again as each
+     comes or goes. */
+  $effect(() => {
+    void off;
+    void kept;
+    untrack(() => queueMicrotask(() => measure()));
+  });
 </script>
 
+{#if kept !== null && active}
+  <p class="kept" data-testid="terminal-kept">{kept}</p>
+{/if}
+{#if off !== null && active}
+  <p class="strip" data-testid="terminal-off">{off}</p>
+{/if}
 <div
   class="term"
+  class:off={off !== null}
+  class:with-kept={kept !== null}
   class:hidden={!active}
   class:target={drops.over === id}
   bind:this={host}
@@ -471,6 +493,42 @@
      drawn past the bottom edge. */
   .term :global(.xterm) {
     padding: 8px var(--pane-pad);
+  }
+
+  .term.with-kept :global(.xterm) {
+    padding-top: 30px;
+  }
+
+  .term.off :global(.xterm) {
+    padding-bottom: 30px;
+  }
+
+  .term.off :global(.xterm-screen) {
+    opacity: 0.6;
+  }
+
+  .kept,
+  .strip {
+    position: absolute;
+    left: 0;
+    right: 0;
+    z-index: 1;
+    margin: 0;
+    padding: 4px var(--pane-pad);
+    font-size: var(--label-size);
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+
+  .kept {
+    top: 0;
+    border-bottom: 1px dashed var(--rule-strong);
+  }
+
+  .strip {
+    bottom: 0;
+    background: var(--surface-2);
+    border-top: 1px solid var(--rule);
   }
 
   .term.hidden {
