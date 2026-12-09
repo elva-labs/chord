@@ -4,7 +4,8 @@
    * run, shells are busy or the editor holds unsaved edits: the one sheet,
    * centred over the whole window whatever the panes under it show. It
    * says what goes: how many sessions stop and how many of them wait on
-   * the user, what runs in each busy shell, and every unsaved file. It
+   * the user, what runs in each busy shell, and every unsaved file; and
+   * what keeps running on other machines, with a way to stop it there. It
    * tells the core it is up from here, once it is on the page: the core
    * takes that as the question being in front of the user, and lets the
    * window go when it does not hear it. Cancel has the keyboard, so Return
@@ -22,13 +23,17 @@
     saveAllAndLeave,
     unsavedNames,
   } from "$lib/editor.svelte";
-  import { leaving, running, runningAside, runningQuestion } from "$lib/leaving.svelte";
+  import { leaving, runningAside, runningAway, runningHere, runningQuestion } from "$lib/leaving.svelte";
   import { tabWithin } from "$lib/tabStops";
 
   let ask = $derived(editor.asking?.kind === "leave" ? editor.asking : null);
   let names = $derived(ask === null ? [] : unsavedNames());
-  let live = $derived(running());
-  let busy = $derived(ask === null ? null : runningQuestion(ask.leave, live, leaving.busy));
+  let live = $derived(runningHere());
+  /** The busy shells here, which stop with the app. */
+  let here = $derived(leaving.busy.filter((shell) => shell.host == null));
+  /** What keeps running on other machines. */
+  let away = $derived(runningAway(leaving.busy));
+  let busy = $derived(ask === null ? null : runningQuestion(ask.leave, live, here, away));
   /** How many files have edits not yet saved, the count and its noun kept
       together on one line. */
   let files = $derived(names.length === 1 ? "1\u00a0file has" : `${names.length}\u00a0files have`);
@@ -38,7 +43,7 @@
     names.length > 0 ? (quit ? "Quit with unsaved edits?" : "Close the window with unsaved edits?") : (busy?.question ?? ""),
   );
   let detail = $derived(
-    names.length > 0 ? `${files} edits: ${names.join(", ")}.${runningAside(live, leaving.busy)}` : (busy?.detail ?? ""),
+    names.length > 0 ? `${files} edits: ${names.join(", ")}.${runningAside(live, here)}` : (busy?.detail ?? ""),
   );
 
   const cancel: AskChoice = {
@@ -68,10 +73,19 @@
         ]
       : [
           { id: "leave", label: busy?.action ?? "", testid: "close-window-confirm", primary: true, run: leaveWithoutSaving },
+          ...(busy?.stopAction === undefined
+            ? []
+            : [{ id: "stop", label: busy.stopAction, testid: "close-window-stop-remote", run: () => void stopAndLeave() }]),
           cancel,
         ],
   );
   let pointed = $state<string | null>("cancel");
+
+  /** Stops what runs on the other machines, then goes. */
+  async function stopAndLeave() {
+    await Promise.all(away.map((one) => core().remoteStopSessions(one.host).catch(() => {})));
+    leaveWithoutSaving();
+  }
 
   /** Says the question numbered `generation` is on the page: each time a
       new one is drawn, a close asked again while it is up included. */
