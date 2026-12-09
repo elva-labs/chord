@@ -296,3 +296,46 @@ fn an_agent_that_lists_nothing_has_no_past_conversations() {
     let said = kestrel.records().unwrap().history(&ctx, &dir, None, "x");
     assert!(said.is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn its_records_are_read_from_the_account_the_read_names() {
+    let dir = Scratch::new("manifest-records-account");
+    let kestrel = harness(FULL, "kestrel");
+    let held = crate::rewind::Held::new(None);
+    let registry = crate::adapter::Registry::default();
+    let description = kestrel.describe().clone();
+    let listing = [
+        INITIALIZED[0],
+        INITIALIZED[1],
+        r#"expect "method":"session/list""#,
+        r#"reply {"jsonrpc":"2.0","id":@ID@,"result":{"sessions":[]}}"#,
+        "drain",
+    ];
+    let vars = stand_in(&dir, "kestrel", &listing);
+    let account = dir.join("work-kestrel");
+    let ctx = crate::records::RecordsCtx::new(
+        &registry,
+        &description,
+        &dir,
+        Some(&account.to_string_lossy()),
+        &vars,
+        &held,
+    );
+    kestrel.records().unwrap().list(&ctx, &dir);
+    let env = std::fs::read_to_string(dir.join("env")).unwrap();
+    assert!(
+        env.lines()
+            .any(|line| line == format!("KESTREL_HOME={}", account.display())),
+        "{env}"
+    );
+
+    let vars = stand_in(&dir, "kestrel", &listing);
+    let own = crate::records::RecordsCtx::new(&registry, &description, &dir, None, &vars, &held);
+    kestrel.records().unwrap().list(&own, &dir);
+    let env = std::fs::read_to_string(dir.join("env")).unwrap();
+    assert!(
+        !env.contains("KESTREL_HOME="),
+        "the harness's own account leaves its variable as the environment has it: {env}"
+    );
+}

@@ -7,7 +7,14 @@
 //! `initialize`, asks, and stops it, so it is slower than reading files.
 //! An agent that does not advertise listing or loading has no past
 //! conversations or history here. Every request has a deadline, and an
-//! agent that does not answer in time is stopped and has read nothing.
+//! agent that does not answer in time is stopped and has read nothing. A
+//! listing has a short one, and a budget for all its pages and projects,
+//! since the window reads every harness's history at once; loading one
+//! conversation, which the user waits on, has a longer one.
+//!
+//! The agent runs with the account's folder in the harness's own variable
+//! where the read names an account, so each account reads its own
+//! conversations.
 //!
 //! The agent is offered no file system and no terminal, and a request of
 //! its own is refused, so a read cannot change anything.
@@ -26,11 +33,18 @@ use crate::integrated::{Event, History, MessageState, Outcome, Said};
 use crate::records::{Records, RecordsCtx};
 use crate::transcripts::Transcript;
 
-/// How long the agent has to answer each request.
-const DEADLINE: Duration = Duration::from_secs(30);
+/// How long the agent has to start and answer each request of a listing.
+const LIST_DEADLINE: Duration = Duration::from_secs(5);
+
+/// How long one listing may take in all, over every page of every project
+/// it reads. Pages it has no time left for are not read.
+const LIST_BUDGET: Duration = Duration::from_secs(15);
+
+/// How long the agent has to start and send a past conversation again.
+const LOAD_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The most pages of a project's conversations read.
-const PAGES_MOST: usize = 20;
+const PAGES_MOST: usize = 10;
 
 /// The protocol version this side speaks, as the conversation's driver does.
 const PROTOCOL_VERSION: u64 = 1;
@@ -65,14 +79,28 @@ impl Drop for Agent {
 }
 
 impl Agent {
-    /// Starts the agent of `profile` in `folder` and initializes it.
-    fn start(profile: &'static Profile, ctx: &RecordsCtx, folder: &Path) -> Result<Agent, String> {
+    /// Starts the agent of `profile` in `folder` and initializes it, with
+    /// `deadline` to answer. The account's folder the read names, where it
+    /// names one, is in the harness's own variable.
+    fn start(
+        profile: &'static Profile,
+        ctx: &RecordsCtx,
+        folder: &Path,
+        deadline: Duration,
+    ) -> Result<Agent, String> {
         let binary = crate::env::find_on_path(ctx.vars, profile.binary)
             .ok_or_else(|| format!("{} was not found on the PATH", profile.binary))?;
         let mut command = process(&binary, ctx.vars);
         command.args(profile.args);
         prepare_process(&mut command, folder, ctx.vars);
         command.envs(profile.env.iter().copied());
+        if let Some(dir) = ctx
+            .given
+            .as_ref()
+            .filter(|_| ctx.harness.takes_account_dir())
+        {
+            command.env(ctx.harness.dir_var.as_ref(), dir);
+        }
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -98,6 +126,7 @@ impl Agent {
             caps: Value::Null,
         };
         let (answer, _) = agent.call(
+            deadline,
             "initialize",
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
@@ -112,14 +141,19 @@ impl Agent {
         Ok(agent)
     }
 
-    /// Sends a request and waits for its answer, with the `session/update`
-    /// notifications that came before it. A request of the agent's own is
-    /// refused.
-    fn call(&mut self, method: &str, params: Value) -> Result<(Value, Vec<Value>), String> {
+    /// Sends a request and waits up to `deadline` for its answer, with the
+    /// `session/update` notifications that came before it. A request of
+    /// the agent's own is refused.
+    fn call(
+        &mut self,
+        deadline: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<(Value, Vec<Value>), String> {
         let id = self.next;
         self.next += 1;
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        let until = Instant::now() + DEADLINE;
+        let until = Instant::now() + deadline;
         let mut updates = Vec::new();
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -167,17 +201,27 @@ fn resolved(folder: &Path) -> PathBuf {
 }
 
 impl AcpRecords {
-    /// The conversations the agent lists in `project`, newest first.
-    fn listed(&self, agent: &mut Agent, project: &Path) -> Result<Vec<Transcript>, String> {
+    /// The conversations the agent lists in `project`, newest first, read
+    /// before `until`.
+    fn listed(
+        &self,
+        agent: &mut Agent,
+        project: &Path,
+        until: Instant,
+    ) -> Result<Vec<Transcript>, String> {
         let folder = resolved(project);
         let mut found = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..PAGES_MOST {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
             let mut params = json!({ "cwd": folder.to_string_lossy() });
             if let Some(cursor) = &cursor {
                 params["cursor"] = json!(cursor);
             }
-            let (answer, _) = agent.call("session/list", params)?;
+            let (answer, _) = agent.call(left.min(LIST_DEADLINE), "session/list", params)?;
             for session in answer["sessions"].as_array().into_iter().flatten() {
                 let Some(id) = session["sessionId"].as_str() else {
                     continue;
@@ -218,7 +262,8 @@ impl Records for AcpRecords {
         let Some(first) = projects.first() else {
             return Vec::new();
         };
-        let Ok(mut agent) = Agent::start(self.profile, ctx, first) else {
+        let until = Instant::now() + LIST_BUDGET;
+        let Ok(mut agent) = Agent::start(self.profile, ctx, first, LIST_DEADLINE) else {
             return vec![Vec::new(); projects.len()];
         };
         if agent.caps["sessionCapabilities"].get("list").is_none() {
@@ -226,7 +271,7 @@ impl Records for AcpRecords {
         }
         projects
             .iter()
-            .map(|project| self.listed(&mut agent, project).unwrap_or_default())
+            .map(|project| self.listed(&mut agent, project, until).unwrap_or_default())
             .collect()
     }
 
@@ -242,7 +287,7 @@ impl Records for AcpRecords {
         session: &str,
     ) -> Result<History, String> {
         let folder = resolved(cwd.unwrap_or(project));
-        let mut agent = Agent::start(self.profile, ctx, &folder)?;
+        let mut agent = Agent::start(self.profile, ctx, &folder, LOAD_DEADLINE)?;
         if agent.caps["loadSession"] != true {
             return Err(format!(
                 "{} cannot send a past conversation again, so its history cannot be read",
@@ -250,6 +295,7 @@ impl Records for AcpRecords {
             ));
         }
         let (_, updates) = agent.call(
+            LOAD_DEADLINE,
             "session/load",
             json!({ "sessionId": session, "cwd": folder.to_string_lossy(), "mcpServers": [] }),
         )?;
