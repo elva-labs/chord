@@ -222,9 +222,19 @@ impl Front {
     }
 
     fn send_hello(&mut self, resume: Option<(&str, u64)>) -> u64 {
+        self.send_hello_as("test", resume)
+    }
+
+    /// A hello from the computer named `label`, with an id of its own.
+    fn hello_as(&mut self, label: &str) -> Value {
+        let id = self.send_hello_as(label, None);
+        self.answer(id)["result"].clone()
+    }
+
+    fn send_hello_as(&mut self, label: &str, resume: Option<(&str, u64)>) -> u64 {
         let mut params = json!({
-            "client": "test",
-            "label": "test",
+            "client": format!("client-{label}"),
+            "label": label,
             "protocol": [PROTOCOL_OLDEST, PROTOCOL],
             "daemon": true,
         });
@@ -391,6 +401,106 @@ fn sessions_outlive_the_connection_and_the_next_one_resumes_or_is_told_what_runs
 
     assert_eq!(home.stop(), "stopped the daemon and its sessions");
     assert_eq!(home.stop(), "no daemon runs");
+}
+
+#[test]
+fn a_message_from_a_second_computer_reaches_the_first_named_by_its_hello() {
+    let home = Home::new("daemon-two-computers");
+    let mut studio = home.front();
+    studio.hello_as("studio");
+    let int = agent(&mut studio, &home.dir, false);
+    let mut laptop = home.front();
+    laptop.hello_as("laptop");
+    let message = "22222222-2222-4222-8222-222222222222";
+    let sent = laptop.call(
+        "integrated_send",
+        json!({ "id": int, "message": message, "text": "from the laptop" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let first_of = |lines: &[Value]| {
+        lines
+            .iter()
+            .find(|l| {
+                l["event"] == "integrated_event"
+                    && l["payload"]["type"] == "message"
+                    && l["payload"]["message"] == message
+            })
+            .cloned()
+    };
+    for front in [&studio, &laptop] {
+        let heard = front.heard.until(|lines| first_of(lines).is_some());
+        let told = first_of(&heard).unwrap();
+        assert_eq!(told["payload"]["text"], "from the laptop");
+        assert_eq!(
+            told["payload"]["by"],
+            json!({ "client": "client-laptop", "label": "laptop" })
+        );
+    }
+    assert!(laptop.close().success());
+    assert!(studio.close().success());
+    assert_eq!(home.stop(), "stopped the daemon and its sessions");
+}
+
+#[test]
+fn a_second_computer_is_told_what_the_first_started_with_what_its_start_said() {
+    let home = Home::new("daemon-started-elsewhere");
+    let mut studio = home.front();
+    studio.hello_as("studio");
+    let dir = home.dir.to_path_buf();
+    let trust = json!({ "agent": "claude-code", "project": dir });
+    studio.call("integrated_trust", trust);
+    let about = json!({ "token": "tok-1", "project": dir, "title": "Write the tests" });
+    let start = json!({ "agent": "claude-code", "project": dir, "about": about });
+    let started = studio.call("integrated_start", start);
+    let int = started["result"]["id"].as_str().unwrap().to_string();
+
+    let mut laptop = home.front();
+    let hello = laptop.hello_as("laptop");
+    let listed = &hello["sessions"]["integrated"][0];
+    assert_eq!(listed["id"], int.as_str(), "{hello}");
+    assert_eq!(listed["about"]["token"], "tok-1");
+    assert_eq!(listed["startedBy"]["label"], "studio");
+    let labels: Vec<&str> = hello["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["studio", "laptop"]);
+    let running = laptop.call("running", json!({}));
+    assert_eq!(running["result"][0]["about"]["title"], "Write the tests");
+
+    // A shell the first starts now reaches the second as it starts.
+    let shell = json!({ "project": dir, "cols": 80, "rows": 24, "about": { "kind": "shell" } });
+    let pty = studio.call("pty_shell", shell)["result"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let heard = laptop.heard.until(|lines| {
+        lines
+            .iter()
+            .any(|l| l["event"] == "started" && l["payload"]["id"] == pty.as_str())
+    });
+    let told = heard
+        .iter()
+        .find(|l| l["event"] == "started" && l["payload"]["id"] == pty.as_str())
+        .unwrap();
+    assert_eq!(told["payload"]["kind"], "pty");
+    assert_eq!(told["payload"]["about"]["kind"], "shell");
+    assert_eq!(told["payload"]["startedBy"]["label"], "studio");
+
+    // The first hears the second leave.
+    assert!(laptop.close().success());
+    studio.heard.until(|lines| {
+        lines.iter().any(|l| {
+            l["event"] == "clients"
+                && l["payload"]["clients"]
+                    .as_array()
+                    .is_some_and(|c| c.len() == 1 && c[0]["label"] == "studio")
+        })
+    });
+    assert!(studio.close().success());
+    assert_eq!(home.stop(), "stopped the daemon and its sessions");
 }
 
 #[test]

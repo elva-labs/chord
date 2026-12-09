@@ -36,8 +36,9 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::caller::By;
 use crate::events::{Output, Sink};
-use crate::protocol::{agreed, dispatch, Message, Request, PTY_OUTPUT};
+use crate::protocol::{agreed, dispatch_by, Message, Request, PTY_OUTPUT};
 use crate::vt::Vt;
 use crate::Core;
 
@@ -122,13 +123,38 @@ pub enum Replay {
 }
 
 /// How a client joined: what it was replayed, the number of the latest
-/// event as it joined, and the ptys running then, each with the offsets its
-/// ring holds.
+/// event as it joined, the ptys running then, each with the offsets its
+/// ring holds, and the clients there with it among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joined {
     pub replay: Replay,
     pub latest: u64,
     pub ptys: Vec<PtyAt>,
+    pub clients: Vec<Present>,
+}
+
+/// The event that says which clients are there, whenever that changes:
+/// `{ clients }`, each a [`Present`].
+pub const CLIENTS: &str = "clients";
+
+/// How long a client that left still counts as there, so that one that
+/// connects again at once, as a reconnect does, never seems to have gone.
+const LEAVING_GRACE: Duration = Duration::from_secs(1);
+
+/// A client that is there, by the id its hello gave: the name of its
+/// computer as last given, and since when it has been there, in
+/// milliseconds since the Unix epoch. Several connections of one id are
+/// one client, there since the first of them. A client whose hello gave no
+/// id is not listed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Present {
+    pub client: String,
+    pub label: String,
+    pub since: u64,
+    /// The hub's number for its first connection, which orders clients
+    /// there since the same millisecond.
+    #[serde(skip)]
+    first: ClientId,
 }
 
 /// A running pty and the offsets of the first byte its ring holds and of
@@ -170,6 +196,11 @@ struct State {
     /// When the last client left, or the hub was made, while nobody is
     /// attached.
     empty_since: Option<Instant>,
+    /// Each client id whose last connection left within the grace, with
+    /// when it left and what it was listed as.
+    leaving: HashMap<String, (Instant, Present)>,
+    /// The clients last told, which a change is told against.
+    told: Vec<Present>,
 }
 
 struct Client {
@@ -177,6 +208,12 @@ struct Client {
     closer: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
+    /// Who the client's hello said it is, empty until one has.
+    who: By,
+    /// When it joined, in milliseconds since the Unix epoch.
+    since: u64,
+    /// The hub's number for it.
+    id: ClientId,
 }
 
 struct Logged {
@@ -197,6 +234,8 @@ impl Hub {
                 log_bytes: 0,
                 rings: HashMap::new(),
                 empty_since: Some(Instant::now()),
+                leaving: HashMap::new(),
+                told: Vec::new(),
             }),
             me: me.clone(),
         })
@@ -215,19 +254,21 @@ impl Hub {
         closer: Option<Closer>,
         after: Option<u64>,
     ) -> (ClientId, Replay) {
-        self.join(writer, closer, after, 0, |_| None)
+        self.join(writer, closer, after, 0, By::default(), |_| None)
     }
 
-    /// Takes a client as [`Hub::connect`] does, agreed on `protocol`, and
-    /// sends it the line `first` makes of how it joined ahead of anything
-    /// else: the answer to a hello, which says what the client missed. It
-    /// runs under the hub's lock, so it must not call into the core.
+    /// Takes a client as [`Hub::connect`] does, agreed on `protocol` and
+    /// named `who` by its hello, and sends it the line `first` makes of
+    /// how it joined ahead of anything else: the answer to a hello, which
+    /// says what the client missed. It runs under the hub's lock, so it
+    /// must not call into the core.
     pub fn join(
         &self,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
         after: Option<u64>,
         protocol: u32,
+        who: By,
         first: impl FnOnce(&Joined) -> Option<String>,
     ) -> (ClientId, Replay) {
         let queue = Arc::new(Queue::default());
@@ -248,6 +289,17 @@ impl Hub {
                 None => (Replay::Refused, Vec::new()),
             },
         };
+        state.clients.insert(
+            id,
+            Client {
+                queue: Arc::clone(&queue),
+                closer,
+                protocol,
+                who,
+                since: now_ms(),
+                id,
+            },
+        );
         let joined = Joined {
             replay: replay.clone(),
             latest: state.next_seq - 1,
@@ -261,24 +313,20 @@ impl Hub {
                     end: ring.end(),
                 })
                 .collect(),
+            clients: state.present(Instant::now()),
         };
         // The answer and the log's tail are bounded, so they go in whatever
-        // the queue's own limit.
+        // the queue's own limit, and nothing comes ahead of them since the
+        // lock is held.
         if let Some(line) = first(&joined) {
             queue.put(line.into(), usize::MAX);
         }
         for line in lines {
             queue.put(line, usize::MAX);
         }
-        state.clients.insert(
-            id,
-            Client {
-                queue: Arc::clone(&queue),
-                closer,
-                protocol,
-            },
-        );
+        let changed = state.changed(Instant::now());
         drop(state);
+        self.tell_clients(changed);
         let hub = self.me.clone();
         std::thread::Builder::new()
             .name(format!("hub-client-{id}"))
@@ -299,6 +347,64 @@ impl Hub {
             if state.clients.is_empty() {
                 state.empty_since = Some(Instant::now());
             }
+            self.left(&mut state, &[gone]);
+        }
+    }
+
+    /// The clients there now, as [`Present`] lists them.
+    pub fn clients(&self) -> Vec<Present> {
+        self.lock().present(Instant::now())
+    }
+
+    /// Notes the clients `gone` as leaving, where no other connection of
+    /// theirs is left, and tells which clients are there once the grace
+    /// has passed, unless one came back meanwhile.
+    fn left(&self, state: &mut State, gone: &[Client]) {
+        let now = Instant::now();
+        let mut any = false;
+        for client in gone {
+            let id = &client.who.client;
+            if id.is_empty() || state.clients.values().any(|c| c.who.client == *id) {
+                continue;
+            }
+            let (since, first) = state
+                .leaving
+                .get(id)
+                .map_or((client.since, client.id), |(_, was)| {
+                    (was.since.min(client.since), was.first.min(client.id))
+                });
+            let listed = Present {
+                client: id.clone(),
+                label: client.who.label.clone(),
+                since,
+                first,
+            };
+            state.leaving.insert(id.clone(), (now, listed));
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        let hub = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name("hub-leaving".into())
+            .spawn(move || {
+                std::thread::sleep(LEAVING_GRACE);
+                if let Some(hub) = hub.upgrade() {
+                    let changed = hub.lock().changed(Instant::now());
+                    hub.tell_clients(changed);
+                }
+            });
+        if spawned.is_err() {
+            // No thread to wait the grace out: told at the next change.
+            state.leaving.clear();
+        }
+    }
+
+    /// Tells every client which clients are there, where that changed.
+    fn tell_clients(&self, changed: Option<Vec<Present>>) {
+        if let Some(clients) = changed {
+            self.emit(CLIENTS, json!({ "clients": clients }));
         }
     }
 
@@ -306,6 +412,16 @@ impl Hub {
     /// has gone.
     pub fn protocol(&self, client: ClientId) -> u32 {
         self.lock().clients.get(&client).map_or(0, |c| c.protocol)
+    }
+
+    /// Who `client`'s hello said it is: empty until one has, or once it
+    /// has gone.
+    pub fn who(&self, client: ClientId) -> By {
+        self.lock()
+            .clients
+            .get(&client)
+            .map(|c| c.who.clone())
+            .unwrap_or_default()
     }
 
     /// How many clients are attached.
@@ -334,9 +450,9 @@ impl Hub {
         queue.drained(patience)
     }
 
-    /// Runs one request from `client` against `core` and answers it to that
-    /// client alone. A pty the request starts has the asker attached to it
-    /// from its first byte.
+    /// Runs one request from `client` against `core`, with the client as
+    /// its caller, and answers it to that client alone. A pty the request
+    /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
         let result = if request.method == PTY_ATTACH {
             self.pty_attach(client, request.params)
@@ -354,13 +470,31 @@ impl Hub {
                     true
                 })
             };
-            dispatch(core, &request.method, request.params, make_output)
-        };
-        if let Some(picked) = agreed(&request.method, &result) {
-            if let Some(c) = self.lock().clients.get_mut(&client) {
-                c.protocol = picked;
+            let who = if request.method == "hello" {
+                By::from_hello(&request.params)
+            } else {
+                self.who(client)
+            };
+            let named = who.clone();
+            let result = dispatch_by(
+                core,
+                &request.method,
+                request.params,
+                Some(who),
+                make_output,
+            );
+            if let Some(picked) = agreed(&request.method, &result) {
+                let mut state = self.lock();
+                if let Some(c) = state.clients.get_mut(&client) {
+                    c.protocol = picked;
+                    c.who = named;
+                }
+                let changed = state.changed(Instant::now());
+                drop(state);
+                self.tell_clients(changed);
             }
-        }
+            result
+        };
         let answer = match result {
             Ok(result) => Message::ok(request.id, result),
             Err(error) => Message::err(request.id, error),
@@ -566,6 +700,7 @@ impl Hub {
     /// back their closers to run once the lock is let go.
     fn cut(&self, state: &mut State, over: &[ClientId]) -> Vec<Closer> {
         let mut closers = Vec::new();
+        let mut gone_all = Vec::new();
         for client in over {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
@@ -573,7 +708,11 @@ impl Hub {
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);
                 }
+                gone_all.push(gone);
             }
+        }
+        if !gone_all.is_empty() {
+            self.left(state, &gone_all);
         }
         if !over.is_empty() && state.clients.is_empty() && state.empty_since.is_none() {
             state.empty_since = Some(Instant::now());
@@ -630,6 +769,56 @@ impl Hub {
 }
 
 impl State {
+    /// The clients there at `now`: those connected, by id, and those that
+    /// left within the grace and have not come back.
+    fn present(&mut self, now: Instant) -> Vec<Present> {
+        self.leaving
+            .retain(|_, (left, _)| now.saturating_duration_since(*left) < LEAVING_GRACE);
+        let mut by_id: HashMap<&str, Present> = HashMap::new();
+        for client in self.clients.values() {
+            let id = client.who.client.as_str();
+            if id.is_empty() {
+                continue;
+            }
+            let entry = by_id.entry(id).or_insert_with(|| Present {
+                client: id.to_string(),
+                label: client.who.label.clone(),
+                since: client.since,
+                first: client.id,
+            });
+            if client.id >= entry.first {
+                entry.label = client.who.label.clone();
+            }
+            entry.since = entry.since.min(client.since);
+            entry.first = entry.first.min(client.id);
+        }
+        for (id, (_, was)) in &self.leaving {
+            match by_id.get_mut(id.as_str()) {
+                Some(back) => {
+                    back.since = back.since.min(was.since);
+                    back.first = back.first.min(was.first);
+                }
+                None => {
+                    by_id.insert(id.as_str(), was.clone());
+                }
+            }
+        }
+        let mut listed: Vec<Present> = by_id.into_values().collect();
+        listed.sort_by_key(|present| (present.first, present.since));
+        listed
+    }
+
+    /// The clients there at `now`, where they are not those last told,
+    /// which they then are.
+    fn changed(&mut self, now: Instant) -> Option<Vec<Present>> {
+        let present = self.present(now);
+        if present == self.told {
+            return None;
+        }
+        self.told = present.clone();
+        Some(present)
+    }
+
     /// The logged lines after `after`, where the log holds every one of
     /// them; None where it does not or the number is not one given yet.
     fn tail(&self, after: u64) -> Option<Vec<Arc<str>>> {
@@ -731,6 +920,13 @@ fn output_line(pty: &str, offset: u64, data: &str, jump: Option<&str>) -> String
         }
     }
     json!({ "event": PTY_OUTPUT, "payload": payload }).to_string()
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// How many of a pty's bytes fit in `room` bytes of queue once encoded.
@@ -1318,6 +1514,84 @@ mod tests {
         hub.leave(b);
         assert_eq!(hub.attached(), 0);
         assert!(hub.empty_since().expect("empty again") >= made);
+    }
+
+    fn named(label: &str) -> By {
+        By {
+            client: format!("client-{label}"),
+            label: label.to_string(),
+        }
+    }
+
+    /// Joins a client named `label`, and hands back the clients it was
+    /// told were there as it joined.
+    fn join_as(hub: &Hub, lines: &Lines, label: &str) -> (ClientId, Vec<String>) {
+        let mut told = Vec::new();
+        let (id, _) = hub.join(lines.writer(), None, None, 1, named(label), |joined| {
+            told = joined.clients.iter().map(|c| c.label.clone()).collect();
+            None
+        });
+        (id, told)
+    }
+
+    /// The labels of each `clients` event heard, in order.
+    fn clients_told(lines: &[Value]) -> Vec<Vec<String>> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == CLIENTS)
+            .map(|line| {
+                line["payload"]["clients"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["label"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_client_is_told_who_joins_and_who_leaves() {
+        let hub = Hub::new(Limits::default());
+        let studio = Lines::default();
+        let (_, told) = join_as(&hub, &studio, "studio");
+        assert_eq!(told, ["studio"]);
+        let laptop = Lines::default();
+        let (gone, told) = join_as(&hub, &laptop, "laptop");
+        assert_eq!(told, ["studio", "laptop"]);
+        laptop.until(|lines| clients_told(lines) == [vec!["studio", "laptop"]]);
+        // A client with no id of its own is there but not listed.
+        hub.connect(Lines::default().writer(), None, None);
+        hub.leave(gone);
+        let heard = studio.until(|lines| clients_told(lines).len() == 3);
+        assert_eq!(
+            clients_told(&heard),
+            [vec!["studio"], vec!["studio", "laptop"], vec!["studio"]]
+        );
+        assert_eq!(hub.clients().len(), 1);
+    }
+
+    #[test]
+    fn a_client_that_connects_again_at_once_never_seems_to_have_gone() {
+        let hub = Hub::new(Limits::default());
+        let studio = Lines::default();
+        join_as(&hub, &studio, "studio");
+        let (first, _) = join_as(&hub, &Lines::default(), "laptop");
+        let since = hub.clients()[1].since;
+        hub.leave(first);
+        let (again, told) = join_as(&hub, &Lines::default(), "laptop");
+        assert_eq!(told, ["studio", "laptop"]);
+        assert_eq!(hub.clients()[1].since, since, "there since it first came");
+        // Two connections of one client are one entry.
+        let (second, _) = join_as(&hub, &Lines::default(), "laptop");
+        assert_eq!(hub.clients().len(), 2);
+        hub.leave(second);
+        hub.leave(again);
+        let heard = studio.until(|lines| clients_told(lines).len() == 3);
+        assert_eq!(
+            clients_told(&heard),
+            [vec!["studio"], vec!["studio", "laptop"], vec!["studio"]]
+        );
     }
 
     #[test]

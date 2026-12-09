@@ -798,6 +798,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                     text: Some(text),
                     images,
                     goal: false,
+                    by: None,
                 },
             );
             push(&mut out, now, Event::TurnStarted { messages: vec![id] });
@@ -829,6 +830,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                             text: Some(text),
                             images,
                             goal: false,
+                            by: None,
                         },
                     );
                 }

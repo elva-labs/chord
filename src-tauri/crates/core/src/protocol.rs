@@ -251,6 +251,10 @@ struct SpawnParams {
     plugin_start: Option<String>,
     cols: u16,
     rows: u16,
+    /// What the window says of the terminal, for a window that did not
+    /// start it.
+    #[serde(default)]
+    about: Value,
 }
 
 #[derive(Deserialize)]
@@ -324,6 +328,10 @@ struct IntegratedStartParams {
     /// directory.
     #[serde(default)]
     account: Option<crate::account::Dirs>,
+    /// What the window says of the session, for a window that did not
+    /// start it.
+    #[serde(default)]
+    about: Value,
 }
 
 #[derive(Deserialize)]
@@ -548,6 +556,10 @@ struct ShellParams {
     project: PathBuf,
     cols: u16,
     rows: u16,
+    /// What the window says of the shell, for a window that did not
+    /// start it.
+    #[serde(default)]
+    about: Value,
 }
 
 /// A session's notes, by its token.
@@ -924,9 +936,32 @@ pub struct ManifestSwitchParams {
     pub hash: Option<String>,
 }
 
-/// Runs one request against the core. A pty started here gets its output
-/// from `make_output`, given the new pty's id.
+/// Runs one request against the core, with no client as its caller. A
+/// pty started here gets its output from `make_output`, given the new
+/// pty's id.
 pub fn dispatch(
+    core: &Core,
+    method: &str,
+    params: Value,
+    make_output: impl FnOnce(&str) -> Output,
+) -> Result<Value, String> {
+    dispatch_by(core, method, params, None, make_output)
+}
+
+/// Runs one request against the core as [`dispatch`] does, with `by` as
+/// its caller: the client of a daemon that asked, which the events of what
+/// it does name.
+pub fn dispatch_by(
+    core: &Core,
+    method: &str,
+    params: Value,
+    by: Option<crate::caller::By>,
+    make_output: impl FnOnce(&str) -> Output,
+) -> Result<Value, String> {
+    crate::caller::acting(by, || run(core, method, params, make_output))
+}
+
+fn run(
     core: &Core,
     method: &str,
     params: Value,
@@ -958,7 +993,7 @@ pub fn dispatch(
         }
         "pty_spawn" => {
             let p: SpawnParams = parse(params)?;
-            value(core.spawn(
+            let spawned = core.spawn(
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
@@ -982,11 +1017,13 @@ pub fn dispatch(
                 p.cols,
                 p.rows,
                 make_output,
-            )?)
+            )?;
+            core.started("pty", &spawned.pty_id, p.about);
+            value(spawned)
         }
         "integrated_start" => {
             let p: IntegratedStartParams = parse(params)?;
-            value(core.integrated_start(
+            let started = core.integrated_start(
                 &p.agent,
                 &p.project,
                 p.cwd.as_deref(),
@@ -1013,7 +1050,9 @@ pub fn dispatch(
                 p.joining,
                 p.wrap_up_at,
                 p.account,
-            )?)
+            )?;
+            core.started("integrated", &started.id, p.about);
+            value(started)
         }
         "integrated_trust" => {
             let p: IntegratedTrustParams = parse(params)?;
@@ -1141,7 +1180,16 @@ pub fn dispatch(
         }
         "integrated_rewind" => {
             let p: IntegratedRewindParams = parse(params)?;
-            value(core.integrated_rewind(&p.id, &p.message, p.conversation, p.files.as_deref())?)
+            let went =
+                core.integrated_rewind(&p.id, &p.message, p.conversation, p.files.as_deref())?;
+            // A session started again to go back runs on as the one it
+            // replaces, as its start said of it.
+            if let Some(again) = went.id.as_deref().filter(|again| *again != p.id) {
+                if let Some(entry) = core.started_entry(&p.id) {
+                    core.started("integrated", again, entry.about);
+                }
+            }
+            value(went)
         }
         "integrated_held" => {
             let p: IntegratedHistoryParams = parse(params)?;
@@ -1192,6 +1240,7 @@ pub fn dispatch(
             core.integrated_stop(&p.id)?;
             Ok(Value::Null)
         }
+        "running" => Ok(json!(core.running())),
         "sessions_stop_all" => {
             // Every agent and terminal this core runs, for a desktop that
             // asked to stop what runs on the machine.
@@ -1201,7 +1250,9 @@ pub fn dispatch(
         }
         "pty_shell" => {
             let p: ShellParams = parse(params)?;
-            value(core.shell(&p.project, p.cols, p.rows, make_output)?)
+            let id = core.shell(&p.project, p.cols, p.rows, make_output)?;
+            core.started("pty", &id, p.about);
+            value(id)
         }
         "project_info" => {
             let p: PathParams = parse(params)?;
@@ -2187,7 +2238,7 @@ mod tests {
     #[test]
     fn the_methods_answered_are_the_ones_on_record() {
         let source = include_str!("protocol.rs").replace("\r\n", "\n");
-        let start = source.find("pub fn dispatch(").expect("the dispatcher");
+        let start = source.find("\nfn run(").expect("the dispatcher");
         let end = start + source[start..].find("\n}\n").expect("its end");
         let mut found: Vec<&str> = source[start..end]
             .lines()

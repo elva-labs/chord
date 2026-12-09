@@ -3154,3 +3154,125 @@ fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
     assert!(!hub.flush(never_reads, Duration::ZERO));
     h.stop();
 }
+
+fn computer(label: &str) -> crate::caller::By {
+    crate::caller::By {
+        client: format!("client-{label}"),
+        label: label.to_string(),
+    }
+}
+
+#[test]
+fn of_two_clients_answering_one_question_the_first_wins_and_is_named() {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}"#,
+        r#"expect "request_id":"q1""#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("two-answers", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let answering: Vec<_> = ["studio", "laptop"]
+        .into_iter()
+        .map(|label| {
+            let (sessions, id) = (Arc::clone(&h.sessions), h.id.clone());
+            std::thread::spawn(move || {
+                crate::caller::acting(Some(computer(label)), || {
+                    reply(&sessions, &id, "q1", Some(&[vec!["Red".into()]]))
+                })
+                .map(|()| label)
+            })
+        })
+        .collect();
+    let outcomes: Vec<Result<&str, String>> =
+        answering.into_iter().map(|t| t.join().unwrap()).collect();
+    let won: Vec<&str> = outcomes.iter().filter_map(|o| o.clone().ok()).collect();
+    assert_eq!(won.len(), 1, "{outcomes:?}");
+    let refused = outcomes.iter().find_map(|o| o.clone().err()).unwrap();
+    assert!(refused.contains("not waiting"), "{refused}");
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["by"]["label"], won[0]);
+    assert_eq!(answered[0]["by"]["client"], format!("client-{}", won[0]));
+    h.stop();
+}
+
+#[test]
+fn messages_from_two_clients_go_in_the_order_taken_each_naming_its_sender() {
+    let scenario = [
+        READY,
+        r#"expect "first""#,
+        TAKE,
+        INIT,
+        r#"expect "second""#,
+        DONE,
+        TAKE,
+        INIT,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("two-senders", &scenario);
+    h.until_type("ready");
+    let first = crate::caller::acting(Some(computer("studio")), || h.send("first"));
+    h.until_type("turnStarted");
+    let second = crate::caller::acting(Some(computer("laptop")), || h.send("second"));
+    h.until(|e| e["type"] == "message" && e["state"] == "queued");
+    let told: Vec<(Value, Value, Value)> = h
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "message" && e.get("text").is_some_and(|t| !t.is_null()))
+        .map(|e| {
+            (
+                e["message"].clone(),
+                e["state"].clone(),
+                e["by"]["label"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!(first), json!("sent"), json!("studio")),
+            (json!(second), json!("queued"), json!("laptop")),
+        ]
+    );
+    h.until_type("turnEnded");
+    h.until_type("turnEnded");
+    let started: Vec<Value> = h
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "turnStarted")
+        .map(|e| e["messages"].clone())
+        .collect();
+    assert_eq!(started, [json!([first]), json!([second])]);
+    h.stop();
+}
+
+#[test]
+fn a_stop_names_the_client_and_nothing_is_named_with_no_caller() {
+    let scenario = [READY, r#"expect "first""#, TAKE, INIT, "drain"].join("\n");
+    let h = start("stop-by", &scenario);
+    h.until_type("ready");
+    let mine = h.send("first");
+    h.until_type("turnStarted");
+    let first = h
+        .events()
+        .into_iter()
+        .find(|e| e["type"] == "message" && e["message"] == mine.as_str())
+        .unwrap();
+    assert!(first.get("by").is_none(), "{first}");
+    crate::caller::acting(Some(computer("studio")), || {
+        stop(&h.sessions, &h.id).unwrap()
+    });
+    let ended = h.until_type("ended").pop().unwrap();
+    assert_eq!(ended["by"]["label"], "studio");
+}

@@ -1340,15 +1340,28 @@ pub fn reset_to(app: AppHandle, host: &str, id: &str, channel: tauri::ipc::Chann
     })
 }
 
-/// The hello this app opens every connection with: who it is, an id kept
-/// for the app's run and this machine's name, the protocols it speaks, and
-/// that it wants the daemon that keeps sessions between connections.
-fn introduction() -> Value {
+/// This app as a client of the machines it reaches: the id it keeps
+/// across its runs, read once a run, and this computer's name.
+pub fn client_by() -> chord_core::caller::By {
     static CLIENT: OnceLock<String> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| uuid::Uuid::new_v4().to_string());
+    let client = CLIENT.get_or_init(|| match files() {
+        Ok(files) => files.client_id(),
+        Err(_) => uuid::Uuid::new_v4().to_string(),
+    });
+    chord_core::caller::By {
+        client: client.clone(),
+        label: chord_core::account_here::host_name().to_string(),
+    }
+}
+
+/// The hello this app opens every connection with: who it is, as
+/// [`client_by`] says, the protocols it speaks, and that it wants the
+/// daemon that keeps sessions between connections.
+fn introduction() -> Value {
+    let by = client_by();
     json!({
-        "client": client,
-        "label": chord_core::account_here::host_name(),
+        "client": by.client,
+        "label": by.label,
         "protocol": [PROTOCOL_OLDEST, PROTOCOL],
         "daemon": true,
     })
