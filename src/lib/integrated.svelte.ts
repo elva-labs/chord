@@ -1756,7 +1756,14 @@ export async function readAgain(key: string, handle: string, line: string | null
   if (how === "up" && line !== null) fresh.readAgainAt(said, line);
   if (how === "gone") {
     const session = byKey(key);
-    if (session !== null) ended(session, link, null, false);
+    if (session !== null) endedThere(session, link);
+  }
+  // The read did not reach the machine: the row keeps its handle and the
+  // thread it had, so the next time the machine is back it is read again.
+  if (how === "failed" && link.handle === null) {
+    link.handle = handle;
+    byHandle.set(handle, key);
+    link.conversation = was;
   }
   return how;
 }
@@ -1766,6 +1773,14 @@ export function endedAway(key: string) {
   const link = links.get(key);
   const session = byKey(key);
   if (link === undefined || session === null || link.handle === null) return;
+  endedThere(session, link);
+}
+
+/** The row and its thread end as the agent's own end would end them: the
+    turn that was cut off stops working. */
+function endedThere(session: Session, link: Link) {
+  link.conversation.apply({ type: "state", state: "idle" });
+  link.conversation.apply({ type: "ended", code: null, clean: false });
   ended(session, link, null, false);
 }
 

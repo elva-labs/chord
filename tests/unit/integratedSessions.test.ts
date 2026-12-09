@@ -23,6 +23,8 @@ import {
   linkFor,
   listenIntegrated,
   startMode,
+  readAgain,
+  endedAway,
   reattach,
   reply,
   resetIntegrated,
@@ -2858,6 +2860,39 @@ describe("a session the core still runs after a reload", () => {
     const row = reopened(PROJECT, "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, before.handle)).toBe("failed");
     expect(byKey(row.key)!.status).toBe("dormant");
+  });
+});
+
+describe("a session read again when its machine is back", () => {
+  it("keeps its handle and its thread when the read does not reach the machine, and reads again next time", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    const thread = conversationOf(key);
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    expect(await readAgain(key, handle, null)).toBe("failed");
+    expect(handleOf(key)).toBe(handle);
+    expect(conversationOf(key)).toBe(thread);
+    expect(byKey(key)!.status).toBe("running");
+    // Its events still reach it, and a message is not a second start.
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    expect(conversationOf(key).working).toBe(true);
+    seam.integratedSnapshot = snapshot;
+    expect(await readAgain(key, handle, null)).toBe("up");
+    expect(handleOf(key)).toBe(handle);
+  });
+
+  it("stops working where it ended while the window was away", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    expect(conversationOf(key).working).toBe(true);
+    endedAway(key);
+    expect(conversationOf(key).working).toBe(false);
+    expect(byKey(key)!.working).toBe(false);
+    expect(handleOf(key)).toBeNull();
   });
 });
 
