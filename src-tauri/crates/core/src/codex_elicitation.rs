@@ -150,10 +150,7 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
     if properties.len() > FIELDS_KEEP {
         return None;
     }
-    let asker = match params["serverName"].as_str().map(str::trim) {
-        Some(server) if !server.is_empty() => format!("The {server} MCP server asks"),
-        _ => "An MCP server asks".to_string(),
-    };
+    let asker = format!("{} asks", server(params["serverName"].as_str()));
     let message = words(&params["message"]);
     let lead = match &message {
         Some(message) => format!("{asker}: {message}"),
@@ -220,6 +217,28 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
         fields.push(Field { key, label, takes });
     }
     Some((Form { fields }, questions))
+}
+
+/// An MCP server as a sentence starts with it: by its name, or as an MCP
+/// server where it has none.
+pub(crate) fn server(name: Option<&str>) -> String {
+    match name.map(str::trim) {
+        Some(name) if !name.is_empty() => format!("The {name} MCP server"),
+        _ => "An MCP server".to_string(),
+    }
+}
+
+/// A server's name as one word of a command typed in a shell, quoted
+/// where it holds anything but letters, digits, `-`, `_` and `.`.
+pub(crate) fn shell_word(name: &str) -> String {
+    if name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        name.to_string()
+    } else {
+        crate::hook::shell_quote(name)
+    }
 }
 
 /// What a field takes and the options it is picked from, none where it

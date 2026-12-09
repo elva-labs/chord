@@ -3797,14 +3797,19 @@ impl AppServer {
                 self.notice(NoticeLevel::Warning, message, out);
             }
             "mcpServer/startupStatus/updated" if params["status"] == "failed" => {
-                let name = params["name"].as_str().unwrap_or("an");
+                let name = params["name"].as_str();
+                let server = crate::codex_elicitation::server(name);
                 let message = match text(&params["error"]).filter(|e| !e.is_empty()) {
-                    _ if params["failureReason"] == "reauthenticationRequired" => format!(
-                        "The {name} MCP server needs you to sign in again: \
-                         run codex mcp login {name} in a terminal"
-                    ),
-                    Some(error) => format!("The {name} MCP server could not start: {error}"),
-                    None => format!("The {name} MCP server could not start"),
+                    _ if params["failureReason"] == "reauthenticationRequired" => match name {
+                        Some(name) if !name.trim().is_empty() => format!(
+                            "{server} needs you to sign in again: run codex mcp login {} \
+                             in a terminal",
+                            crate::codex_elicitation::shell_word(name)
+                        ),
+                        _ => format!("{server} needs you to sign in again"),
+                    },
+                    Some(error) => format!("{server} could not start: {error}"),
+                    None => format!("{server} could not start"),
                 };
                 self.notice(NoticeLevel::Warning, Some(message), out);
             }
@@ -4066,7 +4071,7 @@ impl AppServer {
                     return;
                 }
                 // A link to open, or a form the questions cannot draw.
-                let server = params["serverName"].as_str().unwrap_or("an");
+                let server = crate::codex_elicitation::server(params["serverName"].as_str());
                 out.writes.push(
                     json!({ "id": id, "result": { "action": "decline", "content": null } })
                         .to_string(),
@@ -4074,7 +4079,7 @@ impl AppServer {
                 self.notice(
                     NoticeLevel::Warning,
                     Some(format!(
-                        "The {server} MCP server asked for something Chord cannot show, \
+                        "{server} asked for something Chord cannot show, \
                          and was told no"
                     )),
                     out,

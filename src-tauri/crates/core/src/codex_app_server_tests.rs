@@ -1555,6 +1555,28 @@ fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
 }
 
 #[test]
+fn a_server_name_that_is_not_one_shell_word_is_quoted_in_the_login_command() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": "my docs", "status": "failed", "error": null,
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "The my docs MCP server needs you to sign in again: \
+                      run codex mcp login 'my docs' in a terminal"
+                .into(),
+        }]
+    );
+}
+
+#[test]
 fn a_server_that_needs_signing_in_again_says_how() {
     let mut driver = ready();
     let out = events(
