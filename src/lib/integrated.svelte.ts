@@ -1,6 +1,7 @@
 import { heldHere } from "$lib/movedAway.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { withoutArrowControls } from "$lib/strayKeys";
 import { dirFor, dirsFor } from "$lib/accounts.svelte";
 import { carriedBy, carries, filesBackNote, ownImages, spoken, typedWords, unansweredNote } from "$lib/instructions";
@@ -195,7 +196,8 @@ export type SignInState =
 export class Link {
   /** The core's id for the session, while it runs. */
   handle = $state<string | null>(null);
-  conversation: Conversation;
+  /** Made anew when the session is read again from its machine. */
+  conversation = $state() as Conversation;
   /** The start was refused because the folder is not trusted yet. */
   untrusted = $state(false);
   /** A start, a trust or an attach is on its way. */
@@ -794,6 +796,8 @@ export async function launch(key: string): Promise<void> {
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   if (link.attaching !== null && (await link.attaching)) return;
+  if (link.handle !== null || link.busy) return;
+  if (kept.has(key) && (await tookUpKept(key))) return;
   if (link.handle !== null || link.busy) return;
   link.busy = true;
   link.untrusted = false;
@@ -1612,6 +1616,7 @@ export async function resume(key: string): Promise<void> {
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   if (link.handle !== null || link.busy) return;
+  if (kept.has(key) && (await tookUpKept(key))) return;
   if (session.id !== null) {
     const conversation = link.conversation;
     const said = conversation.order.length > 0 || Object.keys(conversation.turns).length > 0;
@@ -1637,6 +1642,54 @@ function again(session: Session) {
     again, the core runs no such session, or the core could not be asked
     for a passing reason and may still run it. */
 export type Reattached = "up" | "gone" | "failed";
+
+/** Rows on another machine whose session could not be taken up because
+    the machine was out of reach, by row key: the handle it may still run
+    under there, kept in the record and tried again once the machine is
+    back. No run starts for such a row while its session may still run. */
+const kept = new SvelteMap<string, { handle: string; spoken: boolean }>();
+
+function keepToTakeUp(key: string, handle: string, spoken: boolean) {
+  const session = byKey(key);
+  if (session === null || hostOf(session.project) === null) return;
+  kept.set(key, { handle, spoken });
+}
+
+/** The handle a row's session may still run under on a machine that was
+    out of reach when it was to be taken up, or null. */
+export function keptHandle(key: string): string | null {
+  return kept.get(key)?.handle ?? null;
+}
+
+/** Tries again to take up each session on `host` that could not be
+    taken up while it was out of reach. */
+export function retakeConversations(host: string) {
+  for (const [key, { handle, spoken }] of [...kept]) {
+    const session = byKey(key);
+    if (session === null) {
+      kept.delete(key);
+      continue;
+    }
+    if (hostOf(session.project) !== host || linkFor(key).busy || handleOf(key) !== null) continue;
+    // A row that was to start while it waited starts once the machine
+    // says it runs the session no longer.
+    void reattach(key, handle, spoken).then((how) => {
+      if (how === "gone" && byKey(key)?.status === "starting") void launch(key);
+    });
+  }
+}
+
+/** Before a row starts a run: where its session may still run on a
+    machine, that session is taken up instead. True when the row is not to
+    start a run: it took the session up, or the machine is still out of
+    reach and the session may run there yet, which leaves a row that was
+    starting to wait as it is until the machine is back. */
+async function tookUpKept(key: string): Promise<boolean> {
+  const waiting = kept.get(key);
+  if (waiting === undefined) return false;
+  const how = await reattach(key, waiting.handle, waiting.spoken);
+  return how !== "gone";
+}
 
 /** What the core answers, in part, for a handle it runs no session under. */
 const NO_SUCH_SESSION = "no such session";
@@ -1711,12 +1764,16 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
       // briefed with its next message still.
       if (snapshot.ready !== null) briefingKept(key, snapshot.ready.sessionId);
       void rejoined(key);
+      kept.delete(key);
       return "up";
     } catch (error) {
       link.held = null;
       if (byHandle.get(handle) === key) byHandle.delete(handle);
       const said = message(error);
-      return said === ANOTHER_SESSION || said.includes(NO_SUCH_SESSION) || said === "the agent ended" ? "gone" : "failed";
+      const gone = said === ANOTHER_SESSION || said.includes(NO_SUCH_SESSION) || said === "the agent ended";
+      if (gone) kept.delete(key);
+      else keepToTakeUp(key, handle, spoken);
+      return gone ? "gone" : "failed";
     } finally {
       link.busy = false;
     }
@@ -1732,6 +1789,57 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     if (link.attaching === attaching) link.attaching = null;
   });
   return attempt;
+}
+
+/**
+ * Reads a session again from its machine, which could not send what the
+ * window missed: the conversation is laid anew from the session's
+ * transcript and snapshot. With a line, the session was on screen, and the
+ * line is drawn where the thread was redrawn: after the message the turn
+ * that was cut off answered.
+ */
+export async function readAgain(key: string, handle: string, line: string | null): Promise<Reattached> {
+  const link = linkFor(key);
+  if (link.handle !== null && byHandle.get(link.handle) === key) byHandle.delete(link.handle);
+  link.handle = null;
+  const was = link.conversation;
+  const said = was.entries.filter((entry) => entry.kind === "user").length;
+  const fresh = new Conversation(clock);
+  fresh.keptTeamLines = was.keptTeamLines;
+  fresh.settings = was.settings;
+  link.conversation = fresh;
+  const how = await reattach(key, handle);
+  if (how === "up" && line !== null) fresh.readAgainAt(said, line);
+  if (how === "gone") {
+    const session = byKey(key);
+    if (session !== null) endedThere(session, link);
+  }
+  // The read did not reach the machine: the row keeps its handle and the
+  // thread it had, so the next time the machine is back it is read again.
+  if (how === "failed" && link.handle === null) {
+    kept.delete(key);
+    link.handle = handle;
+    byHandle.set(handle, key);
+    link.conversation = was;
+  }
+  return how;
+}
+
+/** A session ended on its machine while the window was away from it. */
+export function endedAway(key: string) {
+  const link = links.get(key);
+  const session = byKey(key);
+  if (link === undefined || session === null || link.handle === null) return;
+  endedThere(session, link);
+}
+
+/** The row and its thread end as the agent's own end would end them: the
+    turn that was cut off stops working, and the thread stops where it
+    stood, as nothing here heard how the turn went. */
+function endedThere(session: Session, link: Link) {
+  link.conversation.apply({ type: "state", state: "idle" });
+  link.conversation.endedUnheard();
+  ended(session, link, null, false);
 }
 
 /** What goes ahead of the user's words in a message to a session, and
@@ -3396,6 +3504,7 @@ function message(error: unknown): string {
 export function resetIntegrated(time: () => number = Date.now) {
   links.clear();
   byHandle.clear();
+  kept.clear();
   early.clear();
   stopped.clear();
   ending.clear();

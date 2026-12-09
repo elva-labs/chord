@@ -118,7 +118,9 @@ the daemon is one client.
 calls that block for their answer, events to a callback, and a pty's bytes
 to the output attached for it. Bytes that arrive before anyone attached are
 kept until they do. Whatever joins two stdios will carry it; ssh is what
-does.
+does. When the process goes away the connection can be opened again over a
+new one, and picks up where it was, as
+[below](#when-the-connection-goes-away) describes.
 
 **The router** reads a path or id: plain means the core here, `ssh://host/…`
 or `ssh://host#pty-1` means the connection to `host`, opened the first time
@@ -213,14 +215,104 @@ or a name in your ssh configuration that reaches the machine its own way,
 through a jump host, a cloud provider's session manager or anything else
 ssh can be told, named in the second field of the Remote dialog.
 
+## When the connection goes away
+
+The desktop asks for the daemon, so a connection that drops ends nothing
+on the machine: its sessions and terminals run on there. The desktop tries
+the connection again at once, then after 2, 4, 8, 16 and 30 seconds, and
+every 30 seconds after that. It tries again at once when the computer
+wakes, when its network changes, and when the user presses Try now. While
+the computer has no network at all it waits for one rather than trying.
+
+A connection that dropped while the computer slept often still looks open
+when it wakes, since ssh notices a dead connection only after a minute or
+more. So on waking the desktop asks every connected machine to answer
+within 5 seconds, and takes one that does not for lost, which starts its
+tries at once. A system says it woke before it has joined its network, so
+the asking waits up to 30 seconds for a network, and then 3 seconds more;
+with none by then it asks nothing, and leaves a dead connection to ssh. A
+machine whose daemon does not keep its sessions is never asked, since
+losing its connection would end them. macOS says when it wakes. Linux and Windows say nothing an
+app can hear without more privileges, so there the desktop looks at the
+clocks every 5 seconds and counts a look that comes 10 seconds or more late
+as a wake. That hears a wake up to 5 seconds after it, also takes the clock
+being set forward for one, and cannot tell a wake the system made for
+upkeep from one with a user at it; an extra check of the connections is
+all either costs. Connect in the remote picker on a machine that was let
+go of tries it as Try now does, and keeps trying if that first try fails.
+
+Each try opens a new process and sends a `hello` naming the daemon's run
+it was connected to and the last event it heard. When the daemon is the
+same run and still keeps every event after that one, it sends them, and
+each terminal is sent its bytes from the first one the window did not
+have: the window carries on as if nothing had happened, a reply that was
+streaming included. Otherwise the daemon answers with what runs there.
+Each conversation still running is read again from its snapshot and its
+transcript, as after a reload, which loses the part of a reply that was
+streaming and not yet written down; the one on screen says "Read again
+from" the machine where its thread was redrawn. A session or a terminal
+that is no longer there ended while the window was away, and its row says
+so, or says it was stopped by the idle limit. Git status and the project's
+details are read again either way.
+
+A terminal's bytes may have moved on further than the daemon keeps. The
+terminal is then reset, put back into the modes the program had set
+before the kept bytes start, such as the alternate screen, mouse reporting
+and bracketed paste, and given the bytes from the oldest kept, starting at
+a point between two escape sequences. A line atop it says the earlier
+output is no longer kept, until the user types in the terminal. A terminal
+that falls behind its own output while connected, such as one printing a
+large file, is reset the same way but says nothing. The modes put back are
+those named; the scroll region, origin mode and a line-drawing character
+set are not, so a program that set them draws plain letters for its lines
+until it next redraws.
+
+While a machine is out of reach its rows are dimmed and say Reconnecting,
+the conversation stays readable but takes no message, its terminals take
+no typing, and the changes pane is dimmed. After the first try fails, a
+line under each of the machine's projects says it cannot be reached, when
+the next try is, and offers Try now. The project's menu holds Disconnect,
+which closes the connection, leaves everything running there and stops
+trying until the user connects again, in later runs of the app too, and
+Stop sessions, which asks first
+and then ends every session and terminal on the machine. Quitting the app
+asks first when a session there is working or waiting on the user, or a
+shell there is busy, and offers to stop them there before quitting; idle
+ones are left to the daemon's idle limit. The stop is offered only for a
+machine in reach, and the question says when one is not. Where a machine
+does not say it stopped them within 10 seconds, the question stays and says
+so rather than quitting.
+
+A window that opens or loads while a machine is out of reach asks the
+desktop where it stands, so it shows the machine as Reconnecting or
+Disconnected from the start.
+
+## When the app opens again
+
+Conversations on another machine are taken up again by their handle, as
+after a reload. Terminal sessions and shells there are kept on record with
+their pty, and when the app or the window opens they are shown again with
+what the machine still keeps of their output, rather than resumed or
+started anew, so a dev server left running in a shell is in reach again. A
+terminal the machine no longer runs leaves its row to be resumed, and its
+shell goes. One that ended there while the app was closed ends here too,
+with its code.
+
+A machine out of reach as the app or the window opens keeps all of this:
+its conversations, terminal sessions and shells wait, saying they are
+reconnecting, and are taken up once it is back. Until then no new run
+starts for a conversation, so one still running there is never doubled.
+A machine whose first connection of the app's run fails is Reconnecting
+from then on, with the same tries and the same line as one that was lost,
+and what waits on it is taken up when a try succeeds. A machine opening,
+or being tried, holds up no other machine's calls.
+
 ## What is not there yet
 
 - Harnesses are detected here, not there. The new-session choice offers the
   harnesses installed on this machine; one missing on the remote fails when
   it starts, in the terminal.
 - Files dropped on a remote session's terminal type this machine's paths.
-- The desktop does not ask for the daemon that outlives ssh yet, so a
-  dropped connection still ends that machine's sessions.
 - Windows remotes are untried. The daemon builds there, but `connect` and
   the install step speak to a POSIX shell.
 

@@ -146,7 +146,12 @@ cursor starts on the first session that is not the one on screen, so Enter
 goes to the previous one. Every open project is listed, with how many of the
 sessions the sessions pane draws under it are live, or the time since it was
 last used, the most recently used
-first. <kbd>Enter</kbd> on a session shows it and puts the keyboard in its
+first. Once something is typed, the past sessions of the open projects that
+match on their name or their project follow the open sessions, the latest
+first, up to fifty. They are the ones the sessions pane shows under a
+project's Earlier fold and behind its older ones, and none is listed while
+nothing is typed. <kbd>Enter</kbd> on one resumes it where it ran, as picking
+it in the pane does. <kbd>Enter</kbd> on a session shows it and puts the keyboard in its
 agent, as a click on its row does. On a project it brings the project forward
 and counts it as used, as [sessions](reference/sessions.md#active-and-inactive) orders
 them, opening no session, as a click on its header does, with the keyboard in
@@ -324,6 +329,14 @@ idle shell. A window with no session working, no busy shell and nothing
 unsaved closes without a question. There is no setting to turn
 the question off. How it is held for unsaved edits is in
 [the editor](editor.md#nothing-unsaved-goes-unasked).
+
+Sessions and shells on another machine do not stop with the app: the
+machine keeps them. They ask by the same rule, and the question says they
+keep running there and that Chord picks them up when it opens again,
+beside what here stops with the app. Its answers are Quit, Stop them and
+quit, which ends them on that machine first, or Stop all and quit when
+some run here too, and Cancel. A machine out of reach is offered no stop,
+and the question says so. See [remote](remote.md#when-the-connection-goes-away).
 
 On Windows and Linux the shortcut is <kbd>Ctrl</kbd><kbd>W</kbd> outside a
 terminal, which keeps it, since it deletes a word there;

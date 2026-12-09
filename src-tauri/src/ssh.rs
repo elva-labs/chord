@@ -154,6 +154,39 @@ impl Files {
         std::fs::write(self.remotes(), text).map_err(|e| e.to_string())
     }
 
+    fn let_go_file(&self) -> PathBuf {
+        self.dir.join("disconnected.json")
+    }
+
+    /// The hosts the user disconnected from and has not connected to
+    /// since, kept across runs so none is dialled before they ask.
+    pub fn let_go(&self) -> Vec<String> {
+        std::fs::read_to_string(self.let_go_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Counts a host as disconnected from, or no longer.
+    pub fn keep_let_go(&self, host: &str, let_go: bool) -> Result<(), String> {
+        let mut all: Vec<String> = self
+            .let_go()
+            .into_iter()
+            .filter(|known| known != host)
+            .collect();
+        if let_go {
+            all.push(host.to_string());
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
+        // Written beside it and renamed over it, so a write cut short
+        // leaves the list as it was.
+        let file = self.let_go_file();
+        let fresh = file.with_extension("json.tmp");
+        std::fs::write(&fresh, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&fresh, &file).map_err(|e| e.to_string())
+    }
+
     /// Forgets a machine: its entry and its key here. The machine keeps
     /// the authorised key until the user removes it there.
     pub fn forget(&self, target: &str) -> Result<(), String> {
@@ -602,6 +635,24 @@ mod tests {
     use super::*;
     use chord_core::scratch::Scratch;
     use std::cell::Cell;
+
+    #[test]
+    fn the_hosts_let_go_of_are_kept_and_read_back_empty_when_missing_or_unreadable() {
+        let home = Scratch::absent("ssh-let-go");
+        let files = Files::new(&home);
+        assert!(files.let_go().is_empty());
+        files.keep_let_go("lab", true).unwrap();
+        files.keep_let_go("box", true).unwrap();
+        files.keep_let_go("lab", true).unwrap();
+        assert_eq!(files.let_go(), ["box", "lab"]);
+        files.keep_let_go("box", false).unwrap();
+        assert_eq!(files.let_go(), ["lab"]);
+        assert!(!files.let_go_file().with_extension("json.tmp").exists());
+        std::fs::write(files.let_go_file(), "{ not a list").unwrap();
+        assert!(files.let_go().is_empty());
+        files.keep_let_go("box", true).unwrap();
+        assert_eq!(files.let_go(), ["box"]);
+    }
 
     #[test]
     fn a_daemon_that_prints_no_version_is_replaced_and_uname_kept() {

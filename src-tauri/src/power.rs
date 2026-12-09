@@ -1,4 +1,6 @@
-//! The system going to sleep and waking, as the account hears it.
+//! The system going to sleep and waking, as the account hears it, and the
+//! wake as the connections to other machines hear it: one that was lost
+//! tries again at once.
 //!
 //! The account's refresh tokens are spent once, so a refresh whose answer
 //! is lost to sleep signs the machine out at the next. The account is told
@@ -19,10 +21,16 @@
 //! gaining focus also counts as a full wake.
 //!
 //! On Linux and Windows the account is told of neither, so nothing holds a
-//! sleep for a refresh there.
+//! sleep for a refresh there. The connections hear a wake there all the
+//! same, from the clocks: a thread looks every [`CLOCK_LOOK`], and a look
+//! that comes [`SLEPT`] or more late on the wall clock (Linux's monotonic
+//! clock stops in a sleep) or on the monotonic one (Windows' does not) was
+//! held up by a sleep. That hears a wake up to a look late, also hears the
+//! wall clock being set forward, and cannot tell a maintenance wake from a
+//! full one.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chord_core::Core;
@@ -48,11 +56,77 @@ fn going_to_sleep(core: &Core) {
     }
 }
 
+/// What else hears the system wake fully, besides the account.
+static ON_WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs `heard` each time the system wakes fully. The first one given is
+/// the one kept.
+pub fn on_wake(heard: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_WAKE.set(Box::new(heard));
+}
+
 /// The system woke fully, with a user at it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn woke(core: &Core) {
     if let Ok(account) = core.account() {
         account.woke();
+    }
+    if let Some(heard) = ON_WAKE.get() {
+        heard();
+    }
+}
+
+/// The system woke as the clocks tell it, where nothing else does: only
+/// what else hears the wake is told.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn woke_by_the_clocks() {
+    if let Some(heard) = ON_WAKE.get() {
+        heard();
+    }
+}
+
+/// How often the clocks are looked at for a sleep, where the system says
+/// nothing of one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const CLOCK_LOOK: Duration = Duration::from_secs(5);
+
+/// How late a look must come to count as held up by a sleep.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const SLEPT: Duration = Duration::from_secs(10);
+
+/// Whether a look meant to come `meant` after the last came late enough,
+/// on the monotonic clock or the wall clock, to have slept between. A
+/// wall clock set back says nothing.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn slept(meant: Duration, monotonic: Duration, wall: Option<Duration>) -> bool {
+    let late = |gone: Duration| gone.saturating_sub(meant) >= SLEPT;
+    late(monotonic) || wall.is_some_and(late)
+}
+
+/// Looks at the clocks on a thread of its own for as long as the app runs.
+#[cfg(not(target_os = "macos"))]
+fn watch_the_clocks() {
+    let spawned = std::thread::Builder::new()
+        .name("wake-clocks".into())
+        .spawn(|| {
+            let mut monotonic = std::time::Instant::now();
+            let mut wall = std::time::SystemTime::now();
+            loop {
+                std::thread::sleep(CLOCK_LOOK);
+                let (monotonic_now, wall_now) =
+                    (std::time::Instant::now(), std::time::SystemTime::now());
+                if slept(
+                    CLOCK_LOOK,
+                    monotonic_now - monotonic,
+                    wall_now.duration_since(wall).ok(),
+                ) {
+                    woke_by_the_clocks();
+                }
+                (monotonic, wall) = (monotonic_now, wall_now);
+            }
+        });
+    if let Err(error) = spawned {
+        eprintln!("wake clocks: {error}");
     }
 }
 
@@ -71,7 +145,10 @@ pub fn install(core: &Arc<Core>) {
     #[cfg(target_os = "macos")]
     mac::install(core);
     #[cfg(not(target_os = "macos"))]
-    let _ = core;
+    {
+        let _ = core;
+        watch_the_clocks();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -179,5 +256,32 @@ mod mac {
         if message == kIOMessageCanSystemSleep || message == kIOMessageSystemWillSleep {
             IOAllowPowerChange(ROOT.load(Ordering::SeqCst), argument as isize);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_held_up_on_either_clock_slept() {
+        let meant = CLOCK_LOOK;
+        let on_time = meant + Duration::from_millis(30);
+        assert!(!slept(meant, on_time, Some(on_time)));
+        // Linux: the monotonic clock stopped, the wall clock went on.
+        assert!(slept(
+            meant,
+            on_time,
+            Some(meant + Duration::from_secs(600))
+        ));
+        // Windows: both went on.
+        assert!(slept(
+            meant,
+            meant + Duration::from_secs(600),
+            Some(meant + Duration::from_secs(600))
+        ));
+        // A wall clock set back says nothing.
+        assert!(!slept(meant, on_time, None));
+        assert!(!slept(meant, meant + Duration::from_secs(9), None));
     }
 }

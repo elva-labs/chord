@@ -214,6 +214,26 @@ fn tailnet_address() -> Option<String> {
         .map(str::to_string)
 }
 
+/// Every address this machine has on a network, loopback and link-local
+/// ones aside: none means it is on no network at all, and a change means it
+/// moved to another.
+pub fn network_addresses() -> std::collections::BTreeSet<std::net::IpAddr> {
+    let Ok(interfaces) = if_addrs::get_if_addrs() else {
+        return Default::default();
+    };
+    interfaces
+        .into_iter()
+        .filter(|interface| !interface.is_loopback())
+        .map(|interface| interface.ip())
+        .filter(|ip| match ip {
+            std::net::IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_unspecified(),
+            std::net::IpAddr::V6(ip) => {
+                (ip.segments()[0] & 0xffc0) != 0xfe80 && !ip.is_unspecified()
+            }
+        })
+        .collect()
+}
+
 /// The machine's IPv4 addresses on its interfaces: the private ones, and
 /// separately the ones in the range VPNs such as Tailscale hand out, which
 /// reach further and go first.

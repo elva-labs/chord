@@ -418,14 +418,14 @@
     z-index: 30;
   }
 
-  /* Wide enough for a line on each choice to sit on one line, and no
-     wider than the conversation it opens over, whose width the view gives
-     it, or the window where there is none. */
+  /* As wide as its choices need, from the usual minimum up to 330px, and
+     no wider than the conversation it opens over, whose width the view
+     gives it, or the window where there is none. */
   .menu.end {
     left: auto;
     right: 0;
-    width: min(330px, calc(var(--conv-width, 100vw) - 32px));
-    max-width: none;
+    width: max-content;
+    max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
   }
 
   button {

@@ -12,7 +12,7 @@ it persists for the window: which projects are open, pane widths, names.
 The frontend talks to Rust through one seam: a small interface of commands,
 one output channel per pty, and a handful of events (a session ended, a
 session got its id, the tree moved, a hook fired, a request came from one
-of the agent's tools, a connection closed).
+of the agent's tools, where a connection to another machine stands).
 Tests install a fake behind that seam and drive the real frontend without
 Tauri, which is how the browser tier works.
 

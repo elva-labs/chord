@@ -57,6 +57,9 @@ import {
   activeShown,
   turnAt,
   otherWay,
+  create,
+  everyPast,
+  loadMissingHistories,
   rowName,
   sessions,
   waitingOnYou,
@@ -73,7 +76,8 @@ import {
   startSession,
   workspace,
 } from "$lib/workspace.svelte";
-import { liveUnder } from "$lib/projects.svelte";
+import { liveUnder, touch } from "$lib/projects.svelte";
+import { treeMadeFor } from "$lib/conductor.svelte";
 import { startsIn } from "$lib/orchestratorFolder.svelte";
 import { unfoldSessions } from "$lib/viewers.svelte";
 import { reduced } from "$lib/motion";
@@ -188,6 +192,9 @@ export type PaletteItem =
       unnamed: boolean;
       group: string;
       transcript: HistoryEntry;
+      /** The folder it ran in, and what to call it: "chat" for a chat. */
+      path: string;
+      project: string;
       when: string;
     }
   | {
@@ -320,6 +327,7 @@ function stopLeaving() {
 }
 
 export function openGoTo() {
+  readPastForGoTo();
   palette.mode = "goto";
   palette.query = "";
   palette.steps = [];
@@ -511,6 +519,8 @@ function chatItems(query: string, now: number): PaletteItem[] {
       unnamed: !hasName(transcript),
       group: CHATS,
       transcript,
+      path: chats.dir ?? "",
+      project: "chat",
       when: since(turnAt(transcript), now),
     } satisfies PaletteItem,
   }));
@@ -518,6 +528,58 @@ function chatItems(query: string, now: number): PaletteItem[] {
     .sort((a, b) => b.at - a.at)
     .map(({ item }): PaletteItem => item)
     .filter((item) => matches(`${item.label} chat`, query));
+}
+
+/** The most past sessions of projects go to lists for one query. */
+const PAST_LISTED = 50;
+
+/** The past sessions of the open projects a query leaves, the latest
+    written first: the ones under each project's Earlier fold and behind
+    its older ones. They match on their name and project, as open sessions
+    do, and none is listed while nothing is typed, since every project
+    holds many. */
+function pastItems(query: string, now: number): PaletteItem[] {
+  if (query.trim() === "") return [];
+  return workspace.open
+    .map((project) => project.path)
+    .filter((path) => !isChatsFolder(path))
+    .flatMap((path) =>
+      everyPast(path).map((transcript) => ({
+        at: turnAt(transcript),
+        item: {
+          kind: "past",
+          id: `past:${transcript.id}`,
+          label: historyLabel(transcript),
+          unnamed: !hasName(transcript),
+          group: SESSIONS,
+          transcript,
+          path,
+          project: projectLabel(path),
+          when: since(turnAt(transcript), now),
+        } satisfies PaletteItem,
+      })),
+    )
+    .sort((a, b) => b.at - a.at)
+    .map(({ item }): PaletteItem => item)
+    .filter((item) => item.kind === "past" && matches(`${item.label} ${item.project}`, query))
+    .slice(0, PAST_LISTED);
+}
+
+/** Resumes a past session where it ran: in its worktree when it had one,
+    and under the account it ran under. A worktree the app made for it is
+    still its own. A past chat resumes in the chats folder. */
+export function resumePast(path: string, transcript: HistoryEntry): Session | null {
+  if (isChatsFolder(path)) return resumeChat(transcript);
+  touch(path);
+  const session = create(path, transcript.id, transcript.agent, transcript.cwd ?? null, null, null, transcript.account);
+  session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
+  return session;
+}
+
+/** Reads the past sessions of the open projects not read yet, so go to can
+    list them. Projects already read cost nothing. */
+export function readPastForGoTo() {
+  void loadMissingHistories(workspace.open.map((project) => project.path));
 }
 
 /** The sessions, the chats and the projects a query leaves, in that order,
@@ -544,6 +606,7 @@ export function goToItems(query: string): PaletteItem[] {
         item.kind === "session" &&
         matches(`${item.label} ${item.project}`, query),
     );
+  const earlier = pastItems(query, now);
   const talks = chatItems(query, now);
   const projects = projectsByUse()
     .map((path): PaletteItem => ({
@@ -574,7 +637,7 @@ export function goToItems(query: string): PaletteItem[] {
     };
     return [...(matches(open.label, query) ? [open] : []), ...shown];
   }
-  return first ? [...shown, ...rows, ...talks, ...projects] : [...rows, ...talks, ...projects, ...shown];
+  return first ? [...shown, ...rows, ...earlier, ...talks, ...projects] : [...rows, ...earlier, ...talks, ...projects, ...shown];
 }
 
 /** The commands a query leaves: the jump to who needs you, then the ones
@@ -1436,7 +1499,7 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
       if (alone) return beginChat();
       return {
         type: "close",
-        then: () => void (resumeChat(item.transcript) !== null && focusPane("agent")),
+        then: () => void (resumePast(item.path, item.transcript) !== null && focusPane("agent")),
       };
     case "project":
       if (alone) return beginNew(item.path);

@@ -39,7 +39,6 @@
     byActivity,
     byKey,
     close as closeSession,
-    create,
     defaultAgent,
     drafting,
     forProject,
@@ -83,7 +82,6 @@
     pick,
     projectLabel,
     refreshProject,
-    resumeChat,
     startSession,
     workspace,
   } from "$lib/workspace.svelte";
@@ -109,8 +107,19 @@
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
+  import {
+    askStopSessions,
+    awayNote,
+    disconnect,
+    machineName,
+    offFor,
+    offWord,
+    reachOf,
+    stopLine,
+    tryNow,
+  } from "$lib/reconnect.svelte";
+  import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
-  import { treeMadeFor } from "$lib/conductor.svelte";
   import { hasNotes, openNotes } from "$lib/notes";
   import { tokensText, wholeOf } from "$lib/goingOn.svelte";
   import { resumesWords } from "$lib/autoResume.svelte";
@@ -130,12 +139,12 @@
     type PaneId,
     type ProjectSort,
   } from "$lib/layout.svelte";
-  import { holdsActive, lastUsed, splitProjects, steady, touch } from "$lib/projects.svelte";
+  import { holdsActive, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
-  import { openChat, openGoTo, openNew } from "$lib/palette.svelte";
+  import { openChat, openGoTo, openNew, resumePast } from "$lib/palette.svelte";
   import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
@@ -382,6 +391,12 @@
     destructive?: boolean;
     /** The project sync switch row, rendered with an inline toggle and tip. */
     syncRow?: boolean;
+    /** What it does, in a quiet line under its name. */
+    detail?: string;
+    /** Set apart from the items above it by a separator. */
+    apart?: boolean;
+    /** Kept with the item above it, destructive or not. */
+    joined?: boolean;
     disabled: boolean;
     run: () => void;
   }
@@ -536,6 +551,9 @@
             },
           ]
         : []),
+      // A project on another machine lets go of the machine, or stops
+      // what runs there.
+      ...remoteItems(path),
       {
         id: "close-project",
         label: "Close project",
@@ -545,6 +563,44 @@
       },
     ];
   });
+
+  /** The items for the machine a project is on: let go of it, with its
+      sessions left running, or connect again once let go of; and stop its
+      sessions there. None for a project here. */
+  function remoteItems(path: string): MenuItem[] {
+    const host = hostOf(path);
+    if (host === null) return [];
+    const name = machineName(host);
+    const off = offFor(path);
+    return [
+      off === "disconnected"
+        ? {
+            id: "project-menu-connect",
+            label: `Connect to ${name}`,
+            detail: "Pick up its sessions where they are.",
+            apart: true,
+            disabled: false,
+            run: () => void tryNow(host),
+          }
+        : {
+            id: "project-menu-disconnect",
+            label: `Disconnect from ${name}`,
+            detail: "Leave its sessions running there. Chord picks them up when you connect.",
+            apart: true,
+            disabled: false,
+            run: () => void disconnect(host),
+          },
+      {
+        id: "project-menu-stop-sessions",
+        label: `Stop sessions on ${name}`,
+        detail: stopLine(host),
+        destructive: true,
+        joined: true,
+        disabled: off !== null,
+        run: () => askStopSessions(host),
+      },
+    ];
+  }
 
   /** Whether the project's menu offers filing it under Inactive: only a
       project in the list that nothing running or waiting holds there. The
@@ -1079,6 +1135,10 @@
     for (const project of split.active) {
       const path = project.path;
       out.push({ id: `project:${path}`, run: () => pickProject(path) });
+      // The quiet line of a machine out of reach is a stop of its own, so
+      // Try now and Connect are in the keyboard's reach.
+      const reach = reachOf(path);
+      if (reach !== null) out.push({ id: `reach:${path}`, run: () => void (reach.resting || tryNow(reach.host)) });
       out.push(...body(path));
     }
     if (split.inactive.length > 0) {
@@ -1537,14 +1597,7 @@
       one, and under the account it ran under. A worktree the app made for
       it is still its own. */
   function resume(path: string, transcript: HistoryEntry) {
-    if (isChatsFolder(path)) {
-      if (resumeChat(transcript) !== null) focusPane("agent");
-      return;
-    }
-    touch(path);
-    const session = create(path, transcript.id, transcript.agent, transcript.cwd ?? null, null, null, transcript.account);
-    session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
-    focusPane("agent");
+    if (resumePast(path, transcript) !== null) focusPane("agent");
   }
 
   function moveTo(index: number) {
@@ -2095,18 +2148,30 @@
   <!-- Its goal met, or stopped short of it, until the session is read,
        once for each change. -->
   {@const goalSaid = rowGoalNote(session.key, goalOf(session.project, session.id), session.unread)}
+  <!-- Its machine is out of reach: the row dims and says so in place of
+       its own line, its dot as it last was. One that ended while the
+       window was away says how. -->
+  {@const off = offFor(session.project)}
+  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
     class:on={sessions.active === session.key && openThreadOf(session.key) === null}
     class:cursor={current === `session:${session.key}`}
     class:starter={kids.length > 0}
+    class:off={off !== null}
     data-row="session:{session.key}"
     data-ordinal={session.ordinal}
   >
     <button
       class="row line"
-      class:two={moved !== null || step !== null || line !== null || marks.length > 0 || goalSaid !== null}
+      class:two={off !== null ||
+        away !== null ||
+        moved !== null ||
+        step !== null ||
+        line !== null ||
+        marks.length > 0 ||
+        goalSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2141,7 +2206,17 @@
         {/if}
         <span class="when" data-testid="session-when">{since(moved?.at ?? activeShown(session, now), now)}</span>
       </span>
-      {#if moved !== null}
+      {#if off !== null}
+        <span class="second">
+          <span class="note" data-testid="session-off"
+            ><OffWord turning={off === "reconnecting"} text={offWord(off)} /></span
+          >
+        </span>
+      {:else if away !== null}
+        <span class="second">
+          <span class="note" data-testid="session-away">{away}</span>
+        </span>
+      {:else if moved !== null}
         <span class="second">
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
@@ -2692,17 +2767,19 @@
             </div>
           {/if}
         {:else}
-          {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
+          {#if (item.apart || (item.destructive && !item.joined)) && index > 0}<div class="separator" role="separator"></div>{/if}
           <button
             role="menuitem"
             tabindex="-1"
             class:at={projectMenuAt === index}
             class:destructive={item.destructive}
+            class:told={item.detail !== undefined}
             onclick={() => fromProjectMenu(item)}
             disabled={item.disabled}
             data-testid={item.id}
           >
             <span>{item.label}</span>
+            {#if item.detail !== undefined}<small class="detail">{item.detail}</small>{/if}
           </button>
         {/if}
       {/each}
@@ -2787,6 +2864,31 @@
     {/if}
     {@render projectMenuFor(project.path)}
   </div>
+{/snippet}
+
+<!-- Under a project on a machine out of reach: what is wrong, that its
+     sessions run on, when the next try is, and the one thing to press. -->
+{#snippet reachLine(path: string)}
+  {@const reach = reachOf(path)}
+  {#if reach !== null}
+    <div class="reach" class:cursor={current === `reach:${path}`} data-row="reach:{path}" data-testid="reach-line">
+      <p class="reach-text">{reach.text}</p>
+      <div class="reach-foot">
+        {#if reach.status !== null}
+          <span class="reach-status" data-testid="reach-status"
+            ><OffWord turning={reach.turning} text={reach.status} /></span
+          >
+        {/if}
+        <button
+          class="reach-act"
+          tabindex="-1"
+          disabled={reach.resting}
+          onclick={() => void tryNow(reach.host)}
+          data-testid="reach-action">{reach.action === "try" ? "Try now" : "Connect"}</button
+        >
+      </div>
+    </div>
+  {/if}
 {/snippet}
 
 <!-- What stands under a project's name, in the order the keyboard walks
@@ -3133,6 +3235,7 @@
       {#each split.active as project (project.path)}
         <section class="proj" data-testid="project-section">
           {@render projectRow(project)}
+          {@render reachLine(project.path)}
           {@render projectBody(project.path)}
         </section>
       {/each}
@@ -3838,6 +3941,68 @@
 
   .session {
     position: relative;
+  }
+
+  /* A row of a machine out of reach. */
+  .session.off > .row {
+    opacity: 0.5;
+  }
+
+  .reach {
+    margin: 2px var(--row-inset) 6px;
+    padding: 8px 10px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-size: var(--label-size);
+    line-height: 1.4;
+    color: var(--ink-2);
+  }
+
+  .reach-text {
+    margin: 0;
+  }
+
+  .reach-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+    color: var(--ink-3);
+  }
+
+  .reach-status {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .reach-act {
+    margin-left: auto;
+    padding: 2px 8px;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    background: var(--pane-bg);
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .reach-act:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .project-menu button.told {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+  }
+
+  .project-menu .detail {
+    max-width: 260px;
+    font-size: var(--label-size);
+    line-height: 1.35;
+    color: var(--ink-3);
+    white-space: normal;
   }
 
   .session:hover {

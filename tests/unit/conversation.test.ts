@@ -44,6 +44,7 @@ function outline(entries: Entry[]): string[] {
     if (entry.kind === "note") return `note:${entry.tone}:${entry.text}`;
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
     if (entry.kind === "team") return `team:${entry.text}`;
+    if (entry.kind === "reread") return `reread:${entry.text}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
 }
@@ -1292,5 +1293,24 @@ describe("the messages a usage limit left unanswered", () => {
       [M3, "Also add tests."],
     ]);
     expect(read.stoppedAt).toBeNull();
+  });
+});
+
+describe("a conversation read again from its machine", () => {
+  it("marks the place after the message the cut-off turn answered", () => {
+    const { conversation, send, tick } = played();
+    send(M1, "first");
+    tick();
+    send(M2, "second");
+    conversation.readAgainAt(1, "Read again from box");
+    const drawn = outline(conversation.entries);
+    expect(drawn.indexOf("reread:Read again from box")).toBe(drawn.indexOf(`you:${M1}`) + 1);
+  });
+
+  it("marks the end when it holds fewer messages than before", () => {
+    const { conversation, send } = played();
+    send(M1, "first");
+    conversation.readAgainAt(3, "Read again from box");
+    expect(outline(conversation.entries).at(-1)).toBe("reread:Read again from box");
   });
 });
