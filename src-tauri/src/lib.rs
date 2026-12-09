@@ -3725,32 +3725,27 @@ fn remote_states(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
 /// Shows a terminal that runs on another machine but that this run of the
 /// app never had, one kept from before the app last ended or the window
 /// last loaded: its bytes go to `on_output` from the start of what the
-/// machine still keeps. Fails where the machine runs no such terminal.
+/// machine still keeps. Answers how it ended, `{ code, clean }`, where it
+/// ended while nobody here heard, and null while it runs. Fails where the
+/// machine runs no such terminal.
 #[tauri::command]
 async fn pty_reattach(
     remotes: State<'_, Arc<Remotes>>,
     app: AppHandle,
     id: String,
     on_output: Channel,
-) -> Result<(), String> {
+) -> Result<Option<Value>, String> {
     let remotes = Arc::clone(&remotes);
     blocking(move || {
         let Route::Remote { host, rest } = route(&id) else {
             return Err("only a terminal on another machine is kept".to_string());
         };
         let connection = remotes.connection(&host)?;
-        connection.attach_terminal(
+        connection.reattach_terminal(
             &rest,
             to_channel(on_output.clone()),
             Some(remote::reset_to(app.clone(), &host, &rest, on_output)),
-        );
-        match connection.call("pty_attach", json!({ "id": rest, "from": 0 })) {
-            Ok(_) => Ok(()),
-            Err(error) => {
-                connection.detach_terminal(&rest);
-                Err(error)
-            }
-        }
+        )
     })
     .await
 }

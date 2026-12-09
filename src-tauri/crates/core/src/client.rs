@@ -533,9 +533,51 @@ impl Connection {
         gone
     }
 
+    /// Shows a pty again from the first byte the far end still keeps, to a
+    /// new `output`: whatever this end had of it before goes, so those
+    /// bytes are sent again rather than dropped as had. Answers how the pty
+    /// ended where it already has, its end event's payload less the id, as
+    /// that event went out before this attach. Fails where the far end
+    /// runs no such pty, and the pty is then let go of here.
+    pub fn reattach_terminal(
+        &self,
+        id: &str,
+        output: Output,
+        reset: Option<OnReset>,
+    ) -> Result<Option<Value>, String> {
+        self.detach_terminal(id);
+        self.attach_terminal(id, output, reset);
+        match self.call("pty_attach", json!({ "id": id, "from": 0 })) {
+            Ok(answer) => Ok(answer.get("ended").filter(|e| !e.is_null()).cloned()),
+            Err(error) => {
+                self.detach_terminal(id);
+                Err(error)
+            }
+        }
+    }
+
     /// Lets go of a pty here: its bytes go nowhere from now on.
     pub fn detach_terminal(&self, id: &str) {
         self.outputs.lock().expect("outputs lock").detach(id);
+    }
+
+    /// Which opening the process is, counting from the first.
+    pub fn opening(&self) -> u64 {
+        self.opening.load(Ordering::SeqCst)
+    }
+
+    /// Ends the process where it is still opening `opening`: one opened
+    /// again since is left alone.
+    pub fn close_opening(&self, opening: u64) {
+        let mut link = self.link.lock().expect("link lock");
+        if self.opening.load(Ordering::SeqCst) != opening {
+            return;
+        }
+        self.alive.store(false, Ordering::SeqCst);
+        if let Some(link) = link.as_mut() {
+            let _ = link.child.kill();
+            let _ = link.child.wait();
+        }
     }
 
     /// Ends the process. A far end that keeps its sessions keeps them; one
@@ -780,6 +822,18 @@ mod tests {
         gone(&connection);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(*closed.lock().unwrap(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_an_opening_leaves_the_one_that_replaced_it() {
+        let connection = Connection::open(&mut once("sleep 5"), Box::new(|_, _| {})).unwrap();
+        let first = connection.opening();
+        connection.reopen(&mut once("sleep 5")).unwrap();
+        connection.close_opening(first);
+        assert!(connection.is_alive());
+        connection.close_opening(connection.opening());
+        assert!(!connection.is_alive());
     }
 
     #[cfg(unix)]

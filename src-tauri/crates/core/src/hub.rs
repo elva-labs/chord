@@ -140,12 +140,15 @@ pub struct PtyAt {
     pub end: u64,
 }
 
-/// What `pty_attach` answers: where the bytes sent start, and whether that
-/// is later than the offset asked for because the ring no longer held it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What `pty_attach` answers: where the bytes sent start, whether that is
+/// later than the offset asked for because the ring no longer held it, and
+/// how the pty ended where it has: the payload of its end event, less the
+/// id, sent nowhere again since that event went out before this attach.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Attached {
     pub from: u64,
     pub truncated: bool,
+    pub ended: Option<Value>,
 }
 
 pub struct Hub {
@@ -395,7 +398,11 @@ impl Hub {
         let p: Params =
             serde_json::from_value(params).map_err(|e| format!("bad parameters: {e}"))?;
         let attached = self.attach(client, &p.id, p.from)?;
-        Ok(json!({ "from": attached.from, "truncated": attached.truncated }))
+        let mut answer = json!({ "from": attached.from, "truncated": attached.truncated });
+        if let Some(ended) = attached.ended {
+            answer["ended"] = ended;
+        }
+        Ok(answer)
     }
 
     /// Attaches `client` to a pty's output: what the ring holds from `from`
@@ -413,6 +420,7 @@ impl Hub {
         let start = if truncated { ring.start } else { from };
         ring.attached.insert(client, Some(start));
         let ended = ring.ended.is_some();
+        let end = ring.end.clone();
         self.catch_up(
             pty,
             ring,
@@ -427,6 +435,7 @@ impl Hub {
         Ok(Attached {
             from: start,
             truncated,
+            ended: end,
         })
     }
 
@@ -576,7 +585,7 @@ impl Hub {
     /// the rest of its bytes ahead of the end, as much of the latest of them
     /// as leaves room for events, and the ring stays, with nobody attached,
     /// while the end is in the log.
-    fn end_ring(&self, state: &mut State, pty: &str, seq: u64) {
+    fn end_ring(&self, state: &mut State, pty: &str, seq: u64, mut end: Value) {
         let State { clients, rings, .. } = state;
         let Some(ring) = rings.get_mut(pty) else {
             return;
@@ -594,6 +603,10 @@ impl Hub {
         }
         ring.attached.clear();
         ring.ended = Some(seq);
+        if let Some(fields) = end.as_object_mut() {
+            fields.remove("id");
+        }
+        ring.end = Some(end);
     }
 
     /// Drops what the log holds past its size or its age.
@@ -669,7 +682,8 @@ impl Sink for Hub {
         let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                self.end_ring(&mut state, id, seq);
+                let id = id.to_string();
+                self.end_ring(&mut state, &id, seq, payload.clone());
             }
         }
         if line.len() <= self.limits.log_bytes {
@@ -746,6 +760,8 @@ struct Ring {
     attached: HashMap<ClientId, Option<u64>>,
     /// The sequence number of its end event, once it has ended.
     ended: Option<u64>,
+    /// That event's payload less the id: its code and whether it was clean.
+    end: Option<Value>,
 }
 
 impl Ring {
@@ -1329,7 +1345,8 @@ mod tests {
             hub.attach(b, "pty-x", 5).unwrap(),
             Attached {
                 from: 5,
-                truncated: false
+                truncated: false,
+                ended: None
             }
         );
         hub.output("pty-x", b"!");
@@ -1343,7 +1360,8 @@ mod tests {
             hub.attach(c, "pty-x", 0).unwrap(),
             Attached {
                 from: 4,
-                truncated: true
+                truncated: true,
+                ended: None
             }
         );
         let heard = truncated.until(|lines| !lines.is_empty());
@@ -1361,7 +1379,8 @@ mod tests {
             hub.attach(e, "pty-x", 12).unwrap(),
             Attached {
                 from: 12,
-                truncated: false
+                truncated: false,
+                ended: None
             }
         );
         hub.output("pty-x", b"?");
@@ -1389,12 +1408,14 @@ mod tests {
         assert_eq!(heard[0]["event"], PTY_OUTPUT);
         // Bytes the reader had in hand as the end was told go nowhere.
         hub.output("pty-y", b"late");
-        // One that was away hears the last of it while the end is logged.
+        // One that was away hears the last of it while the end is logged,
+        // and how it ended, since it missed the end itself.
         assert_eq!(
             hub.attach(b, "pty-y", 0).unwrap(),
             Attached {
                 from: 0,
-                truncated: false
+                truncated: false,
+                ended: Some(json!({ "code": 0, "clean": true }))
             }
         );
         let heard = other.until(|lines| !bytes_of(lines, "pty-y").1.is_empty());
@@ -1431,7 +1452,8 @@ mod tests {
             hub.attach(b, "pty-u", 0).unwrap(),
             Attached {
                 from: 4,
-                truncated: true
+                truncated: true,
+                ended: None
             }
         );
         let heard = late.until(|lines| !lines.is_empty());
@@ -1476,7 +1498,8 @@ mod tests {
             attached,
             Attached {
                 from: output.len() as u64 - 1,
-                truncated: true
+                truncated: true,
+                ended: None
             }
         );
         assert_eq!(payload["offset"], output.len() as u64 - 1);
