@@ -389,7 +389,8 @@ fn order(line: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The keys of an object, in order, its values passed over.
+/// The keys of an object, in the order each first comes, its values
+/// passed over.
 struct Keys(Vec<String>);
 
 impl<'de> Deserialize<'de> for Keys {
@@ -404,7 +405,9 @@ impl<'de> Deserialize<'de> for Keys {
                 let mut keys = Vec::new();
                 while let Some(key) = map.next_key::<String>()? {
                     map.next_value::<IgnoredAny>()?;
-                    keys.push(key);
+                    if !keys.contains(&key) {
+                        keys.push(key);
+                    }
                 }
                 Ok(Keys(keys))
             }
@@ -560,6 +563,21 @@ mod tests {
             params["mode"] = json!(mode);
             assert!(form(&params, &line).is_none(), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_key_the_line_repeats_is_one_field() {
+        let repeated = (0..40)
+            .map(|_| r#""a":{"type":"string"}"#)
+            .collect::<Vec<_>>()
+            .join(",");
+        let line = format!(
+            r#"{{"id":1,"method":"mcpServer/elicitation/request","params":{{"serverName":"s","mode":"form","message":"","requestedSchema":{{"type":"object","properties":{{"b":{{"type":"string"}},{repeated}}}}}}}}}"#
+        );
+        let params = serde_json::from_str::<Value>(&line).unwrap()["params"].clone();
+        let (_, questions) = form(&params, &line).unwrap();
+        let headers: Vec<_> = questions.iter().map(|q| q.header.clone().unwrap()).collect();
+        assert_eq!(headers, ["b", "a"]);
     }
 
     #[test]
