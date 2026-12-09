@@ -26,12 +26,15 @@ const KEY = "chord.teamTakenUp";
 const MOST = 100;
 
 /** A run a lead took up partway through its session: whether the lead has
-    been sent a message since, and how many files were not committed where
-    it took the team up. */
-interface TakenUp {
+    been sent a message since, how many files were not committed where it
+    took the team up, and whether no start of it has gone through yet, so
+    the next start begins the run from here rather than going on with one
+    the lead led before. */
+export interface TakenUp {
   begun: boolean;
   held: number;
   at: number;
+  fromHere: boolean;
 }
 
 function read(): Record<string, TakenUp> {
@@ -41,9 +44,9 @@ function read(): Record<string, TakenUp> {
     const kept: unknown = raw === null ? null : JSON.parse(raw);
     if (kept === null || typeof kept !== "object") return out;
     for (const [token, one] of Object.entries(kept as Record<string, unknown>)) {
-      const { begun, held, at } = (one ?? {}) as Partial<Record<keyof TakenUp, unknown>>;
+      const { begun, held, at, fromHere } = (one ?? {}) as Partial<Record<keyof TakenUp, unknown>>;
       if (typeof begun !== "boolean" || typeof held !== "number" || typeof at !== "number") continue;
-      out[token] = { begun, held, at };
+      out[token] = { begun, held, at, fromHere: fromHere === true };
     }
   } catch {
     // A store that cannot be read holds no run taken up.
@@ -69,9 +72,40 @@ function save() {
 }
 
 /** The lead took its team up where its session was, with `held` files not
-    committed there, or none known. */
+    committed there, or none known. Its run begins from here at its next
+    start. */
 export function tookUpHere(token: string, held: number | null) {
-  takenUp.of[token] = { begun: true, held: held ?? 0, at: Date.now() };
+  takenUp.of[token] = { begun: true, held: held ?? 0, at: Date.now(), fromHere: true };
+  save();
+}
+
+/** Whether the lead's next start begins the run of the team it took up
+    from here: no start of it has gone through since it took the team up. */
+export function startsFromHere(token: string): boolean {
+  return takenUp.of[token]?.fromHere === true;
+}
+
+/** A start of the lead went through: a run it took up from here is begun. */
+export function startedFromHere(token: string) {
+  const one = takenUp.of[token];
+  if (one === undefined || !one.fromHere) return;
+  if (!one.begun && one.held === 0) delete takenUp.of[token];
+  else one.fromHere = false;
+  save();
+}
+
+/** What is kept of the run the lead took up partway through its session,
+    to put back with `putBack`. */
+export function takenUpOf(token: string): TakenUp | null {
+  const one = takenUp.of[token];
+  return one === undefined ? null : { ...one };
+}
+
+/** Puts back what was kept of the lead's run taken up partway through,
+    as `takenUpOf` read it. */
+export function putBack(token: string, one: TakenUp | null) {
+  if (one === null) delete takenUp.of[token];
+  else takenUp.of[token] = { ...one };
   save();
 }
 
@@ -96,7 +130,7 @@ export function rereadHeld(token: string, folder: string) {
 export function spokeTo(token: string) {
   const one = takenUp.of[token];
   if (one === undefined || !one.begun) return;
-  if (one.held === 0) delete takenUp.of[token];
+  if (one.held === 0 && !one.fromHere) delete takenUp.of[token];
   else one.begun = false;
   save();
 }
@@ -118,6 +152,128 @@ export function beganHere(token: string): boolean {
     what its Build row says the run already holds, until it has built. */
 export function heldBefore(token: string): number {
   return takenUp.of[token]?.held ?? 0;
+}
+
+const LINES_KEY = "chord.teamLines";
+
+/** A line in a session's thread where it took up a team, left one or
+    switched, and when. */
+export interface TeamLine {
+  text: string;
+  at: number;
+}
+
+function readLines(): Record<string, TeamLine[]> {
+  const out: Record<string, TeamLine[]> = {};
+  try {
+    const raw = localStorage.getItem(LINES_KEY);
+    const kept: unknown = raw === null ? null : JSON.parse(raw);
+    if (kept === null || typeof kept !== "object") return out;
+    for (const [token, lines] of Object.entries(kept as Record<string, unknown>)) {
+      if (!Array.isArray(lines)) continue;
+      const read = lines.flatMap((line: unknown) => {
+        const { text, at } = (line ?? {}) as Partial<Record<keyof TeamLine, unknown>>;
+        return typeof text === "string" && typeof at === "number" ? [{ text, at }] : [];
+      });
+      if (read.length > 0) out[token] = read;
+    }
+  } catch {
+    // A store that cannot be read holds no lines.
+  }
+  return out;
+}
+
+/** The thread's team lines, by the token of the session they are in, kept
+    across restarts for the thread to draw them where they stood. */
+let teamLines = readLines();
+
+/** Reads the kept team lines again, as a window opening does. */
+export function rereadTeamLines() {
+  teamLines = readLines();
+}
+
+/** Keeps a team line of the session with `token`. The sessions whose
+    latest line is newest are kept, `MOST` of them. */
+export function keepTeamLine(token: string, line: TeamLine) {
+  teamLines[token] = [...(teamLines[token] ?? []), line];
+  const newest = Object.entries(teamLines)
+    .sort(([, a], [, b]) => (b.at(-1)?.at ?? 0) - (a.at(-1)?.at ?? 0))
+    .slice(0, MOST);
+  teamLines = Object.fromEntries(newest);
+  try {
+    localStorage.setItem(LINES_KEY, JSON.stringify(teamLines));
+  } catch {
+    // Non-fatal: the line is drawn while the window lasts.
+  }
+}
+
+const OWED_KEY = "chord.teamLineOwed";
+
+function readOwed(): Record<string, TeamLine> {
+  const out: Record<string, TeamLine> = {};
+  try {
+    const raw = localStorage.getItem(OWED_KEY);
+    const kept: unknown = raw === null ? null : JSON.parse(raw);
+    if (kept === null || typeof kept !== "object") return out;
+    for (const [token, line] of Object.entries(kept as Record<string, unknown>)) {
+      const { text, at } = (line ?? {}) as Partial<Record<keyof TeamLine, unknown>>;
+      if (typeof text === "string" && typeof at === "number") out[token] = { text, at };
+    }
+  } catch {
+    // A store that cannot be read owes no line.
+  }
+  return out;
+}
+
+/** The line of a switch that left a run, by the token of the session, from
+    the switch until the line is kept: the app may be quit between the
+    two, and the line is then kept once the next start of the session
+    goes through. */
+let owed = readOwed();
+
+function saveOwed() {
+  const newest = Object.entries(owed)
+    .sort(([, a], [, b]) => b.at - a.at)
+    .slice(0, MOST);
+  owed = Object.fromEntries(newest);
+  try {
+    localStorage.setItem(OWED_KEY, JSON.stringify(owed));
+  } catch {
+    // Non-fatal: the line is kept while the window lasts.
+  }
+}
+
+/** A switch is leaving a run: its line is owed until it is kept. */
+export function owesTeamLine(token: string, line: TeamLine) {
+  owed[token] = line;
+  saveOwed();
+}
+
+/** The switch's line is kept, or the switch did not go: none is owed. */
+export function owesNoTeamLine(token: string) {
+  if (!(token in owed)) return;
+  delete owed[token];
+  saveOwed();
+}
+
+/** Reads the owed lines again, as a window opening does. */
+export function rereadOwedLines() {
+  owed = readOwed();
+}
+
+/** A start of the session went through: the line it owes, if any, is
+    kept and returned for the thread to draw. */
+export function keepOwedTeamLine(token: string): TeamLine | null {
+  const line = owed[token];
+  if (line === undefined) return null;
+  owesNoTeamLine(token);
+  keepTeamLine(token, line);
+  return line;
+}
+
+/** The team lines kept for the session with `token`, oldest first. */
+export function teamLinesOf(token: string): TeamLine[] {
+  return teamLines[token] ?? [];
 }
 
 /** How many files are not committed in a folder, or null where git cannot

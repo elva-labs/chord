@@ -1,4 +1,7 @@
 //! The daemon as the desktop app meets it: a process, lines in, lines out.
+//! With no hello asking for the daemon, `serve` runs the core in its own
+//! process and ends with its stdin; the daemon that outlives it has its own
+//! tests.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;

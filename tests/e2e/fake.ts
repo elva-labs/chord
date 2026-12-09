@@ -377,15 +377,6 @@ export async function installFakeCore(
     });
   }
 
-  // The scripted integrated session, as `window.__integrated`, for a test
-  // to drive with `page.evaluate`.
-  const integratedOptions = {
-    ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
-    ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
-  };
-  await page.addInitScript(
-    `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
-  );
   await page.addInitScript(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
@@ -557,7 +548,7 @@ export async function installFakeCore(
         },
       };
 
-      // Installed by the script before this one.
+      // Installed by the script after this one, read once the window runs.
       const integrated = () =>
         (window as unknown as { __integrated: FakeIntegrated }).__integrated;
 
@@ -1389,7 +1380,9 @@ export async function installFakeCore(
           const fake = window as unknown as { __chimes?: number };
           fake.__chimes = (fake.__chimes ?? 0) + 1;
         },
+        // A start never answers while a test sets `__startHeld`.
         integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => {
+          if ((window as unknown as { __startHeld?: boolean }).__startHeld) return new Promise<never>(() => {});
           const started = integrated().start(options);
           const ready = integrated().events.findLast(
             (event) => event.id === started.id && event.type === "ready",
@@ -2175,13 +2168,16 @@ export async function installFakeCore(
           const run = w.__runs?.[token] as Record<string, unknown> | undefined;
           return run === undefined ? null : { reasonMost: 500, ...run };
         },
-        // A run's end fails while a test sets `__runEndFails` to why.
+        // A run's end fails while a test sets `__runEndFails` to why, and
+        // never answers while it sets `__runEndHeld`.
         runEnd: async (project: string, token: string) => {
           const w = window as unknown as {
             __runs?: Record<string, unknown>;
             __runsEnded?: { project: string; token: string }[];
             __runEndFails?: string;
+            __runEndHeld?: boolean;
           };
+          if (w.__runEndHeld) return new Promise<never>(() => {});
           if (w.__runEndFails !== undefined) throw new Error(w.__runEndFails);
           (w.__runsEnded ??= []).push({ project, token });
           const led = w.__runs?.[token] !== undefined;
@@ -4012,6 +4008,16 @@ export async function installFakeCore(
       chatTranscripts: options.chatTranscripts ?? [],
       projectIdentities: options.projectIdentities ?? {},
     },
+  );
+  // The scripted integrated session, as `window.__integrated`, for a test
+  // to drive with `page.evaluate`. It comes after `__teamOf`, which the
+  // kept calls it replays read a team's builder through.
+  const integratedOptions = {
+    ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
+    ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
+  };
+  await page.addInitScript(
+    `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
   );
 }
 

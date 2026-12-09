@@ -2442,7 +2442,8 @@ impl Core {
 
     /// Engages the run of a lead started again with its team before it is
     /// told the team: the run its token has kept goes on under the team it
-    /// began with, which the lead is told, and no run is begun. Answers why
+    /// began with, which the lead is told, and no run is begun. An ended
+    /// run of another team than the one named stays ended. Answers why
     /// it leads none where it does: no run kept, the team no longer in use,
     /// or agents switched off. Settings that cannot be read refuse it.
     fn lead_again(&self, run: &mut Run) -> Result<Option<crate::integrated::LedNone>, String> {
@@ -2469,7 +2470,7 @@ impl Core {
             .map(str::trim)
             .filter(|token| !token.is_empty())
             .ok_or("A lead started with a team needs its token.")?;
-        match crate::run::rejoin(home, lead)? {
+        match crate::run::rejoin(home, lead, &name)? {
             crate::run::Rejoined::Kept => Ok(None),
             crate::run::Rejoined::Reopened => {
                 self.run_changed(lead);
@@ -2803,6 +2804,11 @@ impl Core {
     /// is, or its command has ended and the request hears how it went.
     pub fn sign_in_cancel(&self, id: &str) -> bool {
         self.sign_ins.cancel(id)
+    }
+
+    /// Whether a sign-in's command runs.
+    pub fn sign_in_running(&self) -> bool {
+        self.sign_ins.running()
     }
 
     /// Cancels every sign-in and waits a moment for their commands to be
@@ -3496,6 +3502,12 @@ impl Core {
         !self.integrated.ids().is_empty()
     }
 
+    /// Every integrated session not being stopped, each with its
+    /// conversation and whether it is at work.
+    pub fn integrated_standings(&self) -> Vec<crate::integrated::Standing> {
+        crate::integrated::standings(&self.integrated)
+    }
+
     /// Stops every integrated session, and waits a few seconds for them to
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
@@ -3519,14 +3531,33 @@ impl Core {
     ) -> Result<String, String> {
         let environment = env::environment();
         let command = shell::command(project, &environment.vars);
-        pty::spawn(
+        let id = pty::spawn(
             Arc::clone(&self.sink),
             Arc::clone(&self.sessions),
             command,
             size(cols, rows),
             output,
             (),
-        )
+        )?;
+        self.sessions.mark_shell(&id);
+        Ok(id)
+    }
+
+    /// Every pty, each with whether it is a shell at its prompt and when it
+    /// was last active.
+    pub fn pty_standings(&self) -> Vec<pty::Standing> {
+        self.sessions.standings()
+    }
+
+    /// Ends every pty, killing outright those still there after `grace`:
+    /// for a daemon asked to stop.
+    pub fn pty_end_all(&self, grace: std::time::Duration) {
+        pty::end(&self.sessions, &self.sessions.ids(), grace);
+    }
+
+    /// Ends one pty as [`Core::pty_end_all`] does.
+    pub fn pty_end(&self, id: &str, grace: std::time::Duration) {
+        pty::end(&self.sessions, &[id.to_string()], grace);
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's
@@ -6065,6 +6096,16 @@ pub(crate) mod tests {
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
         assert!(told(&mut other).starts_with("You lead the Chord team \"Quick fix\"."));
+        // An ended run of another team is one the lead left: it stays
+        // ended, and the lead leads none.
+        assert!(crate::run::end(&home, "lead").unwrap());
+        let mut left = again("lead", crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(core.lead_again(&mut left).unwrap(), Some(LedNone::NotKept));
+        assert_eq!(left.team, None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        let mut back = again("lead", "quick fix");
+        assert_eq!(core.lead_again(&mut back).unwrap(), None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_some());
         // With no run kept it leads none, and says why: the team is in use
         // but its run is no longer kept, or the team is gone.
         let mut fresh = again("fresh", "quick fix");
