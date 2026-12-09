@@ -1,5 +1,6 @@
 import { untrack } from "svelte";
-import { core, type Process, type SessionEnded } from "$lib/core";
+import { core, type Process, type PtyEnd, type SessionEnded } from "$lib/core";
+import { hostOf } from "$lib/remote.svelte";
 import { claim } from "$lib/exits";
 import { hideTerminal } from "$lib/layout.svelte";
 import { activeSession, byKey as sessionByKey, shownName } from "$lib/sessions.svelte";
@@ -30,7 +31,10 @@ import { isChatsFolder } from "$lib/chats.svelte";
  * shell that vanishes on a crash hides the crash.
  */
 
-export type ShellStatus = "starting" | "running" | "crashed" | "failed";
+/** `reconnecting`: a shell kept on another machine that could not be
+    reached as it was to be shown again; it runs on there, and is shown
+    once the machine is back. */
+export type ShellStatus = "starting" | "running" | "crashed" | "failed" | "reconnecting";
 
 export interface Shell {
   /** Stable for the lifetime of the slot, unlike the pty id. */
@@ -52,6 +56,9 @@ export interface Shell {
   /** A command to type at the prompt once the shell is up, not run: what
       the agent's terminal tool asked for. */
   typed: string | null;
+  /** Counts the times its terminal was asked to start: a shell taken up
+      again after its machine came back starts its terminal anew. */
+  round: number;
 }
 
 /** How long after its first output a shell gets to finish its prompt
@@ -301,6 +308,30 @@ export function takeUp(owner: ShellOwner, ptyId: string): Shell {
   return shell;
 }
 
+/** The pty a shell brought back is to show again, while it has not. */
+export function takingUpShell(key: string): string | null {
+  return takingUp.get(key) ?? null;
+}
+
+/** The machines with a shell waiting for them to be reached again. */
+export function reconnectingShellHosts(): string[] {
+  const hosts = new Set<string>();
+  for (const shell of terminals.all) {
+    const host = shell.status === "reconnecting" ? hostOf(shell.project) : null;
+    if (host !== null) hosts.add(host);
+  }
+  return [...hosts];
+}
+
+/** Shows again each shell on `host` that waited for it to be reached. */
+export function retakeShells(host: string) {
+  for (const shell of terminals.all) {
+    if (shell.status !== "reconnecting" || hostOf(shell.project) !== host) continue;
+    shell.status = "starting";
+    shell.round += 1;
+  }
+}
+
 /** The shells whose typed command runs as it is typed, the user having
     asked for it themselves. */
 const runsTyped = new Set<string>();
@@ -358,6 +389,7 @@ function add(
     exitCode: null,
     error: null,
     typed: null,
+    round: 0,
   };
   terminals.all.splice(at, 0, shell);
   const live = terminals.all[at];
@@ -415,20 +447,33 @@ export async function launch(
   if (shell === null) return false;
   const kept = takingUp.get(key);
   if (kept !== undefined) {
-    takingUp.delete(key);
+    let end: PtyEnd | null;
     try {
-      await core().ptyReattach(kept, onOutput);
+      end = await core().ptyReattach(kept, onOutput);
     } catch (error) {
-      // A shell that ended on its machine meanwhile goes, as one that
-      // exits does; one that could not be asked says why.
-      if (String(error).includes("no such session")) close(key);
-      else failed(key, String(error));
+      // A shell that ended on its machine and left nothing goes, as one
+      // that exits does; one whose machine could not be reached runs on
+      // there, and waits for it.
+      if (String(error).includes("no such session")) {
+        takingUp.delete(key);
+        close(key);
+      } else {
+        shell.status = "reconnecting";
+        shell.error = null;
+      }
+      return false;
+    }
+    takingUp.delete(key);
+    if (!started(key, kept)) return false;
+    // It ended while nothing here heard it: it ends now, as it would have.
+    if (end !== null) {
+      ended({ id: kept, code: end.code, clean: end.clean });
       return false;
     }
     core()
       .resize(kept, cols, rows)
       .catch(() => {});
-    return started(key, kept);
+    return true;
   }
   // A command the agent asked to have typed goes in once the shell has
   // drawn something, its prompt: typed earlier, a slow shell may lose it.
@@ -728,6 +773,10 @@ export function statusMessage(shell: Shell): string {
         : `The shell exited with code ${shell.exitCode}.`;
     case "failed":
       return shell.error ?? "The shell could not be started.";
+    case "reconnecting": {
+      const host = hostOf(shell.project) ?? "";
+      return `Reconnecting to ${host.slice(host.indexOf("@") + 1)}. The shell keeps running there.`;
+    }
   }
 }
 

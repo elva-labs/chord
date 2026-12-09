@@ -3,7 +3,7 @@
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
   import { hostOf } from "$lib/remote.svelte";
-  import { awayFoot, composerOff } from "$lib/reconnect.svelte";
+  import { awayFoot, composerOff, machineName } from "$lib/reconnect.svelte";
   import { openSignInTerminal } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
@@ -27,6 +27,7 @@
     unspoken,
     upHasMore,
     upHolds,
+    keptHandle,
   } from "$lib/integrated.svelte";
   import { backOf, canGoBack, closeBack, markedOf, openBack, unrested } from "$lib/rewind.svelte";
   import { actionOf, describe } from "$lib/keys.svelte";
@@ -393,8 +394,13 @@
     session.status === "exited" || session.status === "crashed" || session.status === "failed",
   );
 
+  /** The machine a session waits for, kept there while it was out of reach. */
+  let waitingOn = $derived(keptHandle(session.key) === null ? null : hostOf(session.project));
+
   let intro = $derived(
-    session.status === "starting"
+    session.status === "starting" && waitingOn !== null
+      ? `Reconnecting to ${machineName(waitingOn)}. The session keeps running there, and shows here once it is back.`
+      : session.status === "starting"
       ? `Starting ${agent}…`
       : session.resumedFrom === null
         ? session.workflow === null

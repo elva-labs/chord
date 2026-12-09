@@ -1941,6 +1941,9 @@ export interface SessionEnded {
   clean: boolean;
 }
 
+/** How a pty ended, as its machine still keeps it. */
+export type PtyEnd = Omit<SessionEnded, "id">;
+
 /** A file drag over the window, in CSS pixels from the webview's top left. */
 export type FileDrag =
   | { type: "over"; x: number; y: number }
@@ -3599,8 +3602,9 @@ export interface Core {
   /** Shows a terminal on another machine that this run of the app never
       had, one kept from before the app ended or the window loaded: its
       bytes go to `onOutput` from the start of what the machine keeps.
-      Fails where the machine runs no such terminal. */
-  ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<void>;
+      Answers how it ended where it ended while nothing here heard it, and
+      null while it runs. Fails where the machine runs no such terminal. */
+  ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   kill(id: string): Promise<void>;
@@ -4410,7 +4414,7 @@ const tauriCore: Core = {
   async ptyReattach(id, onOutput) {
     const channel = new Channel<unknown>();
     channel.onmessage = (message) => onOutput(toBytes(message));
-    return invoke<void>("pty_reattach", { id, onOutput: channel });
+    return (await invoke<PtyEnd | null>("pty_reattach", { id, onOutput: channel })) ?? null;
   },
 
   integratedStart: (options) =>

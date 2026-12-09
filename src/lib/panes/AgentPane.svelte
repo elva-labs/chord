@@ -39,6 +39,7 @@
     dismissKept,
     statusMessage,
     titled,
+    waitingForMachine,
     wake,
   } from "$lib/sessions.svelte";
   import { referenced } from "$lib/show.svelte";
@@ -185,7 +186,13 @@
   // this pane shows, and once a run of it the core may still have is known
   // to be there or not.
   $effect(() => {
-    if (current?.status === "dormant" && moved === null && linkOf(current.key)?.busy !== true) wake(current.key);
+    if (
+      current?.status === "dormant" &&
+      moved === null &&
+      linkOf(current.key)?.busy !== true &&
+      !waitingForMachine(current.key)
+    )
+      wake(current.key);
   });
 
   // A conversation that went cold and large while its row ran at rest goes

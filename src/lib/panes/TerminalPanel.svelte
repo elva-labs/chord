@@ -322,6 +322,7 @@
           onpointerdown={() => select(shell.key)}
           data-testid="terminal-slot"
         >
+          {#key shell.round}
           <TerminalView
             id={shell.key}
             ptyId={shell.ptyId}
@@ -332,6 +333,7 @@
             fontSize={sizeOf(shell.key)}
             dim={shell.group === shown && shell.key !== terminals.active && groupOf(shell.key).length > 1}
           />
+          {/key}
         </div>
       {/each}
 
@@ -347,7 +349,7 @@
       {:else if current.status !== "running"}
         <div class="overlay" data-testid="terminal-status">
           <p class="message">{statusMessage(current)}</p>
-          {#if current.status !== "starting"}
+          {#if current.status !== "starting" && current.status !== "reconnecting"}
             <button onclick={another} data-testid="start-terminal">New shell</button>
           {/if}
         </div>

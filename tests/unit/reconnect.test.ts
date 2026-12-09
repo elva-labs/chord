@@ -4,6 +4,13 @@ const calls: string[] = [];
 const handles: Record<string, string> = {};
 /** Where the app says each machine stands as the window starts. */
 const standing: unknown[] = [];
+/** What the window listens with, and the app's answer when a test holds it. */
+const listening: { state: ((news: never) => void) | null; seed: Promise<unknown[]> | null } = {
+  state: null,
+  seed: null,
+};
+/** The machines with a conversation still to take up. */
+const keptHosts: string[] = [];
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -12,8 +19,11 @@ vi.mock("$lib/core", () => ({
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),
     gitStatus: async () => [],
     projectInfo: async (path: string) => ({ path, name: "demo", repository: path, isGit: true }),
-    remoteStates: async () => standing,
-    onRemoteState: async () => () => {},
+    remoteStates: async () => listening.seed ?? standing,
+    onRemoteState: async (handler: (news: never) => void) => {
+      listening.state = handler;
+      return () => {};
+    },
     onIdleStopped: async () => () => {},
     onPtyTruncated: async () => () => {},
   }),
@@ -26,6 +36,8 @@ vi.mock("$lib/integrated.svelte", () => ({
     return "up";
   },
   endedAway: (key: string) => void calls.push(`ended ${key}`),
+  keptConversationHosts: () => keptHosts,
+  retakeConversations: (host: string) => void calls.push(`retake ${host}`),
 }));
 
 import {
@@ -42,6 +54,7 @@ import {
   reachOf,
   reconnect,
   resetReconnect,
+  RETAKE_EVERY,
   stopLine,
   stopQuestion,
   stopSessions,
@@ -87,6 +100,9 @@ function dropped(extra: Record<string, unknown> = {}) {
 beforeEach(() => {
   calls.length = 0;
   standing.length = 0;
+  keptHosts.length = 0;
+  listening.state = null;
+  listening.seed = null;
   for (const key of Object.keys(handles)) delete handles[key];
   now = 1_000_000;
   resetReconnect(() => now);
@@ -165,7 +181,7 @@ describe("a machine that is back", () => {
     dropped();
     heardState({ host: HOST, state: "connected", resumed: true, ended: [] });
     expect(offFor(PROJECT)).toBeNull();
-    expect(calls).toEqual([]);
+    expect(calls).toEqual([`retake ${HOST}`]);
   });
 
   it("reads each running session again after a resync, with a line only for the one on screen", () => {
@@ -195,6 +211,7 @@ describe("a machine that is back", () => {
       `read a ssh://${HOST}#int-1 Read again from box`,
       `read b ssh://${HOST}#int-2 -`,
       "ended c",
+      `retake ${HOST}`,
     ]);
     expect(awayNote("c")).toBe("Ended while disconnected");
     expect(awayFoot("c", PROJECT)).toBe("Ended on box while Chord was away.");
@@ -256,6 +273,35 @@ describe("a window that starts while a machine is away", () => {
     expect(offFor(PROJECT)).toBe("disconnected");
     expect(reachOf(PROJECT)?.action).toBe("connect");
     stop();
+  });
+
+  it("takes what it hears while it asks as newer than the answer", async () => {
+    let answer: (states: unknown[]) => void = () => {};
+    listening.seed = new Promise((resolve) => (answer = resolve));
+    const following = followReconnect();
+    await vi.waitFor(() => expect(listening.state).not.toBeNull());
+    listening.state!({ host: HOST, state: "connected", resumed: true, ended: [] } as never);
+    answer([{ host: HOST, state: "reconnecting", kept: true, tries: 1, trying: true, nextIn: null, offline: false }]);
+    const stop = await following;
+    expect(offFor(PROJECT)).toBeNull();
+    stop();
+  });
+
+  it("tries again what waits on a machine the app is not trying, and leaves one it is", async () => {
+    vi.useFakeTimers();
+    try {
+      keptHosts.push(HOST);
+      const stop = await followReconnect();
+      vi.advanceTimersByTime(RETAKE_EVERY);
+      expect(calls).toContain(`retake ${HOST}`);
+      calls.length = 0;
+      heardState({ host: HOST, state: "disconnected" });
+      vi.advanceTimersByTime(RETAKE_EVERY);
+      expect(calls).not.toContain(`retake ${HOST}`);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

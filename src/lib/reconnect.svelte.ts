@@ -13,9 +13,21 @@
  */
 
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
-import { activeSession, ended as sessionEnded, sessions } from "$lib/sessions.svelte";
-import { ended as shellEnded, terminals } from "$lib/terminals.svelte";
-import { endedAway, handleOf, readAgain } from "$lib/integrated.svelte";
+import {
+  activeSession,
+  ended as sessionEnded,
+  retakeTerminals,
+  sessions,
+  waitingTerminalHosts,
+} from "$lib/sessions.svelte";
+import { ended as shellEnded, reconnectingShellHosts, retakeShells, terminals } from "$lib/terminals.svelte";
+import {
+  endedAway,
+  handleOf,
+  keptConversationHosts,
+  readAgain,
+  retakeConversations,
+} from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
@@ -333,8 +345,29 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
       endedAway(session.key);
     }
   }
+  retake(host);
   for (const project of workspace.open) if (on(project.path)) void refreshProject(project.path);
   if (workspace.active !== null && on(workspace.active)) void refreshFiles();
+}
+
+/** Takes up what was kept on a machine and could not be shown while it
+    was out of reach: its conversations, its agent terminals and its
+    shells. */
+function retake(host: string) {
+  retakeConversations(host);
+  retakeTerminals(host);
+  retakeShells(host);
+}
+
+/** How often what waits on a machine the app holds no connection to is
+    tried again: one that could not be reached as the app started is not
+    tried by the app itself, so nothing else says it is back. */
+export const RETAKE_EVERY = 30_000;
+
+/** Tries again what waits on each machine the app is not already trying. */
+function retakeWaiting() {
+  const hosts = new Set([...keptConversationHosts(), ...waitingTerminalHosts(), ...reconnectingShellHosts()]);
+  for (const host of hosts) if (reconnect.hosts[host] === undefined) retake(host);
 }
 
 /** A session or a terminal was stopped for being idle while nobody was
@@ -381,8 +414,11 @@ function tick() {
 
 /** Listens for as long as the window is open. */
 export async function followReconnect(): Promise<() => void> {
+  // What is heard before the app says where each machine stands is newer
+  // than what it says, so it is held, and taken in after.
+  let early: RemoteState[] | null = [];
   const offs = await Promise.all([
-    core().onRemoteState(heardState),
+    core().onRemoteState((news) => (early === null ? heardState(news) : early.push(news))),
     core().onIdleStopped(heardIdleStopped),
     core().onPtyTruncated(heardTruncated),
   ]);
@@ -391,9 +427,14 @@ export async function followReconnect(): Promise<() => void> {
   const standing = await core()
     .remoteStates()
     .catch(() => []);
-  for (const news of standing) if (reconnect.hosts[news.host] === undefined) heardState(news);
+  for (const news of standing) heardState(news);
+  const held = early;
+  early = null;
+  for (const news of held) heardState(news);
+  const retaking = setInterval(retakeWaiting, RETAKE_EVERY);
   return () => {
     for (const off of offs) off();
+    clearInterval(retaking);
     if (ticker !== null) clearInterval(ticker);
     ticker = null;
   };

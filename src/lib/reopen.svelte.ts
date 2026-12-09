@@ -4,7 +4,7 @@ import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
-import { handleOf, reattach } from "$lib/integrated.svelte";
+import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
   activeSession,
@@ -18,7 +18,7 @@ import {
   unprompted,
   type Session,
 } from "$lib/sessions.svelte";
-import { takeUp as takeUpShell, terminals } from "$lib/terminals.svelte";
+import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import {
   isOpen,
@@ -158,13 +158,13 @@ function ptyOf(session: Session): { pty?: string } {
 /** The shells on other machines whose pty runs there, as the record keeps
     them. */
 function keptShells(): KeptShell[] {
-  return terminals.all
-    .filter((shell) => shell.ptyId !== null && shell.status === "running" && hostOf(shell.project) !== null)
-    .map((shell) => ({
-      project: shell.project,
-      owner: shell.session === null ? null : (sessions.all.find((session) => session.key === shell.session)?.id ?? null),
-      ptyId: shell.ptyId!,
-    }));
+  return terminals.all.flatMap((shell) => {
+    if (hostOf(shell.project) === null) return [];
+    const ptyId = shell.status === "running" ? shell.ptyId : takingUpShell(shell.key);
+    if (ptyId === null) return [];
+    const owner = shell.session === null ? null : (sessions.all.find((session) => session.key === shell.session)?.id ?? null);
+    return [{ project: shell.project, owner, ptyId }];
+  });
 }
 
 function isKeptShell(entry: unknown): entry is KeptShell {
@@ -451,7 +451,7 @@ export function reopen(
             ...pluginOf(session),
             ...ptyOf(session),
             ...(session.kind === "integrated"
-              ? { handle: handleOf(session.key), spoken: session.engaged, token: session.token }
+              ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
               : {}),
           })),
           ...held,

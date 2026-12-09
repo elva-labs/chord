@@ -25,7 +25,10 @@ import {
   startMode,
   readAgain,
   endedAway,
+  keptConversationHosts,
+  keptHandle,
   reattach,
+  retakeConversations,
   reply,
   resetIntegrated,
   resume,
@@ -2902,6 +2905,56 @@ describe("a session read again when its machine is back", () => {
     expect(conversationOf(key).working).toBe(false);
     expect(byKey(key)!.working).toBe(false);
     expect(handleOf(key)).toBeNull();
+  });
+});
+
+describe("a session on a machine out of reach as the window starts", () => {
+  it("keeps its handle, starts no second run, and is taken up once the machine is back", async () => {
+    const before = await started();
+    resetSessions();
+    resetIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("failed");
+    expect(handleOf(row.key)).toBeNull();
+    expect(keptHandle(row.key)).toBe(before.handle);
+    expect(keptConversationHosts()).toEqual(["lab"]);
+    // Resumed while the machine is still away, it starts nothing.
+    const startsBefore = fake.calls.filter((call) => call.method === "start").length;
+    await resume(row.key);
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore);
+    expect(byKey(row.key)!.status).toBe("dormant");
+    expect(keptHandle(row.key)).toBe(before.handle);
+    // The machine is back: the session it ran all along is the row's.
+    seam.integratedSnapshot = snapshot;
+    retakeConversations("lab");
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(before.handle));
+    expect(byKey(row.key)!.status).toBe("running");
+    expect(keptHandle(row.key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore);
+  });
+
+  it("starts a run on resume where the machine no longer runs the session", async () => {
+    resetSessions();
+    resetIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, "int-9")).toBe("failed");
+    seam.integratedSnapshot = snapshot;
+    const startsBefore = fake.calls.filter((call) => call.method === "start").length;
+    await resume(row.key);
+    expect(keptHandle(row.key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore + 1);
   });
 });
 

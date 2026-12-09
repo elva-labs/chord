@@ -422,6 +422,16 @@ export async function installFakeCore(
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
       const remoteState = () =>
         (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
+      // The machines away, as `fake.remoteStates` holds them across a
+      // reload and as the window was told since: what the window asks of
+      // one fails as the app's would, saying it is reconnecting.
+      type Standing = { host: string; state: string };
+      const standings = (): Standing[] => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]");
+      const stood = (news: Standing) => {
+        const others = standings().filter((one) => one.host !== news.host);
+        localStorage.setItem("fake.remoteStates", JSON.stringify(news.state === "connected" ? others : [...others, news]));
+      };
+      const awayHost = (): string | null => standings()[0]?.host ?? null;
 
       if (open.length > 0) {
         localStorage.setItem(
@@ -1467,7 +1477,11 @@ export async function installFakeCore(
           id: string,
           settings: Parameters<FakeIntegrated["configure"]>[1],
         ) => integrated().configure(id, settings),
-        integratedSnapshot: async (id: string) => integrated().snapshot(id),
+        integratedSnapshot: async (id: string) => {
+          const away = awayHost();
+          if (away !== null) throw new Error(`Reconnecting to ${away}.`);
+          return integrated().snapshot(id);
+        },
         integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) =>
           integrated().history(options),
         accountLimits: async (asked: { agent: string; configDir?: string; read: boolean; state?: boolean }) => {
@@ -1608,13 +1622,21 @@ export async function installFakeCore(
         // A pty on another machine runs on there across a reload, in
         // `fake.remotePtys`, and is taken up again with what its ring
         // still holds; one not there is gone.
+        // One whose machine is away is not reached; one in
+        // `fake.endedPtys` ended there unheard, and comes with its end.
         ptyReattach: async (id: string, onOutput: (bytes: Uint8Array) => void) => {
           const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
           if (!kept.includes(id)) throw new Error(`no such session: ${id}`);
+          const away = awayHost();
+          if (away !== null) throw new Error(`Reconnecting to ${away}.`);
           const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void>; __reattached?: string[] };
           (w.__outputs ??= {})[id] = onOutput;
           (w.__reattached ??= []).push(id);
           setTimeout(() => onOutput(new TextEncoder().encode(`kept on the machine: ${id}\r\n$ `)), 20);
+          const ended: Record<string, { code: number | null; clean: boolean }> = JSON.parse(
+            localStorage.getItem("fake.endedPtys") ?? "{}",
+          );
+          return ended[id] ?? null;
         },
         // A shell draws its prompt a moment after it is up.
         spawnShell: async (
@@ -2522,8 +2544,10 @@ export async function installFakeCore(
         // before it loads.
         remoteStates: async () => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]"),
         onRemoteState: async (handler: (state: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__remoteState =
-            handler;
+          (window as unknown as Record<string, unknown>).__remoteState = (news: Standing) => {
+            stood(news);
+            handler(news);
+          };
           return () => {};
         },
         onIdleStopped: async (handler: (stopped: unknown) => void) => {
