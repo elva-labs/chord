@@ -934,3 +934,86 @@ export async function type(driver: WebDriver, text: string) {
     );
   }
 }
+
+/** A second computer connected to the daemon the app reaches, played by a
+    script: a front of its own on the daemon under `home`, saying hello as
+    `label`, as another Chord app would over ssh. */
+export interface OtherComputer {
+  /** What the daemon said to its hello. */
+  hello: Record<string, any>;
+  /** Asks the daemon, and hands back the result; an error throws. */
+  call(method: string, params: unknown): Promise<any>;
+  /** Waits for an event `pick` takes, and hands back its payload. */
+  heard(pick: (event: string, payload: any) => boolean, ms?: number): Promise<any>;
+  close(): Promise<void>;
+}
+
+/** The protocol versions this build speaks, as the core says them. */
+function protocols(): [number, number] {
+  const source = readFileSync(join(ROOT, "src-tauri/crates/core/src/protocol.rs"), "utf8");
+  const of = (name: string) => Number(new RegExp(`pub const ${name}: u32 = (\\d+);`).exec(source)![1]);
+  return [of("PROTOCOL_OLDEST"), of("PROTOCOL")];
+}
+
+export async function otherComputer(home: string, label: string): Promise<OtherComputer> {
+  const child = spawn(DAEMON, ["serve"], {
+    env: { ...process.env, HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const lines: any[] = [];
+  const waiting = new Set<() => void>();
+  let rest = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk: string) => {
+    rest += chunk;
+    const parts = rest.split("\n");
+    rest = parts.pop() ?? "";
+    for (const part of parts) if (part.trim() !== "") lines.push(JSON.parse(part));
+    for (const wake of waiting) wake();
+  });
+  const until = <T>(find: () => T | undefined, ms: number, what: string): Promise<T> =>
+    new Promise((done, fail) => {
+      const check = () => {
+        const found = find();
+        if (found === undefined) return;
+        waiting.delete(check);
+        clearTimeout(timer);
+        done(found);
+      };
+      const timer = setTimeout(() => {
+        waiting.delete(check);
+        fail(new Error(`${what} never came; heard ${JSON.stringify(lines).slice(-2000)}`));
+      }, ms);
+      waiting.add(check);
+      check();
+    });
+  let next = 1;
+  const call = async (method: string, params: unknown) => {
+    const id = next++;
+    child.stdin!.write(`${JSON.stringify({ id, method, params })}\n`);
+    const answer = await until(() => lines.find((line) => line.id === id), 30_000, `the answer to ${method}`);
+    if (answer.error !== undefined) throw new Error(`${method}: ${JSON.stringify(answer.error)}`);
+    return answer.result;
+  };
+  const hello = await call("hello", {
+    client: `client-${label}`,
+    label,
+    protocol: protocols(),
+    daemon: true,
+  });
+  return {
+    hello,
+    call,
+    heard: (pick, ms = 20_000) =>
+      until(
+        () => lines.find((line) => typeof line.event === "string" && pick(line.event, line.payload))?.payload,
+        ms,
+        "the event",
+      ),
+    close: async () => {
+      child.stdin!.end();
+      await Promise.race([new Promise((done) => child.once("exit", done)), pause(5_000)]);
+      await end(child);
+    },
+  };
+}

@@ -24,6 +24,7 @@ import {
   killRemoteFronts,
   launch,
   openProjects,
+  otherComputer,
   screenText,
   textOf,
   type,
@@ -1488,6 +1489,66 @@ describe("the real app", () => {
       expect(times(caught, "echo: before the drop")).toBe(1);
       await type(driver, "after the drop\n");
       await waitForText(driver, "echo: after the drop");
+    },
+    120_000,
+  );
+
+  // Another computer on the same machine: a script says hello to the
+  // daemon the app reaches, as a second Chord app would over ssh. Both
+  // write into one terminal and read one ring; the terminal runs at the
+  // size of the window used last, which the app says where it is the
+  // other's; the host's menu names the other computer. Linux only, as the
+  // reconnect above is.
+  it.skipIf(process.platform !== "linux")(
+    "shares a remote terminal with another computer connected to the machine",
+    async () => {
+      const { driver, home } = app;
+      const remote = `ssh://test${repo}`;
+      await openProjects(driver, [remote]);
+      await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
+      await startHere(driver, "Claude Code");
+      await waitForText(driver, "FAKE CLAUDE --session-id");
+      const studio = await otherComputer(home, "studio");
+      try {
+        // The terminal started last is the one on screen.
+        const number = (id: string) => Number(id.split("-").pop());
+        const ptys: string[] = (studio.hello.sessions?.ptys ?? []).map((one: { id: string }) => one.id);
+        const pty = ptys.sort((a, b) => number(a) - number(b)).at(-1)!;
+        expect(pty).toBeDefined();
+        await studio.call("pty_attach", { id: pty, from: 0 });
+        await studio.call("pty_write", { id: pty, data: "from studio\n" });
+        await waitForText(driver, "echo: from studio");
+
+        // Studio types in it at a size of its own: the app draws it at
+        // that size and says whose it is.
+        await studio.call("pty_resize", { id: pty, cols: 60, rows: 12, active: true });
+        const strip = await located(driver, "[data-testid='terminal-sized']", 15_000);
+        await driver.wait(until.elementTextContains(strip, "Sized for the window on studio."), 10_000);
+        await studio.call("pty_write", { id: pty, data: "size\n" });
+        await waitForText(driver, "12 60");
+
+        // Fit here gives it the app's size, and studio is told whose.
+        await strip.click();
+        const sized = await studio.heard(
+          (event, payload) => event === "pty_sized" && payload.id === pty && payload.by?.label !== "studio",
+        );
+        await driver.wait(
+          async () => (await driver.findElements(By.css("[data-testid='terminal-sized']"))).length === 0,
+          10_000,
+          "the strip stayed once the terminal was sized here",
+        );
+        await studio.call("pty_write", { id: pty, data: "size\n" });
+        await waitForText(driver, `${sized.rows} ${sized.cols}`);
+
+        // The host's menu names the other computer at its top.
+        const row = await located(driver, "[data-row^='project:ssh://'] .project-row");
+        await driver.actions().contextClick(row).perform();
+        const also = await located(driver, "[data-testid='project-menu-also']");
+        await driver.wait(until.elementTextContains(also, "Also connected from studio"), 10_000);
+        await driver.actions().sendKeys(Key.ESCAPE).perform();
+      } finally {
+        await studio.close();
+      }
     },
     120_000,
   );
