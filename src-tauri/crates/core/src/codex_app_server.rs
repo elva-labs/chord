@@ -1264,9 +1264,11 @@ struct AppServer {
     started: Option<Value>,
     ready: bool,
     thread: Option<String>,
-    /// The MCP servers the user is signing in to from the window, whose
-    /// end Codex tells.
-    signing_in: HashSet<String>,
+    /// The MCP servers the user is signing in to from the window, each
+    /// with the id of its latest login when Codex gave one. Codex tells
+    /// the end of every login, and only the latest one's end is the
+    /// window's to hear.
+    signing_in: HashMap<String, Option<String>>,
     /// Why the thread cannot be taken back, as its start or resume said:
     /// kept in the older format, or not kept at all.
     unrevertable: Option<&'static str>,
@@ -1963,7 +1965,7 @@ impl AppServer {
             models_known: false,
             started: None,
             ready: false,
-            signing_in: HashSet::new(),
+            signing_in: HashMap::new(),
             thread: None,
             unrevertable: None,
             model: None,
@@ -2615,14 +2617,15 @@ impl AppServer {
                 .push((id.to_string(), reply.map(|_| Value::Null))),
             Sent::SignIn(server) => {
                 let page = reply.and_then(|result| {
-                    result["authorizationUrl"]
+                    let url = result["authorizationUrl"]
                         .as_str()
                         .and_then(crate::codex_elicitation::web_page)
-                        .ok_or_else(|| "Codex gave no web page to sign in on".to_string())
+                        .ok_or_else(|| "Codex gave no web page to sign in on".to_string())?;
+                    Ok((url, result["loginId"].as_str().map(str::to_string)))
                 });
                 let (state, error) = match &page {
-                    Ok(_) => {
-                        self.signing_in.insert(server.clone());
+                    Ok((_, login)) => {
+                        self.signing_in.insert(server.clone(), login.clone());
                         (SignInState::SigningIn, None)
                     }
                     Err(error) => (SignInState::Failed, Some(error.clone())),
@@ -2633,7 +2636,7 @@ impl AppServer {
                     error,
                 });
                 out.replies
-                    .push((id.to_string(), page.map(|url| json!({ "url": url }))));
+                    .push((id.to_string(), page.map(|(url, _)| json!({ "url": url }))));
             }
             Sent::Goal {
                 key,
@@ -3498,6 +3501,23 @@ impl AppServer {
         }
     }
 
+    /// Whether a login Codex says has ended is the one the window waits
+    /// on for `server`, forgetting it when it is. A login is matched by
+    /// its id, and by the server's name when Codex gave no id at either
+    /// end. An earlier login to the same server ends unheard, so a retry
+    /// is never told the end of the attempt before it.
+    fn login_ended(&mut self, server: &str, login: Option<&str>) -> bool {
+        let latest = match (self.signing_in.get(server), login) {
+            (None, _) => false,
+            (Some(Some(waited)), Some(login)) => waited == login,
+            (Some(_), _) => true,
+        };
+        if latest {
+            self.signing_in.remove(server);
+        }
+        latest
+    }
+
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
         if let Some(message) = message.filter(|message| !message.trim().is_empty()) {
             out.events.push(Event::Notice { level, message });
@@ -3857,7 +3877,7 @@ impl AppServer {
             "mcpServer/oauthLogin/completed" => {
                 if let Some(server) = params["name"]
                     .as_str()
-                    .filter(|name| self.signing_in.remove(*name))
+                    .filter(|name| self.login_ended(name, params["loginId"].as_str()))
                 {
                     let done = params["success"] == true;
                     let error = (!done).then(|| {

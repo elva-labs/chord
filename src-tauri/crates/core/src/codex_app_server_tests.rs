@@ -1694,6 +1694,43 @@ fn a_sign_in_that_fails_says_why() {
 }
 
 #[test]
+fn a_retried_sign_in_hears_only_its_own_end() {
+    let mut driver = ready();
+    for login in ["l1", "l2"] {
+        let (reply, _) = sign_in(
+            &mut driver,
+            "linear",
+            json!({"authorizationUrl": "https://linear.app/oauth/authorize", "loginId": login}),
+        );
+        assert!(reply.is_ok(), "{reply:?}");
+    }
+    let first = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": false,
+                   "error": "timed out"}),
+        )],
+    );
+    assert_eq!(first, []);
+    let second = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l2", "success": true}),
+        )],
+    );
+    assert_eq!(
+        second,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+        }]
+    );
+}
+
+#[test]
 fn a_sign_in_page_not_on_the_web_is_never_handed_on() {
     let mut driver = ready();
     let (reply, out) = sign_in(
@@ -3336,6 +3373,12 @@ const USES: &[(&str, &str, &[&str])] = &[
         &[],
     ),
     ("notification mcpServer/oauthLogin/completed", "error", &[]),
+    ("response mcpServer/oauth/login", "loginId", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "loginId",
+        &[],
+    ),
     // What a history is read with.
     ("request thread/turns/list", "threadId", &[]),
     ("request thread/turns/list", "cursor", &[]),
