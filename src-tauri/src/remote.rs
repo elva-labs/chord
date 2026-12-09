@@ -466,7 +466,8 @@ trait Reach: Send + Sync {
     fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String>;
     /// The hosts the user disconnected from, as kept across runs.
     fn let_go(&self) -> Vec<String>;
-    /// Keeps whether the user disconnected from a host.
+    /// Keeps whether the user disconnected from a host. Called under the
+    /// hosts lock, so changes are kept one at a time, in order.
     fn keep_let_go(&self, host: &str, let_go: bool);
     /// This machine's notes and agents switches, as a machine is told them.
     fn switches(&self) -> Option<Value>;
@@ -550,6 +551,9 @@ struct Host {
     /// The last thing the window was told of the host, and when, for a
     /// window that starts later.
     told: Option<(Value, Instant)>,
+    /// While it first opens: whether any caller wants it tried again
+    /// should that fail, rather than forgotten.
+    keep: bool,
 }
 
 pub struct Remotes {
@@ -622,8 +626,9 @@ impl Remotes {
         let dialling = fresh.lock().expect("trying lock");
         let connection = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
-            match hosts.get(host) {
+            match hosts.get_mut(host) {
                 Some(known) if known.standing == Standing::Opening => {
+                    known.keep |= keep;
                     let trying = Arc::clone(&known.trying);
                     drop(hosts);
                     drop(dialling);
@@ -638,6 +643,7 @@ impl Remotes {
                     let connection = self.reach.unopened(host, on_lost(self.me.clone(), host));
                     let mut known = Host::new(Arc::clone(&connection), Standing::Opening);
                     known.trying = Arc::clone(&fresh);
+                    known.keep = keep;
                     hosts.insert(host.to_string(), known);
                     connection
                 }
@@ -654,9 +660,13 @@ impl Remotes {
             }
         });
         let mut hosts = self.hosts.lock().expect("hosts lock");
-        let opening = hosts
+        // The entry is this dial's own only while it is the one it made: a
+        // host forgotten meanwhile may be opening again for another caller.
+        let own = hosts
             .get(host)
-            .is_some_and(|known| known.standing == Standing::Opening);
+            .filter(|known| Arc::ptr_eq(&known.trying, &fresh));
+        let opening = own.is_some_and(|known| known.standing == Standing::Opening);
+        let keep = own.is_some_and(|known| known.keep);
         match opened {
             Ok(()) if opening => {
                 if let Some(known) = hosts.get_mut(host) {
@@ -798,17 +808,22 @@ impl Remotes {
             known.standing = Standing::Disconnected;
             known.round += 1;
             known.nudge.nudge();
+            // Kept under the same lock as the standing, so the file follows
+            // the order the standing changed in.
+            self.reach.keep_let_go(host, true);
             Arc::clone(&known.connection)
         };
-        self.reach.keep_let_go(host, true);
         connection.close();
         self.tell(host, json!({ "state": "disconnected" }));
     }
 
     /// Forgets a host altogether, its connection closed.
     pub fn forget(&self, host: &str) {
-        let known = self.hosts.lock().expect("hosts lock").remove(host);
-        self.reach.keep_let_go(host, false);
+        let known = {
+            let mut hosts = self.hosts.lock().expect("hosts lock");
+            self.reach.keep_let_go(host, false);
+            hosts.remove(host)
+        };
         if let Some(known) = known {
             known.nudge.nudge();
             known.connection.close();
@@ -960,12 +975,12 @@ impl Remotes {
             match hosts.get_mut(host) {
                 Some(known) if known.standing == Standing::Disconnected => {
                     known.standing = Standing::Reconnecting;
+                    self.reach.keep_let_go(host, false);
                     keeps(&known.connection)
                 }
                 _ => return false,
             }
         };
-        self.reach.keep_let_go(host, false);
         self.tell(
             host,
             json!({ "state": "reconnecting", "kept": kept, "tries": 0, "trying": true, "nextIn": null, "offline": false }),
@@ -1130,6 +1145,7 @@ impl Host {
             trying: Arc::new(Mutex::new(())),
             round: 0,
             told: None,
+            keep: false,
         }
     }
 }
@@ -2061,6 +2077,8 @@ mod standing_tests {
         Fails(&'static str),
         /// Fails after a while.
         Slow(Duration, &'static str),
+        /// Answers as [`Plan::Answers`] does, after a while.
+        SlowAnswers(Duration),
     }
 
     #[derive(Default)]
@@ -2084,7 +2102,10 @@ mod standing_tests {
             }
             .expect("a plan");
             let script = match plan {
-                Plan::Answers => {
+                Plan::Answers | Plan::SlowAnswers(_) => {
+                    if let Plan::SlowAnswers(wait) = plan {
+                        std::thread::sleep(wait);
+                    }
                     r#"while IFS= read -r line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{"instance":"i-1"}}\n' "$id"; done"#
                 }
                 Plan::Silent => {
@@ -2304,6 +2325,57 @@ mod standing_tests {
         remotes.states();
         assert!(started.elapsed() < Duration::from_secs(1));
         remotes.forget("far");
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_dial_that_ends_after_its_host_was_forgotten_leaves_the_next_dial_alone() {
+        let (remotes, _, _) = remotes(vec![
+            Plan::SlowAnswers(Duration::from_millis(400)),
+            Plan::SlowAnswers(Duration::from_millis(1200)),
+        ]);
+        let first = std::thread::spawn({
+            let remotes = Arc::clone(&remotes);
+            move || remotes.connection("lab").map(|_| ())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        remotes.forget("lab");
+        let second = std::thread::spawn({
+            let remotes = Arc::clone(&remotes);
+            move || remotes.connection("lab")
+        });
+        // The first dial opened a host forgotten since, so it is not the
+        // host's connection, and the second dial's entry is not touched.
+        assert!(first.join().unwrap().is_err());
+        assert!(remotes.live_connection("lab").is_none());
+        let connection = second.join().unwrap().unwrap();
+        assert!(Arc::ptr_eq(
+            &remotes.live_connection("lab").unwrap(),
+            &connection
+        ));
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_caller_that_waits_on_a_connect_s_first_dial_keeps_the_host_tried() {
+        let (remotes, told, _) = remotes(vec![
+            Plan::Slow(Duration::from_millis(500), "no route to host"),
+            Plan::Answers,
+        ]);
+        let connecting = std::thread::spawn({
+            let remotes = Arc::clone(&remotes);
+            move || remotes.connect("lab").map(|_| ())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(remotes.connection("lab").is_err());
+        assert_eq!(connecting.join().unwrap().unwrap_err(), "no route to host");
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["state"] == "reconnecting")
+        });
+        back(&remotes);
         remotes.forget("lab");
     }
 
