@@ -3,10 +3,15 @@
 //! `chord-remote serve` is the core with no window, spoken to over
 //! stdin and stdout: one JSON object a line, requests in, answers and events
 //! out. The desktop app starts it over SSH and drives it exactly as it
-//! drives its own core; nothing on this side knows it is remote. Each
-//! request gets a thread, so a slow `git status` never holds up a keystroke
-//! bound for a pty. What goes out goes through the core's hub, with stdout
-//! as its one client. It ends when stdin does.
+//! drives its own core; nothing on this side knows it is remote.
+//!
+//! `serve` runs the core itself and ends when stdin does, stopping what it
+//! ran. On Unix, a connection whose hello asks for the daemon with
+//! `daemon: true` is piped instead to `chord-remote daemon`, which outlives
+//! the connection: `serve` reaches the daemon's socket, starting the daemon
+//! where none answers. Either way each request gets a thread, so a slow
+//! `git status` never holds up a keystroke bound for a pty, and what goes
+//! out goes through the core's hub.
 
 use std::io::BufRead;
 use std::sync::{Arc, Once};
@@ -19,7 +24,9 @@ use chord_core::Core;
 /// How long what is queued for stdout may take to go out once stdin ends.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
-fn serve(registry: chord_core::adapter::Registry) {
+/// Runs the core in this process with stdout as the hub's one client,
+/// until stdin ends: `first`, the line already read, and then the rest.
+fn inline(registry: chord_core::adapter::Registry, first: String, rest: impl BufRead) {
     let hub = Hub::new(Limits::default());
     let core = Arc::new(Core::with_registry(hub.clone(), registry));
     if let Err(error) = core.start() {
@@ -41,8 +48,8 @@ fn serve(registry: chord_core::adapter::Registry) {
     };
     let (client, _) = hub.connect(Box::new(std::io::stdout()), Some(cut_off), Some(0));
 
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
+    let lines = std::iter::once(Ok(first)).chain(rest.lines());
+    for line in lines {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
@@ -60,6 +67,79 @@ fn serve(registry: chord_core::adapter::Registry) {
     }
     stop_all(&core);
     hub.flush(client, LAST_WORDS);
+}
+
+/// Reads the connection's first line, and serves it and the rest here or
+/// through the daemon as it asks.
+fn serve(registry: chord_core::adapter::Registry) {
+    let mut stdin = std::io::stdin().lock();
+    let mut first = String::new();
+    if stdin.read_line(&mut first).is_err() {
+        first.clear();
+    }
+    #[cfg(unix)]
+    if chord_core::daemon::asks_for_daemon(&first) {
+        drop(registry);
+        front(&first, stdin);
+        return;
+    }
+    inline(registry, first, stdin)
+}
+
+/// Pipes stdio to the daemon, started where none runs, `hello` first.
+#[cfg(unix)]
+fn front(hello: &str, stdin: std::io::StdinLock<'static>) {
+    let (Some(home), Ok(exe)) = (chord_core::api::home_directory(), std::env::current_exe()) else {
+        eprintln!("no home directory, or no path to this program");
+        std::process::exit(1);
+    };
+    // Stdin's buffer is the process's own, so the pipe's own lock on it
+    // reads on from where this one stopped.
+    drop(stdin);
+    match chord_core::daemon::front(&exe, &home, hello) {
+        Ok((stream, heard)) => chord_core::daemon::pipe(stream, &heard),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Stops the daemon and every session it runs, for someone at the machine.
+#[cfg(unix)]
+fn stop() {
+    let Some(home) = chord_core::api::home_directory() else {
+        eprintln!("no home directory");
+        std::process::exit(1);
+    };
+    match chord_core::daemon::stop(&home) {
+        Ok(true) => println!("stopped the daemon and its sessions"),
+        Ok(false) => println!("no daemon runs"),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Says whether the daemon runs, and what it runs.
+#[cfg(unix)]
+fn status() {
+    let Some(home) = chord_core::api::home_directory() else {
+        eprintln!("no home directory");
+        std::process::exit(1);
+    };
+    match chord_core::daemon::status(&home) {
+        Ok(Some(status)) => println!(
+            "{}",
+            serde_json::to_string_pretty(&status).unwrap_or_default()
+        ),
+        Ok(None) => println!("no daemon runs"),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// The desktop is gone: no agent or sign-in is left running for it. Runs
@@ -161,6 +241,17 @@ fn main() {
             }
             serve(registry)
         }
+        #[cfg(unix)]
+        Some("daemon") => {
+            if chord_core::migrate::on_start() {
+                migrate(&registry, false);
+            }
+            std::process::exit(chord_core::daemon::run(registry))
+        }
+        #[cfg(unix)]
+        Some("stop") => stop(),
+        #[cfg(unix)]
+        Some("status") => status(),
         Some("connect") => {
             if chord_core::migrate::on_start() {
                 migrate(&registry, true);
@@ -198,7 +289,11 @@ fn main() {
                 let status = (handler.run)(&registry, home.as_deref(), &args.collect::<Vec<_>>());
                 std::process::exit(status);
             }
-            eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            if cfg!(unix) {
+                eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            } else {
+                eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+            }
             std::process::exit(2);
         }
     }

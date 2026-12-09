@@ -1667,13 +1667,18 @@ fn a_claim_answered_moved_leaves_a_worktree_with_files_made_while_it_waited() {
         crate::account_sync::moving::Claim::Claimed
     );
 
-    // The claim reads the worktree as laid, then waits on the account;
-    // meanwhile the user saves a file and an ignored one there.
+    // The claim reads the worktree as laid, then waits on the account's
+    // session record; meanwhile the user saves a file and an ignored one
+    // there. The hook looks for that read alone, since the watch thread
+    // reaches the account on its own too.
     let made = Arc::new(AtomicBool::new(false));
     {
         let (made, dir) = (made.clone(), dir.clone());
-        two.server.hook(move |_| {
-            if !made.swap(true, Ordering::SeqCst) {
+        two.server.hook(move |sent| {
+            if sent.method == crate::account_signin::http::Method::Get
+                && sent.path().starts_with("/v1/records/session/")
+                && !made.swap(true, Ordering::SeqCst)
+            {
                 fs::write(dir.join("notes.txt"), "mine\n").unwrap();
                 fs::write(dir.join(".env"), "KEY=mine\n").unwrap();
             }

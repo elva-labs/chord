@@ -603,7 +603,7 @@
   </div>
 {:else if run !== null && said !== null}
   {@const quiet = !open && step === "done" && said.what === ""}
-  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-testid="gate-line" data-step={step ?? undefined}>
+  <div class="gbox" class:open class:quiet class:ask={limit !== null} data-part="run" data-tone={limit !== null ? "ask" : undefined} data-testid="gate-line" data-step={step ?? undefined}>
     <div class="gbar">
       <button
         type="button"

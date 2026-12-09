@@ -1829,6 +1829,21 @@ impl Tracker {
         }
     }
 
+    /// Whether the session is at work: a turn runs or is coming, a command
+    /// of the user's runs or waits, a subagent works or the conversation is
+    /// being compacted. One waiting on the user's answer is not.
+    fn at_work(&self) -> bool {
+        if !self.asking.is_empty() {
+            return false;
+        }
+        self.turn
+            || self.reporting
+            || self.compacting
+            || !self.pending.is_empty()
+            || !self.commands.is_empty()
+            || !self.subagents.is_empty()
+    }
+
     /// Whether the agent offers `command`, as it said when it was ready;
     /// None before then, or where it named no commands at all.
     fn offers(&self, command: &str) -> Option<bool> {
@@ -4089,6 +4104,38 @@ pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
     Ok(machine.tracker.activity)
+}
+
+/// What the idle limit reads of an integrated session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub id: String,
+    /// The agent's id for the conversation, once it is ready.
+    pub conversation: Option<String>,
+    pub at_work: bool,
+}
+
+/// Every session not being stopped, as it stands.
+pub fn standings(sessions: &Sessions) -> Vec<Standing> {
+    let lives: Vec<Arc<Live>> = sessions
+        .inner
+        .lock()
+        .expect("sessions lock")
+        .values()
+        .cloned()
+        .collect();
+    lives
+        .iter()
+        .filter(|live| !live.stopping.load(Ordering::SeqCst))
+        .map(|live| {
+            let machine = live.machine.lock().expect("machine lock");
+            Standing {
+                id: live.id.clone(),
+                conversation: machine.tracker.conversation().filter(|c| !c.is_empty()),
+                at_work: machine.tracker.at_work(),
+            }
+        })
+        .collect()
 }
 
 /// The state of the session and the conversation it runs, once it said,

@@ -10,7 +10,8 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -40,11 +41,31 @@ struct Session {
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The child's pid, for asking the OS where it is working.
     pid: Option<u32>,
+    /// Whether the child is the user's shell, as in the terminal panel,
+    /// rather than an agent or a command started on its own.
+    shell: bool,
+    /// The last moment the child wrote output or was written to, or its
+    /// start where neither has happened.
+    active: Arc<Mutex<Instant>>,
+}
+
+/// What the idle limit reads of a pty: whether it is the user's shell,
+/// whether that shell is at its prompt, which is when the shell itself is
+/// the terminal's foreground process group, and the last moment anything
+/// went through it either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub id: String,
+    pub shell: bool,
+    pub at_prompt: bool,
+    pub active: Instant,
 }
 
 #[derive(Default)]
 pub struct Sessions {
     inner: Mutex<HashMap<String, Session>>,
+    /// Told each time a pty goes.
+    gone: Condvar,
 }
 
 impl Sessions {
@@ -58,6 +79,55 @@ impl Sessions {
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
     }
+
+    /// Marks a pty as the user's shell.
+    pub fn mark_shell(&self, id: &str) {
+        if let Some(session) = self.inner.lock().expect("sessions lock").get_mut(id) {
+            session.shell = true;
+        }
+    }
+
+    /// Every pty here, each with whether it is a shell at its prompt and
+    /// when it was last active.
+    pub fn standings(&self) -> Vec<Standing> {
+        self.inner
+            .lock()
+            .expect("sessions lock")
+            .iter()
+            .map(|(id, session)| Standing {
+                id: id.clone(),
+                shell: session.shell,
+                at_prompt: session.shell && at_prompt(session),
+                active: *session.active.lock().expect("active lock"),
+            })
+            .collect()
+    }
+
+    /// The ids of every pty here.
+    pub fn ids(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .expect("sessions lock")
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Whether the child is the terminal's foreground process group, so that
+/// nothing it started has the terminal. Where the OS will not say, it is
+/// taken as busy.
+#[cfg(unix)]
+fn at_prompt(session: &Session) -> bool {
+    match (session.master.process_group_leader(), session.pid) {
+        (Some(leader), Some(pid)) => u32::try_from(leader).is_ok_and(|leader| leader == pid),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn at_prompt(_: &Session) -> bool {
+    false
 }
 
 fn next_id() -> String {
@@ -107,6 +177,7 @@ pub fn spawn(
     // The reader holds this for as long as it reads, so the end of the
     // session can wait for the last of the output to have gone out first.
     let (reading, read_done) = std::sync::mpsc::channel::<()>();
+    let active = Arc::new(Mutex::new(Instant::now()));
 
     sessions.inner.lock().expect("sessions lock").insert(
         id.clone(),
@@ -115,6 +186,8 @@ pub fn spawn(
             writer,
             killer,
             pid,
+            shell: false,
+            active: Arc::clone(&active),
         },
     );
 
@@ -128,6 +201,7 @@ pub fn spawn(
                     // EOF: the agent closed its end.
                     Ok(0) => break,
                     Ok(n) => {
+                        *active.lock().expect("active lock") = Instant::now();
                         if !output(&buffer[..n]) {
                             // The listener is gone. Nothing left to deliver to.
                             break;
@@ -150,6 +224,7 @@ pub fn spawn(
             // hold the end back for as long as it lived.
             let _ = read_done.recv_timeout(std::time::Duration::from_secs(2));
             sessions.inner.lock().expect("sessions lock").remove(&id);
+            sessions.gone.notify_all();
 
             let (code, clean) = match status {
                 Ok(status) => {
@@ -169,6 +244,7 @@ pub fn spawn(
 pub fn write(sessions: &Sessions, id: &str, data: &[u8]) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
+    *session.active.lock().expect("active lock") = Instant::now();
     session
         .writer
         .write_all(data)
@@ -204,6 +280,57 @@ pub fn pid(sessions: &Sessions, id: &str) -> Result<Option<u32>, String> {
     let guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get(id).ok_or("no such session")?;
     Ok(session.pid)
+}
+
+/// Hangs up on each of `ids` and waits up to `grace` for them to go. One
+/// still there then, which ignored the hangup, is killed outright with its
+/// process group and the terminal's foreground group.
+pub fn end(sessions: &Sessions, ids: &[String], grace: Duration) {
+    for id in ids {
+        let _ = kill(sessions, id);
+    }
+    let until = Instant::now() + grace;
+    let mut guard = sessions.inner.lock().expect("sessions lock");
+    loop {
+        let left: Vec<&String> = ids.iter().filter(|id| guard.contains_key(*id)).collect();
+        if left.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if now >= until {
+            for id in left {
+                if let Some(session) = guard.get_mut(id) {
+                    kill_outright(session);
+                }
+            }
+            return;
+        }
+        guard = sessions
+            .gone
+            .wait_timeout(guard, until - now)
+            .expect("sessions lock")
+            .0;
+    }
+}
+
+#[cfg(unix)]
+fn kill_outright(session: &mut Session) {
+    let groups = [
+        session.pid.and_then(|pid| i32::try_from(pid).ok()),
+        session.master.process_group_leader(),
+    ];
+    for group in groups.into_iter().flatten().filter(|group| *group > 1) {
+        // SAFETY: killpg has no memory preconditions; a group already gone
+        // is an error that is of no interest here.
+        unsafe {
+            libc::killpg(group, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_outright(session: &mut Session) {
+    let _ = session.killer.kill();
 }
 
 pub fn kill(sessions: &Sessions, id: &str) -> Result<(), String> {

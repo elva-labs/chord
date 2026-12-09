@@ -334,3 +334,86 @@ test("one line stands above the composer: the team's flow until the first messag
   const after = (await strip.boundingBox())!;
   expect([after.x, after.width, after.height]).toEqual([before.x, before.width, before.height]);
 });
+
+test("a lead with a goal shows the run and the goal in one box, each opening on its own", async ({ page }) => {
+  const own = await lead(page);
+  await tell(page, own, { plan: true, changed: true, gates: [{ ...plan, standing: "approved" }, change] });
+  const strip = page.getByTestId("gate-line");
+  await expect(strip).toBeVisible();
+  const alone = (await strip.boundingBox())!;
+
+  await page.locator("[data-testid='more-chip']:visible").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  await page.keyboard.type("Invoices page exports the filtered rows as CSV, with tests");
+  await page.keyboard.press("Enter");
+  const goal = page.getByTestId("goal-line");
+  await expect(goal).toBeVisible();
+
+  // One box as wide as the run's line was: the run on top, the goal under
+  // it with a rule between, and only the box drawn around them.
+  const box = page.getByTestId("lead-box");
+  const [outer, run, line, composer] = await Promise.all([box, strip, goal, page.getByTestId("composer-input")].map((one) => one.boundingBox()));
+  expect([outer!.x, outer!.width]).toEqual([alone.x, alone.width]);
+  expect([run!.x, run!.width, line!.x, line!.width]).toEqual([outer!.x, outer!.width, outer!.x, outer!.width]);
+  expect(Math.abs(run!.y - outer!.y)).toBeLessThan(1);
+  expect(Math.abs(line!.y - (run!.y + run!.height))).toBeLessThan(1);
+  expect(Math.abs(line!.y + line!.height - (outer!.y + outer!.height))).toBeLessThan(1);
+  expect(outer!.y + outer!.height).toBeLessThan(composer!.y);
+  const drawn = (one: typeof box) => one.evaluate((el) => getComputedStyle(el).boxShadow);
+  // The ring a colour draws inside the box, resolved where the box's own
+  // colours are, to hold its computed ring against.
+  const ring = (colour: string) =>
+    box.evaluate((el, colour) => {
+      const probe = document.createElement("i");
+      probe.style.boxShadow = `inset 0 0 0 1px ${colour}`;
+      el.append(probe);
+      const resolved = getComputedStyle(probe).boxShadow;
+      probe.remove();
+      return resolved;
+    }, colour);
+  expect(await drawn(box)).toBe(await ring("var(--divider, var(--rule))"));
+  expect(await drawn(strip)).toBe("none");
+  expect(await drawn(goal)).toBe("none");
+  expect(await goal.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
+
+  // The goal opens under its own line, inside the box; the run stays closed.
+  await page.getByTestId("goal-toggle").click();
+  const body = page.getByTestId("goal-body");
+  await expect(body).toBeVisible();
+  await expect(page.getByTestId("gate-rows")).toHaveCount(0);
+  const [opened, runNow, goalBar, inside] = await Promise.all(
+    [box, strip, page.getByTestId("goal-toggle"), body].map((one) => one.boundingBox()),
+  );
+  expect(runNow!.height).toBe(run!.height);
+  expect(goalBar!.y).toBeGreaterThanOrEqual(runNow!.y + runNow!.height);
+  expect(inside!.y).toBeGreaterThan(goalBar!.y + goalBar!.height - 1);
+  expect(inside!.y + inside!.height).toBeLessThanOrEqual(opened!.y + opened!.height + 1);
+  await page.keyboard.press("Escape");
+  await expect(body).toHaveCount(0);
+
+  // The run opens on its steps, still above the goal's line.
+  await page.getByTestId("gate-line-toggle").click();
+  await expect(page.getByTestId("gate-rows")).toBeVisible();
+  const [rows, goalLine] = await Promise.all([page.getByTestId("gate-rows"), goal].map((one) => one.boundingBox()));
+  expect(rows!.y + rows!.height).toBeLessThanOrEqual(goalLine!.y + 1);
+
+  // A goal stopped short draws the box in the warm colour; the run's own
+  // line keeps none of its own.
+  await page.getByTestId("gate-line-toggle").click();
+  await page.evaluate((project) => {
+    const w = window as unknown as {
+      __goalAsks: { conversation: string }[];
+      __goalEngine: (p: string, c: string, x: unknown) => void;
+    };
+    w.__goalEngine(project, w.__goalAsks[0]!.conversation, { status: "stopped", tries: 5 });
+  }, PROJECT);
+  await expect(goal).toHaveAttribute("data-state", "stopped");
+  expect(await drawn(box)).toBe(await ring("color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)))"));
+  expect(await drawn(goal)).toBe("none");
+
+  // Writing the goal again draws the box in the softer accent.
+  await page.getByTestId("goal-toggle").click();
+  await page.getByTestId("goal-edit").click();
+  await expect(page.getByTestId("goal-form")).toBeVisible();
+  expect(await drawn(box)).toBe(await ring("color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)))"));
+});

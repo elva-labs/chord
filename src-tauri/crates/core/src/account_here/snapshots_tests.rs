@@ -255,6 +255,16 @@ impl SnapWorld {
         let engine = self.here.inner().slot().engine.clone().unwrap();
         engine.work_snapshot_state(&self.work_id()).unwrap()
     }
+
+    /// Waits for a snapshot to be published and for the worker to have
+    /// laid its outcome on the slot. The record is published before the
+    /// slot is told, so the slot is looked at only once the worker is idle
+    /// after the record is seen.
+    fn published(&self, what: &str) {
+        until(what, || {
+            self.work_snapshot().0.is_some() && self.here.snapshots_idle()
+        });
+    }
 }
 
 #[test]
@@ -330,7 +340,7 @@ fn turn_end_uploads_encrypted_snapshot_and_replaces_earlier_base_and_counts_stor
     w.clock.advance(TURN_END_DELAY_MS + 1_000);
     w.here.inner().poke();
 
-    until("first snapshot uploaded", || w.work_snapshot().0.is_some());
+    w.published("first snapshot uploaded");
 
     let (snap1, since1) = w.work_snapshot();
     let snap1 = snap1.unwrap();
@@ -678,9 +688,7 @@ fn failing_server_backs_off_exponentially_over_simulated_hour() {
     w.server.state().fail_all_uploads = false;
     w.clock.advance(20 * 60_000);
     w.here.run_snapshots_now();
-    until("snapshot succeeds after recovery", || {
-        w.work_snapshot().0.is_some()
-    });
+    w.published("snapshot succeeds after recovery");
     let canonical = dunce::canonicalize(&w.repo).unwrap_or_else(|_| w.repo.clone());
     assert_eq!(
         w.here.inner().slot().snapshots.checkouts[&canonical].consecutive_failures,
