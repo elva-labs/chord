@@ -5593,6 +5593,10 @@ describe("a team's lead", () => {
     const { id } = byKey(key)!;
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.runEnd = async () => true;
+    // The line is laid by its time among what was said, and one made in
+    // the same millisecond as the message before it would stand above it.
+    const said = Date.now();
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
     await leadFromHere(key, "Quick fix");
     send(key, "Plan it");
     fake.turn(handleOf(key)!, "Planned.");
