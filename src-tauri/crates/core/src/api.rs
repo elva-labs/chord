@@ -3495,7 +3495,8 @@ impl Core {
         Ok(id)
     }
 
-    /// Every pty, each with whether it is a shell at its prompt.
+    /// Every pty, each with whether it is a shell at its prompt and when it
+    /// was last active.
     pub fn pty_standings(&self) -> Vec<pty::Standing> {
         self.sessions.standings()
     }
