@@ -684,11 +684,16 @@ export function groupByHost(projects: string[]): Map<string | null, string[]> {
 const readings = new Map<string, number>();
 let readingCount = 0;
 
+/** Which history source an entry came from. */
+const sourceOf = (entry: { agent: string; account: string | null }) =>
+  `${entry.agent}\u0000${entry.account ?? ""}`;
+
 /** Reads the past sessions of the projects from every account's directory,
     so a session run under any account is listed under its project. Each
     directory is asked for once per machine, for all the projects on it, and
-    each machine's answer is put in as it arrives, so a machine that is slow
-    holds back only its own projects. */
+    each answer is put in as it arrives, so a machine or a source that is
+    slow holds back only its own sessions. Until a source answers, what the
+    last reading had from it stays listed. */
 export async function loadHistories(projects: string[]) {
   if (projects.length === 0) return;
   const sources = historySources();
@@ -697,47 +702,63 @@ export async function loadHistories(projects: string[]) {
   for (const project of projects) readings.set(project, ticket);
   await Promise.all(
     [...groupByHost(projects).values()].map(async (group) => {
-      const lists = await Promise.all(
-        sources.map(async ({ agent, account, dir }) => {
+      const before = group.map((project) => sessions.history[project] ?? []);
+      /** Each source's answer by project, or null where it could not be
+          read, in source order; undefined while it is awaited. */
+      const lists: (HistoryEntry[][] | null | undefined)[] = sources.map(() => undefined);
+      let storeAsked = false;
+      const putIn = (all: boolean) => {
+        const awaited = new Set(
+          sources.filter((_, at) => lists[at] === undefined).map(sourceOf),
+        );
+        group.forEach((project, at) => {
+          if (readings.get(project) !== ticket) return;
+          // Listed once per id, as the newest: a session resumed from
+          // another directory can be reported from more than one place.
+          const newest = new Map<string, HistoryEntry>();
+          const entries = [
+            ...lists.flatMap((source) => source?.[at] ?? []),
+            ...before[at].filter((entry) => awaited.has(sourceOf(entry))),
+          ];
+          for (const entry of entries.sort((a, b) => b.modified - a.modified)) {
+            if (!newest.has(entry.id)) newest.set(entry.id, entry);
+          }
+          const next = [...newest.values()];
+          // A reading that found nothing new leaves the list as it is, so
+          // nothing that shows it is drawn again.
+          if (!sameHistory(sessions.history[project], next))
+            sessions.history[project] = next;
+          pruneDormant(project);
+          if (!all) return;
+          readFrom.set(project, signature);
+          // A source that could not be read may hold sessions the others
+          // do not list, so nothing kept is let go of on this reading.
+          if (lists.every((source) => source !== null)) pruneKept(project);
+        });
+      };
+      await Promise.all(
+        sources.map(async ({ agent, account, dir }, index) => {
           try {
-            const lists = await core().transcriptsMany(group, agent, dir);
-            return group.map((_, at) =>
-              (lists[at] ?? []).map((transcript) => ({
+            const answer = await core().transcriptsMany(group, agent, dir);
+            lists[index] = group.map((_, at) =>
+              (answer[at] ?? []).map((transcript) => ({
                 ...transcript,
                 agent,
                 account,
               })),
             );
+            if (!storeAsked && group.length > 0 && hostOf(group[0]) !== null) {
+              storeAsked = true;
+              void ensureSessionStoreIfNeeded(group[0]);
+            }
           } catch {
             // No history is a shorter list, never an error.
-            return null;
+            lists[index] = null;
           }
+          putIn(false);
         }),
       );
-      // A source that could not be read may hold sessions the others do
-      // not list, so nothing kept is let go of on this reading.
-      const whole = lists.every((source) => source !== null);
-      if (lists.some((source) => source !== null) && group.length > 0 && hostOf(group[0]) !== null) {
-        void ensureSessionStoreIfNeeded(group[0]);
-      }
-      group.forEach((project, at) => {
-        if (readings.get(project) !== ticket) return;
-        // Listed once per id, as the newest: a session resumed from another
-        // directory can be reported from more than one place.
-        const newest = new Map<string, HistoryEntry>();
-        const entries = lists.flatMap((source) => source?.[at] ?? []);
-        for (const entry of entries.sort((a, b) => b.modified - a.modified)) {
-          if (!newest.has(entry.id)) newest.set(entry.id, entry);
-        }
-        const next = [...newest.values()];
-        // A reading that found nothing new leaves the list as it is, so
-        // nothing that shows it is drawn again.
-        if (!sameHistory(sessions.history[project], next))
-          sessions.history[project] = next;
-        readFrom.set(project, signature);
-        pruneDormant(project);
-        if (whole) pruneKept(project);
-      });
+      putIn(true);
     }),
   );
 }

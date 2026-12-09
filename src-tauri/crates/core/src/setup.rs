@@ -277,9 +277,20 @@ pub(crate) fn version_of(
     home: &Path,
     vars: &HashMap<String, String>,
 ) -> Option<String> {
+    version_with(program, &["--version"], home, vars)
+}
+
+/// What `program` run with `args` prints, read for its version, or None
+/// when it fails or outlasts the deadline.
+pub(crate) fn version_with(
+    program: &Path,
+    args: &[&str],
+    home: &Path,
+    vars: &HashMap<String, String>,
+) -> Option<String> {
     let mut command = adapter::process(program, vars);
     adapter::prepare_process(&mut command, home, vars);
-    command.arg("--version").stdout(Stdio::piped());
+    command.args(args).stdout(Stdio::piped());
     let (status, text) = run_until(&mut command, DEADLINE)?;
     status.success().then(|| version_in(&text)).flatten()
 }

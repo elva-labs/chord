@@ -29,7 +29,7 @@ use crate::integrated::{
 };
 use crate::scratch::Scratch;
 
-const STAND_IN: &str = r#"#!/bin/sh
+pub(crate) const STAND_IN: &str = r#"#!/bin/sh
 dir=$(dirname "$FAKE_ACP_SCENARIO")
 printf '%s\n' "$@" > "$dir/args"
 env > "$dir/env"
