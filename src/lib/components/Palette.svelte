@@ -400,7 +400,7 @@
                 <span class="detail" data-testid="palette-detail">{item.project}</span>
                 <span class="end" data-testid="palette-end">{item.when}</span>
               {:else if item.kind === "past"}
-                <span class="detail" data-testid="palette-detail">chat</span>
+                <span class="detail" data-testid="palette-detail">{item.project}</span>
                 <span class="end" data-testid="palette-end">{item.when}</span>
               {:else if item.kind === "choice"}
                 <span class="detail" data-testid="palette-detail">{item.detail}</span>

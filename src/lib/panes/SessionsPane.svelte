@@ -39,7 +39,6 @@
     byActivity,
     byKey,
     close as closeSession,
-    create,
     defaultAgent,
     drafting,
     forProject,
@@ -83,7 +82,6 @@
     pick,
     projectLabel,
     refreshProject,
-    resumeChat,
     startSession,
     workspace,
   } from "$lib/workspace.svelte";
@@ -122,7 +120,6 @@
   } from "$lib/reconnect.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
-  import { treeMadeFor } from "$lib/conductor.svelte";
   import { hasNotes, openNotes } from "$lib/notes";
   import { tokensText, wholeOf } from "$lib/goingOn.svelte";
   import { resumesWords } from "$lib/autoResume.svelte";
@@ -142,12 +139,12 @@
     type PaneId,
     type ProjectSort,
   } from "$lib/layout.svelte";
-  import { holdsActive, lastUsed, splitProjects, steady, touch } from "$lib/projects.svelte";
+  import { holdsActive, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
-  import { openChat, openGoTo, openNew } from "$lib/palette.svelte";
+  import { openChat, openGoTo, openNew, resumePast } from "$lib/palette.svelte";
   import { profileToStartHeard } from "$lib/codexProfiles.svelte";
   import { openSettings } from "$lib/settings.svelte";
   import { chordFor, describe } from "$lib/keys.svelte";
@@ -1600,14 +1597,7 @@
       one, and under the account it ran under. A worktree the app made for
       it is still its own. */
   function resume(path: string, transcript: HistoryEntry) {
-    if (isChatsFolder(path)) {
-      if (resumeChat(transcript) !== null) focusPane("agent");
-      return;
-    }
-    touch(path);
-    const session = create(path, transcript.id, transcript.agent, transcript.cwd ?? null, null, null, transcript.account);
-    session.madeTree = treeMadeFor(transcript.id, transcript.cwd ?? null);
-    focusPane("agent");
+    if (resumePast(path, transcript) !== null) focusPane("agent");
   }
 
   function moveTo(index: number) {
