@@ -15,18 +15,16 @@
 //! appended (path, length before and after, SHA-256 of the appended part)
 //! or replaced (path, size and SHA-256 before and after), and holds no file
 //! bytes. A replaced file's earlier copy is kept in the staging folder,
-//! named for its place in the receipt, until the next placing of the same
-//! conversation. A copy of it is kept in the core's state folder
-//! until the caller resumes the conversation and discards it, or unplaces
-//! it.
+//! named for its place in the receipt, until the placing is kept or undone.
+//! A copy of the receipt is kept in the core's state folder until the
+//! caller resumes the conversation and keeps the placing, or unplaces it.
 //!
 //! Undoing removes a created file only while its size and hash still match
 //! and truncates an appended file only while its length and the hash of the
 //! appended part still match, and puts a replaced file's earlier copy back
 //! only while the file here is the one placed. When the primary file no
-//! longer matches, the
-//! conversation has moved on and every file is left. The caller never
-//! unplaces a conversation that was resumed.
+//! longer matches, the conversation has moved on and every file is left.
+//! The caller never unplaces a conversation that was resumed.
 //!
 //! The next placing of the same conversation first unplaces a leftover
 //! receipt and removes a leftover staging folder. Unplacing acts only on the
@@ -293,8 +291,8 @@ pub(crate) fn place_files<L: Layout>(
         );
     }
     drop(stage);
-    // The earlier copies of replaced files stay for an undo; an empty
-    // staging folder left here is removed by the next placing.
+    // The earlier copies of replaced files stay for an undo, until the
+    // placing is kept or undone.
     if !placing
         .files
         .iter()
@@ -327,6 +325,18 @@ pub(crate) fn unplace<L: Layout>(ctx: &CarryCtx, receipt: &Receipt) -> Result<()
     let left = undo::<L>(ctx.account_dir, &placing, stage.as_ref())?;
     drop(stage);
     finish::<L>(ctx, &placing.conversation, left)
+}
+
+/// Keeps a placing for good: discards its receipt and removes the staging
+/// folder with the earlier copies of the files it replaced. A receipt held
+/// for another placing of the conversation is refused, and its staging
+/// folder stays. The caller holds [`lock`].
+pub(crate) fn keep<L: Layout>(ctx: &CarryCtx, placed: &Placed) -> Result<(), Error> {
+    ctx.discard_receipt(placed)?;
+    if !ctx.account_dir.exists() {
+        return Ok(());
+    }
+    remove_stage::<L>(ctx.account_dir, &placed.conversation)
 }
 
 /// Unplaces a leftover receipt for `conversation` and removes a leftover

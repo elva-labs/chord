@@ -279,17 +279,11 @@ fn a_conversation_is_bound_to_the_folder_its_row_names_or_else_the_one_it_ran_in
     a.conversation(ID, 2, 2);
     let folder = |conversation: &Conversation| handle(conversation).unwrap().1.map(PathBuf::from);
     let unindexed = Antigravity.conversation(&ctx, ID, &elsewhere).unwrap();
-    assert_eq!(
-        folder(&unindexed),
-        Some(dunce::canonicalize(&elsewhere).unwrap())
-    );
+    assert_eq!(folder(&unindexed), Some(elsewhere.clone()));
 
     a.index(ID, Some(&a.project));
     let indexed = Antigravity.conversation(&ctx, ID, &elsewhere).unwrap();
-    assert_eq!(
-        folder(&indexed),
-        Some(dunce::canonicalize(&a.project).unwrap())
-    );
+    assert_eq!(folder(&indexed), Some(a.project.clone()));
     assert_eq!(
         indexed,
         Antigravity.conversation(&ctx, ID, &a.project).unwrap()
@@ -321,16 +315,25 @@ fn it_goes_on_only_in_the_folder_it_is_bound_to_and_says_so_as_a_harness_that_ca
     );
     assert!(refused.contains(&other.display().to_string()), "{refused}");
 
-    // One folder reached through a link is the same folder.
+    // The folder is kept as it was recorded, and one folder reached
+    // through a link here is the same folder.
     #[cfg(unix)]
     {
         let link = a.home.join("link");
         std::os::unix::fs::symlink(&a.project, &link).unwrap();
         let through_link = conversation_of(ID, Some(&link)).unwrap();
-        assert_eq!(through_link, conversation);
-        let bound_to_link =
-            Conversation::new(1, json!({ "id": ID, "folder": link.to_string_lossy() }));
-        assert_eq!(Antigravity.goes_on_in(&bound_to_link, &a.project), Ok(()));
+        assert_eq!(
+            handle(&through_link).unwrap().1,
+            Some(&*link.to_string_lossy())
+        );
+        assert_ne!(through_link, conversation);
+        assert!(Antigravity.same_conversation(&through_link, &conversation));
+        assert!(Antigravity.same_conversation(&conversation, &through_link));
+        assert_eq!(Antigravity.goes_on_in(&through_link, &a.project), Ok(()));
+        let elsewhere = conversation_of(ID, Some(&other)).unwrap();
+        assert!(!Antigravity.same_conversation(&elsewhere, &conversation));
+        let another = conversation_of(OTHER, Some(&a.project)).unwrap();
+        assert!(!Antigravity.same_conversation(&another, &conversation));
     }
 }
 
@@ -454,7 +457,10 @@ fn placing_refuses_another_folder_a_running_agy_and_a_foreign_file_before_writin
     }
     let (placed, _) = place_on(&b, &carried, &a.project, &Runs(Some(b.home.to_path_buf())));
     match placed {
-        Err(Error::Failed(why)) => assert!(why.starts_with("Quit Antigravity CLI"), "{why}"),
+        Err(Error::Failed(why)) => {
+            assert!(why.starts_with("Quit Antigravity CLI"), "{why}");
+            assert!(why.contains("its sessions in Chord included"), "{why}");
+        }
         other => panic!("{other:?}"),
     }
     let mut foreign = carried.clone();
@@ -512,10 +518,12 @@ fn a_conversation_here_that_is_newer_equal_or_left_open_is_refused_untouched() {
     for steps in [2, 3] {
         b.conversation(ID, steps, 2);
         let before = tree(&b.cli());
-        assert_eq!(
-            place_on(&b, &carried, &a.project, &STOPPED).0,
-            Err(Error::Conflict("A newer or equal copy is here".into()))
-        );
+        match place_on(&b, &carried, &a.project, &STOPPED).0 {
+            Err(Error::Conflict(why)) => {
+                assert!(why.contains("as new as the one carried"), "{why}")
+            }
+            other => panic!("{other:?}"),
+        }
         assert_eq!(tree(&b.cli()), before);
     }
 
@@ -613,4 +621,136 @@ fn agy_runs_under_a_home_unless_its_environment_names_another() {
     assert!(!runs_under("antigravity", &env(&elsewhere), &home));
     assert!(!runs_under("Electron", &env(&home), &home));
     assert!(!runs_under("antigravity-helper", &env(&home), &home));
+}
+
+/// Asks `machine` whether it is ready for the conversation, with
+/// Antigravity CLI running or not as `running` says.
+fn ready_on(
+    machine: &Machine,
+    conversation: &Conversation,
+    carried: Option<&Carried>,
+    running: &dyn Running,
+) -> Result<(), String> {
+    let (account, state, vars) = machine.ctx();
+    let ctx = CarryCtx {
+        account_dir: &account,
+        state_dir: state,
+        vars,
+    };
+    ready_here(&ctx, conversation, carried, running)
+}
+
+#[test]
+fn the_card_hears_before_anything_moves_what_here_stops_placing() {
+    let a = Machine::new("ready-a");
+    a.conversation(ID, 3, 2);
+    a.index(ID, Some(&a.project));
+    let carried = carried(&a, &a.project);
+    let conversation = &carried.conversation;
+    let b = Machine::new("ready-b");
+    let before = tree(&b.home);
+
+    assert_eq!(ready_on(&b, conversation, None, &STOPPED), Ok(()));
+    assert_eq!(ready_on(&b, conversation, Some(&carried), &STOPPED), Ok(()));
+    let running = Runs(Some(b.home.to_path_buf()));
+    let refused = ready_on(&b, conversation, None, &running).unwrap_err();
+    assert!(refused.starts_with("Quit Antigravity CLI"), "{refused}");
+    assert!(
+        refused.contains("its sessions in Chord included"),
+        "{refused}"
+    );
+    assert_eq!(tree(&b.home), before, "asking wrote nothing");
+
+    // An older copy here is fine; one as new or newer is refused once the
+    // carried one is known.
+    b.conversation(ID, 2, 1);
+    assert_eq!(ready_on(&b, conversation, None, &STOPPED), Ok(()));
+    assert_eq!(ready_on(&b, conversation, Some(&carried), &STOPPED), Ok(()));
+    for steps in [3, 4] {
+        b.conversation(ID, steps, 1);
+        assert_eq!(ready_on(&b, conversation, None, &STOPPED), Ok(()));
+        let refused = ready_on(&b, conversation, Some(&carried), &STOPPED).unwrap_err();
+        assert!(refused.contains("as new as the one carried"), "{refused}");
+    }
+
+    // A copy left open, or one that is not this conversation, is refused
+    // on the card.
+    let mut wal = b.database(ID).into_os_string();
+    wal.push("-wal");
+    std::fs::write(&wal, b"").unwrap();
+    let refused = ready_on(&b, conversation, None, &STOPPED).unwrap_err();
+    assert!(refused.contains("did not close"), "{refused}");
+    std::fs::remove_file(&wal).unwrap();
+    write_database(&b.database(ID), OTHER, 1, CONVERSATION_LAYOUT);
+    let refused = ready_on(&b, conversation, None, &STOPPED).unwrap_err();
+    assert!(refused.contains("gone its own way"), "{refused}");
+}
+
+#[test]
+fn a_placing_waiting_to_be_undone_is_not_weighed_against_the_carried_copy() {
+    let a = Machine::new("held-a");
+    a.conversation(ID, 3, 2);
+    a.index(ID, Some(&a.project));
+    let carried = carried(&a, &a.project);
+    let b = Machine::new("held-b");
+    b.conversation(ID, 1, 1);
+    let placed = place_on(&b, &carried, &a.project, &STOPPED).0.unwrap();
+    let (account, state, vars) = b.ctx();
+    let ctx = CarryCtx {
+        account_dir: &account,
+        state_dir: state,
+        vars,
+    };
+    assert!(ctx.receipt_path(&placed.conversation).unwrap().is_file());
+
+    // The copy here is the one placed, as new as the carried one; placing
+    // undoes it first, so it is not refused.
+    assert_eq!(
+        ready_on(&b, &carried.conversation, Some(&carried), &STOPPED),
+        Ok(())
+    );
+    assert!(place_on(&b, &carried, &a.project, &STOPPED).0.is_ok());
+}
+
+#[test]
+fn keeping_a_placing_removes_the_earlier_copies_it_kept_for_an_undo() {
+    let a = Machine::new("keep-a");
+    a.conversation(ID, 4, 3);
+    a.index(ID, Some(&a.project));
+    let carried = carried(&a, &a.project);
+    let b = Machine::new("keep-b");
+    b.conversation(ID, 2, 1);
+    let (account, state, vars) = b.ctx();
+    let ctx = CarryCtx {
+        account_dir: &account,
+        state_dir: state,
+        vars,
+    };
+    let receipt = |conversation: &Conversation| ctx.receipt_path(conversation).unwrap();
+    let mut recorded = None;
+    let placed = place(
+        &ctx,
+        &carried,
+        &origin(&a.project),
+        &target(&a.project),
+        &mut |receipt| {
+            recorded = Some(receipt.clone());
+            Ok(())
+        },
+        &STOPPED,
+    )
+    .unwrap();
+    assert_eq!(recorded.as_ref(), Some(&placed.receipt));
+    let stage = b.cli().join(format!(".chord-place-{ID}"));
+    assert!(stage.is_dir(), "the older copies are kept for an undo");
+    assert!(receipt(&placed.conversation).is_file());
+
+    Antigravity.keep(&ctx, &placed).unwrap();
+    assert!(!stage.exists());
+    assert!(!receipt(&placed.conversation).exists());
+    assert_eq!(
+        std::fs::read(b.database(ID)).unwrap(),
+        carried.files[0].bytes
+    );
+    Antigravity.keep(&ctx, &placed).unwrap();
 }

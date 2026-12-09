@@ -101,6 +101,13 @@ struct Carrier {
     target: Mutex<Option<Target>>,
     /// The folders it was asked whether a conversation goes on in.
     asked_in: Mutex<Vec<PathBuf>>,
+    /// What it says stops a placing here, asked before anything moves.
+    not_ready: Mutex<Option<String>>,
+    /// What it says stops a placing here once the carried conversation is
+    /// known.
+    not_ready_carried: Mutex<Option<String>>,
+    /// How many placings it kept for good.
+    kept: AtomicU64,
 }
 
 impl Harness for Carrier {
@@ -165,6 +172,18 @@ impl Carry for Carrier {
             _ => Ok(()),
         }
     }
+    fn ready_here(
+        &self,
+        _: &CarryCtx,
+        _: &Conversation,
+        carried: Option<&Carried>,
+    ) -> Result<(), String> {
+        let refusal = match carried {
+            None => self.not_ready.lock().unwrap().clone(),
+            Some(_) => self.not_ready_carried.lock().unwrap().clone(),
+        };
+        refusal.map_or(Ok(()), Err)
+    }
     fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
         Err(CarryError::NotFound("nothing here".into()))
     }
@@ -200,6 +219,10 @@ impl Carry for Carrier {
         self.unplaced.fetch_add(1, Ordering::SeqCst);
         let _ = fs::remove_dir_all(&self.placed);
         Ok(())
+    }
+    fn keep(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), CarryError> {
+        self.kept.fetch_add(1, Ordering::SeqCst);
+        ctx.discard_receipt(placed)
     }
 }
 
@@ -416,6 +439,9 @@ impl Two {
             unplaced: AtomicU64::new(0),
             target: Mutex::new(None),
             asked_in: Mutex::new(Vec::new()),
+            not_ready: Mutex::new(None),
+            not_ready_carried: Mutex::new(None),
+            kept: AtomicU64::new(0),
         });
         let codex = Arc::new(CodexCarrier {
             description: {
@@ -767,6 +793,7 @@ fn kinds(checks: &ContinueChecks) -> Vec<(&'static str, Level)> {
                 Check::NoProject => "no-project",
                 Check::NoHarness { .. } => "no-harness",
                 Check::CannotCarry { .. } => "cannot-carry",
+                Check::NotReadyHere { .. } => "not-ready",
                 Check::NoAccount { .. } => "no-account",
                 Check::NoConversation => "no-conversation",
                 Check::Version { .. } => "version",
@@ -889,6 +916,68 @@ fn a_conversation_kept_to_another_folder_is_refused_as_one_its_harness_cannot_ca
 }
 
 #[test]
+fn what_here_stops_a_placing_is_refused_on_the_card_and_again_before_the_work_moves() {
+    let two = Two::new("checks-not-ready");
+    two.publish(true);
+    *two.carrier.not_ready.lock().unwrap() = Some("Quit it here first.".into());
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    let line = checks
+        .lines
+        .iter()
+        .find(|l| matches!(l.check, Check::NotReadyHere { .. }))
+        .unwrap();
+    assert_eq!(
+        (&line.check, line.level, line.text.as_str()),
+        (
+            &Check::NotReadyHere {
+                harness: HARNESS.into()
+            },
+            Level::Refuse,
+            "Quit it here first."
+        )
+    );
+
+    // What only the carried conversation shows stops the run once it is
+    // fetched, before the work is taken in.
+    *two.carrier.not_ready.lock().unwrap() = None;
+    *two.carrier.not_ready_carried.lock().unwrap() = Some("A newer copy is here.".into());
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Failed { step, reason, .. } = outcome else {
+        panic!("not failed: {outcome:?}");
+    };
+    assert_eq!(step, Step::Conversation);
+    assert_eq!(reason, "A newer copy is here.");
+    assert!(
+        !told.iter().any(|(step, _)| *step == Step::Commits),
+        "{told:?}"
+    );
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("notes.txt").exists());
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(two.home_there(), Some(id(3)));
+}
+
+#[test]
+fn a_folder_the_work_brings_is_the_one_asked_about_before_it_is_laid() {
+    let here = Scratch::new("continue-folder-planned");
+    let origin = Origin {
+        project_root: "/u/sam/chord".into(),
+        folder: "/u/sam/chord/new/sub".into(),
+        home: "/home/sam".into(),
+        platform: Platform::Linux,
+    };
+    let root = dunce::canonicalize(here.path()).unwrap();
+    let (_, planned) = folder_here(&origin, None, &here, &here, &here, false);
+    assert_eq!(planned, root.join("new/sub"));
+    let (_, laid) = folder_here(&origin, None, &here, &here, &here, true);
+    assert_eq!(laid, root, "not there once laid, so the project");
+    let worktree = here.join("worktrees/feature");
+    let (_, planned) = folder_here(&origin, None, &worktree, &worktree, &worktree, false);
+    assert_eq!(planned, root.join("worktrees/feature/new/sub"));
+}
+
+#[test]
 fn a_checkout_in_the_middle_of_a_rebase_sends_the_work_to_a_worktree() {
     let two = Two::new("checks-rebase");
     two.publish(true);
@@ -962,6 +1051,7 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
         .flat_map(|step| [(*step, StepState::Started), (*step, StepState::Done)])
         .collect();
     assert_eq!(told, expected);
+    assert_eq!(two.carrier.kept.load(Ordering::SeqCst), 1, "kept for good");
 
     // The work: its branch checked out with the commit and the file.
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
@@ -2212,6 +2302,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.join("app/src")));
@@ -2226,6 +2317,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(folder, clean(here.join("app")));
 
@@ -2244,6 +2336,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
             &here,
             &here,
             &here,
+            true,
         );
         assert_eq!(folder, clean(here.to_path_buf()), "{there}");
     }
@@ -2256,6 +2349,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here.join("app"),
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.join("app")));
     assert_eq!(folder, clean(here.join("app/src")));
@@ -2280,6 +2374,7 @@ fn a_folder_linked_out_of_the_checkout_is_the_project() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.to_path_buf()));
@@ -2291,6 +2386,7 @@ fn a_folder_linked_out_of_the_checkout_is_the_project() {
         &here.join("sub"),
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.to_path_buf()));

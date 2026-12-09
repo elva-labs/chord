@@ -61,16 +61,12 @@ pub(crate) fn handle(conversation: &Conversation) -> Result<(&str, Option<&str>)
     Ok((id, folder))
 }
 
-/// The handle of the conversation `id`, bound to `folder`, which is kept
-/// with its links resolved where it is on this machine, so that two
-/// spellings of one folder make one handle.
+/// The handle of the conversation `id`, bound to `folder`, kept as
+/// Antigravity CLI recorded it. Its links are resolved only where it is
+/// compared, on the machine comparing it, since a link on one machine says
+/// nothing of the folder on another.
 pub(crate) fn conversation_of(id: &str, folder: Option<&Path>) -> Result<Conversation, Error> {
-    let folder = folder.map(|folder| {
-        dunce::canonicalize(folder)
-            .unwrap_or_else(|_| folder.to_path_buf())
-            .to_string_lossy()
-            .into_owned()
-    });
+    let folder = folder.map(|folder| folder.to_string_lossy().into_owned());
     let conversation = Conversation::new(1, json!({ "id": id, "folder": folder }));
     handle(&conversation)?;
     Ok(conversation)
@@ -156,6 +152,56 @@ impl Layout for Agy {
         let path = path.as_str();
         path.starts_with(&format!("{CLI_DIR}/conversations/"))
             || path.starts_with(&format!("{CLI_DIR}/brain/"))
+    }
+}
+
+/// Why this machine is not ready to have the conversation `id` placed, read
+/// without writing anything: Antigravity CLI runs under this home, a copy
+/// here was not closed or cannot be read as this conversation, or, with
+/// `carried_steps` known, a copy here is as new as the carried one or
+/// newer. `carried_steps` is the carried conversation's last step, None
+/// where it has none.
+fn not_ready(
+    ctx: &CarryCtx,
+    id: &str,
+    carried_steps: Option<Option<i64>>,
+    running: &dyn Running,
+) -> Result<(), Error> {
+    let product = &ANTIGRAVITY_HARNESS.product;
+    if running.under(home_of(ctx.account_dir)) {
+        return Err(Error::Failed(format!(
+            "Quit {product} on this machine first, its sessions in Chord included. Chord places a conversation only while {product} is not running here."
+        )));
+    }
+    let database = database(id)?;
+    let here = database.join_under(ctx.account_dir);
+    for sidecar in ["-wal", "-shm"] {
+        let mut path = here.clone().into_os_string();
+        path.push(sidecar);
+        if Path::new(&path).exists() {
+            return Err(Error::Conflict(format!(
+                "{product} did not close this conversation cleanly here. Resume it once in {product} and quit, then continue."
+            )));
+        }
+    }
+    match open_regular_under(ctx.account_dir, &database) {
+        Ok(_) => {
+            let local = crate::foreign_db::open_read_only(&here)
+                .ok_or_else(|| Error::Failed("The conversation here could not be read".into()))?;
+            let local = read_database(&local, id).map_err(|_| {
+                Error::Conflict(format!(
+                    "This machine has a copy of this conversation that has gone its own way. Remove it from {product} here to continue."
+                ))
+            })?;
+            if carried_steps.is_some_and(|carried| local.last_step >= carried) {
+                return Err(Error::Conflict(format!(
+                    "This machine has a copy of this conversation as new as the one carried, or newer. Resume it here in {product} instead."
+                )));
+            }
+            Ok(())
+        }
+        Err(Error::NotFound(_)) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
@@ -391,7 +437,7 @@ impl Carry for Antigravity {
         let binary = self
             .detect(ctx.vars)
             .ok_or_else(|| Error::Unavailable("Antigravity CLI is not installed".into()))?;
-        crate::claude_carry::cached_version(&binary, ctx)
+        ctx.version_of(&binary)
             .ok_or_else(|| Error::Unavailable("Antigravity CLI's version could not be read".into()))
     }
 
@@ -442,6 +488,17 @@ impl Carry for Antigravity {
         }
     }
 
+    /// Weighs a copy here against the carried one only where no earlier
+    /// placing of it waits to be undone, since placing undoes that first.
+    fn ready_here(
+        &self,
+        ctx: &CarryCtx,
+        conversation: &Conversation,
+        carried: Option<&Carried>,
+    ) -> Result<(), String> {
+        ready_here(ctx, conversation, carried, &Processes)
+    }
+
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error> {
         let (id, _) = handle(conversation)?;
         let database = database(id)?;
@@ -484,6 +541,56 @@ impl Carry for Antigravity {
         let _guard = carry_files::lock();
         carry_files::unplace::<Agy>(ctx, receipt)
     }
+
+    fn keep(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), Error> {
+        let _guard = carry_files::lock();
+        carry_files::keep::<Agy>(ctx, placed)
+    }
+
+    /// The same conversation bound to the same folder, its links resolved
+    /// on this machine: the folder may be spelt one way where it was
+    /// carried from and another here.
+    fn same_conversation(&self, one: &Conversation, other: &Conversation) -> bool {
+        match (handle(one), handle(other)) {
+            (Ok((id, Some(a))), Ok((other_id, Some(b)))) => {
+                id == other_id && same_folder(a, Path::new(b))
+            }
+            _ => one == other,
+        }
+    }
+}
+
+/// [`Carry::ready_here`] for Antigravity CLI, with the running processes
+/// read through `running`.
+pub(crate) fn ready_here(
+    ctx: &CarryCtx,
+    conversation: &Conversation,
+    carried: Option<&Carried>,
+    running: &dyn Running,
+) -> Result<(), String> {
+    let (id, _) = handle(conversation).map_err(|e| e.to_string())?;
+    // With no account folder here, no placing into it waits to be undone.
+    let held = ctx.account_dir.exists()
+        && carry_files::read_journal::<Agy>(ctx, conversation)
+            .map_err(|e| e.to_string())?
+            .is_some();
+    let carried_steps = match carried.filter(|_| !held) {
+        None => None,
+        Some(carried) => {
+            let database = database(id).map_err(|e| e.to_string())?;
+            let incoming = carried
+                .files
+                .iter()
+                .find(|file| file.path == database)
+                .ok_or_else(|| format!("The conversation {id} came without its database"))?;
+            Some(
+                carried_database(&incoming.bytes, id, ctx.state_dir)
+                    .map_err(|e| e.to_string())?
+                    .last_step,
+            )
+        }
+    };
+    not_ready(ctx, id, carried_steps, running).map_err(|e| e.to_string())
 }
 
 /// Places a carried conversation, refusing before anything is written when
@@ -513,12 +620,9 @@ pub(crate) fn place(
         .1;
     let carried_steps = carried_database(incoming, id, ctx.state_dir)?.last_step;
 
-    if running.under(home_of(ctx.account_dir)) {
-        return Err(Error::Failed(format!(
-            "Quit {} on this machine first: Chord places a conversation only while it is not running.",
-            ANTIGRAVITY_HARNESS.product
-        )));
-    }
+    // Asked before recovery, which writes, so a running Antigravity CLI is
+    // refused untouched; asked again after it, of what it left.
+    not_ready(ctx, id, None, running)?;
     std::fs::create_dir_all(ctx.account_dir.join(CLI_DIR))
         .map_err(|e| Error::io("create Antigravity CLI's folder", e))?;
     // A changed file left by recovery is judged by the comparisons below.
@@ -526,31 +630,7 @@ pub(crate) fn place(
         Ok(()) | Err(Error::Conflict(_)) => {}
         Err(e) => return Err(e),
     }
-    let here = database.join_under(ctx.account_dir);
-    for sidecar in ["-wal", "-shm"] {
-        let mut path = here.clone().into_os_string();
-        path.push(sidecar);
-        if Path::new(&path).exists() {
-            return Err(Error::Conflict(format!(
-                "{} did not close this conversation cleanly here. Resume it once in {0} and quit, then continue.",
-                ANTIGRAVITY_HARNESS.product
-            )));
-        }
-    }
-    match open_regular_under(ctx.account_dir, &database) {
-        Ok(_) => {
-            let local = crate::foreign_db::open_read_only(&here)
-                .ok_or_else(|| Error::Failed("The conversation here could not be read".into()))?;
-            let local = read_database(&local, id).map_err(|_| {
-                Error::Conflict("The copy here has diverged from this conversation".into())
-            })?;
-            if local.last_step >= carried_steps {
-                return Err(Error::Conflict("A newer or equal copy is here".into()));
-            }
-        }
-        Err(Error::NotFound(_)) => {}
-        Err(e) => return Err(e),
-    }
+    not_ready(ctx, id, Some(carried_steps), running)?;
     let receipt =
         carry_files::place_files::<Agy>(ctx, &conversation, files, &database, record, &mut || {
             Ok(())
