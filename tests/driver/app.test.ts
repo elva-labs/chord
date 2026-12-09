@@ -20,6 +20,7 @@ import {
 } from "selenium-webdriver";
 import {
   DAEMON,
+  killRemoteFronts,
   launch,
   openProjects,
   screenText,
@@ -1438,6 +1439,33 @@ describe("the real app", () => {
       await waitForText(driver, `shell-in-${repo}`);
       await driver.actions().keyDown(key).sendKeys("j").keyUp(key).perform();
     },
+  );
+
+  // The connection to a remote goes away while its agent is busy: the
+  // daemon there keeps the agent running, the app connects again by
+  // itself, and the bytes said while it was away reach the window, as do
+  // the ones after. A remote path is POSIX, and /proc names the front.
+  it.skipIf(process.platform !== "linux")(
+    "reconnects to a remote whose connection went away and catches its terminal up",
+    async () => {
+      const { driver, home } = app;
+      const remote = `ssh://test${repo}`;
+      await openProjects(driver, [remote]);
+      await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
+      await startHere(driver, "Claude Code");
+      await waitForText(driver, "FAKE CLAUDE --session-id");
+      await type(driver, "before the drop\n");
+      await waitForText(driver, "echo: before the drop");
+
+      await type(driver, "later\n");
+      expect(killRemoteFronts(home)).toBeGreaterThan(0);
+      // Said while the connection was away, and caught up once it is back.
+      await waitForText(driver, "later: done", 30_000);
+      await driver.wait(async () => (await driver.findElements(By.css("[data-testid='session-off']"))).length === 0, 30_000);
+      await type(driver, "after the drop\n");
+      await waitForText(driver, "echo: after the drop");
+    },
+    90_000,
   );
 
   it("offers codex too, and runs it", async () => {

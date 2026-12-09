@@ -67,8 +67,9 @@ const WINDOWS = process.platform === "win32";
 
 /** A tool that prints its arguments, then echoes each line it is given
     until told to exit, ring the bell the way Claude Code asks for
-    attention, or say the size its terminal has. What a pty test needs from
-    an agent. */
+    attention, say the size its terminal has, or answer a few seconds late,
+    as a turn that goes on while the window is away. What a pty test needs
+    from an agent. */
 const FAKE_AGENT = (name: string) => `#!/bin/sh
 echo "FAKE ${name} $*"
 echo "in $PWD"
@@ -79,6 +80,7 @@ while IFS= read -r line; do
     crash) exit 3 ;;
     bell) printf 'rang\\007\\n' ;;
     size) stty size ;;
+    later) sleep 4; echo "later: done" ;;
   esac
   echo "echo: $line"
 done
@@ -327,6 +329,29 @@ export async function endUnder(home: string) {
     while (Date.now() < until && processesUnder(home).length > 0)
       await pause(100);
   }
+}
+
+/** Kills the fronts of the remote daemon running under `home`: the
+    connection the app holds to it goes, and the daemon behind it, with
+    what it runs, stays. */
+export function killRemoteFronts(home: string): number {
+  let killed = 0;
+  for (const pid of processesUnder(home)) {
+    let args: string[];
+    try {
+      args = readFileSync(`/proc/${pid}/cmdline`, "latin1").split("\0");
+    } catch {
+      continue;
+    }
+    if (args[0] !== DAEMON || args[1] !== "serve") continue;
+    try {
+      process.kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      // Gone in the meantime.
+    }
+  }
+  return killed;
 }
 
 /** Where the app's core says it is there, under the home it runs with. */
