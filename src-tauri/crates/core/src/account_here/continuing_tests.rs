@@ -99,6 +99,8 @@ struct Carrier {
     fail_unplace: AtomicBool,
     unplaced: AtomicU64,
     target: Mutex<Option<Target>>,
+    /// The folders it was asked whether a conversation goes on in.
+    asked_in: Mutex<Vec<PathBuf>>,
 }
 
 impl Harness for Carrier {
@@ -151,6 +153,17 @@ impl Carry for Carrier {
     }
     fn can_place(&self, _: &Version, _: &Version) -> CanPlace {
         CanPlace::Yes
+    }
+    /// Like a harness that keeps a conversation to one folder, one whose
+    /// handle names `only` goes on in that folder alone.
+    fn goes_on_in(&self, conversation: &Conversation, folder: &Path) -> Result<(), String> {
+        self.asked_in.lock().unwrap().push(folder.to_path_buf());
+        match conversation.data()["only"].as_str() {
+            Some(only) if Path::new(only) != folder => Err(format!(
+                "It keeps working in {only}. Go on from its notes instead."
+            )),
+            _ => Ok(()),
+        }
     }
     fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
         Err(CarryError::NotFound("nothing here".into()))
@@ -402,6 +415,7 @@ impl Two {
             fail_unplace: AtomicBool::new(false),
             unplaced: AtomicU64::new(0),
             target: Mutex::new(None),
+            asked_in: Mutex::new(Vec::new()),
         });
         let codex = Arc::new(CodexCarrier {
             description: {
@@ -520,6 +534,12 @@ impl Two {
     /// Machine `a` publishes the session, its conversation and, when
     /// `snapshot`, its work; this machine reads them.
     fn publish(&self, snapshot: bool) {
+        self.publish_bound(snapshot, None);
+    }
+
+    /// Publishes the session as [`Self::publish`] does, its conversation
+    /// going on only in `only` when given.
+    fn publish_bound(&self, snapshot: bool, only: Option<&Path>) {
         let files = self._a_home.join("conversation");
         fs::create_dir_all(&files).unwrap();
         fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
@@ -536,7 +556,13 @@ impl Two {
             HARNESS,
             "c0ffee",
             &taken,
-            &Conversation::new(1, json!({ "id": "c0ffee" })),
+            &Conversation::new(
+                1,
+                match only {
+                    Some(only) => json!({ "id": "c0ffee", "only": only.to_string_lossy() }),
+                    None => json!({ "id": "c0ffee" }),
+                },
+            ),
             &Version::new("1.0.0"),
         );
     }
@@ -813,6 +839,53 @@ fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree()
         .continue_checks(TOKEN, &two.folders(), None, Some("nobody"))
         .unwrap();
     assert!(kinds(&unknown).contains(&("no-account", Level::Refuse)));
+}
+
+#[test]
+fn a_conversation_kept_to_another_folder_is_refused_as_one_its_harness_cannot_carry() {
+    let two = Two::new("checks-bound");
+    two.publish_bound(true, Some(Path::new("/nowhere/project")));
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    assert!(kinds(&checks).contains(&("cannot-carry", Level::Refuse)));
+    let line = checks
+        .lines
+        .iter()
+        .find(|l| matches!(l.check, Check::CannotCarry { .. }))
+        .unwrap();
+    assert_eq!(
+        line.check,
+        Check::CannotCarry {
+            harness: HARNESS.into()
+        }
+    );
+    assert_eq!(
+        line.text,
+        "It keeps working in /nowhere/project. Go on from its notes instead."
+    );
+
+    // Asked about the folder it would go on in here, in this checkout.
+    let asked = two
+        .carrier
+        .asked_in
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    let repo = dunce::canonicalize(&two.repo).unwrap();
+    assert!(
+        dunce::canonicalize(&asked).unwrap().starts_with(&repo),
+        "{asked:?}"
+    );
+
+    // Bound to that folder, nothing refuses.
+    two.publish_bound(true, Some(&asked));
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert!(!kinds(&checks)
+        .iter()
+        .any(|(kind, _)| *kind == "cannot-carry"));
 }
 
 #[test]

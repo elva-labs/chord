@@ -626,7 +626,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: null,
     startedColdAfterMinutes: null,
-    carries: false,
+    carries: true,
     goals: "chord",
     goalBudget: false,
   };

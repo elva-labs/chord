@@ -979,7 +979,14 @@ impl Inner {
 
         // A harness may keep a conversation to one folder: asked about the
         // folder it would go on in here.
-        if let (Some(carry), Some(id), Some(conversation), Some(origin), Some(project), Some(planned)) = (
+        if let (
+            Some(carry),
+            Some(id),
+            Some(conversation),
+            Some(origin),
+            Some(project),
+            Some(planned),
+        ) = (
             harness.and_then(|harness| harness.carry()),
             carrying.harness.as_deref(),
             carrying.conversation.as_ref(),
@@ -988,8 +995,13 @@ impl Inner {
             plan.as_ref(),
         ) {
             let repo = crate::git::workdir(project).unwrap_or_else(|_| project.clone());
-            let (_, folder) =
-                folder_here(origin, view.worktree.as_deref(), project, &repo, &planned.dir);
+            let (_, folder) = folder_here(
+                origin,
+                view.worktree.as_deref(),
+                project,
+                &repo,
+                &planned.dir,
+            );
             if let Err(text) = carry.goes_on_in(conversation, &folder) {
                 lines.push(line(
                     Check::CannotCarry { harness: id.into() },

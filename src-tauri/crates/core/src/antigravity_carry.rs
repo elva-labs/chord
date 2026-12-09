@@ -128,7 +128,11 @@ impl Layout for Agy {
         paths: &[&RelativePath],
     ) -> Result<Option<RelativePath>, Error> {
         let database = database(handle(conversation)?.0)?;
-        Ok(paths.iter().find(|path| ***path == database).cloned().cloned())
+        Ok(paths
+            .iter()
+            .find(|path| ***path == database)
+            .cloned()
+            .cloned())
     }
 
     /// Inside Antigravity CLI's own folder, beside the folders it reads
@@ -184,25 +188,33 @@ impl Running for Processes {
             .ok()
             .and_then(|pid| system.process(pid))
             .and_then(|me| me.user_id().cloned());
-        let homes = forms(home);
         system.processes().values().any(|process| {
-            let name = process.name().to_string_lossy();
-            let name = name.strip_suffix(".exe").unwrap_or(&name);
-            if !PROCESS_NAMES.iter().any(|known| known.eq_ignore_ascii_case(name)) {
-                return false;
-            }
-            if me.is_some() && process.user_id() != me.as_ref() {
-                return false;
-            }
-            let named = process.environ().iter().find_map(|entry| {
-                let entry = entry.to_string_lossy();
-                let (key, value) = entry.split_once('=')?;
-                let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-                key.eq_ignore_ascii_case(home_key).then(|| PathBuf::from(value))
-            });
-            named.is_none_or(|named| forms(&named).iter().any(|form| homes.contains(form)))
+            (me.is_none() || process.user_id() == me.as_ref())
+                && runs_under(&process.name().to_string_lossy(), process.environ(), home)
         })
     }
+}
+
+/// Whether a process of this name and environment is Antigravity CLI
+/// running under `home`: it is taken to, unless its environment names
+/// another home.
+fn runs_under(name: &str, environ: &[std::ffi::OsString], home: &Path) -> bool {
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    if !PROCESS_NAMES
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
+    {
+        return false;
+    }
+    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let named = environ.iter().find_map(|entry| {
+        let entry = entry.to_string_lossy();
+        let (key, value) = entry.split_once('=')?;
+        key.eq_ignore_ascii_case(home_key)
+            .then(|| PathBuf::from(value))
+    });
+    let homes = forms(home);
+    named.is_none_or(|named| forms(&named).iter().any(|form| homes.contains(form)))
 }
 
 /// The home Antigravity CLI runs under for the account whose folder is
@@ -231,8 +243,8 @@ impl Drop for Scratch {
     }
 }
 
-/// What a conversation database says of itself: the conversation it holds
-/// and its last step.
+/// What a conversation database says of itself once checked: its last
+/// step, None where it has none.
 struct Database {
     last_step: Option<i64>,
 }
@@ -249,9 +261,11 @@ fn read_database(connection: &Connection, id: &str) -> Result<Database, Error> {
         )));
     }
     let holds: Option<String> = connection
-        .query_row("SELECT cascade_id FROM trajectory_meta LIMIT 1", [], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT cascade_id FROM trajectory_meta LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
         .map_err(|_| Error::Failed("The conversation's database names no conversation".into()))?;
     if holds.as_deref() != Some(id) {
         return Err(Error::Failed(
@@ -283,7 +297,9 @@ fn snapshot(path: &Path, id: &str, state_dir: &Path) -> Result<Vec<u8>, Error> {
     copied
         .query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
         .map_err(|e| Error::Failed(e.to_string()))?;
-    copied.close().map_err(|(_, e)| Error::Failed(e.to_string()))?;
+    copied
+        .close()
+        .map_err(|(_, e)| Error::Failed(e.to_string()))?;
     std::fs::read(&copy).map_err(|e| Error::io("read the conversation's copy", e))
 }
 
@@ -292,9 +308,8 @@ fn carried_database(bytes: &[u8], id: &str, state_dir: &Path) -> Result<Database
     let scratch = Scratch::new(state_dir)?;
     let copy = scratch.0.join("carried.db");
     std::fs::write(&copy, bytes).map_err(|e| Error::io("copy the carried conversation", e))?;
-    let connection = Connection::open(&copy).map_err(|e| {
-        Error::Failed(format!("The carried conversation could not be read: {e}"))
-    })?;
+    let connection = Connection::open(&copy)
+        .map_err(|e| Error::Failed(format!("The carried conversation could not be read: {e}")))?;
     let checked: String = connection
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .map_err(|e| Error::Failed(format!("The carried conversation could not be read: {e}")))?;
@@ -376,9 +391,8 @@ impl Carry for Antigravity {
         let binary = self
             .detect(ctx.vars)
             .ok_or_else(|| Error::Unavailable("Antigravity CLI is not installed".into()))?;
-        crate::claude_carry::cached_version(&binary, ctx).ok_or_else(|| {
-            Error::Unavailable("Antigravity CLI's version could not be read".into())
-        })
+        crate::claude_carry::cached_version(&binary, ctx)
+            .ok_or_else(|| Error::Unavailable("Antigravity CLI's version could not be read".into()))
     }
 
     /// Placing has been seen to work only between equal versions, so any
@@ -432,11 +446,7 @@ impl Carry for Antigravity {
         let (id, _) = handle(conversation)?;
         let database = database(id)?;
         open_regular_under(ctx.account_dir, &database)?;
-        let bytes = snapshot(
-            &database.join_under(ctx.account_dir),
-            id,
-            ctx.state_dir,
-        )?;
+        let bytes = snapshot(&database.join_under(ctx.account_dir), id, ctx.state_dir)?;
         let mut entries = vec![Entry {
             path: database,
             growth: Growth::Replace,
@@ -529,9 +539,8 @@ pub(crate) fn place(
     }
     match open_regular_under(ctx.account_dir, &database) {
         Ok(_) => {
-            let local = crate::foreign_db::open_read_only(&here).ok_or_else(|| {
-                Error::Failed("The conversation here could not be read".into())
-            })?;
+            let local = crate::foreign_db::open_read_only(&here)
+                .ok_or_else(|| Error::Failed("The conversation here could not be read".into()))?;
             let local = read_database(&local, id).map_err(|_| {
                 Error::Conflict("The copy here has diverged from this conversation".into())
             })?;
@@ -542,14 +551,10 @@ pub(crate) fn place(
         Err(Error::NotFound(_)) => {}
         Err(e) => return Err(e),
     }
-    let receipt = carry_files::place_files::<Agy>(
-        ctx,
-        &conversation,
-        files,
-        &database,
-        record,
-        &mut || Ok(()),
-    )?;
+    let receipt =
+        carry_files::place_files::<Agy>(ctx, &conversation, files, &database, record, &mut || {
+            Ok(())
+        })?;
     Ok(Placed {
         conversation,
         session: id.to_string(),
