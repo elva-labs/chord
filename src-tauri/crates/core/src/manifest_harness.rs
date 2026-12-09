@@ -112,12 +112,24 @@ impl ManifestHarness {
             )
         })?;
         let terminal = &manifest.terminal;
-        let mut args = filled(own, "{session}", session);
+        if own.iter().any(|arg| arg.contains("{session}")) && !is_session_id(session) {
+            return Err(format!(
+                "{session:?} is not a session id {} can be given: an id is letters, digits and `._:-`, not starting with `-`",
+                manifest.product
+            ));
+        }
+        let as_flag = |what: &str| {
+            format!(
+                "The {what} starts with `-`, which {} would read as one of its own options",
+                manifest.product
+            )
+        };
+        let mut args = filled(own, "{session}", session).ok_or_else(|| as_flag("session id"))?;
         match ctx.mode {
             None => {}
             Some(mode) if self.description.starts_in(mode) => {
                 if let Some(template) = &terminal.mode {
-                    args.extend(filled(template, "{mode}", mode));
+                    args.extend(filled(template, "{mode}", mode).ok_or_else(|| as_flag("mode"))?);
                 }
             }
             Some(mode) => {
@@ -128,11 +140,13 @@ impl ManifestHarness {
             }
         }
         if let (Some(model), Some(template)) = (ctx.model, &terminal.model) {
-            args.extend(filled(template, "{model}", model));
+            if manifest.models.iter().any(|(known, _)| known == model) {
+                args.extend(filled(template, "{model}", model).ok_or_else(|| as_flag("model"))?);
+            }
         }
         if let (Some(effort), Some(template)) = (ctx.effort, &terminal.effort) {
             if manifest.efforts.iter().any(|known| known == effort) {
-                args.extend(filled(template, "{effort}", effort));
+                args.extend(filled(template, "{effort}", effort).ok_or_else(|| as_flag("effort"))?);
             }
         }
         if let Some(prompt) = ctx.prompt {
@@ -142,7 +156,12 @@ impl ManifestHarness {
                     manifest.product
                 ));
             };
-            args.extend(filled(template, "{prompt}", prompt));
+            args.extend(filled(template, "{prompt}", prompt).ok_or_else(|| {
+                format!(
+                    "The first prompt starts with `-`, so {} would take it as one of its own options rather than as the prompt. Start the prompt with another character.",
+                    manifest.product
+                )
+            })?);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = program(binary, &args, ctx.env);
@@ -152,12 +171,39 @@ impl ManifestHarness {
     }
 }
 
-/// A template's arguments with `value` in place of `placeholder`.
-fn filled(template: &[String], placeholder: &str, value: &str) -> Vec<String> {
+/// A template's arguments with `value` in place of `placeholder`, or None
+/// where `value` would make an argument an option: one that starts with
+/// `-` only because `value` does. A `--` before it in the template ends
+/// the options, as the built-in harnesses pass a prompt, so there any
+/// value is the program's text.
+fn filled(template: &[String], placeholder: &str, value: &str) -> Option<Vec<String>> {
+    let mut ended = false;
     template
         .iter()
-        .map(|arg| arg.replace(placeholder, value))
+        .map(|arg| {
+            let filled = arg.replace(placeholder, value);
+            let made_a_flag = filled.starts_with('-') && !arg.starts_with('-');
+            if made_a_flag && !ended {
+                return None;
+            }
+            ended |= arg == "--";
+            Some(filled)
+        })
         .collect()
+}
+
+/// Whether `id` is a session id a command line can take as it is: letters,
+/// digits and `._:-`, not starting with `-`, as every id Chord mints or an
+/// agent gives back is.
+fn is_session_id(id: &str) -> bool {
+    id.len() <= 200
+        && id
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric() || first == '_')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
 }
 
 impl Harness for ManifestHarness {

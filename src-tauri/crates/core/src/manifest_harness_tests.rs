@@ -339,3 +339,86 @@ fn its_records_are_read_from_the_account_the_read_names() {
         "the harness's own account leaves its variable as the environment has it: {env}"
     );
 }
+
+#[test]
+fn a_filled_value_never_becomes_one_of_the_programs_options() {
+    let dir = Scratch::new("manifest-filled-flags");
+    let env = with_program(&dir, "kestrel");
+    let start = Start::empty();
+    let kestrel = harness(FULL, "kestrel");
+    let mut asked = ctx(&dir, &env, &start);
+    asked.prompt = Some("--dangerously-skip-permissions and fix it");
+    let said = kestrel.launch(&asked, "s1").unwrap_err();
+    assert!(
+        said.starts_with("The first prompt starts with `-`, so Kestrel Code would take it as one of its own options"),
+        "{said}"
+    );
+
+    // After a `--` in the template the prompt is the program's text, as the
+    // built-in harnesses pass it.
+    let ended = harness(
+        &FULL.replace("prompt = [\"{prompt}\"]", "prompt = [\"--\", \"{prompt}\"]"),
+        "kestrel",
+    );
+    assert_eq!(
+        args(ended.launch(&asked, "s1").unwrap()),
+        ["--", "--dangerously-skip-permissions and fix it"]
+    );
+
+    // Glued into an option of its own, a dash is only the value.
+    let glued = harness(
+        &FULL.replace(
+            "prompt = [\"{prompt}\"]",
+            "prompt = [\"--prompt={prompt}\"]",
+        ),
+        "kestrel",
+    );
+    assert_eq!(
+        args(glued.launch(&asked, "s1").unwrap()),
+        ["--prompt=--dangerously-skip-permissions and fix it"]
+    );
+}
+
+#[test]
+fn a_model_it_does_not_list_is_left_out() {
+    let dir = Scratch::new("manifest-filled-model");
+    let env = with_program(&dir, "kestrel");
+    let start = Start::empty();
+    let kestrel = harness(FULL, "kestrel");
+    let mut asked = ctx(&dir, &env, &start);
+    asked.model = Some("--yolo");
+    assert!(args(kestrel.launch(&asked, "s1").unwrap()).is_empty());
+    asked.model = Some("kestrel-huge");
+    assert!(args(kestrel.launch(&asked, "s1").unwrap()).is_empty());
+    asked.model = Some("kestrel-large");
+    assert_eq!(
+        args(kestrel.launch(&asked, "s1").unwrap()),
+        ["--model", "kestrel-large"]
+    );
+}
+
+#[test]
+fn a_session_id_is_checked_where_a_template_takes_one() {
+    let dir = Scratch::new("manifest-filled-session");
+    let start = Start::empty();
+    let kestrel = harness(FULL, "kestrel");
+    let env = with_program(&dir, "kestrel");
+    let asked = ctx(&dir, &env, &start);
+    for bad in ["--yolo", "-x", "a b", "a;b", "", "$(id)"] {
+        let said = kestrel.resume(&asked, bad).unwrap_err();
+        assert!(said.contains("is not a session id"), "{bad:?}: {said}");
+    }
+    assert_eq!(
+        args(kestrel.resume(&asked, "sess_01J9:a.b-c").unwrap()),
+        ["--resume", "sess_01J9:a.b-c"]
+    );
+    // A start whose template names no session takes no id from it.
+    assert!(args(kestrel.launch(&asked, "").unwrap()).is_empty());
+    let wren = harness(TERMINAL_ONLY, "wren");
+    let env = with_program(&dir, "wren");
+    let asked = ctx(&dir, &env, &start);
+    assert!(wren
+        .launch(&asked, "-rf")
+        .unwrap_err()
+        .contains("is not a session id"));
+}
