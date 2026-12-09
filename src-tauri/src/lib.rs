@@ -527,6 +527,25 @@ async fn integrated_compact(
 }
 
 #[tauri::command]
+async fn integrated_review(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    target: chord_core::integrated::ReviewTarget,
+) -> Result<Value, String> {
+    let told = target.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_review",
+        move |rest| json!({ "id": rest, "target": told }),
+        move |core, id| core.integrated_review(id, target.clone()),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn integrated_answer(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1411,6 +1430,23 @@ async fn session_title(
         }
         Ok(None)
     })
+    .await
+}
+
+#[tauri::command]
+async fn git_review_targets(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_review_targets",
+        |rest| json!({ "root": rest }),
+        |core, root| core.git_review_targets(Path::new(root)),
+    )
     .await
 }
 
@@ -4027,6 +4063,7 @@ pub fn run() {
             hook_install,
             hook_uninstall,
             git_status,
+            git_review_targets,
             git_files,
             git_grep,
             git_diff,
@@ -4057,6 +4094,7 @@ pub fn run() {
             integrated_run,
             integrated_stop_command,
             integrated_compact,
+            integrated_review,
             integrated_answer,
             integrated_reply,
             integrated_configure,

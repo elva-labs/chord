@@ -1269,6 +1269,132 @@ fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2:
     })
 }
 
+/// What a review of the folder's code can look at besides its uncommitted
+/// changes: the branches to set the current one against, and the current
+/// branch's recent commits.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTargets {
+    /// The branch checked out; none for a commit checked out alone.
+    pub branch: Option<String>,
+    /// The default branch, as the remote followed names it, else a local
+    /// `main` or `master`; none where there is no such branch here.
+    pub default_branch: Option<String>,
+    /// The local branches other than the current one, the default first,
+    /// then the most recently committed to.
+    pub branches: Vec<BaseBranch>,
+    /// The current branch's newest commits, newest first.
+    pub commits: Vec<RecentCommit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseBranch {
+    pub name: String,
+    /// The commits the current branch has that this one has not.
+    pub ahead: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentCommit {
+    pub sha: String,
+    pub subject: String,
+    /// When it was committed, in seconds since the epoch.
+    pub time: i64,
+}
+
+/// The most branches and commits [`review_targets`] gives.
+pub const REVIEW_BRANCHES: usize = 100;
+pub const REVIEW_COMMITS: usize = 50;
+
+/// What a review of the folder's code can look at; see [`ReviewTargets`].
+pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
+    let repo = open(root)?;
+    let head = repo.head().ok().and_then(|head| {
+        let name = head
+            .is_branch()
+            .then(|| head.shorthand().ok().map(str::to_string))
+            .flatten();
+        Some((name, head.peel_to_commit().ok()?.id()))
+    });
+    let current = head.as_ref().and_then(|(name, _)| name.clone());
+    let local = |name: &str| repo.find_branch(name, git2::BranchType::Local).is_ok();
+    let default_branch = followed_ref(&repo)
+        .and_then(|(remote, reference, _)| {
+            let name = reference
+                .name()
+                .ok()?
+                .strip_prefix(&format!("refs/remotes/{remote}/"))?;
+            local(name).then(|| name.to_string())
+        })
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|name| local(name))
+                .map(str::to_string)
+        });
+    let mut branches: Vec<(BaseBranch, i64)> = Vec::new();
+    if let Some((_, tip)) = &head {
+        for (branch, _) in repo
+            .branches(Some(git2::BranchType::Local))
+            .map_err(|e| e.message().to_string())?
+            .flatten()
+        {
+            let Some(name) = branch.name().ok().flatten().map(str::to_string) else {
+                continue;
+            };
+            if Some(&name) == current.as_ref() {
+                continue;
+            }
+            let Ok(commit) = branch.get().peel_to_commit() else {
+                continue;
+            };
+            let ahead = repo
+                .graph_ahead_behind(*tip, commit.id())
+                .map_or(0, |(ahead, _)| ahead);
+            branches.push((BaseBranch { name, ahead }, commit.time().seconds()));
+        }
+    }
+    branches.sort_by(|(a, a_time), (b, b_time)| {
+        let default = |branch: &BaseBranch| Some(&branch.name) != default_branch.as_ref();
+        default(a)
+            .cmp(&default(b))
+            .then(b_time.cmp(a_time))
+            .then(a.name.cmp(&b.name))
+    });
+    let mut commits = Vec::new();
+    if let Some((_, tip)) = &head {
+        let mut walk = repo.revwalk().map_err(|e| e.message().to_string())?;
+        walk.push(*tip).map_err(|e| e.message().to_string())?;
+        for oid in walk.flatten().take(REVIEW_COMMITS) {
+            let Ok(commit) = repo.find_commit(oid) else {
+                continue;
+            };
+            commits.push(RecentCommit {
+                sha: oid.to_string(),
+                subject: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_string(),
+                time: commit.time().seconds(),
+            });
+        }
+    }
+    Ok(ReviewTargets {
+        branch: current,
+        default_branch,
+        branches: branches
+            .into_iter()
+            .take(REVIEW_BRANCHES)
+            .map(|(branch, _)| branch)
+            .collect(),
+        commits,
+    })
+}
+
 /// The commit [`followed_tip`] reads, where a fetch, a pull or a clone set
 /// it: the reference it is read from is one of the remote's own, and where
 /// git keeps a log of that reference, which it does unless
@@ -1675,6 +1801,52 @@ mod tests {
         let stat = diff_stat(&dir).unwrap();
         assert!(stat.contains("a.txt | 1 +"), "{stat}");
         assert!(stat.ends_with("1 untracked: new.txt"), "{stat}");
+    }
+
+    #[test]
+    fn review_targets_list_the_other_branches_and_the_recent_commits() {
+        let dir = repo("review-targets");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        git(&["branch", "old"]);
+        git(&["checkout", "-qb", "feature"]);
+        for n in 0..3 {
+            write(&dir, "a.txt", &format!("{n}\n"));
+            git(&["commit", "-qam", &format!("Change {n}")]);
+        }
+        let targets = review_targets(&dir).unwrap();
+        assert_eq!(targets.branch.as_deref(), Some("feature"));
+        assert_eq!(targets.default_branch.as_deref(), Some("main"));
+        let names: Vec<_> = targets.branches.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["main", "old"],
+            "the default first, the current left out"
+        );
+        assert!(targets.branches.iter().all(|b| b.ahead == 3));
+        let subjects: Vec<_> = targets.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["Change 2", "Change 1", "Change 0", "commit"]);
+        assert_eq!(targets.commits[0].sha.len(), 40);
+
+        git(&["checkout", "-q", "--detach"]);
+        let detached = review_targets(&dir).unwrap();
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.branches.len(), 3, "every branch, none current");
+    }
+
+    #[test]
+    fn review_targets_of_a_repository_with_no_commit_are_empty() {
+        let dir = repo("review-empty");
+        let targets = review_targets(&dir).unwrap();
+        assert!(targets.branches.is_empty() && targets.commits.is_empty());
+        assert!(review_targets(&std::env::temp_dir().join("nowhere-at-all-448")).is_err());
     }
 
     #[test]

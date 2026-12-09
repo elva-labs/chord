@@ -147,6 +147,7 @@ pub const CODEX_HARNESS: Description = Description {
         title_from_terminal: false,
         commands: true,
         compacts_when_asked: true,
+        reviews: true,
         compacts_at_figure: false,
         message_closes_questions: true,
         turn_models: false,

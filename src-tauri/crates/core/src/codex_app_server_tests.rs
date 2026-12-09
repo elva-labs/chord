@@ -2,6 +2,7 @@
 //! and what each command writes.
 
 use super::*;
+use crate::integrated::ReviewTarget;
 
 const M1: &str = "11111111-1111-4111-8111-111111111111";
 const M2: &str = "22222222-2222-4222-8222-222222222222";
@@ -351,7 +352,7 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     let modes: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
     let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["compact", "rename"]);
+    assert_eq!(names, ["compact", "rename", "review"]);
 }
 
 /// Starts a session whose `model/list` answers its first page with a
@@ -1712,7 +1713,7 @@ fn a_ready_session_lists_codex_s_commands_and_then_the_project_s_skills() {
         panic!("not ready: {out:?}");
     };
     let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["compact", "rename"]);
+    assert_eq!(names, ["compact", "rename", "review"]);
     let asked = lines
         .iter()
         .find(|line| line["method"] == "skills/list")
@@ -1723,8 +1724,8 @@ fn a_ready_session_lists_codex_s_commands_and_then_the_project_s_skills() {
         panic!("{out:?}");
     };
     let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["compact", "rename", "release"]);
-    assert!(commands[2].skill);
+    assert_eq!(names, ["compact", "rename", "review", "release"]);
+    assert!(commands[3].skill);
 
     // A change Codex reports asks for them again.
     let reading = read(&mut driver, notification("skills/changed", json!({})));
@@ -1827,6 +1828,204 @@ fn rename_names_the_thread_in_a_turn_of_its_own() {
     // While a turn runs it waits for the turn to end.
     turn(&mut driver, M1);
     assert!(driver.steer(M2, "/rename Later", &[]).is_err());
+}
+
+/// Asks for a review, and gives the line it writes and the events the
+/// window is told at once.
+fn review(driver: &mut AppServer, target: ReviewTarget) -> (Value, Vec<Event>) {
+    match driver.control(&Control::Review { target }) {
+        Ok(Sending::Begun { line, events }) => (serde_json::from_str(&line).unwrap(), events),
+        other => panic!("a review begins a turn: {other:?}"),
+    }
+}
+
+/// The events of a turn's course: its start and end, and the review's.
+fn course(out: Vec<Event>) -> Vec<Event> {
+    out.into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::TurnStarted { .. }
+                    | Event::TurnEnded { .. }
+                    | Event::ReviewStarted { .. }
+                    | Event::Reviewed { .. }
+            )
+        })
+        .collect()
+}
+
+fn ended(outcome: Outcome, error: Option<&str>) -> Event {
+    Event::TurnEnded {
+        outcome,
+        error: error.map(str::to_string),
+        total_cost_usd: None,
+        duration_ms: Some(547),
+        usage: None,
+        activity: None,
+    }
+}
+
+#[test]
+fn a_review_is_a_turn_of_its_own_told_as_it_goes_with_the_review_at_its_end() {
+    let mut driver = ready();
+    let (line, told) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "delivery": "inline",
+               "target": {"type": "uncommittedChanges"}})
+    );
+    assert_eq!(told, [Event::TurnStarted { messages: vec![] }]);
+    let entered = json!({"type": "enteredReviewMode", "id": "r-1", "review": "current changes"});
+    let exited = json!({"type": "exitedReviewMode", "id": "r-2",
+                        "review": "[P1] Names with commas break the row"});
+    let out = events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"reviewThreadId": THREAD,
+                   "turn": {"id": "turn-1", "status": "inProgress", "items": []}}}),
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item("item/started", entered.clone()),
+            item("item/completed", entered),
+            item("item/started", exited.clone()),
+            item("item/completed", exited),
+            completed("completed"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "current changes".into()
+            },
+            Event::Reviewed {
+                review: "[P1] Names with commas break the row".into()
+            },
+            ended(Outcome::Done, None),
+        ],
+        "the start was told already, and each bracket once"
+    );
+
+    // Once it is over another can be asked for.
+    let (line, _) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+}
+
+#[test]
+fn a_review_stopped_or_refused_tells_no_review() {
+    let mut driver = ready();
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::BaseBranch {
+            branch: "main".into(),
+        },
+    );
+    assert_eq!(
+        line["params"]["target"],
+        json!({"type": "baseBranch", "branch": "main"})
+    );
+    let out = events(
+        &mut driver,
+        &[
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "enteredReviewMode", "id": "r-1", "review": "changes against 'main'"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "exitedReviewMode", "id": "r-2", "review": "Reviewer was interrupted."}),
+            ),
+            completed("interrupted"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "changes against 'main'".into()
+            },
+            ended(Outcome::Interrupted, None),
+        ]
+    );
+
+    // Codex refusing the review ends the turn the window was told of.
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::Commit {
+            sha: "4e1a9c2".into(),
+            title: None,
+        },
+    );
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no such commit"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::TurnEnded {
+            outcome: Outcome::Failed,
+            error: Some("Codex did not start the review: no such commit".into()),
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        }]
+    );
+}
+
+#[test]
+fn a_review_waits_for_a_session_at_rest_and_a_target_with_something_in_it() {
+    let mut driver = fresh();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::UncommittedChanges
+        })
+        .is_err());
+    let mut driver = ready();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::Custom {
+                instructions: " ".into()
+            }
+        })
+        .is_err());
+    turn(&mut driver, M1);
+    assert_eq!(
+        driver
+            .control(&Control::Review {
+                target: ReviewTarget::UncommittedChanges
+            })
+            .unwrap_err(),
+        "a turn runs"
+    );
+}
+
+#[test]
+fn a_review_stopped_before_codex_starts_it_is_stopped_once_it_does() {
+    let mut driver = ready();
+    review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert!(matches!(
+        driver.control(&Control::Interrupt),
+        Ok(Sending::Local { .. })
+    ));
+    let out = read(
+        &mut driver,
+        notification(
+            "turn/started",
+            json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+        ),
+    );
+    assert!(out.events.is_empty(), "{:?}", out.events);
+    let writes = written(&out.writes);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["method"], "turn/interrupt");
 }
 
 #[test]

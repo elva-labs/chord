@@ -3470,6 +3470,9 @@ impl Driver for Stream {
             Control::Goal { .. } => {
                 return Err("Claude Code takes no goal request in its stream".into());
             }
+            Control::Review { .. } => {
+                return Err("Claude Code reviews through its own commands".into());
+            }
         };
         Ok(Sending::Request { line, key })
     }

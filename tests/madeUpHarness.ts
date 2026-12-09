@@ -25,6 +25,7 @@ export const NO_CAPS: HarnessCaps = {
   titleFromTerminal: false,
   commands: false,
   compactsWhenAsked: false,
+  reviews: false,
   compactsAtFigure: false,
   messageClosesQuestions: false,
   turnModels: false,

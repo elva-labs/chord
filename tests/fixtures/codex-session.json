@@ -16,6 +16,14 @@
         "name": "rename",
         "skill": false,
         "source": null
+      },
+      {
+        "builtin": true,
+        "description": "Review code changes with Codex",
+        "hint": "[instructions]",
+        "name": "review",
+        "skill": false,
+        "source": null
       }
     ],
     "effort": "medium",

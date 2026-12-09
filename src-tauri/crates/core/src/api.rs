@@ -2927,6 +2927,21 @@ impl Core {
         .map(|_| ())
     }
 
+    /// Has the agent review code on the target given, in a turn of its
+    /// own. Comes back once asked; the review's events follow.
+    pub fn integrated_review(
+        &self,
+        id: &str,
+        target: crate::integrated::ReviewTarget,
+    ) -> Result<(), String> {
+        crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::Review { target },
+        )
+        .map(|_| ())
+    }
+
     /// Answers a permission request the session asked.
     pub fn integrated_answer(
         &self,
@@ -3703,6 +3718,11 @@ impl Core {
 
     pub fn git_status(&self, root: &Path) -> Result<Vec<git::ChangedFile>, String> {
         git::status(root)
+    }
+
+    /// The branches and commits a review of the folder's code can look at.
+    pub fn git_review_targets(&self, root: &Path) -> Result<git::ReviewTargets, String> {
+        git::review_targets(root)
     }
 
     pub fn git_files(&self, root: &Path) -> Result<Vec<String>, String> {

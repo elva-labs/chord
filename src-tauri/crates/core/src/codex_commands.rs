@@ -1,18 +1,19 @@
 //! Codex's commands and skills in a Chord session.
 //!
 //! Codex's app-server takes no slash commands. Chord lists the few of its
-//! terminal's commands that have a method of their own, `compact` and
-//! `rename`, beside the skills `skills/list` gives for the project. A
-//! message whose first word is `/` and a skill's name goes as its text with
-//! a `skill` item naming the skill's file, and `/rename` goes as
-//! `thread/name/set`. Compacting goes through the core's own compact
-//! request, which the window sends for `/compact`.
+//! terminal's commands that have a method of their own, `compact`,
+//! `rename` and `review`, beside the skills `skills/list` gives for the
+//! project. A message whose first word is `/` and a skill's name goes as
+//! its text with a `skill` item naming the skill's file, and `/rename`
+//! goes as `thread/name/set`. Compacting and reviewing go through the
+//! core's own requests, which the window sends for `/compact` and for the
+//! target it asks `/review` for, and a review goes as `review/start`.
 
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::integrated::CommandInfo;
+use crate::integrated::{CommandInfo, ReviewTarget};
 
 /// The skills Codex listed, by name: each with what the menu shows and the
 /// file a `skill` item names.
@@ -83,7 +84,39 @@ pub(crate) fn builtin_commands() -> Vec<CommandInfo> {
             None,
         ),
         builtin("rename", "Name the conversation", Some("<name>")),
+        builtin(
+            "review",
+            "Review code changes with Codex",
+            Some("[instructions]"),
+        ),
     ]
+}
+
+/// The `review/start` target for a review of `target`, as Codex's schema
+/// has it. Custom instructions with nothing in them are refused.
+pub(crate) fn review_target(target: &ReviewTarget) -> Result<Value, String> {
+    let words = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    Ok(match target {
+        ReviewTarget::UncommittedChanges => json!({ "type": "uncommittedChanges" }),
+        ReviewTarget::BaseBranch { branch } => json!({
+            "type": "baseBranch",
+            "branch": words(branch).ok_or("Name the branch to review against")?,
+        }),
+        ReviewTarget::Commit { sha, title } => {
+            let sha = words(sha).ok_or("Name the commit to review")?;
+            match title.as_deref().and_then(words) {
+                Some(title) => json!({ "type": "commit", "sha": sha, "title": title }),
+                None => json!({ "type": "commit", "sha": sha }),
+            }
+        }
+        ReviewTarget::Custom { instructions } => json!({
+            "type": "custom",
+            "instructions": words(instructions).ok_or("Say what Codex should review")?,
+        }),
+    })
 }
 
 /// The name a `/rename` message gives, trimmed, which may be empty. None
@@ -177,18 +210,25 @@ mod tests {
         let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
-            ["compact", "rename", "release", "pdf", "skill-creator"]
+            [
+                "compact",
+                "rename",
+                "review",
+                "release",
+                "pdf",
+                "skill-creator"
+            ]
         );
-        let release = &commands[2];
+        let release = &commands[3];
         assert!(release.skill && !release.builtin);
         assert_eq!(release.description.as_deref(), Some("Cut a release"));
         assert_eq!(release.source.as_deref(), Some("project"));
-        let pdf = &commands[3];
+        let pdf = &commands[4];
         assert_eq!(pdf.description.as_deref(), Some("Read and fill PDFs"));
         assert_eq!(pdf.source.as_deref(), Some("docs@openai"));
-        let system = &commands[4];
+        let system = &commands[5];
         assert!(system.builtin && system.source.is_none());
-        assert!(commands[..2].iter().all(|c| c.builtin && !c.skill));
+        assert!(commands[..3].iter().all(|c| c.builtin && !c.skill));
         assert_eq!(commands[1].hint.as_deref(), Some("<name>"));
     }
 
@@ -205,6 +245,56 @@ mod tests {
         assert_eq!(skills.item("/releases"), None);
         assert_eq!(skills.item(" /release"), None);
         assert_eq!(skills.item("/off"), None);
+    }
+
+    #[test]
+    fn each_review_target_goes_in_codex_s_shape() {
+        let target = |target: ReviewTarget| review_target(&target);
+        assert_eq!(
+            target(ReviewTarget::UncommittedChanges),
+            Ok(json!({"type": "uncommittedChanges"}))
+        );
+        assert_eq!(
+            target(ReviewTarget::BaseBranch {
+                branch: " main ".into()
+            }),
+            Ok(json!({"type": "baseBranch", "branch": "main"}))
+        );
+        assert_eq!(
+            target(ReviewTarget::Commit {
+                sha: "4e1a9c2".into(),
+                title: Some("Write rows".into())
+            }),
+            Ok(json!({"type": "commit", "sha": "4e1a9c2", "title": "Write rows"}))
+        );
+        assert_eq!(
+            target(ReviewTarget::Commit {
+                sha: "4e1a9c2".into(),
+                title: Some(" ".into())
+            }),
+            Ok(json!({"type": "commit", "sha": "4e1a9c2"}))
+        );
+        assert_eq!(
+            target(ReviewTarget::Custom {
+                instructions: "Check the CSV quoting".into()
+            }),
+            Ok(json!({"type": "custom", "instructions": "Check the CSV quoting"}))
+        );
+        assert!(target(ReviewTarget::Custom {
+            instructions: "  ".into()
+        })
+        .is_err());
+        assert!(target(ReviewTarget::BaseBranch { branch: "".into() }).is_err());
+    }
+
+    #[test]
+    fn a_review_skill_gives_way_to_the_review_command() {
+        let skills = Skills::read(&json!({"data": [{"cwd": "/p", "errors": [], "skills": [
+            {"name": "review", "path": "/p/review/SKILL.md", "description": "Mine",
+             "enabled": true, "scope": "repo"}
+        ]}]}));
+        assert_eq!(skills.item("/review"), None);
+        assert_eq!(skills.commands().len(), 3);
     }
 
     #[test]

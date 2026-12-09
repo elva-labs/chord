@@ -507,6 +507,12 @@ struct IntegratedRewindParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedReviewParams {
+    id: String,
+    target: crate::integrated::ReviewTarget,
+}
+
+#[derive(Deserialize)]
 struct IntegratedCompactParams {
     id: String,
     #[serde(default)]
@@ -1069,6 +1075,11 @@ pub fn dispatch(
             core.integrated_compact(&p.id, p.instructions.as_deref())?;
             Ok(Value::Null)
         }
+        "integrated_review" => {
+            let p: IntegratedReviewParams = parse(params)?;
+            core.integrated_review(&p.id, p.target)?;
+            Ok(Value::Null)
+        }
         "integrated_answer" => {
             let p: IntegratedAnswerParams = parse(params)?;
             core.integrated_answer(&p.id, &p.request, p.choice, p.message.as_deref())?;
@@ -1238,6 +1249,10 @@ pub fn dispatch(
         "git_status" => {
             let p: RootParams = parse(params)?;
             value(core.git_status(&p.root)?)
+        }
+        "git_review_targets" => {
+            let p: RootParams = parse(params)?;
+            value(core.git_review_targets(&p.root)?)
         }
         "git_files" => {
             let p: RootParams = parse(params)?;

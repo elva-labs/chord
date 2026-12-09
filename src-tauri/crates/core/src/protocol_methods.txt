@@ -13,6 +13,7 @@ git_content
 git_diff
 git_files
 git_grep
+git_review_targets
 git_status
 git_unwatch
 git_watch
@@ -38,6 +39,7 @@ integrated_held
 integrated_history
 integrated_interrupt
 integrated_reply
+integrated_review
 integrated_rewind
 integrated_rewind_points
 integrated_rewind_preview

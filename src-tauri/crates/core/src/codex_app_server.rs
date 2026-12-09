@@ -39,7 +39,7 @@ use crate::adapter::{
     CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
     ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
-use crate::codex_commands::{builtin_commands, renamed, Skills};
+use crate::codex_commands::{builtin_commands, renamed, review_target, Skills};
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
 use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
@@ -494,6 +494,8 @@ enum Sent {
     /// An interrupt asked for before the turn had an id, sent once it did.
     LateInterrupt,
     Compact,
+    /// The review the user asked for, whose turn the window was told of.
+    Review,
     /// A read of the account's limits, which nothing waits on.
     RateLimits,
     /// The conversation taken back to before a turn.
@@ -1301,6 +1303,14 @@ struct AppServer {
     ended: Option<String>,
     interrupt_wanted: bool,
     compact_asked: bool,
+    /// The window was told the turn of a review the user asked for began,
+    /// and Codex has not started it yet.
+    review_told: bool,
+    /// The item that says the running turn reviews, once told.
+    review_item: Option<String>,
+    /// The review the running turn made, told just before its end where
+    /// the turn was done.
+    reviewed: Option<String>,
     /// Whether the running turn answers a message, so its end is a stop
     /// the team's run may hold; one Codex began by itself, such as to
     /// compact, is not held.
@@ -1979,6 +1989,9 @@ impl AppServer {
             ended: None,
             interrupt_wanted: false,
             compact_asked: false,
+            review_told: false,
+            review_item: None,
+            reviewed: None,
             answers: false,
             held: None,
             going_on: false,
@@ -2616,6 +2629,23 @@ impl AppServer {
                 }
                 out.replies.push((id.to_string(), reply));
             }
+            Sent::Review => {
+                // A review Codex did not start ends the turn the window was
+                // told of, unless that turn began all the same.
+                if let Err(error) = reply {
+                    if std::mem::take(&mut self.review_told) {
+                        self.interrupt_wanted = false;
+                        out.events.push(Event::TurnEnded {
+                            outcome: Outcome::Failed,
+                            error: Some(format!("Codex did not start the review: {error}")),
+                            total_cost_usd: None,
+                            duration_ms: None,
+                            usage: None,
+                            activity: None,
+                        });
+                    }
+                }
+            }
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
@@ -2732,8 +2762,9 @@ impl AppServer {
             self.base = self.total;
             self.lasts = Tokens::default();
             // The window has this start already where it was told the
-            // offered command's turn is on its way.
-            if !shown || !messages.is_empty() {
+            // offered command's turn, or a review's, is on its way.
+            let reviewing = std::mem::take(&mut self.review_told);
+            if (!shown || !messages.is_empty()) && !reviewing {
                 out.events.push(Event::TurnStarted { messages });
             }
         }
@@ -2910,7 +2941,10 @@ impl AppServer {
             if matches!(&self.awaited, Some((Some(awaited), _)) if awaited == ended) {
                 let message = self.awaited.take().expect("matched above").1;
                 self.begin(ended, vec![message], out);
-            } else if self.offering.is_some() && self.starting.is_none() && self.awaited.is_none() {
+            } else if (self.offering.is_some() || self.review_told)
+                && self.starting.is_none()
+                && self.awaited.is_none()
+            {
                 self.begin(ended, vec![], out);
             }
         }
@@ -2977,6 +3011,10 @@ impl AppServer {
             )),
         };
         self.notice(NoticeLevel::Info, allowed, out);
+        self.review_item = None;
+        if let Some(review) = self.reviewed.take().filter(|_| outcome == Outcome::Done) {
+            out.events.push(Event::Reviewed { review });
+        }
         let end = Event::TurnEnded {
             outcome,
             error,
@@ -3128,6 +3166,31 @@ impl AppServer {
         true
     }
 
+    /// Takes an item that brackets a review, and says whether it was one.
+    /// The item that begins the review is told once, as it starts or as it
+    /// completes; the one that ends it holds the review, kept for the end
+    /// of the turn.
+    fn review_mode(&mut self, id: &str, item: &Value, out: &mut Reading) -> bool {
+        match item["type"].as_str() {
+            Some("enteredReviewMode") => {
+                if self.review_item.as_deref() != Some(id) {
+                    self.review_item = Some(id.to_string());
+                    out.events.push(Event::ReviewStarted {
+                        target: text(&item["review"]).unwrap_or_default(),
+                    });
+                }
+                true
+            }
+            Some("exitedReviewMode") => {
+                if let Some(review) = text(&item["review"]) {
+                    self.reviewed = Some(review);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn item_started(&mut self, item: &Value, turn: Option<String>, out: &mut Reading) {
         let Some(id) = item["id"].as_str() else {
             return;
@@ -3161,6 +3224,9 @@ impl AppServer {
             }
             return;
         }
+        if self.review_mode(id, item, out) {
+            return;
+        }
         self.start_call(id, item, out);
         self.follow_children(item, out);
     }
@@ -3171,6 +3237,9 @@ impl AppServer {
         };
         if let Some(shell) = self.user_shell(item) {
             shell.ended = Some(shell_ended(shell, item));
+            return;
+        }
+        if self.review_mode(id, item, out) {
             return;
         }
         match item["type"].as_str() {
@@ -4456,6 +4525,7 @@ impl Driver for AppServer {
                 _ => {
                     // A turn on its way is stopped once it has an id.
                     self.interrupt_wanted = self.starting.is_some()
+                        || self.review_told
                         || self.awaited.is_some()
                         || self.held.is_some()
                         || self.offering.is_some();
@@ -4479,6 +4549,36 @@ impl Driver for AppServer {
                 Ok(Sending::Request {
                     line,
                     key: id.to_string(),
+                })
+            }
+            Control::Review { target } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                if self.turn.is_some()
+                    || self.starting.is_some()
+                    || self.awaited.is_some()
+                    || self.offering.is_some()
+                    || self.shell.is_some()
+                    || self.held.is_some()
+                    || self.review_told
+                {
+                    return Err("a turn runs".into());
+                }
+                let target = review_target(target)?;
+                let (line, _) = self.request(
+                    Sent::Review,
+                    "review/start",
+                    json!({ "threadId": thread, "delivery": "inline", "target": target }),
+                );
+                self.review_told = true;
+                // The turn is told as it goes, so a message sent meanwhile
+                // waits for the review.
+                Ok(Sending::Begun {
+                    line,
+                    events: vec![Event::TurnStarted { messages: vec![] }],
                 })
             }
             Control::SetModel(model) => {

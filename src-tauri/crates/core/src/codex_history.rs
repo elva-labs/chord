@@ -806,6 +806,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
     }
     let mut open: Vec<String> = Vec::new();
     let mut children = Children::default();
+    let mut reviewed: Option<(u64, String)> = None;
     for (at, item) in items.iter().enumerate() {
         let Some(id) = item["id"].as_str() else {
             continue;
@@ -849,6 +850,18 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
             Some("agentMessage" | "reasoning" | "plan") => {
                 for event in said(item, id, |_| false) {
                     push(&mut out, ended, event);
+                }
+            }
+            Some("enteredReviewMode") => push(
+                &mut out,
+                started,
+                Event::ReviewStarted {
+                    target: item["review"].as_str().unwrap_or_default().to_string(),
+                },
+            ),
+            Some("exitedReviewMode") => {
+                if let Some(review) = item["review"].as_str() {
+                    reviewed = Some((ended, review.to_string()));
                 }
             }
             _ if user_shell(item) => push(&mut out, started, ran(item, turn, running)),
@@ -923,6 +936,9 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
         Some("interrupted" | "inProgress") => Outcome::Interrupted,
         _ => Outcome::Failed,
     };
+    if let Some((at, review)) = reviewed.filter(|_| outcome == Outcome::Done) {
+        push(&mut out, at, Event::Reviewed { review });
+    }
     let error = (outcome == Outcome::Failed).then(|| {
         let error = &turn["error"];
         match (

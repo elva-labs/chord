@@ -159,6 +159,7 @@ async function install(options: FakeIntegratedOptions = {}) {
       fake.run(id, command, text, offered),
     integratedStopCommand: async (id: string, command: string) => fake.stopCommand(id, command),
     integratedCompact: async (id: string, instructions?: string) => fake.compact(id, instructions),
+    integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => fake.review(id, target),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
     integratedReply: async (id: string, request: string, answers: string[][] | null) =>

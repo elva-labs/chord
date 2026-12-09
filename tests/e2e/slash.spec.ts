@@ -416,7 +416,7 @@ test.describe("the slash menu", () => {
     await expect(menu(page)).toBeVisible();
     const names = menu(page).getByTestId("slash-name");
     // Chord's own `/goal` sits among them; Codex's own skills come before the project's.
-    await expect(names).toHaveText([/^\/compact/, /^\/rename/, /^\/goal/, /^\/skill-creator/, /^\/release/]);
+    await expect(names).toHaveText([/^\/compact/, /^\/rename/, /^\/review/, /^\/goal/, /^\/skill-creator/, /^\/release/]);
     await page.keyboard.type("compact");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");

@@ -11,6 +11,7 @@
     onTheirWay,
     restore,
     restoreCommand,
+    fixReview,
     resume,
     run,
     sendNow,
@@ -41,7 +42,8 @@
   import { notRead } from "$lib/thread";
   import { projectLabel, sessionRoot } from "$lib/workspace.svelte";
   import { mentionOpener } from "$lib/show.svelte";
-  import { showPicture } from "$lib/files.svelte";
+  import { files, setScope, showDiff, showPicture } from "$lib/files.svelte";
+  import { reviewsUncommitted } from "$lib/review";
   import { unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { answerable, dockedFor } from "$lib/docked.svelte";
@@ -61,7 +63,7 @@
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
   import { tick, untrack } from "svelte";
-  import { agentHeld, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
 
@@ -130,6 +132,23 @@
   function goalCleared() {
     goalLine?.clearAsked();
   }
+
+  /** Opens the changes not committed in the viewer's diff, at the first
+      file changed. */
+  async function showChanges() {
+    await setScope("changed");
+    const first = files.changed[0];
+    if (first !== undefined) await showDiff(first.path, null);
+    else enterReview();
+  }
+
+  /** What a review's card offers: Fix these, and Show changes for a review
+      of the changes not committed, the one target the diff shows. */
+  const reviews = {
+    fix: () => fixReview(session.key),
+    changes: (asked: Parameters<typeof reviewsUncommitted>[0], target: string) =>
+      reviewsUncommitted(asked, target) ? () => void showChanges() : null,
+  };
 
   /** The keyboard back to the composer, once the goal form closes. */
   function toComposer() {
@@ -639,6 +658,7 @@
       onImage={showPicture}
       {marked}
       {goalLines}
+      {reviews}
       onGoBack={backable ? goBackHere : null}
       onUndo={() => void undoGoBack(session.key)}
       commands={{

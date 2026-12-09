@@ -80,6 +80,10 @@ export interface HarnessCaps {
       keep. One that cannot compacts on its own, or through a command of its
       own where it lists one. */
   compactsWhenAsked: boolean;
+  /** Chord can ask a conversation to review code: the changes not
+      committed, the branch against a base, a commit, or by the user's
+      words. */
+  reviews: boolean;
   /** A run compacts at the context figure Chord gives it, and keeps its
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
@@ -1040,6 +1044,13 @@ export type IntegratedEventBody =
   /** Compacting failed and the conversation is as it was, with why where
       the agent says. */
   | { type: "compactFailed"; error: string | null }
+  /** A review began, in the turn that just started: what is reviewed, in
+      the agent's words, such as "uncommitted changes" or the instructions
+      it was given. */
+  | { type: "reviewStarted"; target: string }
+  /** The review the agent wrote, just before its turn ends done. A review
+      that was stopped or failed has none. */
+  | { type: "reviewed"; review: string }
   /** How much of the context window the conversation takes, and how big
       the window is, in tokens, where the agent reports either. */
   | { type: "context"; used: number | null; size: number | null }
@@ -1895,6 +1906,32 @@ export interface ProjectInfo {
   identity?: ProjectIdentity | null;
   /** Why `identity` is null when the project cannot sync across machines. */
   identityWhy?: ProjectIdentityWhy | null;
+}
+
+/** What a review looks at: the changes not committed, the branch against a
+    base branch, one commit, with its subject as the title the agent shows,
+    or whatever the user's words say. */
+export type ReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string; title?: string | null }
+  | { type: "custom"; instructions: string };
+
+/** What a repository offers to review against. */
+export interface ReviewTargets {
+  /** The branch checked out, null for a detached head or no repository. */
+  branch: string | null;
+  /** The default branch: the one the remote's HEAD names, else local main
+      or master; null where none. */
+  defaultBranch: string | null;
+  /** Local branches other than the current one, the default first, then by
+      newest commit; `ahead` is how many commits the current branch has that
+      the branch has not. */
+  branches: { name: string; ahead: number }[];
+  /** The current branch's recent commits, newest first, at most 50: the
+      full sha, the subject, and the commit time in seconds since the
+      epoch. */
+  commits: { sha: string; subject: string; time: number }[];
 }
 
 export interface ChangedFile {
@@ -3556,6 +3593,11 @@ export interface Core {
       summary should keep where the agent takes that. Resolves once asked;
       `compacting` and `compacted` follow. */
   integratedCompact(id: string, instructions?: string): Promise<void>;
+  /** Asks the agent to review code. Resolves once sent, and rejects with
+      the core's words when it is refused, as while a turn runs; the review
+      then comes as a turn of its own, with `reviewStarted` and, once done,
+      `reviewed`. */
+  integratedReview(id: string, target: ReviewTarget): Promise<void>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(
@@ -4256,6 +4298,8 @@ export interface Core {
   hookUninstall(project: string, accounts: AccountDirs[]): Promise<HookStatus>;
 
   gitStatus(root: string): Promise<ChangedFile[]>;
+  /** The branches and recent commits a review can look at. */
+  gitReviewTargets(root: string): Promise<ReviewTargets>;
   gitFiles(root: string): Promise<string[]>;
   /** Lines matching a query, in the changed files or in every file listed. */
   gitGrep(
@@ -4491,6 +4535,7 @@ const tauriCore: Core = {
   integratedStopCommand: (id, command) => invoke<void>("integrated_stop_command", { id, command }),
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
+  integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
       id,
@@ -4937,6 +4982,7 @@ const tauriCore: Core = {
     invoke<HookStatus>("hook_uninstall", { project, accounts }),
 
   gitStatus: (root) => invoke<ChangedFile[]>("git_status", { root }),
+  gitReviewTargets: (root) => invoke<ReviewTargets>("git_review_targets", { root }),
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
@@ -5100,6 +5146,9 @@ const detachedCore: Core = {
   },
   async integratedStopCommand() {},
   async integratedCompact() {},
+  async integratedReview() {
+    throw new Error("not connected to Chord's core");
+  },
   async integratedAnswer() {},
   async integratedReply() {},
   async integratedConfigure() {
@@ -5646,6 +5695,9 @@ const detachedCore: Core = {
   },
   async gitStatus() {
     return [];
+  },
+  async gitReviewTargets() {
+    return { branch: null, defaultBranch: null, branches: [], commits: [] };
   },
   async gitFiles() {
     return [];

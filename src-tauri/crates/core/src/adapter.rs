@@ -95,6 +95,9 @@ pub struct Caps {
     /// should keep. One that cannot compacts on its own, or through a
     /// command of its own where it lists one.
     pub compacts_when_asked: bool,
+    /// Chord can ask a conversation to review code, on a target the user
+    /// picks, in a turn of its own.
+    pub reviews: bool,
     /// A run compacts at the context figure Chord gives it, and keeps its
     /// cache for as long as Chord says.
     pub compacts_at_figure: bool,
@@ -178,6 +181,7 @@ impl Caps {
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
+        reviews: false,
         compacts_at_figure: false,
         message_closes_questions: false,
         turn_models: false,

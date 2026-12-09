@@ -123,6 +123,7 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
         title_from_terminal: true,
         commands: true,
         compacts_when_asked: true,
+        reviews: false,
         compacts_at_figure: true,
         message_closes_questions: true,
         turn_models: true,

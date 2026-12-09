@@ -434,6 +434,12 @@ pub enum Event {
     },
     /// The agent began compacting the conversation.
     Compacting,
+    /// The agent began reviewing code in the running turn: `target` is
+    /// what it reviews, in its own words.
+    ReviewStarted { target: String },
+    /// The review the running turn made, as the agent wrote it. It comes
+    /// just before the end of a turn that was done, and for no other.
+    Reviewed { review: String },
     /// The conversation was compacted, asked for or because it was full,
     /// where the agent says which.
     Compacted {
@@ -1189,6 +1195,10 @@ pub enum Control {
     Compact {
         instructions: Option<String>,
     },
+    /// Has the agent review code, in a turn of its own.
+    Review {
+        target: ReviewTarget,
+    },
     SetModel(String),
     SetMode(String),
     SetEffort(String),
@@ -1220,6 +1230,28 @@ pub enum Control {
         ask: crate::goals::Ask,
         goal: Box<crate::goals::Goal>,
     },
+}
+
+/// What a review looks at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ReviewTarget {
+    /// The working tree: staged, unstaged and untracked files.
+    UncommittedChanges,
+    /// The current branch against a base branch.
+    BaseBranch { branch: String },
+    /// One commit, with its subject where the window knows it.
+    Commit {
+        sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// What to look at, in the user's words.
+    Custom { instructions: String },
 }
 
 /// A process ready to start, and the files written for it, which go when
@@ -4558,8 +4590,22 @@ fn asked(
     }
     let (went, waiting) = {
         let mut machine = live.machine.lock().expect("machine lock");
-        if machine.going_back && matches!(control, Control::Compact { .. }) {
+        if machine.going_back && matches!(control, Control::Compact { .. } | Control::Review { .. })
+        {
             return Err(GOING_BACK.into());
+        }
+        // A review is a turn of its own, so it starts only on a session at
+        // rest, with nothing of the user's waiting to go first.
+        if matches!(control, Control::Review { .. }) {
+            if machine.tracker.turn || machine.tracker.compacting {
+                return Err("a turn runs".into());
+            }
+            if let Some(why) = machine.commanding() {
+                return Err(why.into());
+            }
+            if !machine.held.is_empty() || !machine.tracker.pending.is_empty() {
+                return Err("a message waits".into());
+            }
         }
         let sending = match control {
             Control::SendNow => {
@@ -5977,6 +6023,7 @@ pub(crate) mod tests {
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
                 | Control::SetReadsOnly(_)
+                | Control::Review { .. }
                 | Control::Goal { .. } => return Err("not here".into()),
             };
             self.model = model.clone();

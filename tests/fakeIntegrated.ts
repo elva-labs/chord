@@ -4,6 +4,7 @@ import type {
   HarnessId,
   HarnessMode,
   IntegratedCommand,
+  ReviewTarget,
   IntegratedEvent,
   IntegratedEventBody,
   IntegratedFileChange,
@@ -51,6 +52,7 @@ export type IntegratedCall =
   | { method: "run"; id: string; command: string; text: string; offered: boolean }
   | { method: "stopCommand"; id: string; command: string }
   | { method: "compact"; id: string; instructions: string | null }
+  | { method: "review"; id: string; target: ReviewTarget }
   | {
       method: "answer";
       id: string;
@@ -170,6 +172,11 @@ export interface FakeIntegrated {
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
       that names no message. Codex takes no instructions for it. */
   compact(id: string, instructions?: string): void;
+  /** Asks the agent to review code, refused as the core refuses it: an
+      agent that does not review, or while a turn runs. The review starts
+      a turn at once, saying what it reviews as Codex words it; a test
+      ends it with `reviewed` and `endTurn`. */
+  review(id: string, target: ReviewTarget): void;
   /** Sends the waiting messages now, refused as the core refuses it: a
       holding agent, or one shaped as Codex, has them steered into its
       turn and taken, in order, saying it delivers them; another has its
@@ -536,6 +543,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: true,
     commands: true,
     compactsWhenAsked: true,
+    reviews: false,
     compactsAtFigure: true,
     messageClosesQuestions: true,
     turnModels: true,
@@ -572,6 +580,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: false,
     commands: true,
     compactsWhenAsked: true,
+    reviews: true,
     compactsAtFigure: false,
     messageClosesQuestions: true,
     turnModels: false,
@@ -613,6 +622,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: false,
     commands: true,
     compactsWhenAsked: true,
+    reviews: false,
     compactsAtFigure: false,
     messageClosesQuestions: false,
     turnModels: true,
@@ -849,6 +859,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const CODEX_COMMANDS = [
     command("compact", "Summarize the conversation to free context", null),
     command("rename", "Name the conversation", "<name>"),
+    command("review", "Review code changes with Codex", "[instructions]"),
     command("release", "Cut a release", null, "project", true),
     command("skill-creator", "Make a skill", null, null, true),
   ];
@@ -1208,6 +1219,24 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       later(() => {
         if (!session.turn) compactNow(id);
       });
+    },
+
+    review(id, target) {
+      const session = live(id);
+      if (!session.caps.reviews)
+        throw new Error(`Chord does not ask ${harnessOf(session.agent).product} to review`);
+      if (session.turn) throw new Error("a turn runs");
+      fake.calls.push({ method: "review", id, target });
+      const said =
+        target.type === "uncommittedChanges"
+          ? "uncommitted changes"
+          : target.type === "baseBranch"
+            ? `changes against '${target.branch}'`
+            : target.type === "commit"
+              ? `commit ${target.sha.slice(0, 7)}${target.title ? `: ${target.title}` : ""}`
+              : target.instructions;
+      fake.emit(id, { type: "turnStarted", messages: [] });
+      later(() => fake.emit(id, { type: "reviewStarted", target: said }));
     },
 
     answer(id, request, choice, message) {
@@ -2110,6 +2139,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       case "toolFinished":
       case "turnEnded":
       case "compacted":
+      // A review's start and the review are read back as they came.
+      case "reviewStarted":
+      case "reviewed":
       // The transcript keeps the limit's refusal, which its history reads
       // back as the limit ahead of the turn's end.
       case "limitReached":
