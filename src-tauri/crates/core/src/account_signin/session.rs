@@ -2,7 +2,7 @@
 //! refused session is saved before control returns to another API call.
 
 use super::*;
-use crate::account_api::TokenSource;
+use crate::account_api::{self as api, TokenSource};
 use crate::account_store::Account;
 
 pub(crate) struct Session<'a> {
@@ -87,13 +87,14 @@ impl TokenSource for Session<'_> {
         self.token(Some(stale))
     }
 
-    fn refused_session(&self, token: &str) -> Result<bool, Error> {
+    fn refused_session(&self, token: &str, refusal: &api::Error) -> Result<bool, Error> {
         self.with_record(|record, save| {
             if record.tokens().is_none_or(|t| t.access() != token) {
                 return Ok(false);
             }
             record.drop_session();
             save(record)?;
+            self.client.dropped(Some(refusal));
             Ok(true)
         })
     }
@@ -132,8 +133,8 @@ impl TokenSource for Snapshot {
     fn renew_access_token(&self, stale: &str) -> Result<Zeroizing<String>, Error> {
         self.checked(self.client.renew_access_token(stale)?)
     }
-    fn refused_session(&self, token: &str) -> Result<bool, Error> {
-        self.client.refused_session(token)
+    fn refused_session(&self, token: &str, refusal: &api::Error) -> Result<bool, Error> {
+        self.client.refused_session(token, refusal)
     }
 }
 

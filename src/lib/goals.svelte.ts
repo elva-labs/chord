@@ -143,7 +143,8 @@ export function spent(goal: SessionGoal): string {
   return `${tokens(goal.tokensUsed)} tokens · ${minutes(goal.secondsUsed)}`;
 }
 
-function minutes(seconds: number): string {
+/** Seconds worked on a goal, in minutes or hours and minutes. */
+export function minutes(seconds: number): string {
   const all = Math.max(0, Math.round(seconds / 60));
   if (all < 60) return `${all} min`;
   const rest = all % 60;
@@ -161,7 +162,7 @@ function said(key: string, before: SessionGoal | null, next: SessionGoal | null)
   if (next === null) {
     if (before !== null) line("cleared");
   } else if (fresh) {
-    line("set");
+    line("set", next.budget === undefined ? null : `${tokens(next.budget)} token budget`);
   } else if (before !== null) {
     const check = next.lastCheck;
     if (check !== undefined && check.at !== before.lastCheck?.at) checked(items, anchor, next, check.reason, check.at * 1000);
@@ -227,6 +228,62 @@ export function lineSaid(kind: GoalLineKind): string {
     case "cleared":
       return "Goal cleared";
   }
+}
+
+/** How far a goal's budget is spent, from 0 to 1, or null where it has
+    none. */
+export function budgetShare(goal: SessionGoal): number | null {
+  if (goal.budget === undefined || goal.budget <= 0) return null;
+  return Math.min(1, Math.max(0, goal.tokensUsed / goal.budget));
+}
+
+/** A budget as the form writes it, which reads back as the same number:
+    in millions with one decimal, or thousands, where it is exactly that. */
+export function budgetWritten(budget: number | undefined): string {
+  if (budget === undefined) return "";
+  if (budget >= 1_000_000 && budget % 100_000 === 0) return `${budget / 1_000_000}M`;
+  if (budget % 1000 === 0) return `${budget / 1000}k`;
+  return String(budget);
+}
+
+/** The smallest budget the form takes: less is spent before a turn ends. */
+export const BUDGET_FLOOR = 1000;
+
+type BudgetRead = { budget: number | null } | { refused: string | null };
+
+/** Reads the budget written in the form. A number may end in k or M for
+    thousands or millions, and may group its digits with spaces or
+    underscores, or with commas in groups of three. A decimal is written
+    with a point; a comma anywhere else is refused, never guessed at. The
+    refusal is null while what is written is a number not yet finished. */
+function budgetRead(text: string): BudgetRead {
+  const written = text.trim().replace(/[_\s]/g, "");
+  if (written === "") return { budget: null };
+  const match = /^(\d{1,3}(?:,\d{3})+|\d+)(\.\d*)?([kKmM])?$/.exec(written);
+  if (match === null) {
+    if (/^\d+,\d{1,2}[kKmM]?$/.test(written)) return { refused: "Write a decimal with a point, such as 1.5M." };
+    return { refused: "Write a number of tokens, such as 200k." };
+  }
+  if (match[2] === "." && match[3] === undefined) return { refused: null };
+  const scale = match[3] === undefined ? 1 : match[3].toLowerCase() === "k" ? 1000 : 1_000_000;
+  const budget = Math.round(Number(match[1].replace(/,/g, "") + (match[2] ?? "")) * scale);
+  if (!Number.isSafeInteger(budget)) return { refused: "Write a number of tokens, such as 200k." };
+  if (budget < BUDGET_FLOOR) return { refused: "A budget is at least 1k tokens." };
+  return { budget };
+}
+
+/** The budget written in the form: null for none, the tokens it allows, or
+    undefined where what is written is not a budget the form takes. */
+export function readBudget(text: string): number | null | undefined {
+  const read = budgetRead(text);
+  return "budget" in read ? read.budget : undefined;
+}
+
+/** Why the form refuses the budget written in it, or null where it takes
+    it or the number is still being written. */
+export function budgetRefusal(text: string): string | null {
+  const read = budgetRead(text);
+  return "refused" in read ? read.refused : null;
 }
 
 /** Who checks a goal, in the small text under it opened: Chord where its
@@ -302,7 +359,8 @@ async function ask(target: GoalTarget, request: () => Promise<SessionGoal | bool
   }
 }
 
-export const setGoal = (target: GoalTarget, objective: string) => ask(target, () => core().goalSet(target, objective));
+export const setGoal = (target: GoalTarget, objective: string, budget: number | null = null) =>
+  ask(target, () => core().goalSet(target, objective, budget));
 export const clearGoal = (target: GoalTarget, generation: string) =>
   ask(target, () => core().goalClear(target, generation));
 export const pauseGoal = (target: GoalTarget, generation: string) =>
@@ -312,12 +370,21 @@ export const resumeGoal = (target: GoalTarget, generation: string) =>
 
 // ---- the form ----
 
-/** The goal forms open, by session key, with what is written in each. */
-export const goalForms = new SvelteMap<string, { draft: string }>();
+/** An open goal form: the objective and the budget written in it, and
+    whether the keyboard starts in the budget's field. */
+export interface GoalForm {
+  draft: string;
+  budget: string;
+  toBudget: boolean;
+}
 
-/** Opens the goal form of a session, with `draft` written in it. */
-export function openGoalForm(sessionKey: string, draft: string) {
-  goalForms.set(sessionKey, { draft });
+/** The goal forms open, by session key. */
+export const goalForms = new SvelteMap<string, GoalForm>();
+
+/** Opens the goal form of a session, with `draft` written in it, and the
+    budget where one is given. */
+export function openGoalForm(sessionKey: string, draft: string, budget?: number, toBudget = false) {
+  goalForms.set(sessionKey, { draft, budget: budgetWritten(budget), toBudget });
 }
 
 export function closeGoalForm(sessionKey: string) {

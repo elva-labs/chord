@@ -18,7 +18,7 @@ function agent(page: Page, script: string) {
 /** The element of that test id in the session on screen. */
 const shown = (page: Page, testid: string) => page.locator(`[data-testid="${testid}"]:visible`);
 
-type Ask = { conversation: string; harness: string; ask: string; objective: string };
+type Ask = { conversation: string; harness: string; ask: string; objective: string; budget?: number };
 const asks = (page: Page): Promise<Ask[]> =>
   page.evaluate(() => ((window as unknown as { __goalAsks?: Ask[] }).__goalAsks ?? []) as Ask[]);
 
@@ -506,4 +506,107 @@ test("a goal that stops again after a resume says so on its row again", async ({
   await engine(page, { status: "stopped", tries: 5 });
   await agent(page, `f.turn("${H}", "Still two failing.");`);
   await expect(note).toHaveText("Goal stopped");
+});
+
+test("a Codex goal takes a token budget, measures it on the line, and raises it once spent", async ({ page }) => {
+  await open(page, "codex");
+  await shown(page, "more-chip").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  await expect(shown(page, "goal-objective")).toBeFocused();
+  await page.keyboard.type(OBJECTIVE);
+
+  // The budget's field is empty for no limit, under the objective and over
+  // who checks; what is not a number of tokens is refused in the form.
+  const budget = shown(page, "goal-budget");
+  await expect(budget).toHaveValue("");
+  await expect(budget).toHaveAttribute("placeholder", "No limit");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("Codex stops when it is spent.");
+  const [field, row, checks] = await Promise.all(
+    ["goal-objective", "goal-budget", "goal-form-checks"].map((id) => shown(page, id).boundingBox()),
+  );
+  expect(field!.y + field!.height).toBeLessThanOrEqual(row!.y);
+  expect(row!.y + row!.height).toBeLessThanOrEqual(checks!.y);
+  await budget.fill("lots");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("Write a number of tokens, such as 200k.");
+  await expect(shown(page, "goal-set")).toBeDisabled();
+  await budget.fill("1,5M");
+  await expect(shown(page, "goal-budget-hint")).toHaveText("Write a decimal with a point, such as 1.5M.");
+  await expect(shown(page, "goal-set")).toBeDisabled();
+  // A number still being written is not refused yet.
+  await budget.fill("1.");
+  await expect(shown(page, "goal-budget-hint")).not.toHaveClass(/bad/);
+  await budget.fill("200k");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toBeVisible();
+  expect((await asks(page)).map(({ ask, budget }) => ({ ask, budget }))).toEqual([{ ask: "set", budget: 200_000 }]);
+  await expect(shown(page, "goal-thread-line")).toHaveText(/^Goal set · 200k token budget\s*\d/);
+
+  // Closed, the meter and what is spent of the budget stand at the line's end.
+  await engine(page, { tokensUsed: 41_000, secondsUsed: 720 });
+  await expect(shown(page, "goal-spent")).toHaveText("41k of 200k");
+  const meter = shown(page, "goal-meter");
+  const [whole, filled] = await Promise.all([
+    meter.boundingBox(),
+    meter.locator("i").boundingBox(),
+  ]);
+  expect(filled!.width / whole!.width).toBeCloseTo(0.205, 1);
+  const [spentBox, lineBox] = await Promise.all([shown(page, "goal-spent").boundingBox(), shown(page, "goal-line").boundingBox()]);
+  expect(whole!.x).toBeLessThan(spentBox!.x);
+  expect(spentBox!.x + spentBox!.width).toBeGreaterThan(lineBox!.x + lineBox!.width - 60);
+
+  // Opened, the budget and the time stand in place of what was used.
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-budget-used")).toHaveText("41k of 200k tokens");
+  await expect(shown(page, "goal-time")).toHaveText("12 min");
+  await expect(shown(page, "goal-used")).toHaveCount(0);
+  await shown(page, "goal-toggle").click();
+
+  // `/goal` with new words keeps the goal's budget in the form.
+  await shown(page, "composer-input").fill("/goal Also cover the totals row");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-objective")).toHaveValue("Also cover the totals row");
+  await expect(shown(page, "goal-budget")).toHaveValue("200k");
+  await shown(page, "goal-cancel").click();
+
+  // Spent, the line says so in the warm colour with the total, and Raise
+  // budget opens the form filled, the keyboard in the budget.
+  await engine(page, { status: "budgetSpent", tokensUsed: 200_000, secondsUsed: 47 * 60 });
+  await expect(shown(page, "goal-line")).toHaveAttribute("data-state", "spent");
+  await expect(shown(page, "goal-spent")).toHaveText("200k");
+  await expect(shown(page, "goal-meter")).toHaveCount(0);
+  await expect(shown(page, "goal-line-clear")).toHaveCount(0);
+  await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Budget spent · 200k tokens, 47 min/);
+  // Opened, Raise budget stands in place of Pause.
+  await shown(page, "goal-toggle").click();
+  await expect(shown(page, "goal-raise")).toBeVisible();
+  await expect(shown(page, "goal-pause")).toHaveCount(0);
+  await shown(page, "goal-toggle").click();
+  await shown(page, "goal-line-raise").click();
+  await expect(shown(page, "goal-objective")).toHaveValue(OBJECTIVE);
+  await expect(shown(page, "goal-budget")).toHaveValue("200k");
+  await expect(shown(page, "goal-budget")).toBeFocused();
+  await page.keyboard.type("400k");
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-line")).toHaveAttribute("data-state", "active");
+  expect((await asks(page)).map(({ ask, budget }) => ({ ask, budget }))).toEqual([
+    { ask: "set", budget: 200_000 },
+    { ask: "set", budget: 400_000 },
+  ]);
+  await expect(shown(page, "goal-spent")).toHaveText("0 of 400k");
+  await expect(shown(page, "composer-input")).toBeFocused();
+});
+
+test("a goal without a budget in its harness has no budget field, meter or Raise budget", async ({ page }) => {
+  await open(page);
+  await shown(page, "more-chip").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  await expect(shown(page, "goal-form")).toBeVisible();
+  await expect(shown(page, "goal-budget")).toHaveCount(0);
+  await page.keyboard.type(OBJECTIVE);
+  await page.keyboard.press("Enter");
+  expect((await asks(page)).map(({ budget }) => budget)).toEqual([undefined]);
+  await expect(shown(page, "goal-meter")).toHaveCount(0);
+  await engine(page, { status: "budgetSpent", tokensUsed: 90_000 });
+  await expect(shown(page, "goal-line-raise")).toHaveCount(0);
+  await expect(shown(page, "goal-line-clear")).toBeVisible();
 });
