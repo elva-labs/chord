@@ -248,7 +248,7 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
         }
         IDLE_STOPPED => put_back(&mut payload, "id", |id| with_host_id(host, id)),
         chord_core::running::STARTED => payload = running_homeward(host, payload),
-        chord_core::hub::CLIENTS => {
+        chord_core::hub::CLIENTS | chord_core::hub::CONDUCT_ASKING => {
             payload["host"] = Value::String(host.to_string());
         }
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {

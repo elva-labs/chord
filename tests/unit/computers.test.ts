@@ -1,5 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { clients, elsewhere, here, othersNamed, theOtherOn } from "$lib/computers.svelte";
+import {
+  callSettled,
+  clients,
+  conductsHere,
+  elsewhere,
+  heardAsking,
+  here,
+  othersNamed,
+  theOtherOn,
+  waitsThere,
+} from "$lib/computers.svelte";
 import { Conversation } from "$lib/conversation.svelte";
 import type { By } from "$lib/core";
 import { fakeIntegrated } from "../fakeIntegrated";
@@ -37,6 +47,32 @@ describe("which computer an action came from", () => {
     expect(theOtherOn("lab")).toBe("another computer");
     expect(othersNamed("lab")).toBe("studio and box");
     expect(theOtherOn(null)).toBe("another computer");
+  });
+});
+
+describe("an agent's calls several computers hear", () => {
+  it("are carried out here only where they name no conductor or this one", () => {
+    expect(conductsHere({})).toBe(true);
+    expect(conductsHere({ conductor: "c-laptop" })).toBe(true);
+    expect(conductsHere({ conductor: "c-studio" })).toBe(false);
+  });
+
+  it("say a session waits on the user on the computer that asks, until it is answered", () => {
+    clients.byHost.lab = [
+      { ...LAPTOP, since: 1 },
+      { ...STUDIO, since: 2 },
+    ];
+    const asking = { id: "c-1", asking: true, conductor: "c-studio", session: "lead", host: "lab" };
+    heardAsking(asking);
+    expect(waitsThere("lead")).toBe("studio");
+    heardAsking({ ...asking, asking: false });
+    expect(waitsThere("lead")).toBeNull();
+    // This window's own asks are its own to draw.
+    heardAsking({ ...asking, conductor: "c-laptop" });
+    expect(waitsThere("lead")).toBeNull();
+    heardAsking({ ...asking, id: "c-2" });
+    callSettled("c-2");
+    expect(waitsThere("lead")).toBeNull();
   });
 });
 

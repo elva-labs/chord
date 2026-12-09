@@ -1449,6 +1449,19 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A computer carrying out a conductor's call on a machine put a question
+    to the user for it, or has it answered: the calling session waits on
+    the user there. */
+export interface ConductAsking {
+  id: string;
+  asking: boolean;
+  /** The client carrying the call out. */
+  conductor: string;
+  /** The token of the calling session. */
+  session: string | null;
+  host: string;
+}
+
 /** A call an agent made on one of the conductor's tools: what one session
     asks about the projects, the sessions, and the ones it starts. The
     window answers each one, by id, except a wait the agent gave up on.
@@ -1464,6 +1477,10 @@ export interface ConductRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the browser's tools: opening a tab,
@@ -1490,6 +1507,10 @@ export interface BrowserRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the settings tools: reading the
@@ -1505,6 +1526,10 @@ export interface SettingsRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A plugin as its manifest declares it, plus what is on and running. */
@@ -3933,6 +3958,13 @@ export interface Core {
   onConductCancel(
     handler: (request: ConductCancel) => void,
   ): Promise<() => void>;
+  /** Tells the other computers on the call's machine that a conductor's
+      call this window carries out put a question to the user, or has it
+      answered. Nothing for a call on this computer's own core. */
+  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+  /** Another computer carrying out a conductor's call put a question to
+      the user for it, or has it answered. */
+  onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;
   /** The window's one answer to a conductor call: the text the agent
       reads, or the reason it could not be done. The directory the call
       came from says which machine waits for it. */
@@ -4789,6 +4821,13 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
+  conductAsking: (id, cwd, asking) =>
+    invoke<void>("conduct_asking", { id, cwd, asking }),
+  async onConductAsking(handler) {
+    return listen<ConductAsking>("conduct_asking", (event) =>
+      handler(event.payload),
+    );
+  },
   async onBrowserRequest(handler) {
     return listen<BrowserRequest>("browser_request", (event) =>
       handler(event.payload),
@@ -5400,6 +5439,10 @@ const detachedCore: Core = {
     return () => {};
   },
   async conductAnswer() {},
+  async conductAsking() {},
+  async onConductAsking() {
+    return () => {};
+  },
   async onBrowserRequest() {
     return () => {};
   },

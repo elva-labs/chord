@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -2112,7 +2113,12 @@
   {@const chatSaid = isChat(session) && session.note === null && news.length === 0 ? chatLine(session) : null}
   <!-- The chat that started a session drawn in its own project. -->
   {@const byChat = chatOf(session)}
-  {@const line = folded
+  <!-- A call of its that another computer carries out waits on the user
+       there, which says so in place of its note. -->
+  {@const there = waitsThere(session.token)}
+  {@const line = there !== null
+    ? `Waiting for you on ${there}`
+    : folded
     ? startedWords(kids)
     : (session.note ??
       chatSaid ??
@@ -2234,19 +2240,22 @@
           {:else}
           <span
             class="note"
-            class:asking={owned
+            class:asking={there !== null ||
+              (owned
               ? session.needs === "permission"
               : chatSaid !== null
                 ? chatStarted(session).some(isAsking)
                 : subsSaid !== null
                 ? drawnSubs.some((one) => one.state === "asking")
-                : kids.some(isAsking)}
+                : kids.some(isAsking))}
             class:first-say={news.length > 0}
             class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
               : line}
-            data-testid={owned
+            data-testid={there !== null
+              ? "session-waits-there"
+              : owned
               ? "session-note"
               : resumesSaid
                 ? "session-resumes"

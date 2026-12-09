@@ -66,6 +66,18 @@ impl Running {
         self.lock().get(id).cloned()
     }
 
+    /// The client that started the latest of what runs under the
+    /// conversation token `token`, where a client of a daemon did.
+    pub fn starter_of(&self, token: &str) -> Option<String> {
+        self.lock()
+            .values()
+            .filter(|entry| entry.about.get("token").and_then(Value::as_str) == Some(token))
+            .max_by_key(|entry| entry.started_at)
+            .and_then(|entry| entry.started_by.as_ref())
+            .map(|by| by.client.clone())
+            .filter(|client| !client.is_empty())
+    }
+
     /// Drops every entry whose id `alive` does not hold, and hands back
     /// those left.
     pub fn keep(&self, alive: impl Fn(&str) -> bool) -> HashMap<String, Entry> {
@@ -96,14 +108,21 @@ mod tests {
         let entry = crate::caller::acting(Some(studio.clone()), || {
             running.started("integrated", "int-1", json!({ "token": "t" }))
         });
-        assert_eq!(entry.started_by, Some(studio));
+        assert_eq!(entry.started_by, Some(studio.clone()));
         running.started("pty", "pty-1", Value::Null);
         let told = serde_json::to_value(&entry).unwrap();
         assert_eq!(told["about"]["token"], "t");
         assert_eq!(told["startedBy"]["label"], "studio");
+
         let left = running.keep(|id| id == "pty-1");
         assert_eq!(left.len(), 1);
         assert!(running.get("int-1").is_none());
         assert!(running.get("pty-1").unwrap().started_by.is_none());
+        assert_eq!(running.starter_of("t"), None, "gone with its session");
+        crate::caller::acting(Some(studio), || {
+            running.started("pty", "pty-2", json!({ "token": "t2" }))
+        });
+        assert_eq!(running.starter_of("t2").as_deref(), Some("c-1"));
+        assert_eq!(running.starter_of("t3"), None);
     }
 }

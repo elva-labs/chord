@@ -4939,12 +4939,19 @@ function askUser(
     once,
   };
   onUser.add(request.id);
+  // The other computers on the machine say the caller waits here.
+  void core()
+    .conductAsking(request.id, request.cwd, true)
+    .catch(() => {});
   if (round !== null) roundAsked.add(request.id);
   return new Promise<Choice>((settle) => {
     queue.push({
       ask,
       settle: (choice) => {
         onUser.delete(request.id);
+        void core()
+          .conductAsking(request.id, request.cwd, false)
+          .catch(() => {});
         roundAsked.delete(request.id);
         // A call answered before it was done is kept as no longer in front
         // of the user.

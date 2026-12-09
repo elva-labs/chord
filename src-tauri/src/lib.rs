@@ -1047,6 +1047,7 @@ async fn integrated_stop(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -2186,6 +2187,29 @@ async fn set_selection(
         "set_selection",
         move |_| json!({ "selection": sent }),
         move |core, _| core.set_selection(selection),
+    )
+    .await
+}
+
+/// Tells the other computers on the machine a conductor's call this
+/// window carries out put a question to the user, or has it answered, so
+/// they can say the calling session waits here. Nothing for a call on this
+/// computer's own core, which no other computer follows.
+#[tauri::command]
+async fn conduct_asking(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    cwd: String,
+    asking: bool,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        chord_core::hub::CONDUCT_ASKING,
+        move |_| json!({ "id": id, "asking": asking }),
+        |_, _| Ok(Value::Null),
     )
     .await
 }
@@ -4180,6 +4204,7 @@ pub fn run() {
             plugin_sent,
             plugin_start_settled,
             conduct_answer,
+            conduct_asking,
             browser_answer,
             settings_answer,
             orchestrator_dir,

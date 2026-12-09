@@ -174,6 +174,7 @@ let past: Record<string, { id: string; title: string; modified: number; size: nu
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async conductAsking() {},
     async conductAnswer(
       id: string,
       cwd: string,

@@ -958,6 +958,7 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
 
     let hub = Hub::new(crate::hub::Limits::default());
     let core = Arc::new(Core::with_registry(hub.clone(), registry));
+    hub.know_starts(core.starts());
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");
     }

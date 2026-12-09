@@ -3601,6 +3601,12 @@ impl Core {
         self.sink.emit(crate::running::STARTED, told);
     }
 
+    /// What each start said of what it started, for the hub to find the
+    /// client that started a calling session.
+    pub fn starts(&self) -> Arc<crate::running::Running> {
+        Arc::clone(&self.running)
+    }
+
     /// What a start said of `id`, where one did and it still runs.
     pub fn started_entry(&self, id: &str) -> Option<crate::running::Entry> {
         self.running.get(id)

@@ -236,3 +236,64 @@ test("names studio where a message is refused as studio takes the session back",
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("user-message").last()).toContainText("studio is taking this session back");
 });
+
+test.describe("an agent's calls another computer carries out", () => {
+  test("are left to studio, and the row says the session waits there", async ({ page }) => {
+    await onStudiosSession(page);
+    const row = page.getByTestId("session-row");
+    await page.evaluate(
+      ({ project, studio }) => {
+        const w = window as unknown as {
+          __clients: (news: unknown) => void;
+          __conductRequest: (call: unknown) => void;
+          __conductAsking: (news: unknown) => void;
+        };
+        w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+        w.__conductRequest({
+          id: "c-1",
+          tool: "projects",
+          arguments: {},
+          cwd: project,
+          session: "tok-studio",
+          conductor: studio.client,
+        });
+        w.__conductAsking({ id: "c-2", asking: true, conductor: studio.client, session: "tok-studio", host: "lab" });
+      },
+      { project: PROJECT, studio: STUDIO },
+    );
+    await expect(row.getByTestId("session-waits-there")).toHaveText("Waiting for you on studio");
+    // Answered there, the row says what it said before.
+    await page.evaluate(
+      ({ studio }) =>
+        (window as unknown as { __conductAsking: (news: unknown) => void }).__conductAsking({
+          id: "c-2",
+          asking: false,
+          conductor: studio.client,
+          session: "tok-studio",
+          host: "lab",
+        }),
+      { studio: STUDIO },
+    );
+    await expect(row.getByTestId("session-waits-there")).toHaveCount(0);
+    // A call this window carries out is answered here; studio's never was.
+    await page.evaluate(
+      ({ project }) =>
+        (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+          id: "c-3",
+          tool: "projects",
+          arguments: {},
+          cwd: project,
+          session: "tok-studio",
+          conductor: "c-laptop",
+        }),
+      { project: PROJECT },
+    );
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          ((window as unknown as { __conductAnswers?: { id: string }[] }).__conductAnswers ?? []).map((one) => one.id),
+        ),
+      )
+      .toEqual(["c-3"]);
+  });
+});

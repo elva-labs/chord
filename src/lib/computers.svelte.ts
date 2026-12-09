@@ -7,7 +7,7 @@
  * where it was this one.
  */
 
-import type { By, Present } from "$lib/core";
+import type { By, ConductAsking, Present } from "$lib/core";
 
 export const clients = $state({
   /** This app as the machines know it, once the app said. */
@@ -51,4 +51,36 @@ export function othersNamed(host: string): string | null {
 export function theOtherOn(host: string | null): string {
   const others = host === null ? [] : othersOn(host);
   return others.length === 1 && others[0].label !== "" ? others[0].label : "another computer";
+}
+
+/** Whether this window carries out an agent's call: one that names no
+    conductor, as a computer's own core never does, or names this app. */
+export function conductsHere(request: { conductor?: string }): boolean {
+  return request.conductor === undefined || clients.me === null || request.conductor === clients.me.client;
+}
+
+/** The calls another computer carries out that wait on the user there,
+    by id: the calling session's token and that computer's name. */
+const asksThere = $state<Record<string, { session: string; label: string }>>({});
+
+/** Takes in that another computer's call put a question to the user, or
+    has it answered. */
+export function heardAsking(news: ConductAsking) {
+  if (!news.asking || news.session === null || here({ client: news.conductor, label: "" })) {
+    delete asksThere[news.id];
+    return;
+  }
+  const label = (clients.byHost[news.host] ?? []).find((one) => one.client === news.conductor)?.label;
+  asksThere[news.id] = { session: news.session, label: label || "another computer" };
+}
+
+/** A call that is over, or that this window carries out now. */
+export function callSettled(id: string) {
+  delete asksThere[id];
+}
+
+/** The computer a session waits on the user on, by its token, where it
+    is another one than this: null where it waits on nobody elsewhere. */
+export function waitsThere(token: string): string | null {
+  return Object.values(asksThere).find((one) => one.session === token)?.label ?? null;
 }

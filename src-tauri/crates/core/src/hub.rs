@@ -137,6 +137,28 @@ pub struct Joined {
 /// `{ clients }`, each a [`Present`].
 pub const CLIENTS: &str = "clients";
 
+/// The calls an agent makes that one window carries out: a conductor's,
+/// a browser's and a settings call. Each goes to every client with the
+/// client id of the one to carry it out as `conductor`: the client that
+/// started the calling session, or while that one is not there, the one
+/// there longest. The others show it as done there.
+const CONDUCTED: &[&str] = &[
+    crate::show::CONDUCT_REQUEST,
+    crate::show::BROWSER_REQUEST,
+    crate::show::SETTINGS_REQUEST,
+];
+
+/// The answers to [`CONDUCTED`] calls, which only the conductor gives.
+const CONDUCT_ANSWERS: &[&str] = &["conduct_answer", "browser_answer", "settings_answer"];
+
+/// The method a conductor calls, and the event every client hears, when
+/// a call it carries out puts a question to the user or has it answered:
+/// `{ id, asking, conductor, session }`.
+pub const CONDUCT_ASKING: &str = "conduct_asking";
+
+/// How long a call with no deadline is kept open with no answer.
+const OPEN_KEPT: Duration = Duration::from_secs(60 * 60);
+
 /// How long a client that left still counts as there, so that one that
 /// connects again at once, as a reconnect does, never seems to have gone.
 const LEAVING_GRACE: Duration = Duration::from_secs(1);
@@ -180,6 +202,8 @@ pub struct Attached {
 pub struct Hub {
     limits: Limits,
     state: Mutex<State>,
+    /// What each start said of what it started, once the core is made.
+    starts: std::sync::OnceLock<Arc<crate::running::Running>>,
     /// The hub itself, for the threads and pty outputs it hands out.
     me: Weak<Hub>,
 }
@@ -201,6 +225,19 @@ struct State {
     leaving: HashMap<String, (Instant, Present)>,
     /// The clients last told, which a change is told against.
     told: Vec<Present>,
+    /// The [`CONDUCTED`] calls not answered yet, by id.
+    open: HashMap<String, Open>,
+}
+
+/// A [`CONDUCTED`] call not answered yet.
+struct Open {
+    event: String,
+    payload: Value,
+    /// The client id carrying it out, empty while nobody is there.
+    conductor: String,
+    /// Past this, in milliseconds since the epoch, nobody reads its answer.
+    deadline: Option<u64>,
+    at: Instant,
 }
 
 struct Client {
@@ -236,13 +273,186 @@ impl Hub {
                 empty_since: Some(Instant::now()),
                 leaving: HashMap::new(),
                 told: Vec::new(),
+                open: HashMap::new(),
             }),
+            starts: std::sync::OnceLock::new(),
             me: me.clone(),
         })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("hub lock")
+    }
+
+    /// Gives the hub what each start said of what it started, by which it
+    /// finds the client that started a calling session.
+    pub fn know_starts(&self, starts: Arc<crate::running::Running>) {
+        let _ = self.starts.set(starts);
+    }
+
+    /// The client to carry out a call the session `session` made: the one
+    /// that started it, where it is there, else the one there longest.
+    /// None while nobody with an id is there.
+    fn conductor_for(
+        &self,
+        state: &mut State,
+        session: Option<&str>,
+        now: Instant,
+    ) -> Option<String> {
+        let present = state.present(now);
+        let starter = session
+            .zip(self.starts.get())
+            .and_then(|(token, starts)| starts.starter_of(token));
+        if let Some(starter) = starter {
+            if present.iter().any(|p| p.client == starter) {
+                return Some(starter);
+            }
+        }
+        present.first().map(|p| p.client.clone())
+    }
+
+    /// Marks a [`CONDUCTED`] call with the client to carry it out and
+    /// keeps it open until that one answers; a cancelled call is no longer
+    /// open. Anything else goes as it is.
+    fn conducted(&self, event: &str, mut payload: Value) -> Value {
+        let cancel = event == crate::show::CONDUCT_CANCEL;
+        if !cancel && !CONDUCTED.contains(&event) {
+            return payload;
+        }
+        let Some(id) = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            return payload;
+        };
+        let now = Instant::now();
+        let mut state = self.lock();
+        if cancel {
+            if let Some(open) = state.open.remove(&id) {
+                if !open.conductor.is_empty() {
+                    payload["conductor"] = json!(open.conductor);
+                }
+            }
+            return payload;
+        }
+        let session = payload
+            .get("session")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let conductor = self
+            .conductor_for(&mut state, session.as_deref(), now)
+            .unwrap_or_default();
+        if !conductor.is_empty() {
+            payload["conductor"] = json!(conductor);
+        }
+        let deadline = payload
+            .get("arguments")
+            .and_then(|arguments| arguments.get("deadline"))
+            .and_then(Value::as_u64);
+        state.open.insert(
+            id,
+            Open {
+                event: event.to_string(),
+                payload: payload.clone(),
+                conductor,
+                deadline,
+                at: now,
+            },
+        );
+        payload
+    }
+
+    /// Hands each open call whose conductor is not there any more, or that
+    /// had none, to the client to carry it out now, and tells every client
+    /// of it again with that one named. One already handed over stays with
+    /// the client it went to while that one is there.
+    fn hand_over(&self) {
+        let now = Instant::now();
+        let clock = now_ms();
+        let mut state = self.lock();
+        state.open.retain(|_, open| match open.deadline {
+            Some(deadline) => deadline > clock,
+            None => now.saturating_duration_since(open.at) < OPEN_KEPT,
+        });
+        let present: Vec<String> = state.present(now).into_iter().map(|p| p.client).collect();
+        let orphans: Vec<String> = state
+            .open
+            .iter()
+            .filter(|(_, open)| open.conductor.is_empty() || !present.contains(&open.conductor))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut again = Vec::new();
+        for id in orphans {
+            let session = state.open[&id]
+                .payload
+                .get("session")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let Some(conductor) = self.conductor_for(&mut state, session.as_deref(), now) else {
+                continue;
+            };
+            let open = state.open.get_mut(&id).expect("an open call");
+            open.conductor = conductor.clone();
+            open.payload["conductor"] = json!(conductor);
+            again.push((open.event.clone(), open.payload.clone()));
+        }
+        drop(state);
+        for (event, payload) in again {
+            self.publish(&event, payload);
+        }
+    }
+
+    /// Why `client` may not answer the open call `params` names: another
+    /// client carries it out. A client whose hello gave no id answers
+    /// anything, as it cannot tell.
+    fn not_conductor(&self, client: ClientId, params: &Value) -> Option<String> {
+        let id = params.get("id").and_then(Value::as_str)?;
+        let mut state = self.lock();
+        let asker = state.clients.get(&client)?.who.client.clone();
+        let conductor = state.open.get(id)?.conductor.clone();
+        if asker.is_empty() || conductor.is_empty() || conductor == asker {
+            return None;
+        }
+        let label = state
+            .present(Instant::now())
+            .into_iter()
+            .find(|p| p.client == conductor)
+            .map(|p| p.label)
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| "another computer".to_string());
+        Some(format!("conducted from {label}"))
+    }
+
+    /// The conductor of an open call says it put a question to the user,
+    /// or that the question is settled; every client is told, so the
+    /// others can say the session waits there.
+    fn asking(&self, client: ClientId, params: &Value) -> Result<Value, String> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("an asking needs the call's id")?;
+        let asking = params
+            .get("asking")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let told = {
+            let state = self.lock();
+            let asker = state.clients.get(&client).map(|c| c.who.client.clone());
+            match state.open.get(id) {
+                Some(open) if asker.as_deref() == Some(open.conductor.as_str()) => Some(json!({
+                    "id": id,
+                    "asking": asking,
+                    "conductor": open.conductor,
+                    "session": open.payload.get("session").cloned().unwrap_or(Value::Null),
+                })),
+                _ => None,
+            }
+        };
+        if let Some(told) = told {
+            self.publish(CONDUCT_ASKING, told);
+        }
+        Ok(Value::Null)
     }
 
     /// Takes a client writing to `writer`. With `after`, the events the
@@ -327,6 +537,7 @@ impl Hub {
         let changed = state.changed(Instant::now());
         drop(state);
         self.tell_clients(changed);
+        self.hand_over();
         let hub = self.me.clone();
         std::thread::Builder::new()
             .name(format!("hub-client-{id}"))
@@ -393,6 +604,7 @@ impl Hub {
                 if let Some(hub) = hub.upgrade() {
                     let changed = hub.lock().changed(Instant::now());
                     hub.tell_clients(changed);
+                    hub.hand_over();
                 }
             });
         if spawned.is_err() {
@@ -454,8 +666,27 @@ impl Hub {
     /// its caller, and answers it to that client alone. A pty the request
     /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
-        let result = if request.method == PTY_ATTACH {
+        let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
+        let refusal = if answering {
+            self.not_conductor(client, &request.params)
+        } else {
+            None
+        };
+        let answered = answering
+            .then(|| {
+                request
+                    .params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .flatten();
+        let result = if let Some(refusal) = refusal {
+            Err(refusal)
+        } else if request.method == PTY_ATTACH {
             self.pty_attach(client, request.params)
+        } else if request.method == CONDUCT_ASKING {
+            self.asking(client, &request.params)
         } else {
             let hub = self.me.clone();
             let make_output = move |id: &str| -> Output {
@@ -492,6 +723,10 @@ impl Hub {
                 let changed = state.changed(Instant::now());
                 drop(state);
                 self.tell_clients(changed);
+                self.hand_over();
+            }
+            if let Some(id) = answered {
+                self.lock().open.remove(&id);
             }
             result
         };
@@ -858,6 +1093,14 @@ impl Drop for Hub {
 
 impl Sink for Hub {
     fn emit(&self, event: &str, payload: Value) {
+        let payload = self.conducted(event, payload);
+        self.publish(event, payload);
+    }
+}
+
+impl Hub {
+    /// Numbers an event, logs it and sends it to every client.
+    fn publish(&self, event: &str, payload: Value) {
         let (Ok(name), Ok(body)) = (
             serde_json::to_string(event),
             serde_json::to_string(&payload),
@@ -1569,6 +1812,171 @@ mod tests {
             [vec!["studio"], vec!["studio", "laptop"], vec!["studio"]]
         );
         assert_eq!(hub.clients().len(), 1);
+    }
+
+    /// The conductor named on each `event` heard for the call `id`, in
+    /// order.
+    fn conductors(lines: &[Value], event: &str, id: &str) -> Vec<String> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == event && line["payload"]["id"] == id)
+            .map(|line| {
+                line["payload"]["conductor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn call(id: &str, session: &str) -> Value {
+        json!({ "id": id, "tool": "start", "arguments": {}, "cwd": "/srv/api", "session": session })
+    }
+
+    fn ask(method: &str, id: u64, params: Value) -> Request {
+        Request {
+            id,
+            method: method.into(),
+            params,
+        }
+    }
+
+    /// The answer `lines` heard to the request numbered `id`.
+    fn answer_to(lines: &Lines, id: u64) -> Value {
+        lines
+            .until(|lines| lines.iter().any(|l| l["id"] == id))
+            .into_iter()
+            .find(|l| l["id"] == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_conductor_call_is_carried_out_by_the_client_that_started_the_caller() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Core::new(hub.clone());
+        hub.know_starts(core.starts());
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        // A session nobody here started goes to the one there longest.
+        hub.emit(crate::show::BROWSER_REQUEST, call("b-1", "stranger"));
+        for lines in [&laptop, &studio] {
+            let heard = lines
+                .until(|lines| conductors(lines, crate::show::BROWSER_REQUEST, "b-1").len() == 1);
+            assert_eq!(
+                conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+                ["client-studio"]
+            );
+            assert_eq!(
+                conductors(&heard, crate::show::BROWSER_REQUEST, "b-1"),
+                ["client-laptop"]
+            );
+        }
+        // Only the conductor answers it.
+        hub.serve(
+            &core,
+            on_laptop,
+            ask("conduct_answer", 7, json!({ "id": "c-1", "content": "x" })),
+        );
+        assert_eq!(answer_to(&laptop, 7)["error"], "conducted from studio");
+        // The conductor's question to the user is told to all; another's
+        // is not.
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(CONDUCT_ASKING, 8, json!({ "id": "c-1", "asking": true })),
+        );
+        hub.serve(
+            &core,
+            on_studio,
+            ask(CONDUCT_ASKING, 8, json!({ "id": "c-1", "asking": true })),
+        );
+        answer_to(&laptop, 8);
+        let heard =
+            laptop.until(|lines| events(lines).iter().any(|l| l["event"] == CONDUCT_ASKING));
+        let asked: Vec<_> = events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == CONDUCT_ASKING)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["payload"]["session"], "lead");
+        assert_eq!(asked[0]["payload"]["conductor"], "client-studio");
+        // Its answer closes the call, whatever the core makes of it.
+        hub.serve(
+            &core,
+            on_studio,
+            ask("conduct_answer", 9, json!({ "id": "c-1", "content": "x" })),
+        );
+        assert_ne!(answer_to(&studio, 9)["error"], "conducted from studio");
+        assert!(!hub.lock().open.contains_key("c-1"));
+    }
+
+    #[test]
+    fn a_call_whose_conductor_leaves_is_handed_to_the_one_there_longest() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Core::new(hub.clone());
+        hub.know_starts(core.starts());
+        let (laptop, studio, box_) = (Lines::default(), Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        hub.leave(on_studio);
+        let heard =
+            laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 2);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-studio", "client-laptop"]
+        );
+        // A call made while its starter is away goes to the one there; once
+        // the starter is back, the next goes to it, and the one handed over
+        // stays where it went.
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-2", "lead"));
+        join_as(&hub, &box_, "studio");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-3", "lead"));
+        let heard =
+            box_.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-3").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-3"),
+            ["client-studio"]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+        assert_eq!(hub.lock().open["c-2"].conductor, "client-laptop");
+    }
+
+    #[test]
+    fn a_call_made_with_nobody_there_goes_to_the_first_to_come_while_it_waits() {
+        let hub = Hub::new(Limits::default());
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        let mut late = call("w-1", "lead");
+        late["tool"] = json!("wait");
+        late["arguments"] = json!({ "deadline": 1 });
+        hub.emit(crate::show::CONDUCT_REQUEST, late);
+        let laptop = Lines::default();
+        // Its first telling names nobody, as nobody was there.
+        let (_, _) = hub.join(laptop.writer(), None, Some(0), 1, named("laptop"), |_| None);
+        let heard =
+            laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 2);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["", "client-laptop"]
+        );
+        // A call past its deadline is no one's to carry out.
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "w-1"),
+            [""]
+        );
+        assert!(!hub.lock().open.contains_key("w-1"));
     }
 
     #[test]
