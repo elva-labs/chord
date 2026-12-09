@@ -2724,7 +2724,13 @@ impl Live {
             } = &event
             {
                 if let Some(requests) = machine.replying.remove(message) {
-                    taken.push((message.clone(), requests));
+                    // The client that sent it, as its own telling said,
+                    // read before taking it in lets that go.
+                    let by = match machine.tracker.told.get(message) {
+                        Some(Event::Message { by, .. }) => by.clone(),
+                        _ => None,
+                    };
+                    taken.push((message.clone(), requests, by));
                 }
             }
             if let Event::Ready { session_id, .. } = &event {
@@ -2756,8 +2762,8 @@ impl Live {
         self.unsteer(machine, reading.unsteered, &mut out);
         // A reply the agent took settles its questions; one it would not
         // take, or that went otherwise, leaves them open.
-        for (message, requests) in taken {
-            let (answered, _) = settle_in_chat(self, machine, &requests, &message);
+        for (message, requests, by) in taken {
+            let (answered, _) = settle_in_chat(self, machine, &requests, &message, by);
             for answered in answered {
                 machine.tracker.observe(answered, &mut out);
             }
@@ -4269,7 +4275,13 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let (settled, last) = settle_in_chat(&live, &mut machine, replying, message);
+                    let (settled, last) = settle_in_chat(
+                        &live,
+                        &mut machine,
+                        replying,
+                        message,
+                        crate::caller::current(),
+                    );
                     answered = settled;
                     Some(last.unwrap_or(went))
                 }
@@ -4319,6 +4331,7 @@ fn settle_in_chat(
     machine: &mut Machine,
     requests: &[String],
     message: &str,
+    by: Option<By>,
 ) -> (Vec<Event>, Option<Receiver<Result<(), String>>>) {
     let mut answered = Vec::new();
     let mut last = None;
@@ -4341,7 +4354,7 @@ fn settle_in_chat(
             answers: None,
             message: None,
             in_chat: Some(message.to_string()),
-            by: crate::caller::current(),
+            by: by.clone(),
         });
     }
     (answered, last)
@@ -7095,6 +7108,32 @@ pub(crate) mod tests {
         let answered = answered(&bench);
         assert_eq!(answered.len(), 1);
         assert_eq!(answered[0]["inChat"], M2);
+    }
+
+    #[test]
+    fn a_reply_the_agent_takes_later_names_the_client_that_sent_it() {
+        let bench = steering(&["q1"]);
+        let studio = crate::caller::By {
+            client: "client-studio".into(),
+            label: "studio".into(),
+        };
+        crate::caller::acting(Some(studio.clone()), || {
+            reply_in_chat(
+                &bench.sessions,
+                "int-bench",
+                &["q1".to_string()],
+                M2,
+                "use the default",
+                &[],
+            )
+        })
+        .unwrap();
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered = answered(&bench);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["by"], serde_json::to_value(&studio).unwrap());
     }
 
     #[test]
