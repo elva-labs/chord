@@ -121,11 +121,18 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
         // Every question says who asks, since a server's words can read
         // as anyone's.
         let (chip, short) = chip(&label);
-        let body = match description {
+        let hint = hint(&takes);
+        let body = match (description, &hint) {
             // A title the chip cuts short is read whole in the question.
-            Some(description) if short => sentences(&label, &description),
-            Some(description) => description,
-            None => label.clone(),
+            (Some(description), _) if short => sentences(&label, &description),
+            (Some(description), _) => description,
+            (None, Some(_)) if !short => String::new(),
+            (None, _) => label.clone(),
+        };
+        let body = match hint {
+            Some(hint) if body.is_empty() => hint,
+            Some(hint) => sentences(&body, &hint),
+            None => body,
         };
         let question = match (at, &message) {
             (0, Some(_)) => sentences(&lead, &body),
@@ -247,6 +254,52 @@ fn strings(list: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|each| each.as_str().map(str::to_string))
         .collect()
+}
+
+/// What a field takes, where the question should say it before it is
+/// answered: a number and its range, or how long or how many.
+fn hint(takes: &Takes) -> Option<String> {
+    match takes {
+        Takes::Text { min, max } => range(*min, *max).map(|range| {
+            let range = format!("{range} characters");
+            let mut chars = range.chars();
+            chars.next().map_or(range.clone(), |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }),
+        Takes::Number { integer, min, max } => {
+            let kind = if *integer { "A whole number" } else { "A number" };
+            Some(match range(*min, *max) {
+                Some(range) if min.is_some() && max.is_some() => format!("{kind} {range}"),
+                Some(range) => format!("{kind} of {range}"),
+                None => kind.to_string(),
+            })
+        }
+        Takes::Pick {
+            multiple: true,
+            min,
+            max,
+            ..
+        } => match (min, max) {
+            (Some(min), Some(max)) if min == max => Some(format!("Pick {min}")),
+            (Some(min), Some(max)) => Some(format!("Pick from {min} to {max}")),
+            (Some(min), None) => Some(format!("Pick at least {min}")),
+            (None, Some(max)) => Some(format!("Pick up to {max}")),
+            (None, None) => None,
+        },
+        Takes::Pick { .. } | Takes::YesNo => None,
+    }
+}
+
+/// A range in words, "from 1 to 5", "at least 1" or "at most 5".
+fn range<T: std::fmt::Display + PartialEq>(min: Option<T>, max: Option<T>) -> Option<String> {
+    match (min, max) {
+        (Some(min), Some(max)) if min == max => Some(format!("exactly {min}")),
+        (Some(min), Some(max)) => Some(format!("from {min} to {max}")),
+        (Some(min), None) => Some(format!("at least {min}")),
+        (None, Some(max)) => Some(format!("at most {max}")),
+        (None, None) => None,
+    }
 }
 
 /// A title short enough for a chip, and whether it was cut to be.
@@ -498,9 +551,17 @@ mod tests {
         );
         assert_eq!(
             questions[0].question,
-            "The tickets MCP server asks: Fill in the ticket. A short summary"
+            "The tickets MCP server asks: Fill in the ticket. A short summary. At most 10 characters"
         );
-        assert_eq!(questions[1].question, "The tickets MCP server asks: count");
+        assert_eq!(
+            questions[1].question,
+            "The tickets MCP server asks: A whole number from 1 to 5"
+        );
+        assert_eq!(
+            questions[5].question,
+            "The tickets MCP server asks: Pick up to 2"
+        );
+        assert_eq!(questions[2].question, "The tickets MCP server asks: Urgent");
         assert!(questions
             .iter()
             .all(|q| q.question.starts_with("The tickets MCP server asks: ")));
