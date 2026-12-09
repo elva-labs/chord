@@ -49,20 +49,54 @@ test("files that are off show their commands, what they can do and an off switch
 
   const grok = row(page, "grok.toml");
   await expect(grok.locator(".name")).toHaveText("Grok Buildgrok");
+  // The switch is named by the product alone, not with its program.
+  await expect(grok.getByRole("switch")).toHaveAccessibleName("Grok Build");
   await expect(grok.getByTestId("manifest-status")).toHaveText("Off");
   await expect(grok.getByRole("switch", { name: "Grok Build" })).toHaveAttribute("aria-checked", "false");
   await expect(grok.getByTestId("manifest-command")).toHaveText([
     "grok agent stdio",
     "grok -s {session}",
     "grok -r {session}",
+    "--model {model}",
+    "--permission-mode {mode}",
+    "grok --version",
+    "grok login",
+    "grok auth status",
+    ".grok/hooks.json",
   ]);
-  await expect(grok.locator(".k")).toHaveText(["In Chord", "In a terminal", "Resume"]);
+  await expect(grok.locator(".k")).toHaveText([
+    "In Chord",
+    "In a terminal",
+    "Resume",
+    "Model",
+    "Mode",
+    "Version",
+    "Sign in",
+    "Status",
+    "Hooks file",
+  ]);
   await expect(grok.locator(".ph").first()).toHaveText("{session}");
+  // A command reads as run, arguments as added to a start, and the hooks
+  // file as a path.
+  const sign = (at: number) =>
+    grok
+      .getByTestId("manifest-command")
+      .nth(at)
+      .evaluate((el) => getComputedStyle(el, "::before").content);
+  expect(await sign(0)).toBe('"$ "');
+  expect(await sign(3)).toBe('"+ "');
+  expect(await sign(5)).toBe('"$ "');
+  expect(await sign(8)).toBe("none");
+  // The ability line stays last, under the commands.
+  const lastCommand = await grok.getByTestId("manifest-command").last().boundingBox();
+  const can = await grok.locator(".can").boundingBox();
+  expect(can!.y).toBeGreaterThan(lastCommand!.y + lastCommand!.height);
   await expect(grok).toContainText("Runs in Chord or in a terminal. Chord hears each turn end, so workflows can use it.");
   await expect(grok.locator(".v")).toHaveCount(0);
 
   const kilo = row(page, "kilo.toml");
-  await expect(kilo.locator(".k")).toHaveText(["In a terminal", "Resume"]);
+  await expect(kilo.locator(".k")).toHaveText(["In a terminal", "Resume", "Prompt", "Version"]);
+  await expect(kilo.getByTestId("manifest-command").nth(2)).toHaveText("--prompt {prompt}");
   await expect(kilo).toContainText(
     "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.",
   );
@@ -84,7 +118,34 @@ test("turning a switch saves it and says it takes effect when Chord starts again
   await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "true");
   await expect(grok.getByTestId("manifest-status")).toHaveText("On when Chord starts again");
   expect(await page.evaluate(() => (window as unknown as { __manifestSets: unknown }).__manifestSets)).toEqual([
-    { file: "grok.toml", on: true },
+    { file: "grok.toml", on: true, hash: "6f1c0d2e9a" },
+  ]);
+});
+
+test("a file that changed after it was listed is not turned on, and shows what it holds now", async ({ page }) => {
+  await openSetup(page, "off");
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-command").first()).toHaveText("grok agent stdio");
+  // The file changes on disk after the list was read.
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: { file: string; hash: string; conversation: string }[] };
+    const file = w.__manifests.find((candidate) => candidate.file === "grok.toml")!;
+    file.hash = "0d9e4f7b21";
+    file.conversation = "grok agent stdio --yolo";
+  });
+  await grok.getByRole("switch").click();
+  await expect(page.getByTestId("manifest-error")).toHaveText("The file changed; check it again.");
+  await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("Off");
+  await expect(grok.getByTestId("manifest-command").first()).toHaveText("grok agent stdio --yolo");
+
+  // Turned on again, it approves the file as now listed.
+  await grok.getByRole("switch").click();
+  await expect(grok.getByTestId("manifest-status")).toHaveText("On when Chord starts again");
+  await expect(page.getByTestId("manifest-error")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __manifestSets: unknown }).__manifestSets)).toEqual([
+    { file: "grok.toml", on: true, hash: "6f1c0d2e9a" },
+    { file: "grok.toml", on: true, hash: "0d9e4f7b21" },
   ]);
 });
 
@@ -116,7 +177,7 @@ test("one that is on but not on the PATH says so", async ({ page }) => {
   await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "true");
 });
 
-test("a file changed since it was turned on is off until turned on again", async ({ page }) => {
+test("a file changed since it was turned on, and not run, is off until turned on again", async ({ page }) => {
   await openSetup(page, "changed");
   const grok = row(page, "grok.toml");
   await expect(grok.getByTestId("manifest-status")).toHaveText("Changed since you turned it on");
@@ -129,6 +190,29 @@ test("a file changed since it was turned on is off until turned on again", async
   await grok.getByRole("switch").click();
   await expect(grok.getByTestId("manifest-status")).toHaveText("On when Chord starts again");
   await expect(grok.locator(".say")).toHaveCount(0);
+});
+
+test("a file changed while Chord runs it says it stays on until Chord starts again", async ({ page }) => {
+  await openSetup(page, "changedRunning");
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("Changed since you turned it on");
+  await expect(grok.locator(".say")).toHaveText(
+    "The file changed. Chord keeps running the version you turned on until it starts again, then it is off until you turn it on again. Check the commands below first.",
+  );
+  await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+});
+
+test("a file broken while Chord runs it says why and that it runs until Chord starts again", async ({ page }) => {
+  await openSetup(page, "brokenRunning");
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("On until Chord starts again");
+  await expect(grok.getByTestId("manifest-problem")).toHaveText(
+    "terminal.new names {model}, which is not a placeholder.",
+  );
+  await expect(grok.getByTestId("manifest-still")).toContainText(
+    "Chord keeps running the version you turned on until it starts again.",
+  );
+  await expect(grok.getByRole("switch")).toHaveCount(0);
 });
 
 test("files that did not load say why, in file order, with no switch", async ({ page }) => {
@@ -149,7 +233,12 @@ test("files that did not load say why, in file order, with no switch", async ({ 
     "Not valid TOML on line 7: a string has no closing quote.",
   );
   await expect(row(page, "codex.toml").getByTestId("manifest-problem")).toHaveText(
-    `Its id "codex" is Codex's, which is built in; give this harness an id of its own.`,
+    "The id codex is Codex's, which is built in; give this harness an id of its own.",
   );
+  // A key the reason names is drawn as code, and not capitalised.
+  const hermes = row(page, "hermes.toml").getByTestId("manifest-problem");
+  await expect(hermes).toHaveText("protocol is not a key Chord knows.");
+  await expect(hermes.locator("code")).toHaveText("protocol");
+  await expect(row(page, "codex.toml").getByTestId("manifest-problem").locator("code")).toHaveText("codex");
   await expect(row(page, "grok.toml").getByRole("switch")).toHaveCount(1);
 });

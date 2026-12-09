@@ -16,7 +16,7 @@
   import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
   import { setup } from "$lib/setup.svelte";
   import { groups, needsALook, type Icon, type SetupRow } from "$lib/setupRows";
-  import { addedIds, manifestRow, type ManifestRow } from "$lib/manifestRows";
+  import { addedIds, codeSpans, manifestRow, type ManifestRow } from "$lib/manifestRows";
   import { manifests, readManifests, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
   import CopyButton from "./CopyButton.svelte";
   import Switch from "./Switch.svelte";
@@ -136,20 +136,27 @@
       >{:else}{part}{/if}{/each}
 {/snippet}
 
+{#snippet spans(text: string)}
+  {#each codeSpans(text) as part, at (at)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}
+{/snippet}
+
 {#snippet file(row: ManifestRow)}
   {#if row.kind === "error"}
     <div class="row added" data-manifest={row.file} data-testid="manifest-row">
       {@render icon(row.icon)}
       <span class="name file-name">{row.file}</span>
-      <span class="meta"><span class="q">Not loaded</span></span>
+      <span class="meta"
+        ><span class={row.still ? "w" : "q"} data-testid="manifest-status">{row.status}</span></span
+      >
       <div class="do under">
-        <p class="bad" data-testid="manifest-problem">{row.problem}</p>
+        <p class="bad" data-testid="manifest-problem">{@render spans(row.problem)}</p>
+        {#if row.still}<p class="still" data-testid="manifest-still">{row.still}</p>{/if}
       </div>
     </div>
   {:else}
     <div class="row added" data-manifest={row.file} data-testid="manifest-row">
       {@render icon(row.icon)}
-      <span class="name" id="manifest-{row.id}-name">{row.name}<code>{row.binary}</code></span>
+      <span class="name"><span id="manifest-{row.id}-name">{row.name}</span><code>{row.binary}</code></span>
       <span class="meta">
         <span class="file">{row.file}</span>
         {#if row.version}<i class="dotsep"></i><span class="v">{row.version}</span>{/if}
@@ -164,7 +171,7 @@
             labelledby="manifest-{row.id}-name"
             busy={manifests.turning === row.file}
             disabled={manifests.turning !== null}
-            onchange={(next) => void turnManifest(row.file, next)}
+            onchange={(next) => void turnManifest(row.file, next, row.hash)}
             testid="manifest-switch"
           />
         </span>
@@ -178,7 +185,7 @@
         <div class="cmds">
           {#each row.commands as item (item.label)}
             <span class="k">{item.label}</span>
-            <div class="cmd"><code data-testid="manifest-command">{@render command(item.text)}</code></div>
+            <div class="cmd {item.kind}"><code data-testid="manifest-command">{@render command(item.text)}</code></div>
           {/each}
         </div>
         <p class="can">{row.can}</p>
@@ -234,7 +241,7 @@
     </div>
   </div>
   {#if manifests.error}
-    <p class="s-after bad" role="alert" data-testid="manifest-error">{manifests.error}</p>
+    <p class="s-after bad" role="alert" data-testid="manifest-error">{@render spans(manifests.error)}</p>
   {/if}
   {#if files.length > 0}
     <p class="s-after" data-testid="manifest-note">
@@ -554,6 +561,15 @@
     padding-right: 9px;
   }
 
+  /* Arguments added to a start read as added, and a path is no command. */
+  .cmds .cmd.add code::before {
+    content: "+ ";
+  }
+
+  .cmds .cmd.path code::before {
+    content: none;
+  }
+
   .k {
     font-size: var(--meta-size);
     color: var(--ink-3);
@@ -584,11 +600,17 @@
     color: var(--del);
   }
 
+  .do.under p.still {
+    margin-top: 4px;
+    color: var(--ink-2);
+  }
+
   [data-testid="manifest-empty"] .do.under p.can {
     margin-top: 0;
   }
 
-  .do.under p code {
+  .do.under p code,
+  .s-after code {
     font: 11px var(--mono);
     color: inherit;
   }

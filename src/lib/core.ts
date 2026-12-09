@@ -251,6 +251,22 @@ export interface ManifestHarness {
   conversation?: string | null;
   terminal?: string | null;
   resume?: string | null;
+  /** The arguments added to a start for a model, an effort, a mode and a
+      first prompt, without the program, where it has each. */
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  prompt?: string | null;
+  /** The command lines that read its version, sign in, sign in in a
+      browser and say whether it is signed in, where it has each. */
+  version?: string | null;
+  signIn?: string | null;
+  signInBrowser?: string | null;
+  status?: string | null;
+  /** The file inside a project its hooks are written to, where it has one. */
+  hooksFile?: string | null;
+  /** The SHA-256 of the file as listed, which turning it on approves. */
+  hash?: string | null;
   /** Whether its conversations run in Chord, and whether Chord hears its
       turns end. */
   integrated: boolean;
@@ -3420,8 +3436,10 @@ export interface Core {
   setupChecks(fresh?: boolean): Promise<Setup>;
   /** The harness files in `~/.chord/harnesses` on this machine. */
   manifestHarnesses(): Promise<ManifestHarness[]>;
-  /** Turns the harness in `file` on or off from the next start. */
-  manifestHarnessSet(file: string, on: boolean): Promise<void>;
+  /** Turns the harness in `file` on or off from the next start. Turning it
+      on approves the file with the `hash` it was listed with, and fails
+      when the file no longer has it. */
+  manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
   /** The harnesses folder's path, made first where it is missing. */
   manifestFolder(): Promise<string>;
   /** The welcome is gone through: the main window takes its place, with a
@@ -4364,7 +4382,7 @@ const tauriCore: Core = {
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
   manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
-  manifestHarnessSet: (file, on) => invoke<void>("manifest_harness_set", { file, on }),
+  manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
   manifestFolder: () => invoke<string>("manifest_folder"),
   welcomeContinue: (motion, answered) =>
     invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),

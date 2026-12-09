@@ -2,20 +2,41 @@
  * What the Setup tab says about each harness file in `~/.chord/harnesses`.
  *
  * A file that does not read, or whose id is taken, is not loaded: it shows
- * why and has no switch. One that reads shows, first that applies: that it
- * changed since it was turned on, so it is off; that its switch takes
- * effect when Chord starts again; that it is off; that its program is not
- * on the PATH; or the version the running harness reports. A harness that
- * is off is never run, so it has no version.
+ * why and has no switch, and, where the running core still offers what it
+ * read at start, that it runs until Chord starts again. One that reads
+ * shows, first that applies: that it changed since it was turned on, so it
+ * is off, or off from the next start where it still runs; that its switch
+ * takes effect when Chord starts again; that it is off; that its program is
+ * not on the PATH; or the version the running harness reports. A harness
+ * that is off is never run, so it has no version.
+ *
+ * The row shows everything its switch approves that runs: the commands,
+ * the arguments added to a start, the checks and sign-in commands, and the
+ * hooks file it writes in each project.
  */
 import type { ManifestHarness, Setup } from "$lib/core";
 import type { Icon } from "$lib/setupRows";
 
-/** One of the commands a harness runs, labelled as the Sessions tab
-    names where a session runs. */
+/** One of the things a harness's switch approves. The commands are
+    labelled as the Sessions tab names where a session runs. A `run` is a
+    whole command line, an `add` the arguments added to a start, and a
+    `path` the hooks file inside a project. */
 export interface ManifestCommand {
-  label: "In Chord" | "In a terminal" | "Resume";
+  label:
+    | "In Chord"
+    | "In a terminal"
+    | "Resume"
+    | "Model"
+    | "Effort"
+    | "Mode"
+    | "Prompt"
+    | "Version"
+    | "Sign in"
+    | "Sign in (browser)"
+    | "Status"
+    | "Hooks file";
   text: string;
+  kind: "run" | "add" | "path";
 }
 
 export type ManifestRow =
@@ -25,6 +46,8 @@ export type ManifestRow =
       id: string;
       name: string;
       binary: string;
+      /** The hash of the file as listed, which the switch approves. */
+      hash: string | null;
       icon: Icon;
       /** The version, for one in use that reported it. */
       version: string | null;
@@ -44,13 +67,50 @@ export type ManifestRow =
       icon: Icon;
       /** Why it was not loaded, as a sentence. */
       problem: string;
+      /** What the row says after the file's name. */
+      status: string;
+      /** For one the running core still offers, that it runs until
+          Chord starts again. */
+      still: string | null;
     };
 
-/** A reason the core gives as a clause, as a sentence. */
-function sentence(text: string): string {
+/** A reason the core gives as a clause, as a sentence. One that starts
+    with a key or a value in backticks keeps it as written. */
+export function sentence(text: string): string {
   const trimmed = text.trim();
-  const capital = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  const capital = trimmed.startsWith("`") ? trimmed : trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
   return /[.!?]$/.test(capital) ? capital : `${capital}.`;
+}
+
+/** A text split at its backtick spans, each part with whether it is code. */
+export function codeSpans(text: string): { text: string; code: boolean }[] {
+  return text
+    .split(/(`[^`]*`)/)
+    .filter((part) => part !== "")
+    .map((part) =>
+      part.length > 1 && part.startsWith("`") && part.endsWith("`")
+        ? { text: part.slice(1, -1), code: true }
+        : { text: part, code: false },
+    );
+}
+
+/** Everything the switch approves that runs, in the order the row shows it. */
+function approved(harness: ManifestHarness): ManifestCommand[] {
+  const all: [ManifestCommand["label"], string | null | undefined, ManifestCommand["kind"]][] = [
+    ["In Chord", harness.conversation, "run"],
+    ["In a terminal", harness.terminal, "run"],
+    ["Resume", harness.resume, "run"],
+    ["Model", harness.model, "add"],
+    ["Effort", harness.effort, "add"],
+    ["Mode", harness.mode, "add"],
+    ["Prompt", harness.prompt, "add"],
+    ["Version", harness.version, "run"],
+    ["Sign in", harness.signIn, "run"],
+    ["Sign in (browser)", harness.signInBrowser, "run"],
+    ["Status", harness.status, "run"],
+    ["Hooks file", harness.hooksFile, "path"],
+  ];
+  return all.flatMap(([label, text, kind]) => (text ? [{ label, text, kind }] : []));
 }
 
 /** What the harness can do, in one line. */
@@ -71,24 +131,37 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       file: harness.file,
       icon: "need",
       problem: sentence(harness.error ?? "it does not describe a harness"),
+      status: harness.running ? "On until Chord starts again" : "Not loaded",
+      still: harness.running
+        ? "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads."
+        : null,
     };
   }
   const name = harness.product ?? harness.id;
   const binary = harness.binary ?? harness.id;
-  const commands: ManifestCommand[] = [];
-  if (harness.conversation) commands.push({ label: "In Chord", text: harness.conversation });
-  if (harness.terminal) commands.push({ label: "In a terminal", text: harness.terminal });
-  if (harness.resume) commands.push({ label: "Resume", text: harness.resume });
   const row = {
     kind: "harness" as const,
     file: harness.file,
     id: harness.id,
     name,
     binary,
-    commands,
+    hash: harness.hash ?? null,
+    commands: approved(harness),
     can: ability(harness),
     on: harness.on,
   };
+  if (harness.changed && !harness.on && harness.running) {
+    return {
+      ...row,
+      icon: "need",
+      version: null,
+      status: { text: "Changed since you turned it on", tone: "warn" },
+      say: {
+        before:
+          "The file changed. Chord keeps running the version you turned on until it starts again, then it is off until you turn it on again. Check the commands below first.",
+      },
+    };
+  }
   if (harness.changed && !harness.on) {
     return {
       ...row,

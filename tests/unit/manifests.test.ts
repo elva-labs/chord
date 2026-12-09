@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Core, ManifestHarness, Setup } from "$lib/core";
-import { ability, addedIds, manifestRow } from "$lib/manifestRows";
+import { ability, addedIds, codeSpans, manifestRow, sentence } from "$lib/manifestRows";
 import { manifests, readManifests, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
 
 const WREN: ManifestHarness = {
@@ -11,6 +11,7 @@ const WREN: ManifestHarness = {
   conversation: null,
   terminal: "wren --session {session}",
   resume: "wren --resume {session}",
+  hash: "aa11",
   integrated: false,
   heard: false,
   on: false,
@@ -73,12 +74,77 @@ describe("a harness file's row", () => {
   });
 
   it("says a file changed since it was turned on before anything else", () => {
-    expect(status({ changed: true, running: true })).toEqual({
+    expect(status({ changed: true })).toEqual({
       icon: "need",
       version: null,
       status: "Changed since you turned it on",
       say: true,
     });
+    const row = manifestRow({ ...WREN, changed: true }, null);
+    expect(row.kind === "harness" && row.say?.before).toBe(
+      "The file changed, so Wren CLI is off until you turn it on again. Check the commands below first.",
+    );
+  });
+
+  it("says a changed file the running core still offers runs until Chord starts again", () => {
+    const row = manifestRow({ ...WREN, changed: true, running: true }, machine("1.4.0"));
+    expect(row).toMatchObject({
+      kind: "harness",
+      icon: "need",
+      version: null,
+      status: { text: "Changed since you turned it on", tone: "warn" },
+      on: false,
+    });
+    expect(row.kind === "harness" && row.say?.before).toBe(
+      "The file changed. Chord keeps running the version you turned on until it starts again, then it is off until you turn it on again. Check the commands below first.",
+    );
+  });
+
+  it("says a broken file the running core still offers runs until Chord starts again", () => {
+    const broken = { ...WREN, id: null, error: "`terminal.new` names `{model}`", running: true };
+    expect(manifestRow(broken, null)).toEqual({
+      kind: "error",
+      file: "wren.toml",
+      icon: "need",
+      problem: "`terminal.new` names `{model}`.",
+      status: "On until Chord starts again",
+      still:
+        "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads.",
+    });
+    expect(manifestRow({ ...broken, running: false }, null)).toMatchObject({ status: "Not loaded", still: null });
+  });
+
+  it("shows everything the switch approves, in order, with nothing it lacks", () => {
+    const row = manifestRow(
+      {
+        ...WREN,
+        conversation: "wren acp",
+        model: "--model {model}",
+        effort: "--effort {effort}",
+        mode: null,
+        prompt: "-p {prompt}",
+        version: "wren --version",
+        signIn: "wren login",
+        signInBrowser: "wren login --web",
+        status: "wren whoami",
+        hooksFile: ".wren/hooks.json",
+      },
+      null,
+    );
+    expect(row.kind === "harness" && row.commands).toEqual([
+      { label: "In Chord", text: "wren acp", kind: "run" },
+      { label: "In a terminal", text: "wren --session {session}", kind: "run" },
+      { label: "Resume", text: "wren --resume {session}", kind: "run" },
+      { label: "Model", text: "--model {model}", kind: "add" },
+      { label: "Effort", text: "--effort {effort}", kind: "add" },
+      { label: "Prompt", text: "-p {prompt}", kind: "add" },
+      { label: "Version", text: "wren --version", kind: "run" },
+      { label: "Sign in", text: "wren login", kind: "run" },
+      { label: "Sign in (browser)", text: "wren login --web", kind: "run" },
+      { label: "Status", text: "wren whoami", kind: "run" },
+      { label: "Hooks file", text: ".wren/hooks.json", kind: "path" },
+    ]);
+    expect(row.kind === "harness" && row.hash).toBe("aa11");
   });
 
   it("lists the commands it has, labelled as the Sessions tab names them", () => {
@@ -97,11 +163,29 @@ describe("a harness file's row", () => {
       file: "wren.toml",
       icon: "need",
       problem: "Not valid TOML on line 3: expected `=`.",
+      status: "Not loaded",
+      still: null,
     });
     expect(manifestRow({ ...WREN, error: "its id is taken." }, null)).toMatchObject({
       kind: "error",
       problem: "Its id is taken.",
     });
+  });
+
+  it("keeps a reason that starts with a key as written, and ends it with a period", () => {
+    expect(sentence("`protocol` is not a key Chord knows")).toBe("`protocol` is not a key Chord knows.");
+    expect(sentence("the id `codex` is Codex's")).toBe("The id `codex` is Codex's.");
+    expect(sentence("  done!  ")).toBe("Done!");
+  });
+
+  it("splits a reason at its backtick spans", () => {
+    expect(codeSpans("`protocol` is not a key, nor is `x`")).toEqual([
+      { text: "protocol", code: true },
+      { text: " is not a key, nor is ", code: false },
+      { text: "x", code: true },
+    ]);
+    expect(codeSpans("no code here")).toEqual([{ text: "no code here", code: false }]);
+    expect(codeSpans("a lone ` stays")).toEqual([{ text: "a lone ` stays", code: false }]);
   });
 
   it("says what it can do from whether it runs in Chord and is heard", () => {
@@ -135,8 +219,8 @@ describe("the harness files' store", () => {
         calls.push("list");
         return structuredClone(held);
       },
-      manifestHarnessSet: async (file: string, on: boolean) => {
-        calls.push(`set ${file} ${on}`);
+      manifestHarnessSet: async (file: string, on: boolean, hash: string | null) => {
+        calls.push(`set ${file} ${on} ${hash}`);
         if (failing) throw new Error(failing);
         held[0].on = on;
       },
@@ -152,16 +236,18 @@ describe("the harness files' store", () => {
 
   it("saves a switch and reads the list again", async () => {
     await readManifests();
-    await turnManifest("wren.toml", true);
-    expect(calls).toEqual(["list", "set wren.toml true", "list"]);
+    await turnManifest("wren.toml", true, "aa11");
+    expect(calls).toEqual(["list", "set wren.toml true aa11", "list"]);
     expect(manifests.list?.[0].on).toBe(true);
     expect(manifests.turning).toBeNull();
   });
 
-  it("keeps why a switch could not be saved", async () => {
-    failing = "wren.toml cannot be turned on";
-    await turnManifest("wren.toml", true);
-    expect(manifests.error).toBe("Error: wren.toml cannot be turned on");
+  it("keeps why a switch could not be saved, and reads the list again", async () => {
+    failing = "the file changed; check it again";
+    await turnManifest("wren.toml", true, "stale");
+    expect(calls).toEqual(["set wren.toml true stale", "list"]);
+    expect(manifests.error).toBe("The file changed; check it again.");
+    expect(manifests.list).not.toBeNull();
     expect(manifests.turning).toBeNull();
   });
 
