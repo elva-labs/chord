@@ -2607,8 +2607,8 @@ bound.
 A session that ran on another machine, in a project switched on for sync,
 shows in its project under On other machines. Selecting it shows its card:
 the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Claude Code is the agent whose sessions can be
-continued today. For any other the card says it cannot carry the
+its work stands there. Claude Code and Codex are the agents whose sessions
+can be continued today. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead.
 
 The card checks, before anything moves, and shows each check as a line:
@@ -2627,7 +2627,16 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and takes the conversation in afresh, so the name and
+  logs it kept for it are lost, even if continuing is undone, and it shows
+  only the turns since the message taken back.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

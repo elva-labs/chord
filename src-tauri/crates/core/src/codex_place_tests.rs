@@ -58,11 +58,13 @@ fn indexed(root: &Path) -> Vec<(String, String)> {
 }
 
 /// Stands in for Codex's app-server: reading a thread enters its newest
-/// rollout in the index, deleting it drops the entry.
+/// rollout in the index, deleting it removes its rollouts and drops the
+/// entry, or refuses as Codex does for a thread another forks from.
 #[derive(Default)]
 struct Fake {
     calls: Mutex<Vec<(String, String, Option<PathBuf>)>>,
     fail: bool,
+    forked: bool,
 }
 
 impl Register for Fake {
@@ -107,6 +109,14 @@ impl Register for Fake {
             .lock()
             .unwrap()
             .push(("delete".into(), thread.into(), None));
+        if self.forked {
+            return Err(Error::Failed(format!(
+                "Codex did not forget the conversation: cannot delete thread {thread}: forked history still references it"
+            )));
+        }
+        for path in rollouts_of(ctx.account_dir, &HashSet::from([thread])).unwrap() {
+            std::fs::remove_file(path.join_under(ctx.account_dir)).unwrap();
+        }
         let db = rusqlite::Connection::open(ctx.account_dir.join("state_5.sqlite")).unwrap();
         db.execute("DELETE FROM threads WHERE id = ?1", [thread])
             .unwrap();
@@ -642,9 +652,6 @@ fn a_thread_taken_back_twice_comes_back_over_the_copy_it_left() {
         .unwrap();
     let b = Machine::new();
     b.place(&carried_all(&rollouts)).unwrap();
-    let turn = |folder: &str| {
-        format!("{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{folder}\"}}}}\n")
-    };
     let mut there: Vec<(String, String)> = rollouts
         .iter()
         .map(|(path, _)| (path.clone(), b.read(path)))
@@ -676,54 +683,201 @@ fn a_thread_taken_back_twice_comes_back_over_the_copy_it_left() {
     assert_eq!(indexed(&a.home).len(), 1);
 }
 
-#[test]
-fn a_thread_taken_back_on_the_other_machine_is_refused_naming_the_way_out() {
-    // T went from a to b, where a message was taken back. Codex on a still
-    // resumes T from the rollout it kept.
-    let machine = Machine::new();
+/// Machine a's copy of a thread that went to b, ran a turn there and had a
+/// message taken back there, and the conversation as it comes back from b:
+/// T with b's turn, and the revision b resumes.
+struct TakenBack {
+    a: Machine,
+    t: String,
+    revision: String,
+    carried: Carried,
+}
+
+fn taken_back_on_b() -> TakenBack {
+    let a = Machine::new();
     let t = leaf_text("/Users/a/repo");
-    machine.write(&leaf_path(), &t);
-    machine
-        .codex
-        .register(&machine.ctx(), ID, Path::new("/Users/a/repo"))
+    a.write(&leaf_path(), &t);
+    a.codex
+        .register(&a.ctx(), ID, Path::new("/Users/a/repo"))
         .unwrap();
-    let t_on_b = on_b(&t);
+    let t_on_b = on_b(&t) + &turn("/work/repo");
     let revision = format!("{DAY}/{}", name(ID, "11-00-00", Some(REVISION)));
     let revision_on_b = based_on(
         &(first(ID, "/work/repo", Some(ID), "paginated") + &lines("/work/repo")),
         &t_on_b,
         4,
     );
-    let back = Origin {
+    let carried = carried(vec![
+        file(&leaf_path(), &t_on_b),
+        file(&revision, &revision_on_b),
+    ]);
+    TakenBack {
+        a,
+        t,
+        revision,
+        carried,
+    }
+}
+
+fn turn(folder: &str) -> String {
+    format!("{{\"type\":\"turn_context\",\"payload\":{{\"cwd\":\"{folder}\"}}}}\n")
+}
+
+fn back() -> Origin {
+    Origin {
         project_root: "/work/repo".into(),
         folder: "/work/repo".into(),
         home: "/home/b".into(),
         platform: Platform::Linux,
-    };
-    let home = Target {
+    }
+}
+
+fn home() -> Target {
+    Target {
         project_root: "/Users/a/repo".into(),
         folder: "/Users/a/repo".into(),
         home: "/Users/a".into(),
         platform: Platform::Macos,
-    };
-    let refused = machine
-        .place_from(
-            &carried(vec![
-                file(&leaf_path(), &t_on_b),
-                file(&revision, &revision_on_b),
-            ]),
-            &back,
-            &home,
-        )
-        .unwrap_err();
-    assert!(matches!(refused, Error::Conflict(_)), "{refused}");
-    assert!(
-        refused.to_string().contains("Fork it in Codex there"),
-        "{refused}"
+    }
+}
+
+impl Machine {
+    /// The rollout Codex's index names for the thread, under the home.
+    fn indexed_at(&self) -> String {
+        let rows = indexed(&self.home);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].1.clone()
+    }
+
+    fn at(&self, relative: &str) -> String {
+        RelativePath::new(relative)
+            .unwrap()
+            .join_under(&self.home)
+            .to_string_lossy()
+            .to_string()
+    }
+}
+
+#[test]
+fn a_thread_taken_back_on_the_other_machine_costs_its_copy_here() {
+    let TakenBack { a, carried, .. } = taken_back_on_b();
+    assert_eq!(costs(&a.ctx(), &carried), CanPlace::Warn(LET_GO.into()));
+    assert!(LET_GO.contains("name and logs"), "{LET_GO}");
+    // Nothing is deleted or read in to say so.
+    assert_eq!(a.codex.asked(), ["read"]);
+
+    // A thread carried back with no take-back, one Codex here does not
+    // know, and one new here cost nothing.
+    let t = leaf_text("/Users/a/repo");
+    assert_eq!(
+        costs(&a.ctx(), &carried_all(&[(leaf_path(), on_b(&t))])),
+        CanPlace::Yes
     );
-    assert_eq!(machine.read(&leaf_path()), t);
-    assert!(!machine.home.join(&revision).exists());
-    assert!(!machine.journal());
+    let fresh = Machine::new();
+    assert_eq!(costs(&fresh.ctx(), &carried), CanPlace::Yes);
+    fresh.write(&leaf_path(), &t);
+    assert_eq!(costs(&fresh.ctx(), &carried), CanPlace::Yes);
+}
+
+#[test]
+fn a_thread_taken_back_on_the_other_machine_is_let_go_of_and_taken_in_afresh() {
+    let TakenBack {
+        a,
+        t,
+        revision,
+        carried,
+    } = taken_back_on_b();
+    let placed = a.place_from(&carried, &back(), &home()).unwrap();
+    // Codex deleted the thread and read it again from the revision; T is
+    // a's own with b's turn after it.
+    assert_eq!(a.codex.asked(), ["read", "delete", "read"]);
+    assert_eq!(a.read(&leaf_path()), t.clone() + &turn("/Users/a/repo"));
+    assert!(a.read(&revision).contains("\"cwd\":\"/Users/a/repo\""));
+    assert_eq!(a.indexed_at(), a.at(&revision));
+
+    // Undone, T is as a left it and Codex resumes it from there again.
+    a.unplace(&placed).unwrap();
+    assert_eq!(a.read(&leaf_path()), t);
+    assert!(!a.home.join(&revision).exists());
+    assert_eq!(a.indexed_at(), a.at(&leaf_path()));
+    assert_eq!(
+        a.codex.asked(),
+        ["read", "delete", "read", "delete", "read"]
+    );
+    assert!(!a.journal());
+}
+
+#[test]
+fn a_thread_codex_here_will_not_let_go_of_is_left_as_it_was() {
+    let TakenBack {
+        mut a,
+        t,
+        revision,
+        carried,
+    } = taken_back_on_b();
+    a.codex.forked = true;
+    let refused = a.place_from(&carried, &back(), &home()).unwrap_err();
+    assert!(refused.to_string().contains("forked history"), "{refused}");
+    assert_eq!(a.read(&leaf_path()), t);
+    assert!(!a.home.join(&revision).exists());
+    assert_eq!(a.indexed_at(), a.at(&leaf_path()));
+    assert!(!a.journal());
+}
+
+#[test]
+fn a_thread_let_go_of_that_codex_would_not_take_in_is_put_back() {
+    let TakenBack {
+        mut a,
+        t,
+        revision,
+        carried,
+    } = taken_back_on_b();
+    a.codex.fail = true;
+    let refused = a.place_from(&carried, &back(), &home()).unwrap_err();
+    assert!(refused.to_string().contains("did not take"), "{refused}");
+    assert_eq!(a.read(&leaf_path()), t);
+    assert!(!a.home.join(&revision).exists());
+    assert_eq!(a.indexed_at(), a.at(&leaf_path()));
+    assert!(!a.journal());
+    assert!(!a.stage().exists());
+}
+
+#[test]
+fn a_thread_whose_copy_here_differs_is_refused_before_it_is_let_go_of() {
+    let TakenBack {
+        a,
+        revision,
+        carried,
+        ..
+    } = taken_back_on_b();
+    let mut grown = a.read(&leaf_path());
+    grown.push_str("{}\n");
+    a.write(&leaf_path(), &grown);
+    let refused = a.place_from(&carried, &back(), &home()).unwrap_err();
+    assert!(matches!(refused, Error::Conflict(_)), "{refused}");
+    assert_eq!(a.read(&leaf_path()), grown);
+    assert!(!a.home.join(&revision).exists());
+    assert_eq!(a.codex.asked(), ["read"]);
+}
+
+#[test]
+fn an_index_naming_a_gone_rollout_beside_others_of_the_thread_is_read_again() {
+    // An undone placing over a thread let go of, whose last read failed,
+    // left Codex's index naming the revision it removed.
+    let TakenBack { a, t, .. } = taken_back_on_b();
+    let db = rusqlite::Connection::open(a.home.join("state_5.sqlite")).unwrap();
+    db.execute(
+        "UPDATE threads SET rollout_path = '/gone/rollout.jsonl' WHERE id = ?1",
+        [ID],
+    )
+    .unwrap();
+    drop(db);
+    let carried = carried_all(&[(leaf_path(), on_b(&t) + &turn("/work/repo"))]);
+    assert_eq!(costs(&a.ctx(), &carried), CanPlace::Warn(LET_GO.into()));
+    a.place_from(&carried, &back(), &home()).unwrap();
+    assert_eq!(a.codex.asked(), ["read", "delete", "read", "read"]);
+    assert_eq!(a.read(&leaf_path()), t + &turn("/Users/a/repo"));
+    assert_eq!(a.indexed_at(), a.at(&leaf_path()));
 }
 
 #[test]

@@ -303,6 +303,24 @@ describe("a run of continuing", () => {
     await going;
   });
 
+  it("says a warning came once the conversation was read, and nothing was done", async () => {
+    await shown();
+    const going = continueHere("t1", PROJECT, null);
+    fake.listens[0].resolve(() => {});
+    await flush();
+    const text = "Codex here deletes its copy.";
+    fake.runs[0].answer.resolve({
+      outcome: "refused",
+      lines: [{ kind: "placing", harness: "codex", level: "warn", text, id: "cost" }],
+    });
+    expect(await going).toBeNull();
+    expect(continuing.runs.t1).toEqual({
+      phase: "ended",
+      title: "A warning came up once its conversation was read. Nothing was done here.",
+      detail: text,
+    });
+  });
+
   it("stops in the window alone when cancelled before its request goes", async () => {
     await shown();
     const going = continueHere("t1", PROJECT, null);

@@ -3895,7 +3895,6 @@ fn a_placed_thread_is_read_in_by_an_app_server_under_the_account_s_home() {
 #[ignore = "runs the real codex app-server on PATH"]
 fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     use crate::carry::{Carried, CarriedFile, Carry, CarryCtx, Origin, Platform, Target};
-    use std::io::{BufRead, BufReader, Write};
     let port = model::serve();
     let base = Arc::new(Scratch::new("real-codex-carry"));
     let config = format!(
@@ -3911,80 +3910,8 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     };
     let environment = crate::env::environment();
     let codex = crate::env::find_on_path(&environment.vars, "codex").expect("codex on PATH");
-    // Turns on a thread through an app-server of its own, started or
-    // resumed in `work`; answers the thread's id.
     let run = |home: &Path, work: &Path, resume: Option<&str>, texts: &[&str]| -> String {
-        let mut child = crate::adapter::process(&codex, &environment.vars)
-            .args(["app-server", "-c", "features.plugins=false"])
-            .env("CODEX_HOME", home)
-            .current_dir(work)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut ask = |id: i64, method: &str, params: Value, until: Option<&str>| -> Value {
-            writeln!(
-                stdin,
-                "{}",
-                json!({ "id": id, "method": method, "params": params })
-            )
-            .unwrap();
-            let mut answer = Value::Null;
-            loop {
-                let mut line = String::new();
-                assert!(stdout.read_line(&mut line).unwrap() > 0, "codex ended");
-                let value: Value = serde_json::from_str(&line).unwrap_or_default();
-                if value["id"] == id && value.get("method").is_none() {
-                    assert!(value.get("error").is_none(), "{method}: {value}");
-                    answer = value;
-                    if until.is_none() {
-                        return answer;
-                    }
-                } else if until.is_some_and(|method| value["method"] == method) {
-                    return answer;
-                }
-            }
-        };
-        ask(
-            1,
-            "initialize",
-            json!({ "clientInfo": { "name": "carry", "title": "carry", "version": "0" }, "capabilities": { "experimentalApi": false } }),
-            None,
-        );
-        let opened = match resume {
-            Some(thread) => ask(
-                2,
-                "thread/resume",
-                json!({ "threadId": thread, "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
-                None,
-            ),
-            None => ask(
-                2,
-                "thread/start",
-                json!({ "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
-                None,
-            ),
-        };
-        let thread = opened["result"]["thread"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(opened["result"]["cwd"], json!(work.to_string_lossy()));
-        for (at, text) in texts.iter().enumerate() {
-            ask(
-                3 + at as i64,
-                "turn/start",
-                json!({ "threadId": thread, "clientUserMessageId": format!("m-{text}"), "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
-                Some("turn/completed"),
-            );
-        }
-        drop(ask);
-        drop(stdin);
-        let _ = child.wait();
-        thread
+        real_turns(&codex, home, work, resume, None, texts).0
     };
 
     let (a_home, a_work) = machine("a");
@@ -4088,6 +4015,275 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     crate::adapter::Codex.unplace(&c, &placed.receipt).unwrap();
     assert!(crate::codex::rollout_path(&c_home, &thread).is_none());
     assert!(crate::codex::thread_missing(&c_home, &thread));
+}
+
+/// Turns on a thread through the real `codex` app-server of its own under
+/// `home`, started or resumed in `work`, first taking the thread back to
+/// before the turn `revert` names; answers the thread's id and the ids of
+/// the turns run.
+fn real_turns(
+    codex: &Path,
+    home: &Path,
+    work: &Path,
+    resume: Option<&str>,
+    revert: Option<&str>,
+    texts: &[&str],
+) -> (String, Vec<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let environment = crate::env::environment();
+    let mut child = crate::adapter::process(codex, &environment.vars)
+        .args(["app-server", "-c", "features.plugins=false"])
+        .env("CODEX_HOME", home)
+        .current_dir(work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: i64, method: &str, params: Value, until: Option<&str>| -> Value {
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "id": id, "method": method, "params": params })
+        )
+        .unwrap();
+        let mut answer = Value::Null;
+        loop {
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "codex ended");
+            let value: Value = serde_json::from_str(&line).unwrap_or_default();
+            if value["id"] == id && value.get("method").is_none() {
+                assert!(value.get("error").is_none(), "{method}: {value}");
+                answer = value;
+                if until.is_none() {
+                    return answer;
+                }
+            } else if until.is_some_and(|method| value["method"] == method) {
+                return answer;
+            }
+        }
+    };
+    ask(
+        1,
+        "initialize",
+        json!({ "clientInfo": { "name": "carry", "title": "carry", "version": "0" }, "capabilities": { "experimentalApi": false } }),
+        None,
+    );
+    let opened = match resume {
+        Some(thread) => ask(
+            2,
+            "thread/resume",
+            json!({ "threadId": thread, "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+            None,
+        ),
+        None => ask(
+            2,
+            "thread/start",
+            json!({ "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+            None,
+        ),
+    };
+    let thread = opened["result"]["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(opened["result"]["cwd"], json!(work.to_string_lossy()));
+    if let Some(turn) = revert {
+        ask(
+            3,
+            "thread/revert",
+            json!({ "threadId": thread, "beforeTurnId": turn }),
+            None,
+        );
+    }
+    let mut turns = Vec::new();
+    for (at, text) in texts.iter().enumerate() {
+        let answer = ask(
+            4 + at as i64,
+            "turn/start",
+            json!({ "threadId": thread, "clientUserMessageId": format!("m-{text}"), "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
+            Some("turn/completed"),
+        );
+        turns.push(answer["result"]["turn"]["id"].as_str().unwrap().to_string());
+    }
+    drop(ask);
+    drop(stdin);
+    let _ = child.wait();
+    (thread, turns)
+}
+
+/// A thread run by the real `codex app-server` under home a, carried to
+/// home b, where its last turn is taken back and another run, and carried
+/// back to a: placing there costs a's copy, an undone placing leaves Codex
+/// resuming a's copy, and a placing kept resumes b's revision with its
+/// earlier turns. Run by hand:
+/// `cargo test -p chord-core real_codex_continues_a_thread_taken_back -- --ignored --nocapture`.
+#[test]
+#[ignore = "runs the real codex app-server on PATH"]
+fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
+    use crate::carry::{CanPlace, Carried, CarriedFile, Carry, CarryCtx, Origin, Platform, Target};
+    let port = model::serve();
+    let base = Arc::new(Scratch::new("real-codex-take-back"));
+    let config = format!(
+        "model = \"mock-1\"\nmodel_provider = \"mock\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n"
+    );
+    let machine = |name: &str| {
+        let home = base.join(format!("{name}-home"));
+        let work = base.join(format!("{name}-work"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join("config.toml"), &config).unwrap();
+        (home, dunce::canonicalize(&work).unwrap())
+    };
+    let environment = crate::env::environment();
+    let codex = crate::env::find_on_path(&environment.vars, "codex").expect("codex on PATH");
+    let state = Scratch::new("real-codex-take-back-state");
+    fn carry_ctx<'a>(
+        home: &'a Path,
+        state: &'a Path,
+        vars: &'a HashMap<String, String>,
+    ) -> CarryCtx<'a> {
+        CarryCtx {
+            account_dir: home,
+            state_dir: state,
+            vars,
+        }
+    }
+    let vars = &environment.vars;
+    let carried_from = |home: &Path, thread: &str, work: &Path| -> Carried {
+        let ctx = carry_ctx(home, &state, vars);
+        let conversation = crate::adapter::Codex
+            .conversation(&ctx, thread, work)
+            .unwrap();
+        let taken = crate::adapter::Codex.take_out(&ctx, &conversation).unwrap();
+        Carried {
+            conversation,
+            version: Carry::version(&crate::adapter::Codex, &ctx).unwrap(),
+            files: taken
+                .entries
+                .iter()
+                .map(|entry| CarriedFile {
+                    path: entry.path.clone(),
+                    bytes: std::fs::read(entry.path.join_under(&taken.root)).unwrap(),
+                })
+                .collect(),
+        }
+    };
+    let at = |work: &Path, home: &str| Origin {
+        project_root: work.to_string_lossy().into(),
+        folder: work.to_string_lossy().into(),
+        home: home.into(),
+        platform: Platform::current(),
+    };
+    let to = |work: &Path, home: &str| Target {
+        project_root: work.to_path_buf(),
+        folder: work.to_path_buf(),
+        home: PathBuf::from(home),
+        platform: Platform::current(),
+    };
+    let messages = |home: &Path, work: &Path, thread: &str| -> Vec<String> {
+        let history = crate::codex_history::read_within(
+            &environment.vars,
+            Some(home),
+            work,
+            None,
+            thread,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        history
+            .items
+            .iter()
+            .map(|said| serde_json::to_value(&said.event).unwrap())
+            .filter(|e| e["type"] == "message")
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (a_home, a_work) = machine("a");
+    let (thread, turns) = real_turns(&codex, &a_home, &a_work, None, None, &["PONG", "SECOND"]);
+    let (b_home, b_work) = machine("b");
+    real_turns(&codex, &b_home, &b_work, None, None, &[]);
+    let placed = crate::adapter::Codex
+        .place(
+            &carry_ctx(&b_home, &state, vars),
+            &carried_from(&a_home, &thread, &a_work),
+            &at(&a_work, "/nowhere-a"),
+            &to(&b_work, "/nowhere-b"),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    carry_ctx(&b_home, &state, vars)
+        .discard_receipt(&placed)
+        .unwrap();
+    real_turns(
+        &codex,
+        &b_home,
+        &b_work,
+        Some(&thread),
+        Some(&turns[1]),
+        &["REDO"],
+    );
+    let on_b = crate::codex::rollout_path(&b_home, &thread).unwrap();
+    println!("b resumes {}", on_b.display());
+    assert!(on_b.to_string_lossy().contains(&format!("{thread}_")));
+
+    let a_rollout = crate::codex::rollout_path(&a_home, &thread).unwrap();
+    let a_bytes = std::fs::read(&a_rollout).unwrap();
+    let back = carried_from(&b_home, &thread, &b_work);
+    let a = carry_ctx(&a_home, &state, vars);
+    let CanPlace::Warn(cost) = crate::adapter::Codex.placing_costs(&a, &back) else {
+        panic!("no cost said");
+    };
+    println!("cost: {cost}");
+
+    // Undone, Codex on a resumes a's own copy as it was.
+    let placed = crate::adapter::Codex
+        .place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to(&a_work, "/nowhere-a"),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    assert_ne!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    crate::adapter::Codex.unplace(&a, &placed.receipt).unwrap();
+    assert_eq!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    assert_eq!(std::fs::read(&a_rollout).unwrap(), a_bytes);
+    // Codex lists the turns again once the thread is resumed.
+    real_turns(&codex, &a_home, &a_work, Some(&thread), None, &[]);
+    let undone = messages(&a_home, &a_work, &thread);
+    println!("a after undoing: {undone:?}");
+    assert_eq!(undone, ["PONG", "SECOND"]);
+
+    // Kept, Codex on a resumes b's revision and runs a turn on it.
+    let placed = crate::adapter::Codex
+        .place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to(&a_work, "/nowhere-a"),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    a.discard_receipt(&placed).unwrap();
+    let listed = crate::codex::list(&a_home, &a_work);
+    assert!(listed.iter().any(|t| t.id == thread), "not listed on a");
+    real_turns(&codex, &a_home, &a_work, Some(&thread), None, &["AGAIN"]);
+    let kept = messages(&a_home, &a_work, &thread);
+    println!("a after continuing: {kept:?}");
+    // Codex lists the turns from the one taken back on, as it does for
+    // a taken-back thread carried to any machine.
+    assert_eq!(kept, ["REDO", "AGAIN"]);
 }
 
 /// Codex's own subagents, end to end: a start names its subagent's thread,

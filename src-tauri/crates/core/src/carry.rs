@@ -1498,6 +1498,19 @@ pub trait Carry: Send + Sync {
     /// `ctx.account_dir`.
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error>;
 
+    /// Reports what placing `carried` under `ctx.account_dir` would cost
+    /// beyond what [`Self::place`] promises, read once the carried files are
+    /// here and before anything is changed.
+    ///
+    /// Read-only, and runs no hooks. [`CanPlace::Warn`] names in plain words
+    /// what the user loses here by placing it; the caller shows that before
+    /// going on, and [`Self::place`] may then do what it warned of.
+    /// [`CanPlace::No`] says why it cannot be placed here.
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        let _ = (ctx, carried);
+        CanPlace::Yes
+    }
+
     /// Writes a carried conversation into this harness's folders under
     /// `ctx.account_dir` for `to`, rewrites known path fields from `from` to
     /// `to` (typically through [`PathMap`]), makes the harness able to find

@@ -367,7 +367,10 @@ or no with a reason. It takes a conversation out as the files that make it
 up under the account's directory, each saying whether it grows by appending
 or is replaced, with a consistent snapshot where a file is a live database.
 It places a carried conversation in its own folders on another machine,
-and undoes a placement that was not resumed.
+and undoes a placement that was not resumed. Once a carried conversation's
+files have come and before anything changes, it says what placing it here
+would cost beyond these promises: nothing, a loss the user is warned of
+first, or a reason it cannot be placed.
 
 The shared flow handles bounded reads, compression, encryption, retrying and
 storage, and never chooses a file layout by the harness's name. A placement
@@ -410,6 +413,19 @@ links below the account root are refused. Codex exports the thread's newest
 rollout and every rollout its history reaches, and never its databases,
 since it rebuilds its index of a thread from the rollout. Antigravity CLI
 does not carry conversations.
+
+Codex keeps a thread in the rollout its index names and never moves that
+entry to another file. A thread that comes back to a machine after a
+message was taken back in it elsewhere arrives with a newer rollout than
+the one the index here names. Placing it costs the copy here: Codex is
+asked to delete the thread, which removes its rollouts, its index entry and
+what Codex keeps of it beside them, such as its name and logs. The rollouts
+are written back as they were, the conversation is placed over them, and
+Codex reads the thread afresh from its newest rollout, after which it lists
+only the turns that rollout holds. Undoing that placement does the same
+once its own files are gone, so Codex resumes the copy that was here; the
+name and logs stay lost. Codex refuses to delete a thread another thread
+forks from, and the placement then stops with nothing changed.
 
 ## Adding a built-in harness
 
