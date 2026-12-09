@@ -115,15 +115,17 @@ async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String>
     blocking(move || core.manifest_harnesses().and_then(value)).await
 }
 
-/// Turns the manifest in `file` on or off for the next start.
+/// Turns the manifest in `file` on or off for the next start. Turning it
+/// on takes `hash`, the hash its listing gave.
 #[tauri::command]
 async fn manifest_harness_set(
     core: State<'_, Arc<Core>>,
     file: String,
     on: bool,
+    hash: Option<String>,
 ) -> Result<(), String> {
     let core = Arc::clone(&core);
-    blocking(move || core.manifest_harness_set(&file, on)).await
+    blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
 }
 
 /// The folder the manifest files are kept in, made where it is missing.

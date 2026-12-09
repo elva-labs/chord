@@ -914,11 +914,14 @@ fn value<T: Serialize>(result: T) -> Result<Value, String> {
     serde_json::to_value(result).map_err(|e| format!("could not encode the result: {e}"))
 }
 
-/// A manifest's file and whether to turn it on.
+/// A manifest's file, whether to turn it on, and the hash its listing
+/// gave, which turning it on needs.
 #[derive(Debug, Deserialize)]
 pub struct ManifestSwitchParams {
     pub file: String,
     pub on: bool,
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 
 /// Runs one request against the core. A pty started here gets its output
@@ -944,7 +947,7 @@ pub fn dispatch(
         "manifest_folder" => value(core.manifest_folder()?),
         "manifest_harness_set" => {
             let p: ManifestSwitchParams = parse(params)?;
-            value(core.manifest_harness_set(&p.file, p.on)?)
+            value(core.manifest_harness_set(&p.file, p.on, p.hash.as_deref())?)
         }
         "setup_checks" => {
             let fresh = params
@@ -1601,10 +1604,23 @@ mod tests {
         assert_eq!(listed[0]["file"], "wren.toml");
         assert_eq!(listed[0]["on"], false);
         assert_eq!(listed[0]["terminal"], "wren --session {session}");
+        assert_eq!(listed[0]["signIn"], "wren");
+        let hash = listed[0]["hash"].clone();
+        assert!(hash.is_string());
+        assert_eq!(
+            dispatch(
+                &core,
+                "manifest_harness_set",
+                json!({ "file": "wren.toml", "on": true }),
+                no_output,
+            ),
+            Err(crate::manifest::CHANGED.into()),
+            "turning a file on takes the hash it was listed with"
+        );
         dispatch(
             &core,
             "manifest_harness_set",
-            json!({ "file": "wren.toml", "on": true }),
+            json!({ "file": "wren.toml", "on": true, "hash": hash }),
             no_output,
         )
         .unwrap();

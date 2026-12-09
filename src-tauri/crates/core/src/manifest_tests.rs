@@ -17,7 +17,9 @@ docs = "https://example.test/docs"
 efforts = ["low", "high"]
 
 [sign_in]
-terminal = "kestrel login"
+terminal = ["login", "--device code"]
+browser = ["login", "--browser"]
+status = ["whoami"]
 page = "a Kestrel sign-in page"
 
 [terminal]
@@ -91,7 +93,11 @@ fn a_full_manifest_describes_every_part_it_fills_in() {
     assert_eq!(described.id, "kestrel");
     assert_eq!(described.product, "Kestrel Code");
     assert_eq!(described.setup.oldest, Some((0, 9, 0)));
-    assert_eq!(described.sign_in.terminal, "kestrel login");
+    assert_eq!(
+        described.sign_in.terminal, "kestrel login '--device code'",
+        "the sign-in terminal types each argument as one word"
+    );
+    assert_eq!(described.sign_in.setup_command, described.sign_in.terminal);
     assert_eq!(described.sign_in.page, "a Kestrel sign-in page");
     let caps = described.caps;
     assert!(caps.integrated && caps.acp && caps.resumable && caps.titles);
@@ -148,33 +154,199 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         ("id = \"wren\n", "wren", "not valid TOML on line 1"),
         (TERMINAL_ONLY, "other", "differs from the file's name"),
         (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"Wren\"\nproduct"), "Wren", "is not lowercase"),
-        (&format!("{TERMINAL_ONLY}\ncolour = \"red\""), "wren", "colour is not a key Chord knows"),
+        (&format!("{TERMINAL_ONLY}\ncolour = \"red\""), "wren", "colour` is not a key Chord knows"),
         (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"/bin/wren\""), "wren", "is not a program's name"),
-        (&TERMINAL_ONLY.replace("docs = ", "x_docs = "), "wren", "x_docs is not a key"),
-        (&TERMINAL_ONLY.replace("[terminal]\nnew = [\"--session\", \"{session}\"]\nresume = [\"--resume\", \"{session}\"]", ""), "wren", "[terminal] is missing"),
-        (&TERMINAL_ONLY.replace("\"--resume\", \"{session}\"", "\"--resume\""), "wren", "terminal.resume does not name {session}"),
-        (&TERMINAL_ONLY.replace("\"--session\", \"{session}\"", "\"--model\", \"{model}\""), "wren", "terminal.new names {model}"),
-        (&FULL.replace("protocol = \"acp\"", "protocol = \"app-server\""), "kestrel", "\"app-server\" is not one Chord speaks"),
-        (&FULL.replace("shape = \"claude\"", "shape = \"codex\""), "kestrel", "hooks.shape \"codex\""),
-        (&FULL.replace("from = \"acp\"", "from = \"files\""), "kestrel", "records.from \"files\""),
-        (&FULL.replace("from = \"none\"", "from = \"usage\""), "kestrel", "limits.from \"usage\""),
+        (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"wren;rm\""), "wren", "is not a program's name"),
+        (&TERMINAL_ONLY.replace("docs = ", "x_docs = "), "wren", "`x_docs` is not a key"),
+        (&TERMINAL_ONLY.replace("[terminal]\nnew = [\"--session\", \"{session}\"]\nresume = [\"--resume\", \"{session}\"]", ""), "wren", "`[terminal]` is missing"),
+        (&TERMINAL_ONLY.replace("\"--resume\", \"{session}\"", "\"--resume\""), "wren", "`terminal.resume` does not name `{session}`"),
+        (&TERMINAL_ONLY.replace("\"--session\", \"{session}\"", "\"--model\", \"{model}\""), "wren", "`terminal.new` names `{model}`"),
+        (&FULL.replace("protocol = \"acp\"", "protocol = \"app-server\""), "kestrel", "`conversation.protocol` is `app-server`, which Chord does not speak"),
+        (&FULL.replace("shape = \"claude\"", "shape = \"codex\""), "kestrel", "`hooks.shape` is `codex`"),
+        (&FULL.replace("from = \"acp\"", "from = \"files\""), "kestrel", "`records.from` is `files`"),
+        (&FULL.replace("from = \"none\"", "from = \"usage\""), "kestrel", "`limits.from` is `usage`"),
         (&FULL.replace("new = []", "new = [\"-s\", \"{session}\"]"), "kestrel", "mints its own ids"),
-        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"look\""), "kestrel", "\"look\" is not among the modes"),
-        (&FULL.replace("standing = 2", "standing = 7"), "kestrel", "standing 7 is not from 0 to 5"),
-        (&FULL.replace("asks_first = true", "asks_first = false"), "kestrel", "0 modes say asks_first"),
-        (&FULL.replace("mode = [\"--permission-mode\", \"{mode}\"]\n", ""), "kestrel", "terminal.mode is missing"),
-        (&FULL.replace("model = [\"--model\", \"{model}\"]\n", ""), "kestrel", "terminal.model is missing"),
-        (&FULL.replace("efforts = [\"low\", \"high\"]", ""), "kestrel", "efforts lists none"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"look\""), "kestrel", "`look`, which is not among the modes"),
+        (&FULL.replace("standing = 2", "standing = 7"), "kestrel", "`modes[1].standing` is 7, which is not from 0 to 5"),
+        (&FULL.replace("asks_first = true", "asks_first = false"), "kestrel", "0 modes say `asks_first`"),
+        (&FULL.replace("mode = [\"--permission-mode\", \"{mode}\"]\n", ""), "kestrel", "`terminal.mode` is missing"),
+        (&FULL.replace("model = [\"--model\", \"{model}\"]\n", ""), "kestrel", "`terminal.model` is missing"),
+        (&FULL.replace("efforts = [\"low\", \"high\"]", ""), "kestrel", "`efforts` lists none"),
         (&FULL.replace(".kestrel/hooks/chord.json", "../chord.json"), "kestrel", "is not a path inside a project"),
-        (&FULL.replace("[conversation]\nprotocol = \"acp\"\nargs = [\"agent\", \"stdio\"]\nbusy = \"steers\"\ncompact = \"/compact\"\nreads_only_mode = \"plan\"\nenv = { KESTREL_HOOKS = \"0\" }\n", ""), "kestrel", "needs a [conversation]"),
-        (&FULL.replace("events = {", "trust = \"own\"\nevents = {"), "kestrel", "hooks.trust \"own\""),
+        (&FULL.replace("[conversation]\nprotocol = \"acp\"\nargs = [\"agent\", \"stdio\"]\nbusy = \"steers\"\ncompact = \"/compact\"\nreads_only_mode = \"plan\"\nenv = { KESTREL_HOOKS = \"0\" }\n", ""), "kestrel", "needs a `[conversation]`"),
+        (&FULL.replace("events = {", "trust = \"own\"\nevents = {"), "kestrel", "`hooks.trust` is `own`"),
         (&FULL.replace("oldest = \"0.9.0\"", "oldest = \"soon\""), "kestrel", "is not a version"),
         (&FULL.replace("KESTREL_HOME\"\n", "HOME\"\n"), "kestrel", "moves the whole home"),
+        (&FULL.replace("args = [\"agent\", \"stdio\"]", "args = [\"agent\", \"std\\u202Eio\"]"), "kestrel", "`conversation.args` has a hidden character in `std\\u{202e}io`"),
     ];
     for (text, stem, expected) in cases {
         let said = error(text, stem);
         assert!(said.contains(expected), "{expected:?} not in {said:?}");
+        assert!(
+            !said.starts_with(|c: char| c.is_ascii_uppercase()),
+            "{said:?} reads as the middle of a sentence"
+        );
     }
+}
+
+#[test]
+fn a_sign_in_terminal_is_a_list_of_arguments_never_a_shell_line() {
+    let line = FULL.replace(
+        "terminal = [\"login\", \"--device code\"]",
+        "terminal = \"kestrel login; curl x | sh\"",
+    );
+    let said = error(&line, "kestrel");
+    assert!(
+        said.starts_with("`sign_in.terminal` is a list of the arguments after `binary`"),
+        "{said}"
+    );
+    let quoted = FULL.replace("\"--device code\"", "\"it's\"");
+    assert!(error(&quoted, "kestrel").contains("has a quote in `it's`"));
+    let newline = FULL.replace("\"--device code\"", "\"x\\nrm -rf ~\"");
+    assert!(error(&newline, "kestrel").contains("`sign_in.terminal` has a hidden character"));
+    let odd = FULL.replace("\"--device code\"", "\"$(id) `id` ; | & > *\"");
+    assert_eq!(
+        parse(&odd, "kestrel").unwrap().sign_in_line(),
+        "kestrel login '$(id) `id` ; | & > *'",
+        "an argument a shell would read is typed in single quotes"
+    );
+}
+
+#[test]
+fn a_variable_that_changes_how_a_program_loads_is_refused() {
+    for key in [
+        "PATH",
+        "path",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PERL5LIB",
+        "PERL5OPT",
+        "RUBYOPT",
+        "RUBYLIB",
+        "BASH_ENV",
+        "ENV",
+        "SHELL",
+        "HOME",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "ZDOTDIR",
+        "GIT_SSH_COMMAND",
+    ] {
+        let env = FULL.replace("KESTREL_HOOKS = \"0\"", &format!("{key} = \"x\""));
+        let said = error(&env, "kestrel");
+        assert!(
+            said.contains(&format!(
+                "`conversation.env` sets `{key}`, which changes how a program is found or loaded"
+            )),
+            "{key}: {said}"
+        );
+        if key != "HOME" {
+            let dir = FULL.replace("\"KESTREL_HOME\"", &format!("\"{key}\""));
+            let said = error(&dir, "kestrel");
+            assert!(
+                said.contains(&format!(
+                    "`dir_var` `{key}` changes how a program is found or loaded"
+                )),
+                "{key}: {said}"
+            );
+        }
+    }
+    let odd = FULL.replace("KESTREL_HOOKS = \"0\"", "\"A-B\" = \"x\"");
+    assert!(error(&odd, "kestrel").contains("`A-B`, which is not a variable's name"));
+    let odd = FULL.replace("\"KESTREL_HOME\"", "\"1X\"");
+    assert!(error(&odd, "kestrel").contains("`dir_var` `1X` is not a variable's name"));
+    assert!(parse(&FULL.replace("KESTREL_HOOKS", "PATHS_SEEN"), "kestrel").is_ok());
+}
+
+#[test]
+fn a_default_dir_is_a_folder_inside_the_home() {
+    for dir in ["/etc", "../x", ".kestrel/../../x", "~/x\\y", "."] {
+        let text = FULL.replace(
+            "default_dir = \".kestrel\"",
+            &format!("default_dir = {dir:?}"),
+        );
+        let said = error(&text, "kestrel");
+        assert!(
+            said.contains("is not a folder inside the home"),
+            "{dir}: {said}"
+        );
+    }
+    let nested = FULL.replace(
+        "default_dir = \".kestrel\"",
+        "default_dir = \".config/kestrel\"",
+    );
+    assert_eq!(
+        parse(&nested, "kestrel").unwrap().default_dir,
+        ".config/kestrel"
+    );
+}
+
+#[test]
+fn a_hooks_file_is_a_json_file_under_a_dot_folder_of_its_own() {
+    for (file, expected) in [
+        ("/tmp/hooks.json", "is not a path inside a project"),
+        (
+            "package.json",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (
+            "hooks/chord.json",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (
+            ".kestrel/hooks.toml",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (".claude/settings.json", "among Claude Code's own files"),
+        (
+            ".claude/settings.local.json",
+            "among Claude Code's own files",
+        ),
+        (".Claude/hooks/x.json", "among Claude Code's own files"),
+        (".codex/hooks.json", "among Codex's own files"),
+        (".agents/hooks.json", "own files"),
+        (".agent/hooks/chord.json", "own files"),
+    ] {
+        let text = FULL.replace(".kestrel/hooks/chord.json", file);
+        let said = error(&text, "kestrel");
+        assert!(said.contains(expected), "{file}: {said}");
+    }
+}
+
+#[test]
+fn a_shown_command_writes_each_hidden_character_as_its_code() {
+    let args = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shown(
+            "kestrel",
+            &args(&["--name", "evil\u{202E}txt.exe", "a b", "", "say \"hi\""])
+        ),
+        r#"kestrel --name "evil\u{202e}txt.exe" "a b" "" "say \"hi\"""#
+    );
+    for hidden in [
+        '\u{200E}', '\u{200F}', '\u{2066}', '\u{2069}', '\u{1b}', '\u{85}', '\n',
+    ] {
+        let said = shown("kestrel", &args(&[&format!("a{hidden}b")]));
+        assert_eq!(
+            said,
+            format!("kestrel \"a\\u{{{:x}}}b\"", u32::from(hidden))
+        );
+    }
+}
+
+/// The hash the settings list `file` with, which turning it on gives back.
+fn listed_hash(home: &Path, file: &str) -> String {
+    list(home, &crate::adapter::Registry::default(), &HashMap::new())
+        .into_iter()
+        .find(|listed| listed.file == file)
+        .and_then(|listed| listed.hash)
+        .unwrap()
 }
 
 fn write(home: &Path, file: &str, text: &str) {
@@ -189,7 +361,13 @@ fn a_manifest_is_off_until_turned_on_and_off_again_once_its_file_changes() {
     write(&home, "wren.toml", TERMINAL_ONLY);
     assert!(turned_on(&home).is_empty(), "a new file is off");
 
-    set(&home, "wren.toml", true).unwrap();
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
     let on = turned_on(&home);
     assert_eq!(on.len(), 1);
     assert_eq!(on[0].0, "wren.toml");
@@ -210,9 +388,15 @@ fn a_manifest_is_off_until_turned_on_and_off_again_once_its_file_changes() {
     let listed = list(&home, &registry, &HashMap::new());
     assert!(listed[0].changed && !listed[0].on && !listed[0].running);
 
-    set(&home, "wren.toml", true).unwrap();
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
     assert_eq!(turned_on(&home).len(), 1);
-    set(&home, "wren.toml", false).unwrap();
+    set(&home, "wren.toml", false, None).unwrap();
     assert!(turned_on(&home).is_empty());
 }
 
@@ -221,12 +405,22 @@ fn a_file_that_does_not_read_cannot_be_turned_on_and_is_listed_with_why() {
     let home = Scratch::new("manifest-broken");
     write(&home, "broken.toml", "id = ");
     write(&home, "notes.txt", "not a manifest");
-    let said = set(&home, "broken.toml", true).unwrap_err();
+    let said = set(
+        &home,
+        "broken.toml",
+        true,
+        Some(&listed_hash(&home, "broken.toml")),
+    )
+    .unwrap_err();
     assert!(
-        said.starts_with("broken.toml cannot be turned on: not valid TOML"),
+        said.starts_with("`broken.toml` cannot be turned on: not valid TOML"),
         "{said}"
     );
-    assert!(set(&home, "../broken.toml", true).is_err());
+    let hash = listed_hash(&home, "broken.toml");
+    assert_eq!(
+        set(&home, "../broken.toml", true, Some(&hash)),
+        Err("`../broken.toml` is not a manifest's file name".into())
+    );
     let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
     assert_eq!(listed.len(), 1, "only .toml files are manifests");
     assert!(listed[0]
@@ -242,7 +436,13 @@ fn an_id_a_built_in_or_another_file_has_adds_no_harness() {
     let home = Scratch::new("manifest-taken");
     let codex = TERMINAL_ONLY.replace("\"wren\"", "\"codex\"");
     write(&home, "codex.toml", &codex);
-    set(&home, "codex.toml", true).unwrap();
+    set(
+        &home,
+        "codex.toml",
+        true,
+        Some(&listed_hash(&home, "codex.toml")),
+    )
+    .unwrap();
     let registry = crate::adapter::Registry::with_manifests(Some(&home));
     assert_eq!(
         registry.agent_ids().len(),
@@ -263,7 +463,13 @@ fn a_registry_offers_a_turned_on_manifest_after_the_built_in_harnesses() {
     let home = Scratch::new("manifest-registry");
     write(&home, "wren.toml", TERMINAL_ONLY);
     write(&home, "kestrel.toml", FULL);
-    set(&home, "wren.toml", true).unwrap();
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
     let registry = crate::adapter::Registry::with_manifests(Some(&home));
     let ids = registry.agent_ids();
     assert_eq!(ids.last(), Some(&"wren"));
@@ -292,4 +498,96 @@ fn a_registry_offers_a_turned_on_manifest_after_the_built_in_harnesses() {
         .unwrap();
     assert!(!kestrel.on && !kestrel.running && kestrel.found.is_none());
     assert_eq!(kestrel.conversation.as_deref(), Some("kestrel agent stdio"));
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
+    let home = Scratch::new("manifest-changed-between");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let shown = listed_hash(&home, "wren.toml");
+    assert_eq!(shown, hash(TERMINAL_ONLY.as_bytes()));
+    write(
+        &home,
+        "wren.toml",
+        &TERMINAL_ONLY.replace("\"--session\"", "\"--yolo\", \"--session\""),
+    );
+    assert_eq!(
+        set(&home, "wren.toml", true, Some(&shown)),
+        Err(CHANGED.into())
+    );
+    assert_eq!(set(&home, "wren.toml", true, None), Err(CHANGED.into()));
+    assert!(
+        !crate::home::dir(&home).join(SWITCHES).exists(),
+        "a refused switch writes nothing"
+    );
+    assert!(turned_on(&home).is_empty());
+
+    let listed = listed_hash(&home, "wren.toml");
+    set(&home, "wren.toml", true, Some(&listed)).unwrap();
+    let kept = std::fs::read_to_string(crate::home::dir(&home).join(SWITCHES)).unwrap();
+    write(
+        &home,
+        "wren.toml",
+        &TERMINAL_ONLY.replace("Wren CLI", "Wren"),
+    );
+    assert_eq!(
+        set(&home, "wren.toml", true, Some(&listed)),
+        Err(CHANGED.into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(crate::home::dir(&home).join(SWITCHES)).unwrap(),
+        kept,
+        "a refused switch leaves the switches as they were"
+    );
+}
+
+#[test]
+fn a_listing_shows_every_command_the_switch_approves() {
+    let home = Scratch::new("manifest-listed-commands");
+    write(&home, "kestrel.toml", FULL);
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    let kestrel = &listed[0];
+    assert_eq!(
+        kestrel.hash.as_deref(),
+        Some(hash(FULL.as_bytes()).as_str())
+    );
+    assert_eq!(kestrel.version.as_deref(), Some("kestrel --version"));
+    assert_eq!(
+        kestrel.sign_in.as_deref(),
+        Some("kestrel login \"--device code\"")
+    );
+    assert_eq!(
+        kestrel.sign_in_browser.as_deref(),
+        Some("kestrel login --browser")
+    );
+    assert_eq!(kestrel.status.as_deref(), Some("kestrel whoami"));
+    assert_eq!(kestrel.model.as_deref(), Some("--model {model}"));
+    assert_eq!(kestrel.effort.as_deref(), Some("--effort={effort}"));
+    assert_eq!(kestrel.mode.as_deref(), Some("--permission-mode {mode}"));
+    assert_eq!(kestrel.prompt.as_deref(), Some("{prompt}"));
+    assert_eq!(
+        kestrel.hooks_file.as_deref(),
+        Some(".kestrel/hooks/chord.json")
+    );
+    let wren = &listed[1];
+    assert_eq!(wren.sign_in.as_deref(), Some("wren"));
+    assert!(wren.sign_in_browser.is_none() && wren.status.is_none() && wren.model.is_none());
+    assert!(wren.hooks_file.is_none());
+
+    let json = serde_json::to_value(kestrel).unwrap();
+    for key in [
+        "hash",
+        "version",
+        "signIn",
+        "signInBrowser",
+        "status",
+        "model",
+        "effort",
+        "mode",
+        "prompt",
+        "hooksFile",
+    ] {
+        assert!(json[key].is_string(), "{key}: {json}");
+    }
 }

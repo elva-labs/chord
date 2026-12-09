@@ -1602,11 +1602,17 @@ impl Core {
         Ok(folder.to_string_lossy().to_string())
     }
 
-    /// Turns the manifest in `file` on or off on this machine, as it is
-    /// now. It takes effect on the next start.
-    pub fn manifest_harness_set(&self, file: &str, on: bool) -> Result<(), String> {
+    /// Turns the manifest in `file` on or off on this machine. Turning it on
+    /// takes `hash`, the hash its listing gave, and is refused where the
+    /// file has changed since. It takes effect on the next start.
+    pub fn manifest_harness_set(
+        &self,
+        file: &str,
+        on: bool,
+        hash: Option<&str>,
+    ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest::set(home, file, on)
+        crate::manifest::set(home, file, on, hash)
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {

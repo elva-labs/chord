@@ -54,6 +54,117 @@ const EFFORT: &str = "{effort}";
 const MODE: &str = "{mode}";
 const PROMPT: &str = "{prompt}";
 
+/// Environment variables that change which program runs, what a program
+/// loads as it starts, or the shell it runs under. A manifest sets none of
+/// them, in `conversation.env` or as `dir_var`, since the command the user
+/// approved would then run something else. An entry ending in `*` names
+/// every variable that begins with what comes before it. Names are
+/// compared without regard to case, as Windows compares them.
+const REFUSED_VARS: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "HOME",
+    "USERPROFILE",
+    "SHELL",
+    "ENV",
+    "BASH_ENV",
+    "BASH_FUNC_*",
+    "ZDOTDIR",
+    "PROMPT_COMMAND",
+    "IFS",
+    "LD_*",
+    "DYLD_*",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "ELECTRON_RUN_AS_NODE",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
+    "PERL5LIB",
+    "PERL5OPT",
+    "PERLLIB",
+    "PERL5DB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "GEM_HOME",
+    "GEM_PATH",
+    "LUA_PATH*",
+    "LUA_CPATH*",
+    "LUA_INIT*",
+    "CLASSPATH",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "GIT_*",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+];
+
+/// Whether a manifest may not set the variable `name`: it is among
+/// [`REFUSED_VARS`].
+fn refused_var(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    REFUSED_VARS
+        .iter()
+        .any(|refused| match refused.strip_suffix('*') {
+            Some(start) => name.starts_with(start),
+            None => name == *refused,
+        })
+}
+
+/// Whether `name` is an environment variable's name: letters, digits and
+/// `_`, not beginning with a digit.
+fn is_var_name(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `c` is a character that does not show as itself: a control
+/// character, or one that changes the direction or joins of the text
+/// around it without being seen.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// `text` with each hidden character written as its code, `\u{202e}`.
+fn escaped(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if hidden(c) {
+                format!("\\u{{{:x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// `text` from the file as an error quotes it: in backticks, which the
+/// settings draw as code, with each hidden character written as its code.
+fn code(text: &str) -> String {
+    format!("`{}`", escaped(text).replace('`', "'"))
+}
+
+/// The error a switch turned on gives when the file's bytes are not the
+/// ones the settings listed.
+pub const CHANGED: &str = "the file changed; check it again";
+
 /// A harness as its manifest describes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
@@ -84,7 +195,9 @@ pub struct Manifest {
 /// How the harness is signed in.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ManifestSignIn {
-    pub terminal: Option<String>,
+    /// The arguments after the program that sign in at its own prompt in a
+    /// terminal, where they differ from none.
+    pub terminal: Option<Vec<String>>,
     pub browser: Vec<String>,
     pub status: Vec<String>,
     pub page: Option<String>,
@@ -173,6 +286,49 @@ impl Manifest {
             .map(|args| shown(&self.binary, args))
     }
 
+    /// The command its version is checked with, as the settings show it.
+    pub fn version_command(&self) -> String {
+        shown(&self.binary, &self.version)
+    }
+
+    /// The command its sign-in terminal runs, as the settings show it.
+    pub fn sign_in_command(&self) -> String {
+        shown(
+            &self.binary,
+            self.sign_in.terminal.as_deref().unwrap_or_default(),
+        )
+    }
+
+    /// The command line its sign-in terminal types into the shell: the
+    /// program, then each argument quoted for a POSIX shell where it holds
+    /// anything but plain characters. The loader refuses an argument with
+    /// a quote or a hidden character in it, so the quoted form holds
+    /// nothing a shell reads as its own.
+    pub fn sign_in_line(&self) -> String {
+        std::iter::once(self.binary.clone())
+            .chain(
+                self.sign_in
+                    .terminal
+                    .iter()
+                    .flatten()
+                    .map(|arg| quoted_for_shell(arg)),
+            )
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The command that signs in through the browser, as the settings show
+    /// it, where the manifest gives one.
+    pub fn sign_in_browser_command(&self) -> Option<String> {
+        (!self.sign_in.browser.is_empty()).then(|| shown(&self.binary, &self.sign_in.browser))
+    }
+
+    /// The command that says whether it is signed in, as the settings show
+    /// it, where the manifest gives one.
+    pub fn status_command(&self) -> Option<String> {
+        (!self.sign_in.status.is_empty()).then(|| shown(&self.binary, &self.sign_in.status))
+    }
+
     /// The harness's description, as the core and the window know it.
     pub fn describe(&self) -> Description {
         let owned = |text: &str| Cow::Owned(text.to_string());
@@ -180,7 +336,7 @@ impl Manifest {
             Cow::Owned(items.iter().map(|item| owned(item)).collect())
         };
         let page = self.sign_in.page.as_deref().unwrap_or("a sign-in page");
-        let terminal = self.sign_in.terminal.as_deref().unwrap_or(&self.binary);
+        let terminal = self.sign_in_line();
         Description {
             id: owned(&self.id),
             product: owned(&self.product),
@@ -194,11 +350,11 @@ impl Manifest {
                 oldest: self.oldest,
             },
             sign_in: SignIn {
-                terminal: owned(terminal),
+                terminal: owned(&terminal),
                 browser: list(&self.sign_in.browser),
                 status: list(&self.sign_in.status),
                 page: owned(page),
-                setup_command: owned(terminal),
+                setup_command: owned(&terminal),
                 ..SignIn::GENERIC
             },
             caps: self.caps(),
@@ -270,19 +426,53 @@ impl Mode {
     }
 }
 
-/// A command line as the settings show it: the program, then each argument,
-/// quoted where it holds a space or is empty.
+/// A command line as the settings show it: the program, then its
+/// arguments as [`shown_args`] shows them.
 fn shown(binary: &str, args: &[String]) -> String {
-    std::iter::once(binary.to_string())
-        .chain(args.iter().map(|arg| {
-            if arg.is_empty() || arg.chars().any(char::is_whitespace) {
-                format!("{arg:?}")
-            } else {
+    let args = shown_args(args);
+    if args.is_empty() {
+        escaped(binary)
+    } else {
+        format!("{} {args}", escaped(binary))
+    }
+}
+
+/// Arguments as the settings show them, each in double quotes where it is
+/// empty or holds a space, a quote, a backslash or a hidden character.
+/// Within the quotes a quote and a backslash are escaped and a hidden
+/// character is written as its code, so what is shown cannot read
+/// differently from what runs.
+fn shown_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            let plain = !arg.is_empty()
+                && !arg
+                    .chars()
+                    .any(|c| c.is_whitespace() || hidden(c) || c == '"' || c == '\\');
+            if plain {
                 arg.clone()
+            } else {
+                let inside = escaped(&arg.replace('\\', "\\\\").replace('"', "\\\""));
+                format!("\"{inside}\"")
             }
-        }))
+        })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `arg` as a POSIX shell reads it as one word: as it is where it holds
+/// only plain characters, else in single quotes. It holds no single quote,
+/// which the loader refuses in an argument typed into a shell.
+fn quoted_for_shell(arg: &str) -> String {
+    let plain = !arg.is_empty()
+        && arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if plain {
+        arg.to_string()
+    } else {
+        format!("'{arg}'")
+    }
 }
 
 /// The mode a manifest that names none has: one that asks before anything
@@ -331,39 +521,73 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
     let id = top.required_str("id")?;
     if !is_id(&id) {
         return Err(format!(
-            "id {id:?} is not lowercase letters and digits in words joined by dashes"
+            "the id {} is not lowercase letters and digits in words joined by dashes",
+            code(&id)
         ));
     }
     if id != stem {
         return Err(format!(
-            "id {id:?} differs from the file's name; name the file {id}.{EXTENSION}"
+            "the id {} differs from the file's name; name the file {}",
+            code(&id),
+            code(&format!("{id}.{EXTENSION}"))
         ));
     }
     let product = top.required_str("product")?;
     let name = top.str("name")?.unwrap_or_else(|| product.clone());
     let binary = top.required_str("binary")?;
-    if binary.contains(['/', '\\']) || binary.chars().any(char::is_whitespace) {
+    if !is_program_name(&binary) {
         return Err(format!(
-            "binary {binary:?} is not a program's name: give the name it has on the PATH"
+            "{} {} is not a program's name: give the name it has on the PATH, in letters, digits and {}",
+            code("binary"),
+            code(&binary),
+            code("._+-")
         ));
     }
     let version = top
-        .strings("version")?
+        .arguments("version")?
         .unwrap_or_else(|| vec!["--version".into()]);
     let oldest = match top.str("oldest")? {
         None => None,
-        Some(oldest) => Some(
-            crate::version::numbers(&oldest)
-                .ok_or_else(|| format!("oldest {oldest:?} is not a version such as 1.2.3"))?,
-        ),
+        Some(oldest) => Some(crate::version::numbers(&oldest).ok_or_else(|| {
+            format!(
+                "{} {} is not a version such as 1.2.3",
+                code("oldest"),
+                code(&oldest)
+            )
+        })?),
     };
     let dir_var = top.str("dir_var")?.unwrap_or_default();
     if dir_var == crate::adapter::HOME_VAR {
         return Err(format!(
-            "dir_var {dir_var:?} moves the whole home, which only a built-in harness can run its accounts under; name the harness's own variable, or leave it out"
+            "{} {} moves the whole home, which only a built-in harness can run its accounts under; name the harness's own variable, or leave it out",
+            code("dir_var"),
+            code(&dir_var)
+        ));
+    }
+    if !dir_var.is_empty() && !is_var_name(&dir_var) {
+        return Err(format!(
+            "{} {} is not a variable's name: letters, digits and {}, not beginning with a digit",
+            code("dir_var"),
+            code(&dir_var),
+            code("_")
+        ));
+    }
+    if refused_var(&dir_var) {
+        return Err(format!(
+            "{} {} changes how a program is found or loaded, so Chord does not set it for a manifest; name the harness's own variable",
+            code("dir_var"),
+            code(&dir_var)
         ));
     }
     let default_dir = top.str("default_dir")?.unwrap_or_else(|| format!(".{id}"));
+    if !is_inside(&default_dir) {
+        return Err(format!(
+            "{} {} is not a folder inside the home, such as {}",
+            code("default_dir"),
+            code(&default_dir),
+            code(&format!(".{id}"))
+        ));
+    }
     let install = top.str("install")?;
     let docs = top.required_str("docs")?;
 
@@ -371,31 +595,59 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         None => ManifestSignIn::default(),
         Some(table) => {
             table.only(&["terminal", "browser", "status", "page"])?;
+            if table.table.get("terminal").and_then(Item::as_str).is_some() {
+                return Err(format!(
+                    "{} is a list of the arguments after {}, such as {}, never a shell line",
+                    code("sign_in.terminal"),
+                    code("binary"),
+                    code("[\"login\"]")
+                ));
+            }
+            let terminal = table.arguments("terminal")?;
+            if let Some(arg) = terminal.iter().flatten().find(|arg| arg.contains('\'')) {
+                return Err(format!(
+                    "{} has a quote in {}, which a terminal's shell would read as its own",
+                    code("sign_in.terminal"),
+                    code(arg)
+                ));
+            }
             ManifestSignIn {
-                terminal: table.str("terminal")?,
-                browser: table.strings("browser")?.unwrap_or_default(),
-                status: table.strings("status")?.unwrap_or_default(),
+                terminal,
+                browser: table.arguments("browser")?.unwrap_or_default(),
+                status: table.arguments("status")?.unwrap_or_default(),
                 page: table.str("page")?,
             }
         }
     };
 
-    let terminal = top
-        .table("terminal")?
-        .ok_or("[terminal] is missing: every harness starts in a terminal")?;
+    let terminal = top.table("terminal")?.ok_or_else(|| {
+        format!(
+            "{} is missing: every harness starts in a terminal",
+            code("[terminal]")
+        )
+    })?;
     terminal.only(&["new", "resume", "model", "effort", "mode", "prompt"])?;
     let template = |key: &str, takes: &[&str]| -> Result<Option<Vec<String>>, String> {
-        let Some(args) = terminal.strings(key)? else {
+        let Some(args) = terminal.arguments(key)? else {
             return Ok(None);
         };
         for arg in &args {
             for placeholder in placeholders(arg) {
                 if !takes.contains(&placeholder.as_str()) {
                     return Err(format!(
-                        "terminal.{key} names {placeholder}, which it does not take{}",
+                        "{} names {}, which it does not take{}",
+                        code(&format!("terminal.{key}")),
+                        code(&placeholder),
                         match takes {
                             [] => String::new(),
-                            takes => format!("; it takes {}", takes.join(" and ")),
+                            takes => format!(
+                                "; it takes {}",
+                                takes
+                                    .iter()
+                                    .map(|take| code(take))
+                                    .collect::<Vec<_>>()
+                                    .join(" and ")
+                            ),
                         }
                     ));
                 }
@@ -407,7 +659,11 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         let args = template(key, &[placeholder])?;
         if let Some(args) = &args {
             if !args.iter().any(|arg| arg.contains(placeholder)) {
-                return Err(format!("terminal.{key} does not name {placeholder}"));
+                return Err(format!(
+                    "{} does not name {}",
+                    code(&format!("terminal.{key}")),
+                    code(placeholder)
+                ));
             }
         }
         Ok(args)
@@ -436,7 +692,10 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 "acp" => {}
                 other => {
                     return Err(format!(
-                        "conversation.protocol {other:?} is not one Chord speaks; the one it takes is \"acp\""
+                        "{} is {}, which Chord does not speak; it takes {}",
+                        code("conversation.protocol"),
+                        code(other),
+                        code("acp")
                     ))
                 }
             }
@@ -445,7 +704,11 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 Some("steers") => true,
                 Some(other) => {
                     return Err(format!(
-                        "conversation.busy {other:?} is neither \"interrupts\" nor \"steers\""
+                        "{} is {}, which is neither {} nor {}",
+                        code("conversation.busy"),
+                        code(other),
+                        code("interrupts"),
+                        code("steers")
                     ))
                 }
             };
@@ -455,13 +718,33 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                     .keys()
                     .into_iter()
                     .map(|key| {
+                        if !is_var_name(&key) {
+                            return Err(format!(
+                                "{} sets {}, which is not a variable's name",
+                                code("conversation.env"),
+                                code(&key)
+                            ));
+                        }
+                        if refused_var(&key) {
+                            return Err(format!(
+                                "{} sets {}, which changes how a program is found or loaded, so Chord does not set it for a manifest",
+                                code("conversation.env"),
+                                code(&key)
+                            ));
+                        }
                         let value = env.required_str(&key)?;
+                        if value.chars().any(char::is_control) {
+                            return Err(format!(
+                                "{} has a control character in its value",
+                                code(&format!("conversation.env.{key}"))
+                            ));
+                        }
                         Ok((key, value))
                     })
                     .collect::<Result<Vec<_>, String>>()?,
             };
             Some(Conversation {
-                args: table.strings("args")?.unwrap_or_default(),
+                args: table.arguments("args")?.unwrap_or_default(),
                 steers,
                 compact: table.str("compact")?,
                 reads_only_mode: table.str("reads_only_mode")?,
@@ -471,7 +754,9 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
     };
     if conversation.is_some() && terminal.new.iter().any(|arg| arg.contains(SESSION)) {
         return Err(format!(
-            "terminal.new names {SESSION}, but a harness with a conversation mints its own ids, as an ACP agent does; leave {SESSION} out of terminal.new"
+            "{new} names {session}, but a harness with a conversation mints its own ids, as an ACP agent does; leave {session} out of {new}",
+            new = code("terminal.new"),
+            session = code(SESSION)
         ));
     }
 
@@ -492,12 +777,15 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 let id = table.required_str("id")?;
                 let standing = table
                     .integer("standing")?
-                    .ok_or_else(|| format!("{} is missing standing", table.name))?;
+                    .ok_or_else(|| format!("{} is missing", code(&table.path("standing"))))?;
                 let standing = u8::try_from(standing)
                     .ok()
                     .filter(|standing| *standing <= 5)
                     .ok_or_else(|| {
-                        format!("{}.standing {standing} is not from 0 to 5", table.name)
+                        format!(
+                            "{} is {standing}, which is not from 0 to 5",
+                            code(&table.path("standing"))
+                        )
                     })?;
                 let startable = table.bool("startable")?.unwrap_or(true);
                 Ok(Mode {
@@ -528,13 +816,19 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
             .collect::<Result<Vec<_>, String>>()?,
     };
     if !models.is_empty() && terminal.model.is_none() {
-        return Err(
-            "models are listed but terminal.model is missing, so no start could take one".into(),
-        );
+        return Err(format!(
+            "{} lists models but {} is missing, so no start could take one",
+            code("models"),
+            code("terminal.model")
+        ));
     }
     let efforts = top.strings("efforts")?.unwrap_or_default();
     if terminal.effort.is_some() && efforts.is_empty() {
-        return Err("terminal.effort is given but efforts lists none".into());
+        return Err(format!(
+            "{} is given but {} lists none",
+            code("terminal.effort"),
+            code("efforts")
+        ));
     }
     unique("models", models.iter().map(|(id, _)| id.as_str()))?;
     unique("efforts", efforts.iter().map(String::as_str))?;
@@ -546,30 +840,27 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
             let shape = table.required_str("shape")?;
             if shape != "claude" {
                 return Err(format!(
-                    "hooks.shape {shape:?} is not one Chord writes; the one it takes is \"claude\""
+                    "{} is {}, which Chord does not write; it takes {}",
+                    code("hooks.shape"),
+                    code(&shape),
+                    code("claude")
                 ));
             }
             match table.str("trust")?.as_deref() {
                 None | Some("none") => {}
                 Some(other) => {
                     return Err(format!(
-                        "hooks.trust {other:?} is not one Chord keeps; a harness whose hooks need trust is not heard, so leave it out"
+                        "{} is {}, which Chord does not keep; a harness whose hooks need trust is not heard, so leave it out",
+                        code("hooks.trust"),
+                        code(other)
                     ))
                 }
             }
             let file = table.required_str("file")?;
-            let inside = Path::new(&file);
-            if file.contains('\\')
-                || inside.is_absolute()
-                || inside
-                    .components()
-                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err(format!(
-                    "hooks.file {file:?} is not a path inside a project, such as .agent/hooks/chord.json"
-                ));
-            }
-            let events = table.table("events")?.ok_or("hooks.events is missing")?;
+            check_hooks_file(&file, &id)?;
+            let events = table
+                .table("events")?
+                .ok_or_else(|| format!("{} is missing", code("hooks.events")))?;
             events.only(&["prompt", "stop", "failed", "asks"])?;
             Some(Hooks {
                 file,
@@ -589,13 +880,20 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 "none" => false,
                 "acp" if conversation.is_some() => true,
                 "acp" => {
-                    return Err(
-                        "records.from \"acp\" needs a [conversation], which the records are read through".into(),
-                    )
+                    return Err(format!(
+                        "{} is {}, which needs a {} the records are read through",
+                        code("records.from"),
+                        code("acp"),
+                        code("[conversation]")
+                    ))
                 }
                 other => {
                     return Err(format!(
-                        "records.from {other:?} is not one Chord reads; it takes \"acp\" or \"none\""
+                        "{} is {}, which Chord does not read; it takes {} or {}",
+                        code("records.from"),
+                        code(other),
+                        code("acp"),
+                        code("none")
                     ))
                 }
             }
@@ -607,7 +905,10 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
             "none" => {}
             other => {
                 return Err(format!(
-                    "limits.from {other:?} is not one Chord reads; it takes \"none\""
+                    "{} is {}, which Chord does not read; it takes {}",
+                    code("limits.from"),
+                    code(other),
+                    code("none")
                 ))
             }
         }
@@ -651,8 +952,8 @@ fn check_modes(
         }
         if mode.kept && !(1..5).contains(&mode.standing) {
             return Err(format!(
-                "mode {} is kept but edits nothing or asks nothing; a kept mode stands from 1 to 4",
-                mode.id
+                "the mode {} is kept but edits nothing or asks nothing; a kept mode stands from 1 to 4",
+                code(&mode.id)
             ));
         }
     }
@@ -661,25 +962,31 @@ fn check_modes(
         [first] if first.startable && first.kept => {}
         [first] => {
             return Err(format!(
-                "mode {} is the one a session begins in, so it must be startable and kept",
-                first.id
+                "the mode {} is the one a session begins in, so it must be startable and kept",
+                code(&first.id)
             ))
         }
         _ => {
             return Err(format!(
-                "{} modes say asks_first; exactly one mode is the one a session begins in",
-                first.len()
+                "{} modes say {}; exactly one mode is the one a session begins in",
+                first.len(),
+                code("asks_first")
             ))
         }
     }
     if terminal.mode.is_none() && modes.iter().filter(|mode| mode.startable).count() > 1 {
-        return Err("more than one mode starts, but terminal.mode is missing, so a start could not say which".into());
+        return Err(format!(
+            "more than one mode starts, but {} is missing, so a start could not say which",
+            code("terminal.mode")
+        ));
     }
     if let Some(mode) = conversation.and_then(|conversation| conversation.reads_only_mode.as_ref())
     {
         if !modes.iter().any(|known| &known.id == mode) {
             return Err(format!(
-                "conversation.reads_only_mode {mode:?} is not among the modes"
+                "{} is {}, which is not among the modes",
+                code("conversation.reads_only_mode"),
+                code(mode)
             ));
         }
     }
@@ -691,7 +998,7 @@ fn unique<'a>(what: &str, items: impl IntoIterator<Item = &'a str>) -> Result<()
     let mut seen = std::collections::BTreeSet::new();
     for item in items {
         if !seen.insert(item) {
-            return Err(format!("{what} name {item:?} twice"));
+            return Err(format!("{} name {} twice", code(what), code(item)));
         }
     }
     Ok(())
@@ -707,6 +1014,89 @@ fn is_id(id: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         })
+}
+
+/// Whether `binary` is a program's name a shell reads as one plain word:
+/// letters, digits and `._+-`, not beginning with `-`.
+fn is_program_name(binary: &str) -> bool {
+    !binary.is_empty()
+        && !binary.starts_with('-')
+        && binary
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
+/// Whether `path` is a relative path that stays inside the folder it is
+/// joined to: only names, with no `..`, root, drive or backslash.
+fn is_inside(path: &str) -> bool {
+    let inside = Path::new(path);
+    !path.contains('\\')
+        && !inside.is_absolute()
+        && inside.components().next().is_some()
+        && inside
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// Fails unless `file` is a JSON file in a project under a folder whose
+/// name begins with a dot, and none of a built-in harness's: not in a
+/// folder a built-in installer reads as its own, nor a file one writes.
+/// Names are compared without regard to case, as a Mac's disk does.
+fn check_hooks_file(file: &str, id: &str) -> Result<(), String> {
+    let example = code(&format!(".{id}/hooks.json"));
+    if !is_inside(file) {
+        return Err(format!(
+            "{} {} is not a path inside a project, such as {example}",
+            code("hooks.file"),
+            code(file)
+        ));
+    }
+    let path = Path::new(file);
+    let parts: Vec<String> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    let json = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+    if parts.len() < 2 || !parts[0].starts_with('.') || !json {
+        return Err(format!(
+            "{} {} is not a JSON file under a folder whose name begins with a dot, such as {example}",
+            code("hooks.file"),
+            code(file)
+        ));
+    }
+    let same = |other: &Path| {
+        let other: Vec<String> = other
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        other == parts
+    };
+    let registry = crate::adapter::Registry::default();
+    for harness in registry.adapters() {
+        let Some(installer) = harness.installer() else {
+            continue;
+        };
+        let theirs = installer
+            .own_folders()
+            .iter()
+            .any(|folder| folder.to_lowercase() == parts[0])
+            || installer
+                .files()
+                .iter()
+                .any(|theirs| same(Path::new(theirs)))
+            || same(&installer.settings(Path::new("")));
+        if theirs {
+            return Err(format!(
+                "{} {} is among {}'s own files, which Chord writes or reads for it; name a file under a folder of this harness's own, such as {example}",
+                code("hooks.file"),
+                code(file),
+                harness.describe().product
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Each `{word}` an argument names.
@@ -771,7 +1161,10 @@ impl<'a> Table<'a> {
             .find(|key| !known.contains(key))
         {
             None => Ok(()),
-            Some(key) => Err(format!("{} is not a key Chord knows", self.path(key))),
+            Some(key) => Err(format!(
+                "{} is not a key Chord knows",
+                code(&self.path(key))
+            )),
         }
     }
 
@@ -784,15 +1177,15 @@ impl<'a> Table<'a> {
             None => Ok(None),
             Some(item) => match item.as_str() {
                 Some(text) if !text.trim().is_empty() => Ok(Some(text.to_string())),
-                Some(_) => Err(format!("{} is empty", self.path(key))),
-                None => Err(format!("{} is not a string", self.path(key))),
+                Some(_) => Err(format!("{} is empty", code(&self.path(key)))),
+                None => Err(format!("{} is not a string", code(&self.path(key)))),
             },
         }
     }
 
     fn required_str(&self, key: &str) -> Result<String, String> {
         self.str(key)?
-            .ok_or_else(|| format!("{} is missing", self.path(key)))
+            .ok_or_else(|| format!("{} is missing", code(&self.path(key))))
     }
 
     fn bool(&self, key: &str) -> Result<Option<bool>, String> {
@@ -801,7 +1194,7 @@ impl<'a> Table<'a> {
             Some(item) => item
                 .as_bool()
                 .map(Some)
-                .ok_or_else(|| format!("{} is not true or false", self.path(key))),
+                .ok_or_else(|| format!("{} is not true or false", code(&self.path(key)))),
         }
     }
 
@@ -811,7 +1204,7 @@ impl<'a> Table<'a> {
             Some(item) => item
                 .as_integer()
                 .map(Some)
-                .ok_or_else(|| format!("{} is not a whole number", self.path(key))),
+                .ok_or_else(|| format!("{} is not a whole number", code(&self.path(key)))),
         }
     }
 
@@ -819,7 +1212,7 @@ impl<'a> Table<'a> {
         if self.table.get(key).is_none() {
             return Ok(None);
         }
-        let not = || format!("{} is not a list of strings", self.path(key));
+        let not = || format!("{} is not a list of strings", code(&self.path(key)));
         let array = self.value(key).and_then(Value::as_array).ok_or_else(not)?;
         array
             .iter()
@@ -828,13 +1221,27 @@ impl<'a> Table<'a> {
             .map(Some)
     }
 
+    /// A list of a command's arguments: strings with no control
+    /// character, which no argument a harness takes needs.
+    fn arguments(&self, key: &str) -> Result<Option<Vec<String>>, String> {
+        let args = self.strings(key)?;
+        if let Some(arg) = args.iter().flatten().find(|arg| arg.chars().any(hidden)) {
+            return Err(format!(
+                "{} has a hidden character in {}, so what is shown would differ from what runs",
+                code(&self.path(key)),
+                code(arg)
+            ));
+        }
+        Ok(args)
+    }
+
     fn table(&self, key: &str) -> Result<Option<Table<'a>>, String> {
         match self.table.get(key) {
             None => Ok(None),
             Some(item) => item
                 .as_table_like()
                 .map(|table| Some(Table::new(table, &self.path(key))))
-                .ok_or_else(|| format!("{} is not a table", self.path(key))),
+                .ok_or_else(|| format!("{} is not a table", code(&self.path(key)))),
         }
     }
 
@@ -853,7 +1260,7 @@ impl<'a> Table<'a> {
                     .collect(),
             ));
         }
-        let not = || format!("{} is not a list of tables", self.path(key));
+        let not = || format!("{} is not a list of tables", code(&self.path(key)));
         let array = item.as_array().ok_or_else(not)?;
         array
             .iter()
@@ -875,12 +1282,13 @@ pub fn folder(home: &Path) -> PathBuf {
     crate::home::dir(home).join(FOLDER)
 }
 
-/// A manifest file as it was found: its name, the hash of its bytes, and
-/// the harness it describes or why it describes none.
+/// A manifest file as it was found: its name, the hash of its bytes where
+/// they could be read, and the harness it describes or why it describes
+/// none.
 #[derive(Debug, Clone)]
 pub struct Found {
     pub file: String,
-    pub hash: String,
+    pub hash: Option<String>,
     pub manifest: Result<Manifest, String>,
 }
 
@@ -921,7 +1329,7 @@ fn read_one(path: &Path) -> Found {
         Ok(_) => std::fs::read(path).map_err(|error| format!("it could not be read: {error}")),
         Err(error) => Err(format!("it could not be read: {error}")),
     };
-    let hash = bytes.as_ref().map(|bytes| hash(bytes)).unwrap_or_default();
+    let hash = bytes.as_ref().ok().map(|bytes| hash(bytes));
     let manifest = bytes.and_then(|bytes| {
         let text = String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
         parse(text.strip_prefix('\u{feff}').unwrap_or(&text), &stem)
@@ -967,26 +1375,35 @@ fn is_on(switches: &Switches, found: &Found) -> bool {
     let Ok(manifest) = &found.manifest else {
         return false;
     };
-    switches.on.get(&manifest.id) == Some(&found.hash)
+    found
+        .hash
+        .as_ref()
+        .is_some_and(|hash| switches.on.get(&manifest.id) == Some(hash))
 }
 
-/// Turns the manifest in `file`, as it is now, on or off. Only a manifest
-/// that reads without an error is turned on, and the switch holds the
-/// bytes it was read with.
-pub fn set(home: &Path, file: &str, on: bool) -> Result<(), String> {
+/// Turns the manifest in `file` on or off. A manifest is turned on only
+/// as it was shown: `hash` is the hash its listing gave, and bytes that
+/// hash differently now are refused with [`CHANGED`]. Only a manifest that
+/// reads without an error is turned on, and the switch holds the hash of
+/// the bytes it was read with.
+pub fn set(home: &Path, file: &str, on: bool, hash: Option<&str>) -> Result<(), String> {
     if file.contains(['/', '\\']) || !file.ends_with(&format!(".{EXTENSION}")) {
-        return Err(format!("{file:?} is not a manifest's file name"));
+        return Err(format!("{} is not a manifest's file name", code(file)));
     }
     let found = read_one(&folder(home).join(file));
+    if on && (hash.is_none() || found.hash.as_deref() != hash) {
+        return Err(CHANGED.into());
+    }
     let mut switches = switches(home);
     match (&found.manifest, on) {
         (Ok(manifest), true) => {
-            switches.on.insert(manifest.id.clone(), found.hash.clone());
+            let hash = found.hash.clone().unwrap_or_default();
+            switches.on.insert(manifest.id.clone(), hash);
         }
         (Ok(manifest), false) => {
             switches.on.remove(&manifest.id);
         }
-        (Err(error), true) => return Err(format!("{file} cannot be turned on: {error}")),
+        (Err(error), true) => return Err(format!("{} cannot be turned on: {error}", code(file))),
         (Err(_), false) => {
             let stem = file.trim_end_matches(&format!(".{EXTENSION}"));
             switches.on.remove(stem);
@@ -1028,6 +1445,25 @@ pub struct Listed {
     /// error, as the core started. A switch that differs from it takes
     /// effect on the next start.
     pub running: bool,
+    /// The hex SHA-256 of the bytes this listing read, which turning it on
+    /// gives back. None where the file could not be read.
+    pub hash: Option<String>,
+    /// The other commands it runs, as the settings show them: its version
+    /// check, its sign-in terminal, its sign-in through the browser and
+    /// its sign-in status, where it has each.
+    pub version: Option<String>,
+    pub sign_in: Option<String>,
+    pub sign_in_browser: Option<String>,
+    pub status: Option<String>,
+    /// The arguments each start adds for a model, an effort, a mode and a
+    /// first prompt, as the settings show them, where it has each.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub prompt: Option<String>,
+    /// The file in each project its hooks are written into, where it has
+    /// hooks.
+    pub hooks_file: Option<String>,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
     /// Why it adds no harness: it does not read, or its id is taken.
@@ -1078,11 +1514,32 @@ pub fn list(
                 found: manifest
                     .and_then(|manifest| crate::env::find_on_path(vars, &manifest.binary))
                     .map(|path| path.to_string_lossy().to_string()),
+                version: manifest.map(Manifest::version_command),
+                sign_in: manifest.map(Manifest::sign_in_command),
+                sign_in_browser: manifest.and_then(Manifest::sign_in_browser_command),
+                status: manifest.and_then(Manifest::status_command),
+                model: template(manifest, |terminal| &terminal.model),
+                effort: template(manifest, |terminal| &terminal.effort),
+                mode: template(manifest, |terminal| &terminal.mode),
+                prompt: template(manifest, |terminal| &terminal.prompt),
+                hooks_file: manifest
+                    .and_then(|manifest| manifest.hooks.as_ref())
+                    .map(|hooks| hooks.file.clone()),
                 error,
+                hash: found.hash,
                 file: found.file,
             }
         })
         .collect()
+}
+
+/// The arguments a terminal template of `manifest` adds to a start, as the
+/// settings show them, where it has the template.
+fn template(
+    manifest: Option<&Manifest>,
+    pick: impl Fn(&Terminal) -> &Option<Vec<String>>,
+) -> Option<String> {
+    pick(&manifest?.terminal).as_deref().map(shown_args)
 }
 
 /// Why a manifest that reads adds no harness: a built-in harness has its
@@ -1093,15 +1550,15 @@ fn taken(registry: &crate::adapter::Registry, manifest: &Manifest, files: usize)
         .filter(|harness| harness.source().is_none())
     {
         return Some(format!(
-            "its id {:?} is {}'s, which is built in; give this harness an id of its own",
-            manifest.id,
+            "the id {} is {}'s, which is built in; give this harness an id of its own",
+            code(&manifest.id),
             harness.describe().product
         ));
     }
     (files > 1).then(|| {
         format!(
-            "another file gives the id {:?} too; only one harness can have it",
-            manifest.id
+            "another file gives the id {} too; only one harness can have it",
+            code(&manifest.id)
         )
     })
 }
