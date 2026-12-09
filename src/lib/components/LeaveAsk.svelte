@@ -25,6 +25,7 @@
   } from "$lib/editor.svelte";
   import { leaving, runningAside, runningAway, runningHere, runningQuestion } from "$lib/leaving.svelte";
   import { tabWithin } from "$lib/tabStops";
+  import { machineName as machineOf } from "$lib/reconnect.svelte";
 
   let ask = $derived(editor.asking?.kind === "leave" ? editor.asking : null);
   let names = $derived(ask === null ? [] : unsavedNames());
@@ -42,8 +43,17 @@
   let question = $derived(
     names.length > 0 ? (quit ? "Quit with unsaved edits?" : "Close the window with unsaved edits?") : (busy?.question ?? ""),
   );
+  /** Stopping what runs on the other machines is under way. */
+  let stopping = $state(false);
+  /** Why stopping them did not work, said under the question. */
+  let stopFailed = $state<string | null>(null);
+  $effect(() => {
+    if (ask === null) stopFailed = null;
+  });
   let detail = $derived(
-    names.length > 0 ? `${files} edits: ${names.join(", ")}.${runningAside(live, here)}` : (busy?.detail ?? ""),
+    names.length > 0
+      ? `${files} edits: ${names.join(", ")}.${runningAside(live, here)}`
+      : [busy?.detail ?? "", stopFailed ?? ""].filter((part) => part !== "").join(" "),
   );
 
   const cancel: AskChoice = {
@@ -72,18 +82,53 @@
           cancel,
         ]
       : [
-          { id: "leave", label: busy?.action ?? "", testid: "close-window-confirm", primary: true, run: leaveWithoutSaving },
+          {
+            id: "leave",
+            label: busy?.action ?? "",
+            testid: "close-window-confirm",
+            primary: true,
+            disabled: stopping,
+            run: leaveWithoutSaving,
+          },
           ...(busy?.stopAction === undefined
             ? []
-            : [{ id: "stop", label: busy.stopAction, testid: "close-window-stop-remote", run: () => void stopAndLeave() }]),
+            : [
+                {
+                  id: "stop",
+                  label: stopping ? "Stopping…" : busy.stopAction,
+                  testid: "close-window-stop-remote",
+                  disabled: stopping,
+                  run: () => void stopAndLeave(),
+                },
+              ]),
           cancel,
         ],
   );
   let pointed = $state<string | null>("cancel");
 
-  /** Stops what runs on the other machines, then goes. */
+  /** Stops what runs on the other machines that can be reached, then
+      goes. Where a machine does not say it stopped them, the sheet stays
+      and says so. */
   async function stopAndLeave() {
-    await Promise.all(away.map((one) => core().remoteStopSessions(one.host).catch(() => {})));
+    stopping = true;
+    stopFailed = null;
+    const failed = (
+      await Promise.all(
+        away
+          .filter((one) => one.reachable)
+          .map((one) =>
+            core()
+              .remoteStopSessions(one.host)
+              .then(() => null)
+              .catch(() => machineOf(one.host)),
+          ),
+      )
+    ).filter((name) => name !== null);
+    stopping = false;
+    if (failed.length > 0) {
+      stopFailed = `They could not be stopped on ${failed.join(" and ")}.`;
+      return;
+    }
     leaveWithoutSaving();
   }
 

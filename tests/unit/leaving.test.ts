@@ -285,13 +285,13 @@ describe("quitting with sessions on another machine", () => {
     (sessions.all[3] as { project: string }).project = "/p";
     expect(runningHere()).toEqual({ count: 1, waiting: 0 });
     expect(runningAway([{ label: "zsh", running: ["make"], host: BOX }])).toEqual([
-      { host: BOX, count: 2, waiting: 1, shells: 1 },
+      { host: BOX, count: 2, waiting: 1, shells: 1, reachable: true },
     ]);
     expect(running()).toEqual({ count: 3, waiting: 1 });
   });
 
   it("says they keep running there, and offers to stop them first", () => {
-    expect(runningQuestion("quit", { count: 0, waiting: 0 }, [], [{ host: BOX, count: 2, waiting: 1, shells: 0 }])).toEqual({
+    expect(runningQuestion("quit", { count: 0, waiting: 0 }, [], [{ host: BOX, count: 2, waiting: 1, shells: 0, reachable: true }])).toEqual({
       question: `Quit with 2${NBSP}sessions running on box?`,
       detail: "1 is working and 1 is waiting on you. They keep running on box, and Chord picks them up when it opens again.",
       action: "Quit",
@@ -300,12 +300,28 @@ describe("quitting with sessions on another machine", () => {
   });
 
   it("says which stop here and which go on there", () => {
-    expect(runningQuestion("quit", { count: 1, waiting: 0 }, [], [{ host: BOX, count: 2, waiting: 1, shells: 0 }])).toEqual({
+    expect(runningQuestion("quit", { count: 1, waiting: 0 }, [], [{ host: BOX, count: 2, waiting: 1, shells: 0, reachable: true }])).toEqual({
       question: `Quit with 3${NBSP}sessions running?`,
       detail: "1 here is working and stops with the app. 2 on box keep running there, and Chord picks them up when it opens again.",
       action: "Quit",
       stopAction: "Stop all and quit",
     });
+  });
+
+  it("offers no stop for a machine out of reach, and says why", () => {
+    expect(
+      runningQuestion("quit", { count: 0, waiting: 0 }, [], [{ host: BOX, count: 1, waiting: 0, shells: 0, reachable: false }]),
+    ).toEqual({
+      question: `Quit with 1${NBSP}session running on box?`,
+      detail: "It keeps running on box, and Chord picks it up when it opens again. box is out of reach, so nothing there can be stopped from here.",
+      action: "Quit",
+    });
+    const both = runningQuestion("quit", { count: 0, waiting: 0 }, [], [
+      { host: BOX, count: 1, waiting: 0, shells: 0, reachable: false },
+      { host: "ada@lab", count: 1, waiting: 0, shells: 0, reachable: true },
+    ]);
+    expect(both.stopAction).toBe("Stop them and quit");
+    expect(both.detail).toContain("box is out of reach");
   });
 
   it("asks nothing new with only sessions here", () => {

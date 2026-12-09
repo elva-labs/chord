@@ -26,6 +26,7 @@
 import { untrack } from "svelte";
 import { core } from "$lib/core";
 import { hostOf } from "$lib/remote.svelte";
+import { reconnect } from "$lib/reconnect.svelte";
 import { anyUnsaved, confirmLeave, editor, leaveRequested } from "$lib/editor.svelte";
 import { conducting } from "$lib/orchestrator.svelte";
 import { byKey as sessionByKey, isLive, midTurn, sessions, shownName } from "$lib/sessions.svelte";
@@ -87,6 +88,8 @@ export interface Away {
   waiting: number;
   /** Its busy shells. */
   shells: number;
+  /** Its connection is up, so what runs there can be stopped from here. */
+  reachable: boolean;
 }
 
 /** The sessions on a turn and the busy shells on each other machine. */
@@ -94,7 +97,8 @@ export function runningAway(busy: BusyShell[] = []): Away[] {
   const by = new Map<string, Away>();
   const of = (host: string) => {
     let away = by.get(host);
-    if (away === undefined) by.set(host, (away = { host, count: 0, waiting: 0, shells: 0 }));
+    if (away === undefined)
+      by.set(host, (away = { host, count: 0, waiting: 0, shells: 0, reachable: reconnect.hosts[host] === undefined }));
     return away;
   };
   for (const session of onTurn()) {
@@ -270,9 +274,16 @@ function awayQuestion(
   { count, waiting }: Open,
   busy: BusyShell[],
   away: Away[],
-): { question: string; detail: string; action: string; stopAction: string } {
+): { question: string; detail: string; action: string; stopAction?: string } {
   const action = kind === "quit" ? "Quit" : "Close window";
   const where = listed(away.map((one) => machineOf(one.host)));
+  // What runs on a machine out of reach cannot be stopped from here.
+  const out = away.filter((one) => !one.reachable);
+  const outSaid =
+    out.length === 0
+      ? []
+      : [`${listed(out.map((one) => machineOf(one.host)))} ${out.length === 1 ? "is" : "are"} out of reach, so nothing there can be stopped from here.`];
+  const stoppable = out.length < away.length;
   const awayCount = away.reduce((sum, one) => sum + one.count, 0);
   const awayWaiting = away.reduce((sum, one) => sum + one.waiting, 0);
   const awayShells = away.reduce((sum, one) => sum + one.shells, 0);
@@ -290,12 +301,12 @@ function awayQuestion(
         : awayWaiting > 0
           ? ["It is waiting on you."]
           : [];
-    sentences.push(`${awayTotal === 1 ? "It keeps" : "They keep"} running on ${where}, ${pickUp(awayTotal)}`);
+    sentences.push(`${awayTotal === 1 ? "It keeps" : "They keep"} running on ${where}, ${pickUp(awayTotal)}`, ...outSaid);
     return {
       question: ask(`${things(awayCount, awayShells)} running on ${where}`),
       detail: sentences.join(" "),
       action,
-      stopAction: kind === "quit" ? "Stop them and quit" : "Stop them and close",
+      ...(stoppable ? { stopAction: kind === "quit" ? "Stop them and quit" : "Stop them and close" } : {}),
     };
   }
   const here = count + busy.length;
@@ -313,9 +324,10 @@ function awayQuestion(
       ...sentences,
       `${hereSaid} and ${here === 1 ? "stops" : "stop"} with the app.`,
       `${awayTotal} on ${where} ${awayTotal === 1 ? "keeps" : "keep"} running there, ${pickUp(awayTotal)}`,
+      ...outSaid,
     ].join(" "),
     action,
-    stopAction: kind === "quit" ? "Stop all and quit" : "Stop all and close",
+    ...(stoppable ? { stopAction: kind === "quit" ? "Stop all and quit" : "Stop all and close" } : {}),
   };
 }
 
