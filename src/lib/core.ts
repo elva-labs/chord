@@ -1780,9 +1780,46 @@ export interface RemoteDirs {
   dirs: { name: string; path: string }[];
 }
 
-export interface RemoteClosed {
-  host: string;
-  reason: string;
+/** Where a host's connection stands, as the app says each time it moves.
+    Ids carry the host. */
+export type RemoteState =
+  | {
+      host: string;
+      state: "reconnecting";
+      /** The sessions there go on without the connection. */
+      kept: boolean;
+      /** The tries that failed so far. */
+      tries: number;
+      /** A try is under way. */
+      trying: boolean;
+      /** Milliseconds to the next try, or null. */
+      nextIn: number | null;
+      /** This machine is on no network; the next try is when it is. */
+      offline: boolean;
+      reason?: string;
+    }
+  | { host: string; state: "disconnected" }
+  | {
+      host: string;
+      state: "connected";
+      /** Everything missed was sent. */
+      resumed: boolean;
+      /** What runs there, where everything missed could not be sent. */
+      sessions?: {
+        integrated: { id: string; sessionId: string | null }[];
+        stopped: { id: string; kind: "integrated" | "pty"; limit: number }[];
+      };
+      /** The ptys shown here that are gone. */
+      ended: string[];
+    };
+
+/** The machine stopped a session or closed a terminal after its idle
+    limit with no window attached. */
+export interface IdleStopped {
+  id: string;
+  kind: "integrated" | "pty";
+  /** The limit, in seconds. */
+  limit: number;
 }
 
 /** Why a project has no identity for syncing across machines. */
@@ -1903,6 +1940,9 @@ export interface SessionEnded {
   code: number | null;
   clean: boolean;
 }
+
+/** How a pty ended, as its machine still keeps it. */
+export type PtyEnd = Omit<SessionEnded, "id">;
 
 /** A file drag over the window, in CSS pixels from the webview's top left. */
 export type FileDrag =
@@ -3559,6 +3599,12 @@ export interface Core {
     options: ShellOptions,
     onOutput: (bytes: Uint8Array) => void,
   ): Promise<string>;
+  /** Shows a terminal on another machine that this run of the app never
+      had, one kept from before the app ended or the window loaded: its
+      bytes go to `onOutput` from the start of what the machine keeps.
+      Answers how it ended where it ended while nothing here heard it, and
+      null while it runs. Fails where the machine runs no such terminal. */
+  ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   kill(id: string): Promise<void>;
@@ -4238,10 +4284,23 @@ export interface Core {
   remotePair(token: string): Promise<{ host: string; version: string }>;
   /** Directories under a path on the target, or under its home for "". */
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
+  /** Lets go of a host, leaving its sessions running there. */
   remoteDisconnect(target: string): Promise<void>;
   remoteForget(target: string): Promise<void>;
-  /** A connection went away, with every session it carried. */
-  onRemoteClosed(handler: (closed: RemoteClosed) => void): Promise<() => void>;
+  /** Tries a host whose connection was lost, or let go of, again now. */
+  remoteRetry(host: string): Promise<void>;
+  /** Stops every session and terminal on a host. */
+  remoteStopSessions(host: string): Promise<void>;
+  /** Where each host that is not connected stands, as `remote_state`
+      last said, for a window that starts while one is away. */
+  remoteStates(): Promise<RemoteState[]>;
+  /** Where a host's connection stands, each time that moves. */
+  onRemoteState(handler: (state: RemoteState) => void): Promise<() => void>;
+  /** A session or a terminal on a machine was stopped for being idle. */
+  onIdleStopped(handler: (stopped: IdleStopped) => void): Promise<() => void>;
+  /** A remote terminal's bytes jumped past the earlier ones, which the
+      machine no longer keeps: by the pty's id. */
+  onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
 }
 
 /**
@@ -4351,6 +4410,11 @@ const tauriCore: Core = {
     const channel = new Channel<unknown>();
     channel.onmessage = (message) => onOutput(toBytes(message));
     return invoke<string>("pty_shell", { ...options, onOutput: channel });
+  },
+  async ptyReattach(id, onOutput) {
+    const channel = new Channel<unknown>();
+    channel.onmessage = (message) => onOutput(toBytes(message));
+    return (await invoke<PtyEnd | null>("pty_reattach", { id, onOutput: channel })) ?? null;
   },
 
   integratedStart: (options) =>
@@ -4864,10 +4928,17 @@ const tauriCore: Core = {
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
-  async onRemoteClosed(handler) {
-    return listen<RemoteClosed>("remote_closed", (event) =>
-      handler(event.payload),
-    );
+  remoteRetry: (host) => invoke<void>("remote_retry", { host }),
+  remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteStates: () => invoke<RemoteState[]>("remote_states"),
+  async onRemoteState(handler) {
+    return listen<RemoteState>("remote_state", (event) => handler(event.payload));
+  },
+  async onIdleStopped(handler) {
+    return listen<IdleStopped>("idle_stopped", (event) => handler(event.payload));
+  },
+  async onPtyTruncated(handler) {
+    return listen<{ id: string }>("pty_truncated", (event) => handler(event.payload.id));
   },
 };
 
@@ -4928,6 +4999,9 @@ const detachedCore: Core = {
     throw new Error("not connected to Chord's core");
   },
   async spawnShell() {
+    throw new Error("not connected to Chord's core");
+  },
+  async ptyReattach() {
     throw new Error("not connected to Chord's core");
   },
   async integratedStart() {
@@ -5566,7 +5640,18 @@ const detachedCore: Core = {
   },
   async remoteDisconnect() {},
   async remoteForget() {},
-  async onRemoteClosed() {
+  async remoteRetry() {},
+  async remoteStopSessions() {},
+  async remoteStates() {
+    return [];
+  },
+  async onRemoteState() {
+    return () => {};
+  },
+  async onIdleStopped() {
+    return () => {};
+  },
+  async onPtyTruncated() {
     return () => {};
   },
 };

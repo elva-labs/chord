@@ -1,4 +1,6 @@
 <script lang="ts">
+  import OffWord from "$lib/components/OffWord.svelte";
+  import { offFor, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
   import AccountOffer from "$lib/components/AccountOffer.svelte";
   import WorkflowTagButton from "$lib/components/WorkflowTagButton.svelte";
@@ -37,6 +39,7 @@
     dismissKept,
     statusMessage,
     titled,
+    waitingForMachine,
     wake,
   } from "$lib/sessions.svelte";
   import { referenced } from "$lib/show.svelte";
@@ -183,7 +186,13 @@
   // this pane shows, and once a run of it the core may still have is known
   // to be there or not.
   $effect(() => {
-    if (current?.status === "dormant" && moved === null && linkOf(current.key)?.busy !== true) wake(current.key);
+    if (
+      current?.status === "dormant" &&
+      moved === null &&
+      linkOf(current.key)?.busy !== true &&
+      !waitingForMachine(current.key)
+    )
+      wake(current.key);
   });
 
   // A conversation that went cold and large while its row ran at rest goes
@@ -250,6 +259,8 @@
   function startAnother() {
     if (workspace.active !== null) openNew(workspace.active);
   }
+  /** The session's machine is out of reach. */
+  let off = $derived(current === null ? null : offFor(current.project));
 </script>
 
 <!-- The way to a session from here: the palette's new session. -->
@@ -262,6 +273,13 @@
     <RunChip {run} rules={tag.rules} />
   {:else if tag !== null && current?.workflow === null}
     <WorkflowTagButton {tag} />
+  {/if}
+  {#if off !== null}
+    <!-- Its machine is out of reach: said beside the title, not over the
+         conversation. -->
+    <span class="off-head"
+      ><OffWord turning={off === "reconnecting"} text={offWord(off)} testid="pane-off" /></span
+    >
   {/if}
 {/snippet}
 
@@ -298,7 +316,15 @@
   tip={subNickname === null ? undefined : `${title}, called ${subNickname}`}
   meta={model ?? undefined}
   mark={subThread !== null ? subMark : chat ? chatMark : undefined}
-  head={away !== null ? awayTag : covered ? movedTag : subThread !== null ? subTag : tag !== null ? head : undefined}
+  head={away !== null
+    ? awayTag
+    : covered
+      ? movedTag
+      : subThread !== null
+        ? subTag
+        : tag !== null || off !== null
+          ? head
+          : undefined}
 >
   <div class="wrap" bind:this={wrap}>
     <!-- Stands ahead of the empty state, so a screen reader hears it come. -->
@@ -667,5 +693,10 @@
   button:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+
+  .off-head {
+    font-size: var(--label-size);
+    color: var(--ink-3);
   }
 </style>

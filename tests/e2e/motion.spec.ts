@@ -159,6 +159,8 @@ test.describe("the sessions pane's motion", () => {
     await page.keyboard.press("ControlOrMeta+b");
     const unfold = page.getByTestId("unfold-sessions");
     await expect(unfold).toBeVisible();
+    // Clicked where the column ends up, once it has folded.
+    await expect.poll(() => page.locator(SLOT).boundingBox().then((b) => b!.width)).toBeLessThan(FOLDED + 10);
 
     const column = (await page.locator(SLOT).boundingBox())!;
     await page.mouse.click(column.x + column.width / 2, column.y + column.height / 2);

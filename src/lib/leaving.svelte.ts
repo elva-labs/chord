@@ -13,6 +13,11 @@
  * window keeps the core told whether a session works or a shell is busy;
  * the editor tells it about the edits.
  *
+ * Sessions and shells on another machine run on there when the app quits,
+ * kept by that machine: the question says so, names what keeps running
+ * where, and offers to stop them there first. It asks by the same rule
+ * as for those here, so an idle session there asks nothing.
+ *
  * Closing a session closes the shells that belong to it, and closing a
  * project every shell that started in it, so either asks first while one of
  * those is busy, in the same words.
@@ -20,6 +25,8 @@
 
 import { untrack } from "svelte";
 import { core } from "$lib/core";
+import { hostOf } from "$lib/remote.svelte";
+import { reconnect } from "$lib/reconnect.svelte";
 import { anyUnsaved, confirmLeave, editor, leaveRequested } from "$lib/editor.svelte";
 import { conducting } from "$lib/orchestrator.svelte";
 import { byKey as sessionByKey, isLive, midTurn, sessions, shownName } from "$lib/sessions.svelte";
@@ -39,6 +46,8 @@ import {
 /** A shell with something running in it, as the question names it. */
 export interface BusyShell {
   label: string;
+  /** The machine it runs on, `user@host`; null for this one. */
+  host?: string | null;
   /** What runs in it, the first started first. */
   running: string[];
 }
@@ -64,7 +73,50 @@ export interface Open {
 
 /** The sessions on a turn, as the question counts them. */
 export function running(): Open {
-  const turn = sessions.all.filter((session) => midTurn(session) || (isLive(session) && conducting(session)));
+  return tally(onTurn());
+}
+
+/** The sessions on a turn here, which stop with the app. */
+export function runningHere(): Open {
+  return tally(onTurn().filter((session) => hostOf(session.project) === null));
+}
+
+/** What runs on on another machine when the app quits, by machine. */
+export interface Away {
+  host: string;
+  count: number;
+  waiting: number;
+  /** Its busy shells. */
+  shells: number;
+  /** Its connection is up, so what runs there can be stopped from here. */
+  reachable: boolean;
+}
+
+/** The sessions on a turn and the busy shells on each other machine. */
+export function runningAway(busy: BusyShell[] = []): Away[] {
+  const by = new Map<string, Away>();
+  const of = (host: string) => {
+    let away = by.get(host);
+    if (away === undefined)
+      by.set(host, (away = { host, count: 0, waiting: 0, shells: 0, reachable: reconnect.hosts[host] === undefined }));
+    return away;
+  };
+  for (const session of onTurn()) {
+    const host = hostOf(session.project);
+    if (host === null) continue;
+    const away = of(host);
+    away.count += 1;
+    if (session.needs === "permission") away.waiting += 1;
+  }
+  for (const shell of busy) if (shell.host != null) of(shell.host).shells += 1;
+  return [...by.values()];
+}
+
+function onTurn() {
+  return sessions.all.filter((session) => midTurn(session) || (isLive(session) && conducting(session)));
+}
+
+function tally(turn: ReturnType<typeof onTurn>): Open {
   return {
     count: turn.length,
     waiting: turn.filter((session) => session.needs === "permission").length,
@@ -113,7 +165,8 @@ export async function busyShells(shells: Shell[] = openShells(), name: (shell: S
     shells.filter(isOpen).map(async (shell) => {
       const late = new Promise<string[]>((done) => setTimeout(() => done([]), READ_WITHIN));
       const running = await Promise.race([runningIn(shell.ptyId!), late]);
-      return { label: name(shell), running };
+      const host = hostOf(shell.project);
+      return host === null ? { label: name(shell), running } : { label: name(shell), running, host };
     }),
   );
   return read.filter((shell) => shell.running.length > 0);
@@ -193,13 +246,102 @@ function shellsSentence(busy: BusyShell[]): string {
   return `${named}, ${first(two)} in ${two.label}, and something in ${counted(rest.length, "more", "more")}.`;
 }
 
-/** The question and what it says, for sessions working or shells busy
-    and nothing unsaved. */
-export function runningQuestion(
+/** The machine's name as the window shows it: the host without the user. */
+function machineOf(host: string): string {
+  return host.slice(host.indexOf("@") + 1);
+}
+
+/** Names in a list: "a", "a and b", "a, b and c". */
+function listed(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/** Sessions and shells together, as one noun phrase. */
+function things(count: number, shells: number, shellWord = "busy shell"): string {
+  return [
+    count > 0 ? counted(count, "session", "sessions") : null,
+    shells > 0 ? counted(shells, shellWord, `${shellWord}s`) : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" and ");
+}
+
+/** The question when something runs on another machine: what keeps
+    running where, and what here stops with the app. */
+function awayQuestion(
   kind: "window" | "quit",
   { count, waiting }: Open,
+  busy: BusyShell[],
+  away: Away[],
+): { question: string; detail: string; action: string; stopAction?: string } {
+  const action = kind === "quit" ? "Quit" : "Close window";
+  const where = listed(away.map((one) => machineOf(one.host)));
+  // What runs on a machine out of reach cannot be stopped from here.
+  const out = away.filter((one) => !one.reachable);
+  const outSaid =
+    out.length === 0
+      ? []
+      : [`${listed(out.map((one) => machineOf(one.host)))} ${out.length === 1 ? "is" : "are"} out of reach, so nothing there can be stopped from here.`];
+  const stoppable = out.length < away.length;
+  const awayCount = away.reduce((sum, one) => sum + one.count, 0);
+  const awayWaiting = away.reduce((sum, one) => sum + one.waiting, 0);
+  const awayShells = away.reduce((sum, one) => sum + one.shells, 0);
+  const awayTotal = awayCount + awayShells;
+  const ask = (what: string) => (kind === "quit" ? `Quit with ${what}?` : `Close the window with ${what}?`);
+  const pickUp = (total: number) => `and Chord picks ${total === 1 ? "it" : "them"} up when it opens again.`;
+  if (count === 0 && busy.length === 0) {
+    const doing = [
+      awayCount - awayWaiting > 0 ? `${awayCount - awayWaiting} ${awayCount - awayWaiting === 1 ? "is" : "are"} working` : null,
+      awayWaiting > 0 ? `${awayWaiting} ${awayWaiting === 1 ? "is" : "are"} waiting on you` : null,
+    ].filter((part) => part !== null);
+    const sentences =
+      awayTotal > 1 && doing.length > 0
+        ? [`${doing.join(" and ")}.`]
+        : awayWaiting > 0
+          ? ["It is waiting on you."]
+          : [];
+    sentences.push(`${awayTotal === 1 ? "It keeps" : "They keep"} running on ${where}, ${pickUp(awayTotal)}`, ...outSaid);
+    return {
+      question: ask(`${things(awayCount, awayShells)} running on ${where}`),
+      detail: sentences.join(" "),
+      action,
+      ...(stoppable ? { stopAction: kind === "quit" ? "Stop them and quit" : "Stop them and close" } : {}),
+    };
+  }
+  const here = count + busy.length;
+  const hereSaid = [
+    count > 0 ? `${count} here ${count === 1 ? "is" : "are"} working` : null,
+    busy.length > 0 ? `${counted(busy.length, "busy shell", "busy shells")} here ${busy.length === 1 ? "is" : "are"} running` : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" and ");
+  const sentences: string[] = [];
+  if (waiting > 0) sentences.push(count === 1 ? "The session here is waiting on you." : `${waiting} of the sessions here ${waiting === 1 ? "is" : "are"} waiting on you.`);
+  return {
+    question: ask(`${things(count + awayCount, busy.length + awayShells)} running`),
+    detail: [
+      ...sentences,
+      `${hereSaid} and ${here === 1 ? "stops" : "stop"} with the app.`,
+      `${awayTotal} on ${where} ${awayTotal === 1 ? "keeps" : "keep"} running there, ${pickUp(awayTotal)}`,
+      ...outSaid,
+    ].join(" "),
+    action,
+    ...(stoppable ? { stopAction: kind === "quit" ? "Stop all and quit" : "Stop all and close" } : {}),
+  };
+}
+
+/** The question and what it says, for sessions working or shells busy
+    and nothing unsaved. With something running on another machine, it
+    says what keeps running there and offers to stop it first. */
+export function runningQuestion(
+  kind: "window" | "quit",
+  open: Open,
   busy: BusyShell[] = [],
-): { question: string; detail: string; action: string } {
+  away: Away[] = [],
+): { question: string; detail: string; action: string; stopAction?: string } {
+  if (away.length > 0) return awayQuestion(kind, open, busy, away);
+  const { count, waiting } = open;
   const action = kind === "quit" ? "Quit" : "Close window";
   const total = count + busy.length;
   // Everything ended while the question was up.

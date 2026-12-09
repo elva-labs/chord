@@ -138,6 +138,7 @@ async fn agent_detect(core: State<'_, Arc<Core>>, id: String) -> Result<Value, S
 async fn pty_spawn(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
     agent: String,
     project: String,
     cwd: Option<String>,
@@ -206,7 +207,11 @@ async fn pty_spawn(
                 json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
-            connection.attach_output(&id, to_channel(on_output));
+            connection.attach_terminal(
+                &id,
+                to_channel(on_output.clone()),
+                Some(remote::reset_to(app.clone(), &host, &id, on_output)),
+            );
             Ok(json!({ "ptyId": with_host_id(&host, &id), "sessionId": spawned["sessionId"] }))
         }
     })
@@ -290,7 +295,6 @@ async fn integrated_start(
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
-            remote::integrated_started(&host, &id);
             Ok(json!({ "id": id, "sessionId": started["sessionId"], "ledNone": started["ledNone"] }))
         }
     })
@@ -1017,6 +1021,7 @@ async fn integrated_stop(
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
     project: String,
     cols: u16,
     rows: u16,
@@ -1036,7 +1041,11 @@ async fn pty_shell(
                 json!({ "project": rest, "cols": cols, "rows": rows }),
             )?;
             let id = id.as_str().ok_or("no pty id")?.to_string();
-            connection.attach_output(&id, to_channel(on_output));
+            connection.attach_terminal(
+                &id,
+                to_channel(on_output.clone()),
+                Some(remote::reset_to(app.clone(), &host, &id, on_output)),
+            );
             Ok(Value::String(with_host_id(&host, &id)))
         }
     })
@@ -3685,14 +3694,70 @@ async fn remote_pair(remotes: State<'_, Arc<Remotes>>, token: String) -> Result<
 /// machine, which the user removes there if they want it gone.
 #[tauri::command]
 async fn remote_forget(remotes: State<'_, Arc<Remotes>>, target: String) -> Result<(), String> {
-    remotes.disconnect(&target);
+    remotes.forget(&target);
     remotes.files()?.forget(&target)
 }
 
+/// Lets go of a host, leaving its sessions running there.
 #[tauri::command]
 async fn remote_disconnect(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<(), String> {
-    remotes.disconnect(&host);
-    Ok(())
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        remotes.disconnect(&host);
+        Ok(())
+    })
+    .await
+}
+
+/// Tries a host whose connection was lost, or let go of, again now.
+#[tauri::command]
+fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
+    remotes.retry(&host);
+}
+
+/// Where each host that is not connected stands, as `remote_state` last
+/// said, for a window that starts while one is away.
+#[tauri::command]
+fn remote_states(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
+    remotes.states()
+}
+
+/// Shows a terminal that runs on another machine but that this run of the
+/// app never had, one kept from before the app last ended or the window
+/// last loaded: its bytes go to `on_output` from the start of what the
+/// machine still keeps. Answers how it ended, `{ code, clean }`, where it
+/// ended while nobody here heard, and null while it runs. Fails where the
+/// machine runs no such terminal.
+#[tauri::command]
+async fn pty_reattach(
+    remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
+    id: String,
+    on_output: Channel,
+) -> Result<Option<Value>, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let Route::Remote { host, rest } = route(&id) else {
+            return Err("only a terminal on another machine is kept".to_string());
+        };
+        let connection = remotes.connection(&host)?;
+        connection.reattach_terminal(
+            &rest,
+            to_channel(on_output.clone()),
+            Some(remote::reset_to(app.clone(), &host, &rest, on_output)),
+        )
+    })
+    .await
+}
+
+/// Stops every session and terminal on a host.
+#[tauri::command]
+async fn remote_stop_sessions(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+) -> Result<(), String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || remotes.stop_sessions(&host)).await
 }
 
 /// The directories under a path on a host, or under its home for an empty
@@ -3824,7 +3889,12 @@ pub fn run() {
                 }
             }
             app.manage(core);
-            app.manage(Arc::new(Remotes::new(app.handle().clone())));
+            let remotes = Remotes::new(app.handle().clone());
+            power::on_wake({
+                let remotes = Arc::clone(&remotes);
+                move || remotes.woke()
+            });
+            app.manage(remotes);
             app.manage(local_daemon);
             app.manage(Arc::new(browser::Browser::default()));
             app.manage(Arc::new(browser_keys::Keys::default()));
@@ -4050,6 +4120,10 @@ pub fn run() {
             worktree_remove,
             remote_connect,
             remote_disconnect,
+            remote_retry,
+            remote_states,
+            pty_reattach,
+            remote_stop_sessions,
             remote_dirs,
             remote_hosts,
             remote_pair,

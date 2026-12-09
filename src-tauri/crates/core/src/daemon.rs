@@ -1362,7 +1362,11 @@ mod tests {
         let held = Lock::try_take(&path).unwrap().expect("free");
         assert!(Lock::try_take(&path).unwrap().is_none());
         drop(held);
-        assert!(Lock::try_take(&path).unwrap().is_some());
+        // A process another test forks holds the lock's file with it until
+        // it execs, so the lock comes free within a moment, not at once.
+        assert!(Lock::take_within(&path, Duration::from_secs(5))
+            .unwrap()
+            .is_some());
     }
 
     #[test]

@@ -58,9 +58,12 @@
     active: boolean;
     /** Called once an answer is on its way, for the keyboard to go back. */
     onAnswered?: () => void;
+    /** The session's machine is out of reach: what is shown takes no
+        answer until it is back. */
+    off?: boolean;
   }
 
-  let { sessionKey, agent, active, onAnswered }: Props = $props();
+  let { sessionKey, agent, active, onAnswered, off = false }: Props = $props();
 
   type Permission = Extract<IntegratedEventBody, { type: "permissionAsked" }>;
   type Question = Extract<IntegratedEventBody, { type: "questionAsked" }>;
@@ -589,6 +592,9 @@
 <!-- Holds whichever entry is shown, and says while the user is at it. -->
 <div
   class="hold"
+  class:off
+  inert={off}
+  data-off={off || undefined}
   bind:this={hold}
   onpointerover={() => (hovering = true)}
   onpointerout={onPointerOut}
@@ -1312,5 +1318,8 @@
     .option[aria-disabled="true"] {
       transition: none;
     }
+  }
+  .hold.off {
+    opacity: 0.5;
   }
 </style>

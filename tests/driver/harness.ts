@@ -67,8 +67,9 @@ const WINDOWS = process.platform === "win32";
 
 /** A tool that prints its arguments, then echoes each line it is given
     until told to exit, ring the bell the way Claude Code asks for
-    attention, or say the size its terminal has. What a pty test needs from
-    an agent. */
+    attention, say the size its terminal has, or answer a few seconds late,
+    as a turn that goes on while the window is away. What a pty test needs
+    from an agent. */
 const FAKE_AGENT = (name: string) => `#!/bin/sh
 echo "FAKE ${name} $*"
 echo "in $PWD"
@@ -79,6 +80,7 @@ while IFS= read -r line; do
     crash) exit 3 ;;
     bell) printf 'rang\\007\\n' ;;
     size) stty size ;;
+    later) sleep 4; echo "later: done" ;;
   esac
   echo "echo: $line"
 done
@@ -105,6 +107,17 @@ goto loop
     agents and the node these tests run on first on PATH, whatever the real
     profile does to it. A plugin's runtime is looked for on this PATH, so
     the node here is the one a plugin runs on. */
+/** Stands in for ssh to the machine the remote tests reach: the daemon
+    there, unless the test has taken the network down by putting
+    `.remote-down` in the home, when it fails at once as ssh does. */
+const FAKE_REMOTE = `#!/bin/sh
+if [ -e "$HOME/.remote-down" ]; then
+  echo "ssh: connect to host test port 22: Network is unreachable" >&2
+  exit 255
+fi
+exec ${DAEMON} serve
+`;
+
 const FAKE_SHELL = (bin: string) => `#!/bin/sh
 PATH="${bin}:${dirname(process.execPath)}:$PATH"
 export PATH
@@ -134,6 +147,9 @@ export function fixtures(): { home: string; bin: string } {
     const shell = join(bin, "login-shell");
     writeFileSync(shell, FAKE_SHELL(bin));
     chmodSync(shell, 0o755);
+    const remote = join(bin, "remote-front");
+    writeFileSync(remote, FAKE_REMOTE);
+    chmodSync(remote, 0o755);
   }
   return { home, bin };
 }
@@ -179,7 +195,7 @@ function environment(home: string, bin: string): NodeJS.ProcessEnv {
         ...process.env,
         HOME: home,
         SHELL: join(bin, "login-shell"),
-        CHORD_REMOTE_COMMAND: `${DAEMON} serve`,
+        CHORD_REMOTE_COMMAND: join(bin, "remote-front"),
         // WebKitGTK's compositor has no GPU to talk to under Xvfb.
         WEBKIT_DISABLE_COMPOSITING_MODE: "1",
         WEBKIT_DISABLE_DMABUF_RENDERER: "1",
@@ -327,6 +343,29 @@ export async function endUnder(home: string) {
     while (Date.now() < until && processesUnder(home).length > 0)
       await pause(100);
   }
+}
+
+/** Kills the fronts of the remote daemon running under `home`: the
+    connection the app holds to it goes, and the daemon behind it, with
+    what it runs, stays. */
+export function killRemoteFronts(home: string): number {
+  let killed = 0;
+  for (const pid of processesUnder(home)) {
+    let args: string[];
+    try {
+      args = readFileSync(`/proc/${pid}/cmdline`, "latin1").split("\0");
+    } catch {
+      continue;
+    }
+    if (args[0] !== DAEMON || args[1] !== "serve") continue;
+    try {
+      process.kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      // Gone in the meantime.
+    }
+  }
+  return killed;
 }
 
 /** Where the app's core says it is there, under the home it runs with. */
