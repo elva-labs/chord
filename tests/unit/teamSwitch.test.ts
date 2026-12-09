@@ -4,7 +4,11 @@ import {
   beganHere,
   endAskWords,
   heldBefore,
+  keepOwedTeamLine,
   keepTeamLine,
+  owesNoTeamLine,
+  owesTeamLine,
+  rereadOwedLines,
   pickNotes,
   putBack,
   rereadTeamLines,
@@ -155,5 +159,35 @@ describe("the thread's team lines, kept for the session", () => {
     rereadTeamLines();
     expect(teamLinesOf("a")).toEqual([{ text: "Left Quick fix here", at: 3 }]);
     expect(teamLinesOf("b")).toEqual([]);
+  });
+});
+
+describe("the line of a switch that left a run, owed until it is kept", () => {
+  it("is kept once, by the next start, after a window opening again", () => {
+    const token = crypto.randomUUID();
+    owesTeamLine(token, { text: "Left Ship with checks, leads Solo from here", at: 5_000 });
+    rereadOwedLines();
+    expect(keepOwedTeamLine(token)).toEqual({ text: "Left Ship with checks, leads Solo from here", at: 5_000 });
+    expect(teamLinesOf(token)).toEqual([{ text: "Left Ship with checks, leads Solo from here", at: 5_000 }]);
+    expect(keepOwedTeamLine(token)).toBeNull();
+    rereadOwedLines();
+    expect(keepOwedTeamLine(token)).toBeNull();
+    expect(teamLinesOf(token)).toHaveLength(1);
+  });
+
+  it("is not kept once the switch kept it itself or did not go", () => {
+    const token = crypto.randomUUID();
+    owesTeamLine(token, { text: "Left Ship with checks, leads Solo from here", at: 5_000 });
+    owesNoTeamLine(token);
+    rereadOwedLines();
+    expect(keepOwedTeamLine(token)).toBeNull();
+    expect(teamLinesOf(token)).toEqual([]);
+  });
+
+  it("passes over what cannot be read", () => {
+    localStorage.setItem("chord.teamLineOwed", JSON.stringify({ a: { text: 1, at: 2 }, b: "x" }));
+    rereadOwedLines();
+    expect(keepOwedTeamLine("a")).toBeNull();
+    expect(keepOwedTeamLine("b")).toBeNull();
   });
 });

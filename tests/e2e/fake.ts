@@ -2168,13 +2168,16 @@ export async function installFakeCore(
           const run = w.__runs?.[token] as Record<string, unknown> | undefined;
           return run === undefined ? null : { reasonMost: 500, ...run };
         },
-        // A run's end fails while a test sets `__runEndFails` to why.
+        // A run's end fails while a test sets `__runEndFails` to why, and
+        // never answers while it sets `__runEndHeld`.
         runEnd: async (project: string, token: string) => {
           const w = window as unknown as {
             __runs?: Record<string, unknown>;
             __runsEnded?: { project: string; token: string }[];
             __runEndFails?: string;
+            __runEndHeld?: boolean;
           };
+          if (w.__runEndHeld) return new Promise<never>(() => {});
           if (w.__runEndFails !== undefined) throw new Error(w.__runEndFails);
           (w.__runsEnded ??= []).push({ project, token });
           const led = w.__runs?.[token] !== undefined;

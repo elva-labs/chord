@@ -379,6 +379,34 @@ test("a switch quit before its start went through begins the team picked from he
   expect((await starts(page)).at(-1)!.options).toMatchObject({ team: "Solo with a review", again: true, token: lead });
 });
 
+test("a switch quit before its run ended keeps its line once the next start from here goes through", async ({ page }) => {
+  await underWay(page);
+  await join(page, "Ship with checks");
+  const lead = await token(page);
+  await runIs(page, lead, SHIP, { approved: true });
+  // The end of the run is still on its way when the app is quit.
+  await page.evaluate(() => ((window as unknown as { __runEndHeld?: boolean }).__runEndHeld = true));
+  await chip(page, "agent").click();
+  await option(page, "Solo with a review").click();
+  await page.getByTestId("gate-end-confirm").click();
+  await expect(page.getByTestId("team-line")).toHaveCount(1);
+
+  await page.evaluate(() => delete (window as unknown as { __runEndHeld?: boolean }).__runEndHeld);
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  expect((await starts(page)).at(-1)!.options).toMatchObject({ team: "Solo with a review", fromHere: true, token: lead });
+  await expect(chip(page, "agent")).toHaveText("Solo with a review");
+  await expect(page.getByTestId("team-line").last()).toHaveText(
+    new RegExp(`^Left Ship with checks, leads Solo with a review from here${LINE_TIME}`),
+  );
+  await page.reload();
+  await expect.poll(async () => (await starts(page)).length).toBeGreaterThan(0);
+  await expect(page.getByTestId("team-line").last()).toHaveText(
+    new RegExp(`^Left Ship with checks, leads Solo with a review from here${LINE_TIME}`),
+  );
+  await expect(page.getByTestId("team-line")).toHaveCount(2);
+});
+
 test("a switch whose run could not be ended draws no line and keeps the run as it stood, after a reload too", async ({ page }) => {
   await underWay(page);
   await join(page, "Ship with checks");
