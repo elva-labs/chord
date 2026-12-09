@@ -1,22 +1,30 @@
-//! Placing the files of a carried conversation whose files only grow, and
-//! undoing that placing, for any harness that keeps its conversations so.
+//! Placing the files of a carried conversation, and undoing that placing,
+//! for any harness that keeps its conversations as files.
 //!
-//! A placing only creates files or appends to them. A file already here
-//! must be an exact prefix of the carried one, and its missing tail is
-//! appended; an equal file is left alone, and any other is refused.
+//! A placing creates files, appends to them, or, for a file the harness's
+//! [`Layout`] says it rewrites, replaces them. A file already here is left
+//! alone when equal, has its missing tail appended when it is a transcript
+//! of which it is an exact prefix, is replaced when the layout rewrites it,
+//! and is refused otherwise. The harness judges, before placing, whether the
+//! conversation here is older than the carried one.
 //!
 //! Created files are written to a dot-named staging folder inside the
 //! harness's own folders, named by the harness's [`Layout`], then moved into
 //! place by renames that never replace an existing file, the primary file
 //! last. The receipt lists what was created (path, size, SHA-256) or
 //! appended (path, length before and after, SHA-256 of the appended part)
-//! and holds no file bytes. A copy of it is kept in the core's state folder
+//! or replaced (path, size and SHA-256 before and after), and holds no file
+//! bytes. A replaced file's earlier copy is kept in the staging folder,
+//! named for its place in the receipt, until the next placing of the same
+//! conversation. A copy of it is kept in the core's state folder
 //! until the caller resumes the conversation and discards it, or unplaces
 //! it.
 //!
 //! Undoing removes a created file only while its size and hash still match
 //! and truncates an appended file only while its length and the hash of the
-//! appended part still match. When the primary file no longer matches, the
+//! appended part still match, and puts a replaced file's earlier copy back
+//! only while the file here is the one placed. When the primary file no
+//! longer matches, the
 //! conversation has moved on and every file is left. The caller never
 //! unplaces a conversation that was resumed.
 //!
@@ -68,6 +76,12 @@ pub(crate) trait Layout {
 
     /// Whether a receipt for the conversation may name `path`.
     fn owns(conversation: &Conversation, path: &RelativePath) -> bool;
+
+    /// Whether the harness rewrites the file at `path` rather than only
+    /// appending to it, so a different file here is replaced, not refused.
+    fn replaces(_path: &RelativePath) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,7 +99,7 @@ impl Placing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum Change {
     Created {
         path: RelativePath,
@@ -98,14 +112,34 @@ pub(crate) enum Change {
         after: u64,
         sha256: String,
     },
+    Replaced {
+        path: RelativePath,
+        size: u64,
+        sha256: String,
+        before_size: u64,
+        before_sha256: String,
+    },
 }
 
 impl Change {
     pub(crate) fn path(&self) -> &RelativePath {
         match self {
-            Self::Created { path, .. } | Self::Appended { path, .. } => path,
+            Self::Created { path, .. }
+            | Self::Appended { path, .. }
+            | Self::Replaced { path, .. } => path,
         }
     }
+
+    /// Whether the placing writes the whole file from the staging folder.
+    fn staged(&self) -> bool {
+        matches!(self, Self::Created { .. } | Self::Replaced { .. })
+    }
+}
+
+/// The name a replaced file's earlier copy is kept under in the staging
+/// folder.
+fn kept(index: usize) -> String {
+    format!("kept-{index}")
 }
 
 /// A change and the bytes it writes: a whole file, or an appended tail with
@@ -174,6 +208,17 @@ pub(crate) fn place_files<L: Layout>(
                     prefix: Some(hash(&local)),
                 });
             }
+            Ok(local) if L::replaces(&path) => plan.push(Planned {
+                change: Change::Replaced {
+                    size: bytes.len() as u64,
+                    sha256: hash(&bytes),
+                    before_size: local.len() as u64,
+                    before_sha256: hash(&local),
+                    path,
+                },
+                bytes,
+                prefix: None,
+            }),
             Ok(_) => {
                 return Err(Error::Conflict(format!(
                     "A different file is already here: {path}"
@@ -201,7 +246,7 @@ pub(crate) fn place_files<L: Layout>(
         let (parent, name) = stage_parent::<L>(ctx.account_dir, conversation, true)?;
         let stage = parent.ensure_child(&name)?;
         for (index, item) in plan.iter().enumerate() {
-            if matches!(item.change, Change::Created { .. }) {
+            if item.change.staged() {
                 stage.create_file(&index.to_string(), &item.bytes)?;
             }
         }
@@ -234,7 +279,7 @@ pub(crate) fn place_files<L: Layout>(
         })
         .and_then(|()| after());
     if let Err(error) = installed {
-        let undone = undo_made(ctx.account_dir, &placing, made);
+        let undone = undo_made(ctx.account_dir, &placing, made, &stage);
         drop(stage);
         return Err(
             match undone.and_then(|left| finish::<L>(ctx, conversation, left)) {
@@ -244,8 +289,15 @@ pub(crate) fn place_files<L: Layout>(
         );
     }
     drop(stage);
-    // An empty staging folder left here is removed by the next placing.
-    let _ = remove_stage::<L>(ctx.account_dir, conversation);
+    // The earlier copies of replaced files stay for an undo; an empty
+    // staging folder left here is removed by the next placing.
+    if !placing
+        .files
+        .iter()
+        .any(|change| matches!(change, Change::Replaced { .. }))
+    {
+        let _ = remove_stage::<L>(ctx.account_dir, conversation);
+    }
     Ok(receipt)
 }
 
@@ -307,8 +359,10 @@ fn finish<L: Layout>(ctx: &CarryCtx, conversation: &Conversation, left: Left) ->
 }
 
 /// Moves one staged file into place without replacing anything, answering
-/// the folder it moved into, or appends one tail after checking the file
-/// still holds the prefix it extends.
+/// the folder it moved into; for a replaced file, first moves the file here
+/// into the staging folder after checking it is still the one planned
+/// against. Or appends one tail after checking the file still holds the
+/// prefix it extends.
 fn install(
     root: &Path,
     stage: &Directory,
@@ -319,6 +373,29 @@ fn install(
     match &item.change {
         Change::Created { .. } => {
             parent.rename_new(stage, &index.to_string(), &name)?;
+            Ok(Some(parent))
+        }
+        Change::Replaced {
+            before_size,
+            before_sha256,
+            ..
+        } => {
+            let mut file = parent.file(&name, false)?;
+            if length(&file)? != *before_size
+                || hash_file(&mut file, 0, *before_size)? != *before_sha256
+            {
+                return Err(Error::Conflict(format!(
+                    "{} changed while placing",
+                    item.change.path()
+                )));
+            }
+            drop(file);
+            stage.rename_new(&parent, &name, &kept(index))?;
+            if let Err(error) = parent.rename_new(stage, &index.to_string(), &name) {
+                let _ = parent.rename_new(stage, &kept(index), &name);
+                return Err(error);
+            }
+            stage.sync()?;
             Ok(Some(parent))
         }
         Change::Appended { before, .. } => {
@@ -382,10 +459,15 @@ fn undo<L: Layout>(
 /// whole. The conversation here is the one that was planned against, so
 /// each change that still matches is undone whatever the primary file
 /// holds.
-fn undo_made(root: &Path, placing: &Placing, made: usize) -> Result<Left, Error> {
+fn undo_made(
+    root: &Path,
+    placing: &Placing,
+    made: usize,
+    stage: &Directory,
+) -> Result<Left, Error> {
     let mut left = Left::default();
     for (index, change) in placing.files[..made].iter().enumerate().rev() {
-        match undo_one(root, change, index, None) {
+        match undo_one(root, change, index, Some(stage)) {
             Ok(true) => {}
             Ok(false) => left.paths.push(change.path().to_string()),
             Err(e) => {
@@ -404,6 +486,9 @@ fn undo_one(
     index: usize,
     stage: Option<&Directory>,
 ) -> Result<bool, Error> {
+    if let Change::Replaced { .. } = change {
+        return undo_replaced(root, change, index, stage);
+    }
     if let (Change::Created { .. }, Some(stage)) = (change, stage) {
         match stage.file(&index.to_string(), false) {
             Ok(_) => return Ok(true),
@@ -446,7 +531,46 @@ fn undo_one(
                 .and_then(|()| file.sync_all())
                 .map_err(|e| Error::io("truncate the transcript", e))?;
         }
+        Change::Replaced { .. } => unreachable!("undone by undo_replaced"),
     }
+    Ok(true)
+}
+
+/// Puts a replaced file's earlier copy back while the file here is the one
+/// placed, or is gone. With no earlier copy kept, the file here was never
+/// moved, or was put back already.
+fn undo_replaced(
+    root: &Path,
+    change: &Change,
+    index: usize,
+    stage: Option<&Directory>,
+) -> Result<bool, Error> {
+    let Change::Replaced { size, sha256, .. } = change else {
+        unreachable!("only a replaced file")
+    };
+    let Some(stage) = stage else {
+        return Ok(false);
+    };
+    match stage.file(&kept(index), false) {
+        Ok(_) => {}
+        Err(Error::NotFound(_)) => return Ok(true),
+        Err(e) => return Err(e),
+    }
+    let (parent, name) = parent(root, change.path(), true)?;
+    match parent.file(&name, false) {
+        Ok(mut file) => {
+            let length = length(&file)?;
+            if length != *size || hash_file(&mut file, 0, length)? != *sha256 {
+                return Ok(false);
+            }
+            drop(file);
+            parent.remove_file(&name)?;
+        }
+        Err(Error::NotFound(_)) => {}
+        Err(e) => return Err(e),
+    }
+    parent.rename_new(stage, &kept(index), &name)?;
+    parent.sync()?;
     Ok(true)
 }
 
@@ -469,6 +593,16 @@ pub(crate) fn checked<L: Layout>(receipt: &Receipt) -> Result<Placing, Error> {
         }
         let digest = match change {
             Change::Created { sha256, .. } => sha256,
+            Change::Replaced {
+                sha256,
+                before_sha256,
+                ..
+            } => {
+                if !L::replaces(path) || !is_digest(before_sha256) {
+                    return Err(invalid());
+                }
+                sha256
+            }
             Change::Appended {
                 before,
                 after,
@@ -481,15 +615,18 @@ pub(crate) fn checked<L: Layout>(receipt: &Receipt) -> Result<Placing, Error> {
                 sha256
             }
         };
-        if digest.len() != 64
-            || !digest
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !is_digest(digest) {
             return Err(invalid());
         }
     }
     Ok(placing)
+}
+
+fn is_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(crate) fn read_journal<L: Layout>(

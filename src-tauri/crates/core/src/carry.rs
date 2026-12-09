@@ -1487,6 +1487,14 @@ pub trait Carry: Send + Sync {
     /// when placement must be refused.
     fn can_place(&self, from: &Version, here: &Version) -> CanPlace;
 
+    /// Whether `conversation`, once placed, can go on in `folder` on this
+    /// machine, or the plain-words reason it cannot, which the card shows
+    /// as the harness not carrying it. Pure and side-effect free. A harness
+    /// whose conversations go on in any folder keeps the default, yes.
+    fn goes_on_in(&self, _conversation: &Conversation, _folder: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Returns the files and harness-produced snapshots that make up
     /// `conversation` under `ctx.account_dir`, with how each entry grows.
     ///

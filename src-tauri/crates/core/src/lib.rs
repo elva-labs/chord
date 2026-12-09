@@ -51,6 +51,7 @@ pub mod adapter;
 pub mod agents;
 pub mod antigravity;
 pub mod antigravity_acp;
+mod antigravity_carry;
 pub mod antigravity_agents;
 pub mod antigravity_history;
 pub mod antigravity_index;
