@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::process::Command;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use chord_core::client::{Connection, OnReset, Peer, CLOSED};
@@ -58,6 +58,14 @@ const NETWORK_LOOK: Duration = Duration::from_secs(1);
 /// How long the first exchange may take: ssh connecting, the daemon
 /// starting, one answer. Past this the machine or the daemon is not there.
 const HELLO: Duration = Duration::from_secs(30);
+
+/// How long a connection that still counts as connected has to answer
+/// once the system wakes, before it is taken for gone.
+const WAKE_ANSWER: Duration = Duration::from_secs(3);
+
+/// How long stopping a machine's sessions may take before it is said not
+/// to have worked.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// Where a path or a pty id points.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,29 +407,112 @@ impl Nudge {
 
     /// Waits until `deadline`, or, where there is none, for as long as it
     /// takes: up to a nudge after `since`, or until the network is not
-    /// `network` any more. Says whether it ended early.
+    /// `network` any more. Says whether it ended early. The network is
+    /// read with the lock let go of, so a nudge is never held up by it.
     fn wait(
         &self,
         since: u64,
         deadline: Option<Instant>,
         network: &BTreeSet<std::net::IpAddr>,
     ) -> bool {
-        let mut count = self.count.lock().expect("nudge lock");
         loop {
-            if *count != since {
-                return true;
+            {
+                let count = self.count.lock().expect("nudge lock");
+                if *count != since {
+                    return true;
+                }
+                let now = Instant::now();
+                if deadline.is_some_and(|deadline| now >= deadline) {
+                    return false;
+                }
+                let step =
+                    deadline.map_or(NETWORK_LOOK, |deadline| (deadline - now).min(NETWORK_LOOK));
+                let count = self.heard.wait_timeout(count, step).expect("nudge lock").0;
+                if *count != since {
+                    return true;
+                }
             }
-            let now = Instant::now();
-            if deadline.is_some_and(|deadline| now >= deadline) {
-                return false;
-            }
-            let step = deadline.map_or(NETWORK_LOOK, |deadline| (deadline - now).min(NETWORK_LOOK));
-            count = self.heard.wait_timeout(count, step).expect("nudge lock").0;
-            if *count == since && chord_core::pair::network_addresses() != *network {
+            if chord_core::pair::network_addresses() != *network {
                 return true;
             }
         }
     }
+}
+
+/// What a connection does when it goes away, with the reason.
+type OnLost = Arc<dyn Fn(&Value) + Send + Sync>;
+
+/// A connection opened for the first time, with what to do when it goes
+/// away, or one opened again.
+#[derive(Clone)]
+enum Opening<'a> {
+    New(OnLost),
+    Again(&'a Arc<Connection>),
+}
+
+/// What the connections need from the app around them: opening a host,
+/// the switches a machine is told, telling the window, and whether there
+/// is a network to try on. Tests stand in for it.
+trait Reach: Send + Sync {
+    /// Opens a host for the first time, with what to do when the
+    /// connection goes away, and hands back the connection and the
+    /// daemon's answer to the hello.
+    fn open(&self, host: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String>;
+    /// Opens a lost connection again, and hands back the daemon's answer
+    /// to the hello.
+    fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String>;
+    /// This machine's notes and agents switches, as a machine is told them.
+    fn switches(&self) -> Option<Value>;
+    /// Tells the window where a host's connection stands.
+    fn tell(&self, host: &str, state: Value);
+    /// Whether there is no network to try on.
+    fn offline(&self, network: &BTreeSet<std::net::IpAddr>) -> bool;
+}
+
+/// The app's own reach: ssh to the host, the switches stored here, and the
+/// window told through events.
+struct AppReach {
+    app: AppHandle,
+}
+
+impl Reach for AppReach {
+    fn open(&self, host: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String> {
+        // A paired machine has the daemon, since the daemon made the token,
+        // and its key can run nothing else; a host from the ssh
+        // configuration gets the daemon put there when it is missing.
+        let files = files()?;
+        if std::env::var_os("CHORD_REMOTE_COMMAND").is_none() && !files.is_saved(host) {
+            let resources = self.app.path().resource_dir().ok();
+            ssh::ensure_daemon(host, resources.as_deref())?;
+        }
+        open(&self.app, host, &files, Opening::New(lost))
+    }
+
+    fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
+        open(&self.app, host, &files()?, Opening::Again(connection)).map(|(_, answer)| answer)
+    }
+
+    fn switches(&self) -> Option<Value> {
+        let home = chord_core::api::home_directory()?;
+        Some(switches(
+            self.app.state::<Arc<chord_core::Core>>().registry(),
+            &home,
+        ))
+    }
+
+    fn tell(&self, host: &str, state: Value) {
+        tell(&self.app, host, state);
+    }
+
+    fn offline(&self, network: &BTreeSet<std::net::IpAddr>) -> bool {
+        network.is_empty() && std::env::var_os("CHORD_REMOTE_COMMAND").is_none()
+    }
+}
+
+/// The app's own files for remotes, under the user's home.
+fn files() -> Result<ssh::Files, String> {
+    let home = chord_core::api::home_directory().ok_or("no home directory")?;
+    Ok(ssh::Files::new(&home))
 }
 
 struct Host {
@@ -431,19 +522,32 @@ struct Host {
     /// Held while a try runs, so the retries and the user's own never
     /// open the same host twice at once.
     trying: Arc<Mutex<()>>,
+    /// Which run of tries is the host's own. Each new run and each
+    /// disconnect moves it on, and a run that sees another number ends,
+    /// so one host never has two.
+    round: u64,
+    /// The last thing the window was told of the host, and when, for a
+    /// window that starts later.
+    told: Option<(Value, Instant)>,
 }
 
 pub struct Remotes {
-    app: AppHandle,
+    reach: Box<dyn Reach>,
+    me: Weak<Remotes>,
     hosts: Mutex<HashMap<String, Host>>,
 }
 
 impl Remotes {
-    pub fn new(app: AppHandle) -> Self {
-        Self {
-            app,
+    pub fn new(app: AppHandle) -> Arc<Self> {
+        Self::with(Box::new(AppReach { app }))
+    }
+
+    fn with(reach: Box<dyn Reach>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            reach,
+            me: me.clone(),
             hosts: Mutex::new(HashMap::new()),
-        }
+        })
     }
 
     /// Returns an already-open connection to `host` without dialing ssh.
@@ -457,8 +561,7 @@ impl Remotes {
 
     /// The app's own files for remotes, under the user's home.
     pub fn files(&self) -> Result<ssh::Files, String> {
-        let home = chord_core::api::home_directory().ok_or("no home directory")?;
-        Ok(ssh::Files::new(&home))
+        files()
     }
 
     /// The connection to a host, opened the first time it is named. Opening
@@ -479,16 +582,13 @@ impl Remotes {
                 _ => Err(format!("Reconnecting to {host}.")),
             };
         }
-        // A paired machine has the daemon, since the daemon made the token,
-        // and its key can run nothing else; a host from the ssh
-        // configuration gets the daemon put there when it is missing.
-        let files = self.files()?;
-        if std::env::var_os("CHORD_REMOTE_COMMAND").is_none() && !files.is_saved(host) {
-            let resources = self.app.path().resource_dir().ok();
-            ssh::ensure_daemon(host, resources.as_deref())?;
-        }
-        let (connection, _) = open(&self.app, host, &files, None)?;
+        let (connection, _) = self.reach.open(host, self.on_lost(host))?;
         self.told_switches(&connection);
+        // Going away before this point is never heard as lost, since there
+        // was no host to lose: it is this call's failure instead.
+        if !connection.is_alive() {
+            return Err(connection.explain("the connection closed"));
+        }
         hosts.insert(
             host.to_string(),
             Host {
@@ -496,42 +596,49 @@ impl Remotes {
                 standing: Standing::Connected,
                 nudge: Arc::new(Nudge::default()),
                 trying: Arc::new(Mutex::new(())),
+                round: 0,
+                told: None,
             },
         );
         Ok(connection)
+    }
+
+    /// What a host's connection does when it goes away: the host is lost.
+    fn on_lost(&self, host: &str) -> OnLost {
+        let me = self.me.clone();
+        let host = host.to_string();
+        Arc::new(move |reason| {
+            if let Some(remotes) = me.upgrade() {
+                remotes.lost(&host, reason);
+            }
+        })
     }
 
     /// The machine checks the notes and agents switches itself, so it is
     /// told this machine's. A daemon that does not know the call keeps its
     /// own.
     fn told_switches(&self, connection: &Connection) {
-        if let Some(home) = chord_core::api::home_directory() {
-            let _ = connection.call_within(
-                "switches",
-                switches(self.app.state::<Arc<chord_core::Core>>().registry(), &home),
-                HELLO,
-            );
+        if let Some(switches) = self.reach.switches() {
+            let _ = connection.call_within("switches", switches, HELLO);
         }
     }
 
     /// Tells every machine reached the notes and agents switches of this
     /// one, as they are stored.
     pub fn follow_switches(&self) {
-        let Some(home) = chord_core::api::home_directory() else {
+        let Some(switches) = self.reach.switches() else {
             return;
         };
         for connection in self.all() {
-            let _ = connection.call(
-                "switches",
-                switches(self.app.state::<Arc<chord_core::Core>>().registry(), &home),
-            );
+            let _ = connection.call("switches", switches.clone());
         }
     }
 
     /// Opens the connection, or says why it cannot, and what the daemon
     /// there calls itself. A host whose connection was lost or let go of
-    /// is tried again now.
-    pub fn connect(self: &Arc<Self>, host: &str) -> Result<Value, String> {
+    /// is tried now; one let go of that does not open is tried again from
+    /// then on, as a lost one is.
+    pub fn connect(&self, host: &str) -> Result<Value, String> {
         ssh::check_name(host, "host")?;
         let known = self
             .hosts
@@ -540,10 +647,19 @@ impl Remotes {
             .get(host)
             .map(|known| known.standing);
         let connection = match known {
-            Some(Standing::Reconnecting | Standing::Disconnected) => {
-                self.set_reconnecting(host);
-                self.attempt(host)?
+            Some(Standing::Disconnected) => {
+                let picked_up = self.set_reconnecting(host);
+                match self.attempt(host) {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        if picked_up {
+                            self.keep_trying(host, 1, Some(error.clone()));
+                        }
+                        return Err(error);
+                    }
+                }
             }
+            Some(Standing::Reconnecting) => self.attempt(host)?,
             _ => self.connection(host)?,
         };
         let version = match connection.peer() {
@@ -554,19 +670,30 @@ impl Remotes {
     }
 
     /// Tries a lost connection again now, or one let go of, without
-    /// waiting for the answer: the window hears how it goes.
-    pub fn retry(self: &Arc<Self>, host: &str) {
+    /// waiting for the answer: the window hears how it goes. A connection
+    /// that went away unheard is lost from here.
+    pub fn retry(&self, host: &str) {
         let standing = self
             .hosts
             .lock()
             .expect("hosts lock")
             .get(host)
-            .map(|known| (known.standing, Arc::clone(&known.nudge)));
+            .map(|known| {
+                (
+                    known.standing,
+                    known.connection.is_alive(),
+                    Arc::clone(&known.nudge),
+                )
+            });
         match standing {
-            Some((Standing::Reconnecting, nudge)) => nudge.nudge(),
-            Some((Standing::Disconnected, _)) => {
-                self.set_reconnecting(host);
-                self.keep_trying(host);
+            Some((Standing::Reconnecting, _, nudge)) => nudge.nudge(),
+            Some((Standing::Disconnected, _, _)) => {
+                if self.set_reconnecting(host) {
+                    self.keep_trying(host, 0, None);
+                }
+            }
+            Some((Standing::Connected, false, _)) => {
+                self.lost(host, &Value::String("the connection closed".into()));
             }
             _ => {}
         }
@@ -582,11 +709,12 @@ impl Remotes {
                 return;
             };
             known.standing = Standing::Disconnected;
+            known.round += 1;
             known.nudge.nudge();
             Arc::clone(&known.connection)
         };
         connection.close();
-        tell(&self.app, host, json!({ "state": "disconnected" }));
+        self.tell(host, json!({ "state": "disconnected" }));
     }
 
     /// Forgets a host altogether, its connection closed.
@@ -598,11 +726,12 @@ impl Remotes {
         }
     }
 
-    /// Stops every session and terminal on a host.
+    /// Stops every session and terminal on a host, waiting at most
+    /// [`STOP_WAIT`] for it to say so.
     pub fn stop_sessions(&self, host: &str) -> Result<(), String> {
         let connection = self.connection(host)?;
         connection
-            .call("sessions_stop_all", Value::Null)
+            .call_within("sessions_stop_all", Value::Null, STOP_WAIT)
             .map(|_| ())
     }
 
@@ -630,18 +759,55 @@ impl Remotes {
             .collect()
     }
 
-    /// The system woke: every lost connection is tried again now.
+    /// Where each host that is not connected stands, as the window was
+    /// last told it, the wait to the next try counted down since: for a
+    /// window that opens or loads again meanwhile.
+    pub fn states(&self) -> Vec<Value> {
+        let hosts = self.hosts.lock().expect("hosts lock");
+        hosts
+            .iter()
+            .filter(|(_, known)| known.standing != Standing::Connected)
+            .filter_map(|(host, known)| {
+                let (state, at) = known.told.as_ref()?;
+                let mut state = state.clone();
+                if let Some(next) = state["nextIn"].as_u64() {
+                    let gone = at.elapsed().as_millis() as u64;
+                    state["nextIn"] = Value::from(next.saturating_sub(gone));
+                }
+                state["host"] = Value::String(host.clone());
+                Some(state)
+            })
+            .collect()
+    }
+
+    /// The system woke: every lost connection is tried again now, and
+    /// every one that still counts as connected is asked to answer within
+    /// [`WAKE_ANSWER`]. One that does not is closed, which loses it, so
+    /// its tries start at once rather than when ssh notices.
     pub fn woke(&self) {
+        let mut asked = Vec::new();
         for known in self.hosts.lock().expect("hosts lock").values() {
-            if known.standing == Standing::Reconnecting {
-                known.nudge.nudge();
+            match known.standing {
+                Standing::Reconnecting => known.nudge.nudge(),
+                Standing::Connected => asked.push(Arc::clone(&known.connection)),
+                Standing::Disconnected => {}
             }
+        }
+        for connection in asked {
+            std::thread::spawn(move || {
+                if connection
+                    .call_within("ping", Value::Null, WAKE_ANSWER)
+                    .is_err()
+                {
+                    connection.close();
+                }
+            });
         }
     }
 
     /// A host's connection went away. Unless the user let go of it, it is
     /// tried again until it opens.
-    fn lost(self: &Arc<Self>, host: &str, reason: &Value) {
+    fn lost(&self, host: &str, reason: &Value) {
         let kept = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             let Some(known) = hosts.get_mut(host) else {
@@ -653,89 +819,118 @@ impl Remotes {
             known.standing = Standing::Reconnecting;
             known.connection.keeps_sessions()
         };
-        tell(
-            &self.app,
+        self.tell(
             host,
             json!({ "state": "reconnecting", "kept": kept, "tries": 0, "trying": true, "nextIn": null, "offline": false, "reason": reason }),
         );
-        self.keep_trying(host);
+        self.keep_trying(host, 0, None);
     }
 
-    fn set_reconnecting(&self, host: &str) {
-        if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
-            if known.standing == Standing::Disconnected {
-                known.standing = Standing::Reconnecting;
+    /// Takes a host let go of back to being reconnected, and tells the
+    /// window. Says whether it was let go of.
+    fn set_reconnecting(&self, host: &str) -> bool {
+        let kept = {
+            let mut hosts = self.hosts.lock().expect("hosts lock");
+            match hosts.get_mut(host) {
+                Some(known) if known.standing == Standing::Disconnected => {
+                    known.standing = Standing::Reconnecting;
+                    known.connection.keeps_sessions()
+                }
+                _ => return false,
             }
+        };
+        self.tell(
+            host,
+            json!({ "state": "reconnecting", "kept": kept, "tries": 0, "trying": true, "nextIn": null, "offline": false }),
+        );
+        true
+    }
+
+    /// Tells the window where a host stands, and keeps it for a window
+    /// that starts later.
+    fn tell(&self, host: &str, state: Value) {
+        if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
+            known.told = Some((state.clone(), Instant::now()));
         }
+        self.reach.tell(host, state);
     }
 
     /// Tries a lost host on a thread of its own until it opens or is let
-    /// go of: at once, then after waits that grow to [`LONGEST_WAIT`].
-    fn keep_trying(self: &Arc<Self>, host: &str) {
-        let remotes = Arc::clone(self);
+    /// go of: at once, or after a wait where `failed` says a try just
+    /// failed, then after waits that grow to [`LONGEST_WAIT`]. Any run of
+    /// tries the host had before ends.
+    fn keep_trying(&self, host: &str, tries: u32, failed: Option<String>) {
+        let round = {
+            let mut hosts = self.hosts.lock().expect("hosts lock");
+            let Some(known) = hosts.get_mut(host) else {
+                return;
+            };
+            known.round += 1;
+            known.nudge.nudge();
+            known.round
+        };
+        let Some(remotes) = self.me.upgrade() else {
+            return;
+        };
         let host = host.to_string();
-        std::thread::spawn(move || remotes.tries(&host));
+        std::thread::spawn(move || remotes.tries(&host, round, tries, failed));
     }
 
-    fn tries(self: &Arc<Self>, host: &str) {
-        let mut tries: u32 = 0;
+    fn tries(&self, host: &str, round: u64, mut tries: u32, mut failed: Option<String>) {
         loop {
-            let Some((nudge, kept)) = self.reconnecting(host) else {
+            let Some((nudge, kept)) = self.reconnecting(host, round) else {
                 return;
             };
             let network = chord_core::pair::network_addresses();
             let since = nudge.now();
-            if network.is_empty() && std::env::var_os("CHORD_REMOTE_COMMAND").is_none() {
+            if let Some(reason) = failed.take() {
+                let wait = wait_after(tries);
+                self.tell(
+                    host,
+                    json!({ "state": "reconnecting", "kept": kept, "tries": tries, "trying": false, "nextIn": wait.as_millis() as u64, "offline": false, "reason": reason }),
+                );
+                nudge.wait(since, Some(Instant::now() + wait), &network);
+                continue;
+            }
+            if self.reach.offline(&network) {
                 // On no network, nothing is tried and no wait grows: the
                 // next try is when there is one.
-                tell(
-                    &self.app,
+                self.tell(
                     host,
                     json!({ "state": "reconnecting", "kept": kept, "tries": tries, "trying": false, "nextIn": null, "offline": true }),
                 );
                 nudge.wait(since, None, &network);
                 continue;
             }
-            tell(
-                &self.app,
+            self.tell(
                 host,
                 json!({ "state": "reconnecting", "kept": kept, "tries": tries, "trying": true, "nextIn": null, "offline": false }),
             );
-            let failed = match self.attempt(host) {
+            match self.attempt(host) {
                 Ok(_) => return,
-                Err(error) => error,
-            };
-            let Some((nudge, kept)) = self.reconnecting(host) else {
-                return;
-            };
-            tries += 1;
-            let wait = wait_after(tries);
-            tell(
-                &self.app,
-                host,
-                json!({ "state": "reconnecting", "kept": kept, "tries": tries, "trying": false, "nextIn": wait.as_millis() as u64, "offline": false, "reason": failed }),
-            );
-            nudge.wait(
-                since.max(nudge.now()),
-                Some(Instant::now() + wait),
-                &network,
-            );
+                Err(error) => {
+                    tries += 1;
+                    failed = Some(error);
+                }
+            }
         }
     }
 
     /// The host's nudge and whether its sessions go on without it, while
-    /// it is being reconnected.
-    fn reconnecting(&self, host: &str) -> Option<(Arc<Nudge>, bool)> {
+    /// it is being reconnected by the run of tries `round`.
+    fn reconnecting(&self, host: &str, round: u64) -> Option<(Arc<Nudge>, bool)> {
         let hosts = self.hosts.lock().expect("hosts lock");
         let known = hosts.get(host)?;
-        (known.standing == Standing::Reconnecting)
+        (known.standing == Standing::Reconnecting && known.round == round)
             .then(|| (Arc::clone(&known.nudge), known.connection.keeps_sessions()))
     }
 
     /// One try at opening a lost host again, with the hello naming where
     /// this end was. Once it opens, the ptys shown here are asked for what
-    /// they wrote meanwhile, and the window is told what it missed.
-    fn attempt(self: &Arc<Self>, host: &str) -> Result<Arc<Connection>, String> {
+    /// they wrote meanwhile, and the window is told what it missed. A
+    /// connection that went away again before the host counts as connected
+    /// is a failed try, since its going away was not heard as lost.
+    fn attempt(&self, host: &str) -> Result<Arc<Connection>, String> {
         let (connection, trying) = {
             let hosts = self.hosts.lock().expect("hosts lock");
             let known = hosts.get(host).ok_or("no such host")?;
@@ -749,13 +944,13 @@ impl Remotes {
             .get(host)
             .map(|known| known.standing)
         {
-            Some(Standing::Connected) => return Ok(connection),
+            Some(Standing::Connected) if connection.is_alive() => return Ok(connection),
             Some(Standing::Reconnecting) => {}
+            Some(Standing::Connected) => return Err(format!("Reconnecting to {host}.")),
             _ => return Err(format!("Disconnected from {host}.")),
         }
         let before = connection.instance();
-        let files = self.files()?;
-        let (connection, answer) = open(&self.app, host, &files, Some(&connection))?;
+        let answer = self.reach.reopen(host, &connection)?;
         self.told_switches(&connection);
         let resumed = answer["resumed"] == true;
         let same = before.is_some() && connection.instance() == before;
@@ -775,7 +970,13 @@ impl Remotes {
         {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             match hosts.get_mut(host) {
+                // The connection's going away is heard as lost only once
+                // the host counts as connected, so it is looked at under
+                // the same lock that makes it so.
                 Some(known) if known.standing == Standing::Reconnecting => {
+                    if !connection.is_alive() {
+                        return Err(connection.explain("the connection closed"));
+                    }
                     known.standing = Standing::Connected;
                 }
                 // Let go of while the try ran.
@@ -785,7 +986,7 @@ impl Remotes {
                 }
             }
         }
-        tell(&self.app, host, back(host, &answer, same, &ended));
+        self.tell(host, back(host, &answer, same, &ended));
         Ok(connection)
     }
 }
@@ -844,18 +1045,18 @@ fn open(
     app: &AppHandle,
     host: &str,
     files: &ssh::Files,
-    again: Option<&Arc<Connection>>,
+    opening: Opening,
 ) -> Result<(Arc<Connection>, Value), String> {
     let Some(saved) = files.saved_target(host) else {
-        return open_at(app, host, files, None, again);
+        return open_at(app, host, files, None, opening);
     };
     if std::env::var_os("CHORD_REMOTE_COMMAND").is_some() {
-        return open_at(app, host, files, None, again);
+        return open_at(app, host, files, None, opening);
     }
     let addresses = saved.addresses();
     let mut failures = Vec::new();
     for address in &addresses {
-        match open_at(app, host, files, Some((&saved, address)), again) {
+        match open_at(app, host, files, Some((&saved, address)), opening.clone()) {
             Ok(opened) => {
                 let _ = files.remember_address(host, address);
                 return Ok(opened);
@@ -903,12 +1104,10 @@ fn switches(registry: &chord_core::adapter::Registry, home: &std::path::Path) ->
 /// What a connection does with what the far end says: events go to the
 /// window with the host put back on, and the connection going away is the
 /// host lost.
-fn heard(app: AppHandle, host: String) -> chord_core::client::OnEvent {
+fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEvent {
     Box::new(move |event, payload| {
         if event == CLOSED {
-            if let Some(remotes) = app.try_state::<Arc<Remotes>>() {
-                remotes.lost(&host, &payload);
-            }
+            lost(&payload);
         } else if event == chord_core::settings::SETTINGS_CHANGED
             || event == chord_core::settings::SETTINGS_MISSING
             || event == chord_core::styles::USER_STYLES_CHANGED
@@ -927,15 +1126,17 @@ fn open_at(
     host: &str,
     files: &ssh::Files,
     at: Option<(&ssh::Saved, &str)>,
-    again: Option<&Arc<Connection>>,
+    opening: Opening,
 ) -> Result<(Arc<Connection>, Value), String> {
     let mut command = transport(host, files, at)?;
-    let connection = match again {
-        Some(connection) => {
+    let connection = match opening {
+        Opening::Again(connection) => {
             connection.reopen(&mut command)?;
             Arc::clone(connection)
         }
-        None => Connection::open(&mut command, heard(app.clone(), host.to_string()))?,
+        Opening::New(lost) => {
+            Connection::open(&mut command, heard(app.clone(), host.to_string(), lost))?
+        }
     };
     // The first exchange proves the daemon is there and agrees a protocol.
     // An ssh that could not get in has said why on stderr, and that is the
@@ -1689,5 +1890,249 @@ mod tests {
             conflict["entry"]["token"]["project"],
             json!("ssh://lab/srv/api")
         );
+    }
+}
+
+/// The retries' state machine, run against processes that stand in for a
+/// machine: one that answers, one that never does, one that is gone as
+/// soon as it opens, and tries that fail.
+#[cfg(all(test, unix))]
+mod standing_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    enum Plan {
+        /// Answers every call.
+        Answers,
+        /// Never says anything.
+        Silent,
+        /// Opens, and is gone before the try ends.
+        GoneInTry,
+        Fails(&'static str),
+        /// Fails after a while.
+        Slow(Duration, &'static str),
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        plans: Mutex<VecDeque<Plan>>,
+        told: Arc<Mutex<Vec<Value>>>,
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl Fake {
+        fn next(&self) -> Result<Command, String> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
+            let plan = self.plans.lock().unwrap().pop_front().expect("a plan");
+            let script = match plan {
+                Plan::Answers => {
+                    r#"while IFS= read -r line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{}}\n' "$id"; done"#
+                }
+                Plan::Silent => "sleep 30",
+                Plan::GoneInTry => "exit 0",
+                Plan::Fails(why) => return Err(why.to_string()),
+                Plan::Slow(wait, why) => {
+                    std::thread::sleep(wait);
+                    return Err(why.to_string());
+                }
+            };
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            Ok(command)
+        }
+
+        /// A process that is gone at once has gone before the caller sees
+        /// it, as one that drops while the try finishes would.
+        fn settled(connection: &Connection, script_exits: bool) {
+            if script_exits {
+                until(|| !connection.is_alive());
+            }
+        }
+    }
+
+    impl Reach for Fake {
+        fn open(&self, _: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String> {
+            let mut command = self.next()?;
+            let exits = command.get_args().any(|arg| arg == "exit 0");
+            let connection = Connection::open(
+                &mut command,
+                Box::new(move |event, payload| {
+                    if event == CLOSED {
+                        lost(&payload);
+                    }
+                }),
+            )?;
+            Self::settled(&connection, exits);
+            Ok((connection, json!({})))
+        }
+
+        fn reopen(&self, _: &str, connection: &Arc<Connection>) -> Result<Value, String> {
+            let mut command = self.next()?;
+            let exits = command.get_args().any(|arg| arg == "exit 0");
+            connection.reopen(&mut command)?;
+            Self::settled(connection, exits);
+            Ok(json!({}))
+        }
+
+        fn switches(&self) -> Option<Value> {
+            None
+        }
+
+        fn tell(&self, host: &str, mut state: Value) {
+            state["host"] = Value::String(host.to_string());
+            self.told.lock().unwrap().push(state);
+        }
+
+        fn offline(&self, _: &BTreeSet<std::net::IpAddr>) -> bool {
+            false
+        }
+    }
+
+    fn until(done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            assert!(Instant::now() < deadline, "never happened");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn remotes(plans: Vec<Plan>) -> (Arc<Remotes>, Arc<Mutex<Vec<Value>>>, Arc<AtomicUsize>) {
+        let fake = Fake {
+            plans: Mutex::new(plans.into()),
+            ..Fake::default()
+        };
+        let told = Arc::clone(&fake.told);
+        let opens = Arc::clone(&fake.opens);
+        (Remotes::with(Box::new(fake)), told, opens)
+    }
+
+    /// Waits for the host to be connected again, nudging its tries so no
+    /// wait between them is sat out.
+    fn back(remotes: &Remotes) {
+        until(|| {
+            remotes.retry("lab");
+            remotes.live_connection("lab").is_some()
+        });
+    }
+
+    fn drop_connection(remotes: &Remotes) {
+        remotes.connection("lab").unwrap().close();
+    }
+
+    #[test]
+    fn a_connection_gone_as_its_try_ends_is_tried_again() {
+        let (remotes, told, opens) = remotes(vec![Plan::Answers, Plan::GoneInTry, Plan::Answers]);
+        remotes.connection("lab").unwrap();
+        drop_connection(&remotes);
+        // Nothing nudges the tries here: retrying is what would find the
+        // dead connection otherwise.
+        until(|| remotes.live_connection("lab").is_some());
+        assert_eq!(opens.load(Ordering::SeqCst), 3);
+        assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
+        assert!(remotes.connection("lab").is_ok());
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_first_opening_already_gone_is_that_call_s_failure() {
+        let (remotes, _, _) = remotes(vec![Plan::GoneInTry, Plan::Answers]);
+        assert!(remotes.connection("lab").is_err());
+        assert!(remotes.connection("lab").is_ok());
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn connecting_a_host_let_go_of_that_does_not_open_keeps_trying_it() {
+        let (remotes, told, _) = remotes(vec![
+            Plan::Answers,
+            Plan::Fails("no route to host"),
+            Plan::Answers,
+        ]);
+        remotes.connection("lab").unwrap();
+        remotes.disconnect("lab");
+        assert_eq!(remotes.connect("lab").unwrap_err(), "no route to host");
+        {
+            let told = told.lock().unwrap();
+            let last = told.last().unwrap();
+            assert_eq!(last["state"], "reconnecting", "{last}");
+        }
+        back(&remotes);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_disconnect_and_connect_while_a_try_runs_leave_one_run_of_tries() {
+        let (remotes, told, _) = remotes(vec![
+            Plan::Answers,
+            Plan::Slow(Duration::from_millis(500), "slow"),
+            Plan::Fails("again"),
+        ]);
+        remotes.connection("lab").unwrap();
+        drop_connection(&remotes);
+        // The first run is inside its slow try when the user lets go and
+        // connects again.
+        std::thread::sleep(Duration::from_millis(150));
+        remotes.disconnect("lab");
+        remotes.retry("lab");
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["reason"] == "again")
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let waits: Vec<Value> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|state| !state["nextIn"].is_null())
+            .cloned()
+            .collect();
+        assert_eq!(waits.len(), 1, "{waits:?}");
+        assert_eq!(waits[0]["reason"], "again");
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn waking_loses_a_connection_that_no_longer_answers() {
+        let (remotes, told, _) = remotes(vec![Plan::Silent, Plan::Answers]);
+        remotes.connection("lab").unwrap();
+        remotes.woke();
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["state"] == "reconnecting")
+        });
+        back(&remotes);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn waking_leaves_a_connection_that_answers_alone() {
+        let (remotes, told, opens) = remotes(vec![Plan::Answers]);
+        remotes.connection("lab").unwrap();
+        remotes.woke();
+        std::thread::sleep(WAKE_ANSWER + Duration::from_millis(500));
+        assert!(told.lock().unwrap().is_empty());
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_window_that_starts_later_hears_where_a_host_stands() {
+        let (remotes, _, _) = remotes(vec![Plan::Answers, Plan::Answers]);
+        remotes.connection("lab").unwrap();
+        assert!(remotes.states().is_empty());
+        remotes.disconnect("lab");
+        assert_eq!(
+            remotes.states(),
+            [json!({ "state": "disconnected", "host": "lab" })]
+        );
+        remotes.retry("lab");
+        back(&remotes);
+        assert!(remotes.states().is_empty());
+        remotes.forget("lab");
     }
 }

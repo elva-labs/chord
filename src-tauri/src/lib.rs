@@ -3715,6 +3715,46 @@ fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
     remotes.retry(&host);
 }
 
+/// Where each host that is not connected stands, as `remote_state` last
+/// said, for a window that starts while one is away.
+#[tauri::command]
+fn remote_states(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
+    remotes.states()
+}
+
+/// Shows a terminal that runs on another machine but that this run of the
+/// app never had, one kept from before the app last ended or the window
+/// last loaded: its bytes go to `on_output` from the start of what the
+/// machine still keeps. Fails where the machine runs no such terminal.
+#[tauri::command]
+async fn pty_reattach(
+    remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
+    id: String,
+    on_output: Channel,
+) -> Result<(), String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let Route::Remote { host, rest } = route(&id) else {
+            return Err("only a terminal on another machine is kept".to_string());
+        };
+        let connection = remotes.connection(&host)?;
+        connection.attach_terminal(
+            &rest,
+            to_channel(on_output.clone()),
+            Some(remote::reset_to(app.clone(), &host, &rest, on_output)),
+        );
+        match connection.call("pty_attach", json!({ "id": rest, "from": 0 })) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                connection.detach_terminal(&rest);
+                Err(error)
+            }
+        }
+    })
+    .await
+}
+
 /// Stops every session and terminal on a host.
 #[tauri::command]
 async fn remote_stop_sessions(
@@ -3854,7 +3894,7 @@ pub fn run() {
                 }
             }
             app.manage(core);
-            let remotes = Arc::new(Remotes::new(app.handle().clone()));
+            let remotes = Remotes::new(app.handle().clone());
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
                 move || remotes.woke()
@@ -4086,6 +4126,8 @@ pub fn run() {
             remote_connect,
             remote_disconnect,
             remote_retry,
+            remote_states,
+            pty_reattach,
             remote_stop_sessions,
             remote_dirs,
             remote_hosts,
