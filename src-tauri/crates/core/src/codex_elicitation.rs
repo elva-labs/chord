@@ -170,12 +170,8 @@ fn takes(property: &Value) -> Option<(Takes, Vec<QuestionOption>)> {
         "string" if property.get("enum").is_some() => {
             let values = strings(&property["enum"])?;
             let labels = match property.get("enumNames") {
-                Some(Value::Null) | None => values.iter().map(|value| kept(value)).collect(),
-                Some(names) => strings(names)
-                    .filter(|names| names.len() == values.len())?
-                    .iter()
-                    .map(|name| kept(name))
-                    .collect(),
+                Some(Value::Null) | None => labels(&values)?,
+                Some(names) => labels(&strings(names).filter(|names| names.len() == values.len())?)?,
             };
             picks(values, labels, false)
         }
@@ -202,7 +198,7 @@ fn takes(property: &Value) -> Option<(Takes, Vec<QuestionOption>)> {
                 picks(values, labels, true)
             } else if items["type"] == "string" {
                 let values = strings(&items["enum"])?;
-                let labels = values.iter().map(|value| kept(value)).collect();
+                let labels = labels(&values)?;
                 picks(values, labels, true)
             } else {
                 None
@@ -218,11 +214,21 @@ fn titled(list: &Value) -> Option<(Vec<String>, Vec<String>)> {
         .iter()
         .map(|each| {
             let value = each["const"].as_str()?.to_string();
-            let title = words(&each["title"]).unwrap_or_else(|| kept(&value));
+            let title = words(&each["title"]).or_else(|| label(&value))?;
             Some((value, title))
         })
         .collect::<Option<Vec<_>>>()
         .map(|pairs| pairs.into_iter().unzip())
+}
+
+/// The labels choices are shown and answered by: trimmed, as answers
+/// are, so a choice reads as it is picked. None where one has no words.
+fn labels(texts: &[String]) -> Option<Vec<String>> {
+    texts.iter().map(|text| label(text)).collect()
+}
+
+fn label(text: &str) -> Option<String> {
+    words(&Value::from(text))
 }
 
 fn strings(list: &Value) -> Option<Vec<String>> {
@@ -545,6 +551,10 @@ mod tests {
             json!({"type": "object", "properties": {"a": {"type": "string", "enum": ["x", "y"], "enumNames": ["Same", "Same"]}}}),
             json!({"type": "object", "properties": {"a": {"type": "string", "enum": ["x", "y"], "enumNames": ["One"]}}}),
             json!({"type": "object", "properties": {"a": {}}}),
+            json!({"type": "object", "properties": {"a": {"type": "string", "enum": ["main", "main "]}}}),
+            json!({"type": "object", "properties": {"a": {"type": "string", "enum": ["x", " "]}}}),
+            json!({"type": "object", "properties": {"a": {"type": "string", "oneOf": [{"const": "x", "title": " X "}, {"const": "y", "title": "X"}]}}}),
+            json!({"type": "object", "properties": {"a": {"type": "array", "items": {"type": "string", "enum": ["", "b"]}}}}),
             json!({"type": "array"}),
         ] {
             assert!(drawn(schema.clone()).is_none(), "{schema}");
@@ -563,6 +573,19 @@ mod tests {
             params["mode"] = json!(mode);
             assert!(form(&params, &line).is_none(), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_choice_is_shown_and_answered_by_its_trimmed_words() {
+        let (form, questions) = drawn(json!({"type": "object", "properties": {
+            "branch": {"type": "string", "enum": [" main", "dev"]}
+        }}))
+        .unwrap();
+        assert_eq!(questions[0].options[0].label, "main");
+        assert_eq!(
+            form.content(&answers(&[&["main"]])).unwrap(),
+            json!({"branch": " main"})
+        );
     }
 
     #[test]
