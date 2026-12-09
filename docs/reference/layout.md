@@ -226,26 +226,28 @@ The agent pane is a character grid, and below a certain width a TUI stops
 being usable. It is the last pane to lose room and the only one that can
 never be closed.
 
-| Content width, macOS | Windows and Linux | Layout                                        |
-| -------------------- | ----------------- | --------------------------------------------- |
-| 816 and up           | 876 and up        | All three panes                               |
-| 722 to 816           | 746 to 876        | Sessions folds                                |
-| Under 722            | Under 746         | Changes folds away too, agent beside the fold |
+| Content width         | Layout                                                    |
+| --------------------- | --------------------------------------------------------- |
+| 876 and up            | All three panes                                           |
+| 608 to 876            | Changes goes, sessions stays open beside the agent        |
+| Under 608             | Sessions folds too, agent beside the fold                 |
 
-On macOS the folded column holds the window's buttons and is wider, as
-[folded, not gone](#folded-not-gone) says; the figures are the modern
-look's, and the terminal look's narrower fold lets the changes pane stay
-down to 710. The window's minimum width is the narrow fold's 686 plus the
-frame's widest padding, 706, which stays under half of a 1440-wide display
-so macOS split-screen still accepts the window. A unit test keeps the
-window configuration and the layout's numbers in step. The changes pane
-needs 60 pixels more on Windows and Linux and the fold is wider on macOS,
-so at the window's minimum the changes pane folds away and the agent
-stands beside the fold.
+The sessions pane keeps 240 pixels, or the narrower width it was dragged
+to, until the window cannot hold it beside the agent. The changes pane
+gives way first: it narrows to its least width and then goes. The changes
+pane needs 60 pixels more on Windows and Linux. With the sessions pane
+folded by its toggle, the changes pane needs 686 on Windows and Linux's
+fold and 722 on macOS's modern look, where the folded column holds the
+window's buttons and is wider, as [folded, not gone](#folded-not-gone)
+says. The window's minimum width is the narrow fold's 686 plus the frame's
+widest padding, 706, which stays under half of a 1440-wide display so macOS
+split-screen still accepts the window. A unit test keeps the window
+configuration and the layout's numbers in step.
 
-Within a shape, the changes pane gives width up before the sessions pane.
-The sessions pane opens 300 pixels wide, room for a session's name beside
-its time, and keeps whatever width it is dragged to.
+Within a shape, the changes pane gives width up before the sessions pane,
+which narrows only down to 240. The sessions pane opens 300 pixels wide,
+room for a session's name beside its time, and keeps whatever width it is
+dragged to.
 
 While editing the editor comes before the agent. When the window cannot give
 the editor 640 pixels with everything open, the sessions pane folds, forced
