@@ -61,7 +61,17 @@ const HELLO: Duration = Duration::from_secs(30);
 
 /// How long a connection that still counts as connected has to answer
 /// once the system wakes, before it is taken for gone.
-const WAKE_ANSWER: Duration = Duration::from_secs(3);
+const WAKE_ANSWER: Duration = Duration::from_secs(5);
+/// How long after a wake there may be no network yet before the hosts are
+/// left to ssh's own checks.
+const WAKE_NETWORK: Duration = Duration::from_secs(30);
+/// How long the network is back before a host is asked to answer.
+#[cfg(not(test))]
+const WAKE_SETTLE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const WAKE_SETTLE: Duration = Duration::from_millis(100);
+/// How often the network is looked at while it is waited for.
+const WAKE_LOOK: Duration = Duration::from_millis(250);
 
 /// How long stopping a machine's sessions may take before it is said not
 /// to have worked.
@@ -784,24 +794,61 @@ impl Remotes {
     /// every one that still counts as connected is asked to answer within
     /// [`WAKE_ANSWER`]. One that does not is closed, which loses it, so
     /// its tries start at once rather than when ssh notices.
+    ///
+    /// The asking waits for the network to be back, and for it to have
+    /// been back [`WAKE_SETTLE`], since a system says it woke before it
+    /// has joined its network; with no network within [`WAKE_NETWORK`],
+    /// nothing is asked, and ssh finds a dead connection itself. A host
+    /// whose daemon does not keep its sessions is not asked, since closing
+    /// its connection would end them. A connection opened again while it
+    /// was asked is not closed for the opening it replaced.
     pub fn woke(&self) {
         let mut asked = Vec::new();
         for known in self.hosts.lock().expect("hosts lock").values() {
             match known.standing {
                 Standing::Reconnecting => known.nudge.nudge(),
-                Standing::Connected => asked.push(Arc::clone(&known.connection)),
-                Standing::Disconnected => {}
+                Standing::Connected if known.connection.keeps_sessions() => {
+                    let connection = Arc::clone(&known.connection);
+                    let opening = connection.opening();
+                    asked.push((connection, opening));
+                }
+                Standing::Connected | Standing::Disconnected => {}
             }
         }
-        for connection in asked {
-            std::thread::spawn(move || {
-                if connection
-                    .call_within("ping", Value::Null, WAKE_ANSWER)
-                    .is_err()
-                {
-                    connection.close();
-                }
-            });
+        if asked.is_empty() {
+            return;
+        }
+        let me = self.me.clone();
+        std::thread::spawn(move || {
+            match me.upgrade() {
+                Some(remotes) if remotes.network_within(WAKE_NETWORK) => {}
+                _ => return,
+            }
+            std::thread::sleep(WAKE_SETTLE);
+            for (connection, opening) in asked {
+                std::thread::spawn(move || {
+                    if connection
+                        .call_within("ping", Value::Null, WAKE_ANSWER)
+                        .is_err()
+                    {
+                        connection.close_opening(opening);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Waits up to `within` for there to be a network to reach a host on.
+    fn network_within(&self, within: Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            if !self.reach.offline(&chord_core::pair::network_addresses()) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(WAKE_LOOK);
         }
     }
 
@@ -1900,13 +1947,17 @@ mod tests {
 mod standing_tests {
     use super::*;
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     enum Plan {
-        /// Answers every call.
+        /// Answers every call, as a daemon that keeps its sessions.
         Answers,
-        /// Never says anything.
+        /// Answers its hello, as a daemon that keeps its sessions, then
+        /// never says anything.
         Silent,
+        /// Answers its hello, as a daemon that does not keep its sessions,
+        /// then never says anything.
+        Forgets,
         /// Opens, and is gone before the try ends.
         GoneInTry,
         Fails(&'static str),
@@ -1919,6 +1970,7 @@ mod standing_tests {
         plans: Mutex<VecDeque<Plan>>,
         told: Arc<Mutex<Vec<Value>>>,
         opens: Arc<AtomicUsize>,
+        offline: Arc<AtomicBool>,
     }
 
     impl Fake {
@@ -1927,9 +1979,14 @@ mod standing_tests {
             let plan = self.plans.lock().unwrap().pop_front().expect("a plan");
             let script = match plan {
                 Plan::Answers => {
-                    r#"while IFS= read -r line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{}}\n' "$id"; done"#
+                    r#"while IFS= read -r line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{"instance":"i-1"}}\n' "$id"; done"#
                 }
-                Plan::Silent => "sleep 30",
+                Plan::Silent => {
+                    r#"IFS= read -r line; id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{"instance":"i-1"}}\n' "$id"; exec sleep 30"#
+                }
+                Plan::Forgets => {
+                    r#"IFS= read -r line; id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{}}\n' "$id"; exec sleep 30"#
+                }
                 Plan::GoneInTry => "exit 0",
                 Plan::Fails(why) => return Err(why.to_string()),
                 Plan::Slow(wait, why) => {
@@ -1940,6 +1997,15 @@ mod standing_tests {
             let mut command = Command::new("sh");
             command.args(["-c", script]);
             Ok(command)
+        }
+
+        /// The hello a daemon is opened with, which says whether it keeps
+        /// its sessions; a process that is gone at once is not asked.
+        fn hello(connection: &Connection, exits: bool) -> Result<Value, String> {
+            if exits {
+                return Ok(json!({}));
+            }
+            connection.hello(json!({}), Duration::from_secs(5))
         }
 
         /// A process that is gone at once has gone before the caller sees
@@ -1964,7 +2030,8 @@ mod standing_tests {
                 }),
             )?;
             Self::settled(&connection, exits);
-            Ok((connection, json!({})))
+            let hello = Self::hello(&connection, exits)?;
+            Ok((connection, hello))
         }
 
         fn reopen(&self, _: &str, connection: &Arc<Connection>) -> Result<Value, String> {
@@ -1972,7 +2039,7 @@ mod standing_tests {
             let exits = command.get_args().any(|arg| arg == "exit 0");
             connection.reopen(&mut command)?;
             Self::settled(connection, exits);
-            Ok(json!({}))
+            Self::hello(connection, exits)
         }
 
         fn switches(&self) -> Option<Value> {
@@ -1985,7 +2052,7 @@ mod standing_tests {
         }
 
         fn offline(&self, _: &BTreeSet<std::net::IpAddr>) -> bool {
-            false
+            self.offline.load(Ordering::SeqCst)
         }
     }
 
@@ -2114,9 +2181,44 @@ mod standing_tests {
         let (remotes, told, opens) = remotes(vec![Plan::Answers]);
         remotes.connection("lab").unwrap();
         remotes.woke();
-        std::thread::sleep(WAKE_ANSWER + Duration::from_millis(500));
+        std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
         assert!(told.lock().unwrap().is_empty());
         assert_eq!(opens.load(Ordering::SeqCst), 1);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn waking_never_closes_a_machine_that_does_not_keep_its_sessions() {
+        let (remotes, told, _) = remotes(vec![Plan::Forgets]);
+        remotes.connection("lab").unwrap();
+        remotes.woke();
+        std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
+        assert!(told.lock().unwrap().is_empty());
+        assert!(remotes.live_connection("lab").is_some());
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn waking_asks_once_the_network_is_back() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Silent, Plan::Answers].into()),
+            ..Fake::default()
+        };
+        let (told, offline) = (Arc::clone(&fake.told), Arc::clone(&fake.offline));
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        offline.store(true, Ordering::SeqCst);
+        remotes.woke();
+        std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
+        assert!(told.lock().unwrap().is_empty());
+        offline.store(false, Ordering::SeqCst);
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["state"] == "reconnecting")
+        });
+        back(&remotes);
         remotes.forget("lab");
     }
 
