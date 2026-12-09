@@ -63,6 +63,7 @@ test("files that are off show their commands, what they can do and an off switch
     "grok login",
     "grok auth status",
     ".grok/hooks.json",
+    'GROK_TELEMETRY=0 GROK_CLIENT="chord app"',
   ]);
   await expect(grok.locator(".k")).toHaveText([
     "In Chord",
@@ -74,10 +75,11 @@ test("files that are off show their commands, what they can do and an off switch
     "Sign in",
     "Status",
     "Hooks file",
+    "Env",
   ]);
   await expect(grok.locator(".ph").first()).toHaveText("{session}");
   // A command reads as run, arguments as added to a start, and the hooks
-  // file as a path.
+  // file and the environment with no sign.
   const sign = (at: number) =>
     grok
       .getByTestId("manifest-command")
@@ -87,6 +89,7 @@ test("files that are off show their commands, what they can do and an off switch
   expect(await sign(3)).toBe('"+ "');
   expect(await sign(5)).toBe('"$ "');
   expect(await sign(8)).toBe("none");
+  expect(await sign(9)).toBe("none");
   // The ability line stays last, under the commands.
   const lastCommand = await grok.getByTestId("manifest-command").last().boundingBox();
   const can = await grok.locator(".can").boundingBox();
@@ -95,7 +98,8 @@ test("files that are off show their commands, what they can do and an off switch
   await expect(grok.locator(".v")).toHaveCount(0);
 
   const kilo = row(page, "kilo.toml");
-  await expect(kilo.locator(".k")).toHaveText(["In a terminal", "Resume", "Prompt", "Version"]);
+  await expect(kilo.locator(".k")).toHaveText(["In a terminal", "Resume", "Prompt", "Version", "Sign in"]);
+  await expect(kilo.getByTestId("manifest-command").last()).toHaveText("kilo");
   await expect(kilo.getByTestId("manifest-command").nth(2)).toHaveText("--prompt {prompt}");
   await expect(kilo).toContainText(
     "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.",

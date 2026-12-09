@@ -561,12 +561,14 @@
     padding-right: 9px;
   }
 
-  /* Arguments added to a start read as added, and a path is no command. */
+  /* Arguments added to a start read as added, and a path or an
+     environment is no command. */
   .cmds .cmd.add code::before {
     content: "+ ";
   }
 
-  .cmds .cmd.path code::before {
+  .cmds .cmd.path code::before,
+  .cmds .cmd.env code::before {
     content: none;
   }
 

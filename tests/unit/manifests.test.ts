@@ -128,6 +128,7 @@ describe("a harness file's row", () => {
         signInBrowser: "wren login --web",
         status: "wren whoami",
         hooksFile: ".wren/hooks.json",
+        env: "WREN_HOOKS=0",
       },
       null,
     );
@@ -143,6 +144,7 @@ describe("a harness file's row", () => {
       { label: "Sign in (browser)", text: "wren login --web", kind: "run" },
       { label: "Status", text: "wren whoami", kind: "run" },
       { label: "Hooks file", text: ".wren/hooks.json", kind: "path" },
+      { label: "Env", text: "WREN_HOOKS=0", kind: "env" },
     ]);
     expect(row.kind === "harness" && row.hash).toBe("aa11");
   });

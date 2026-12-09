@@ -19,8 +19,9 @@ import type { Icon } from "$lib/setupRows";
 
 /** One of the things a harness's switch approves. The commands are
     labelled as the Sessions tab names where a session runs. A `run` is a
-    whole command line, an `add` the arguments added to a start, and a
-    `path` the hooks file inside a project. */
+    whole command line, an `add` the arguments added to a start, a `path`
+    the hooks file inside a project, and an `env` what its conversation
+    sets in the environment, as `KEY=value` entries. */
 export interface ManifestCommand {
   label:
     | "In Chord"
@@ -34,9 +35,10 @@ export interface ManifestCommand {
     | "Sign in"
     | "Sign in (browser)"
     | "Status"
-    | "Hooks file";
+    | "Hooks file"
+    | "Env";
   text: string;
-  kind: "run" | "add" | "path";
+  kind: "run" | "add" | "path" | "env";
 }
 
 export type ManifestRow =
@@ -109,6 +111,7 @@ function approved(harness: ManifestHarness): ManifestCommand[] {
     ["Sign in (browser)", harness.signInBrowser, "run"],
     ["Status", harness.status, "run"],
     ["Hooks file", harness.hooksFile, "path"],
+    ["Env", harness.env, "env"],
   ];
   return all.flatMap(([label, text, kind]) => (text ? [{ label, text, kind }] : []));
 }

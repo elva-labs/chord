@@ -265,6 +265,9 @@ export interface ManifestHarness {
   status?: string | null;
   /** The file inside a project its hooks are written to, where it has one. */
   hooksFile?: string | null;
+  /** What its conversation sets in the environment, as `KEY=value`
+      entries, where it sets anything. */
+  env?: string | null;
   /** The SHA-256 of the file as listed, which turning it on approves. */
   hash?: string | null;
   /** Whether its conversations run in Chord, and whether Chord hears its
