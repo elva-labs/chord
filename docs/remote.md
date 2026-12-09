@@ -227,8 +227,12 @@ the computer has no network at all it waits for one rather than trying.
 A connection that dropped while the computer slept often still looks open
 when it wakes, since ssh notices a dead connection only after a minute or
 more. So on waking the desktop asks every connected machine to answer
-within 3 seconds, and takes one that does not for lost, which starts its
-tries at once. macOS says when it wakes. Linux and Windows say nothing an
+within 5 seconds, and takes one that does not for lost, which starts its
+tries at once. A system says it woke before it has joined its network, so
+the asking waits up to 30 seconds for a network, and then 3 seconds more;
+with none by then it asks nothing, and leaves a dead connection to ssh. A
+machine whose daemon does not keep its sessions is never asked, since
+losing its connection would end them. macOS says when it wakes. Linux and Windows say nothing an
 app can hear without more privileges, so there the desktop looks at the
 clocks every 5 seconds and counts a look that comes 10 seconds or more late
 as a wake. That hears a wake up to 5 seconds after it, also takes the clock
@@ -290,7 +294,16 @@ their pty, and when the app or the window opens they are shown again with
 what the machine still keeps of their output, rather than resumed or
 started anew, so a dev server left running in a shell is in reach again. A
 terminal the machine no longer runs leaves its row to be resumed, and its
-shell goes.
+shell goes. One that ended there while the app was closed ends here too,
+with its code.
+
+A machine out of reach as the app or the window opens keeps all of this:
+its conversations, terminal sessions and shells wait, saying they are
+reconnecting, and are taken up once it is back. Until then no new run
+starts for a conversation, so one still running there is never doubled. A
+machine the app is already trying is taken up from when its tries
+succeed; one that could not be reached at the app's start is tried again
+every 30 seconds while something waits on it.
 
 ## What is not there yet
 
