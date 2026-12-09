@@ -15,6 +15,7 @@
     stepTitle,
   } from "$lib/thread";
   import { markedCall } from "$lib/callShown.svelte";
+  import { elsewhere } from "$lib/computers.svelte";
   import { askingCalls } from "$lib/stepAsking";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
@@ -80,14 +81,17 @@
       : { lead: [part.done ? "Thought" : "Thinking"], object: null },
   );
 
-  let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet" } | null => {
+  let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet"; place?: string } | null => {
     if (part.kind !== "tool") return null;
     // A call whose subagent asks says so, as the subagent's row does.
     if (part.tool === "agent" && asking().has(part.call)) return { text: "asking", tone: "run" };
-    if (part.answer !== null && part.answer.choice !== "allow")
+    // Allowed once here says nothing; on another computer it says where.
+    const place = part.answer === null ? null : elsewhere(part.answer.by);
+    if (part.answer !== null && (part.answer.choice !== "allow" || place !== null))
       return {
         text: answered(part.answer.choice),
         tone: part.answer.choice === "deny" || part.answer.choice === "cancel" ? "bad" : "quiet",
+        ...(place === null ? {} : { place }),
       };
     if (part.withdrawn && part.answer === null) return { text: "permission withdrawn", tone: "quiet" };
     // A subagent that runs on after the call that started it returned
@@ -156,7 +160,9 @@
           <Copy label="Copy command" text={() => command ?? ""} host="command" place="overlay" testid="copy-command" />
         {/if}
         {#if status !== null}
-          <span class="status {status.tone}" id="{id}-status" data-testid="step-status">{status.text}</span>
+          <span class="status {status.tone}" id="{id}-status" data-testid="step-status"
+            >{status.text}{#if status.place !== undefined}{" "}<b class="place">on <Plain text={status.place} /></b>{/if}</span
+          >
         {/if}
       </span>
     {/if}
@@ -440,6 +446,12 @@
 
   .status.run {
     color: var(--accent);
+  }
+
+  /* The other computer an answer came from. */
+  .status .place {
+    font-weight: 500;
+    color: var(--ink);
   }
 
   .status.bad {

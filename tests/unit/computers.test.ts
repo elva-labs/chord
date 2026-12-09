@@ -1,0 +1,110 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { clients, elsewhere, here, othersNamed, theOtherOn } from "$lib/computers.svelte";
+import { Conversation } from "$lib/conversation.svelte";
+import type { By } from "$lib/core";
+import { fakeIntegrated } from "../fakeIntegrated";
+
+const LAPTOP: By = { client: "c-laptop", label: "laptop" };
+const STUDIO: By = { client: "c-studio", label: "studio" };
+const M1 = "11111111-1111-4111-8111-111111111111";
+const M2 = "22222222-2222-4222-8222-222222222222";
+
+beforeEach(() => {
+  clients.me = LAPTOP;
+  clients.byHost = {};
+});
+
+describe("which computer an action came from", () => {
+  it("names another computer and nothing for this one or none", () => {
+    expect(elsewhere(STUDIO)).toBe("studio");
+    expect(elsewhere(LAPTOP)).toBeNull();
+    expect(elsewhere(undefined)).toBeNull();
+    // A desktop's own core, or an older one, names no client.
+    expect(elsewhere({ client: "", label: "" })).toBeNull();
+    expect(elsewhere({ client: "c-box", label: "" })).toBe("another computer");
+    expect(here(LAPTOP)).toBe(true);
+  });
+
+  it("names the one other computer a refusal came from, and no guess where several are", () => {
+    expect(theOtherOn("lab")).toBe("another computer");
+    clients.byHost.lab = [
+      { ...LAPTOP, since: 1 },
+      { ...STUDIO, since: 2 },
+    ];
+    expect(theOtherOn("lab")).toBe("studio");
+    expect(othersNamed("lab")).toBe("studio");
+    clients.byHost.lab.push({ client: "c-box", label: "box", since: 3 });
+    expect(theOtherOn("lab")).toBe("another computer");
+    expect(othersNamed("lab")).toBe("studio and box");
+    expect(theOtherOn(null)).toBe("another computer");
+  });
+});
+
+/** A conversation that hears a session's events as a window does, with
+    what is done while `as` names a computer done on that one. */
+function heard() {
+  const fake = fakeIntegrated();
+  const conversation = new Conversation(() => 1_000);
+  fake.subscribe((event) => {
+    const { id: _id, ...body } = event;
+    conversation.apply(body as Parameters<Conversation["apply"]>[0]);
+  });
+  const id = fake.start({ agent: "claude-code", project: "/repo", model: "sonnet" }).id;
+  return {
+    fake,
+    conversation,
+    id,
+    as: (who: By | undefined) => {
+      fake.by = who ?? null;
+    },
+  };
+}
+
+describe("a conversation that keeps where each action came from", () => {
+  it("keeps the computer a message came from, and not the one that took it back", () => {
+    const { fake, conversation, id, as } = heard();
+    as(STUDIO);
+    fake.send(id, M1, "from studio");
+    fake.turn(id, "answered");
+    expect(conversation.messages[M1].by).toEqual(STUDIO);
+    as(undefined);
+    fake.send(id, M2, "from here");
+    expect(conversation.messages[M2].by).toBeUndefined();
+  });
+
+  it("keeps the computer a permission and a question were answered on", () => {
+    const { fake, conversation, id, as } = heard();
+    fake.startTurn(id);
+    const call = fake.startTool(id, "Bash", { command: "npm test" });
+    const asked = fake.ask(id, "Bash", { command: "npm test" }, { call });
+    as(STUDIO);
+    fake.answer(id, asked, "allow");
+    const step = conversation.entries
+      .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+      .find((part) => part.kind === "tool" && part.call === call);
+    expect(step?.kind === "tool" ? step.answer : null).toEqual({ choice: "allow", message: null, by: STUDIO });
+    const question = fake.question(id, [{ question: "Every client?", header: "Reset", options: [], multiple: false }]);
+    fake.reply(id, question, [["Every client"]]);
+    const part = conversation.entries
+      .flatMap((entry) => (entry.kind === "agent" ? entry.parts : []))
+      .find((one) => one.kind === "question");
+    expect(part?.kind === "question" ? [part.outcome, part.by] : null).toEqual(["answered", STUDIO]);
+  });
+
+  it("keeps the computer that stopped it", async () => {
+    const { fake, conversation, id, as } = heard();
+    as(STUDIO);
+    fake.stop(id);
+    await expect.poll(() => conversation.ended?.by).toEqual(STUDIO);
+  });
+
+  it("keeps the computer that took it back on the line it leaves", () => {
+    const { fake, conversation, id } = heard();
+    fake.send(id, M1, "first");
+    fake.turn(id, "answered");
+    fake.send(id, M2, "second");
+    fake.turn(id, "answered");
+    expect(conversation.rewound(M2, 2_000, STUDIO)).toEqual([M2]);
+    expect(conversation.entries.find((entry) => entry.kind === "rewound")).toMatchObject({ by: STUDIO });
+  });
+});

@@ -1,4 +1,5 @@
 import type {
+  By,
   IntegratedCommandState,
   IntegratedEventBody,
   IntegratedFileChange,
@@ -81,6 +82,8 @@ export interface Message {
   /** A command about the session's goal, drawn as a goal line rather
       than in the thread. */
   goal?: boolean;
+  /** The computer that sent it, where the machine named one. */
+  by?: By;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -199,8 +202,9 @@ export interface ToolCall extends Timed {
   parts: Part[];
   /** The tasks this call started. */
   tasks: Task[];
-  /** How the user answered a permission the call asked for. */
-  answer: { choice: PermissionChoice; message: string | null } | null;
+  /** How the user answered a permission the call asked for, and on
+      which computer, where the machine named one. */
+  answer: { choice: PermissionChoice; message: string | null; by?: By } | null;
   /** The agent withdrew a permission the call asked for before it was
       answered. */
   withdrawn: boolean;
@@ -224,6 +228,8 @@ export interface QuestionPart extends Timed {
   answers: (string[] | null)[] | null;
   /** `inChat`: the user's message settled it in place of an answer. */
   outcome: "open" | "answered" | "declined" | "inChat" | "withdrawn";
+  /** The computer it was settled on, where the machine named one. */
+  by?: By;
 }
 
 export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
@@ -275,7 +281,7 @@ export type Entry =
     }
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
-  | { kind: "rewound"; key: string; at: number; undo: boolean }
+  | { kind: "rewound"; key: string; at: number; undo: boolean; by?: By }
   /** Where the conversation was read again from its machine. */
   | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
@@ -292,6 +298,7 @@ export interface Request {
     choice: PermissionChoice;
     answers: (string[] | null)[] | null;
     message: string | null;
+    by?: By;
   } | null;
   /** An answer is on its way from this window. */
   answering: boolean;
@@ -336,7 +343,9 @@ export class Conversation {
   /** The agent said the account it runs under is not signed in. */
   notLoggedIn = $state(false);
   errors = $state<{ kind: string; message: string }[]>([]);
-  ended = $state<{ code: number | null; clean: boolean } | null>(null);
+  /** How the agent ended, and the computer that stopped it, where the
+      machine named one. */
+  ended = $state<{ code: number | null; clean: boolean; by?: By } | null>(null);
   /** Rebuilt from a snapshot: the turns before it are in the transcript. */
   late = $state(false);
   /** Where reading what was said before stands: not asked for, on its
@@ -754,7 +763,7 @@ export class Conversation {
    * that left, oldest first; none where the thread does not hold the
    * message.
    */
-  rewound(message: string, at: number): string[] {
+  rewound(message: string, at: number, by?: By): string[] {
     const index = this.entries.findIndex((entry) => entry.kind === "user" && entry.message === message);
     if (index < 0) return [];
     this.#changed();
@@ -782,7 +791,7 @@ export class Conversation {
     this.current = null;
     this.entries = this.entries.slice(0, index);
     for (const entry of left) if (entry.kind === "team") this.#push({ ...entry });
-    this.#push({ kind: "rewound", key: "", at, undo: false });
+    this.#push({ kind: "rewound", key: "", at, undo: false, ...(by === undefined ? {} : { by }) });
     return gone;
   }
 
@@ -1122,14 +1131,16 @@ export class Conversation {
         if (request === undefined || request.state !== "open") break;
         request.state = "answered";
         request.answering = false;
+        const by = event.by === undefined ? {} : { by: event.by };
         request.answer = {
           choice: event.choice,
           answers: event.answers,
           message: event.message,
+          ...by,
         };
         if (request.asked.type === "permissionAsked" && request.asked.call !== null) {
           const call = this.#calls.get(request.asked.call);
-          if (call !== undefined) call.answer = { choice: event.choice, message: event.message };
+          if (call !== undefined) call.answer = { choice: event.choice, message: event.message, ...by };
         }
         const question = this.#question(event.request);
         if (question !== null) {
@@ -1137,6 +1148,7 @@ export class Conversation {
             event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
           question.answers = event.answers;
           question.until = now;
+          if (event.by !== undefined) question.by = event.by;
         }
         break;
       }
@@ -1277,7 +1289,7 @@ export class Conversation {
         else this.#push({ kind: "note", key: "", tone: "error", text: event.message, at: now });
         break;
       case "ended":
-        this.#end(event.code, event.clean, now);
+        this.#end(event.code, event.clean, now, false, event.by);
         break;
     }
   }
@@ -1375,6 +1387,7 @@ export class Conversation {
       message.images = event.images;
     }
     if (event.goal === true) message.goal = true;
+    if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
@@ -1779,7 +1792,7 @@ export class Conversation {
     this.#end(null, false, this.#clock(), true);
   }
 
-  #end(code: number | null, clean: boolean, now: number, unheard = false) {
+  #end(code: number | null, clean: boolean, now: number, unheard = false, by?: By) {
     if (this.ended !== null) return;
     for (const block of this.#blocks.values())
       if (!block.done) {
@@ -1826,6 +1839,6 @@ export class Conversation {
     }
     this.compacting = false;
     this.interrupting = false;
-    this.ended = { code, clean };
+    this.ended = { code, clean, ...(by === undefined ? {} : { by }) };
   }
 }

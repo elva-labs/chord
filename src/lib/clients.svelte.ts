@@ -15,55 +15,15 @@
  * that needs a restart does, is followed by the row that holds its token.
  */
 
-import {
-  core,
-  type About,
-  type By,
-  type ClientsNews,
-  type Present,
-  type RunningEntry,
-} from "$lib/core";
+import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
+import { clients, here } from "$lib/computers.svelte";
 import { handleOf, readAgain, reattach } from "$lib/integrated.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { isOpen, workspace } from "$lib/workspace.svelte";
 
-export const clients = $state({
-  /** This app as the machines know it, once the app said. */
-  me: null as By | null,
-  /** The computers connected to each machine, this one among them, by
-      host. */
-  byHost: {} as Record<string, Present[]>,
-});
-
-/** Whether `by` names this computer, or nobody: an action of this window's
-    own, or of a desktop's own core, which names no client. */
-function here(by: By | null | undefined): boolean {
-  if (by === null || by === undefined || by.client === "") return true;
-  return clients.me !== null && by.client === clients.me.client;
-}
-
-/** The name of the computer an action came from, where it was another
-    computer than this one; null for an action of this one. */
-export function elsewhere(by: By | null | undefined): string | null {
-  if (here(by)) return null;
-  return (by as By).label === "" ? "another computer" : (by as By).label;
-}
-
-/** The other computers connected to a machine, oldest first. */
-export function othersOn(host: string): Present[] {
-  return (clients.byHost[host] ?? []).filter((present) => !here(present));
-}
-
-/** "studio", "studio and lab", "studio, lab and box": the other computers
-    on a machine, as a sentence names them, or null where there are none. */
-export function othersNamed(host: string): string | null {
-  const names = othersOn(host).map((present) => present.label || "another computer");
-  if (names.length === 0) return null;
-  if (names.length === 1) return names[0];
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-}
+export { clients, elsewhere, othersNamed, othersOn } from "$lib/computers.svelte";
 
 /** Takes in which computers are connected to a machine. */
 export function heardClients(news: ClientsNews) {

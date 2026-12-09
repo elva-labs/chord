@@ -94,3 +94,145 @@ test.describe("a session another computer started", () => {
     await expect(page.getByTestId("session-row")).toHaveCount(0);
   });
 });
+
+type Acting = Fake & {
+  __integrated: {
+    by: { client: string; label: string } | null;
+    send(id: string, message: string, text: string): void;
+    startTurn(id: string): void;
+    question(id: string, questions: unknown[]): string;
+    reply(id: string, request: string, answers: string[][] | null): void;
+    stop(id: string): void;
+  };
+};
+
+/** Studio's session, open here. Hands back its handle. */
+async function onStudiosSession(page: Page): Promise<string> {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+  await page.goto("/");
+  const { id } = await studioStarts(page, "tok-studio");
+  await page.getByTestId("session-row").click();
+  await expect(page.getByTestId("composer-input")).toBeVisible();
+  return id;
+}
+
+/** Studio's session, open here, asking a question that studio answers
+    first: this window's answer is refused as it lands, and studio's is
+    heard when the test calls `__studioAnswers`. Hands back the handle. */
+async function asksHere(page: Page): Promise<string> {
+  const handle = await onStudiosSession(page);
+  await page.evaluate((handle) => {
+    const fake = (window as unknown as Acting).__integrated;
+    fake.send(handle, "11111111-1111-4111-8111-111111111111", "Add the rate limit tests");
+    fake.startTurn(handle);
+    const request = fake.question(handle, [
+      {
+        header: null,
+        question: "Should a reset clear every client?",
+        options: [
+          { label: "Every client", description: null },
+          { label: "Only the one that asked", description: null },
+        ],
+        multiple: false,
+      },
+    ]);
+    const reply = fake.reply.bind(fake);
+    const w = window as unknown as { __refused?: boolean; __studioAnswers?: (id: string) => void };
+    w.__studioAnswers = (id) => reply(id, request, [["Every client"]]);
+    fake.reply = () => {
+      w.__refused = true;
+      throw new Error("the agent is not waiting on that question");
+    };
+  }, handle);
+  await expect(page.getByTestId("question-dock")).toContainText("Should a reset clear every client?");
+  return handle;
+}
+
+test.describe("what studio does in a session open here", () => {
+  test("says so on studio's messages, and offers no Take back on one that waits", async ({ page }) => {
+    const handle = await onStudiosSession(page);
+    await page.evaluate(
+      ({ handle, studio }) => {
+        const fake = (window as unknown as Acting).__integrated;
+        fake.by = studio;
+        fake.send(handle, "11111111-1111-4111-8111-111111111111", "Run the whole auth suite");
+        fake.startTurn(handle);
+        fake.send(handle, "22222222-2222-4222-8222-222222222222", "Also check the logout path");
+        fake.by = null;
+      },
+      { handle, studio: STUDIO },
+    );
+    const said = page.getByTestId("user-message");
+    await expect(said).toHaveCount(2);
+    await expect(said.first().getByTestId("message-place")).toHaveText("from studio");
+    const waiting = page.getByTestId("message-waiting");
+    await expect(waiting).toBeVisible();
+    await expect(waiting.getByTestId("send-now")).toBeVisible();
+    await expect(waiting.getByTestId("take-back")).toHaveCount(0);
+  });
+
+  test("closes a question studio answered first, with no error for the click that lost", async ({ page }) => {
+    const handle = await asksHere(page);
+    await page.getByTestId("question-option").nth(1).click();
+    await page.waitForFunction(() => (window as unknown as { __refused?: boolean }).__refused === true);
+    // The refusal is in; two frames on, the card still shows no error.
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))),
+    );
+    expect(await page.getByTestId("dock-error").count()).toBe(0);
+    await page.evaluate(
+      ({ handle, studio }) => {
+        const fake = (window as unknown as Acting).__integrated;
+        fake.by = studio;
+        (window as unknown as { __studioAnswers: (id: string) => void }).__studioAnswers(handle);
+        fake.by = null;
+      },
+      { handle, studio: STUDIO },
+    );
+    const dock = page.getByTestId("question-dock");
+    await expect(dock).toHaveCount(0);
+    const asked = page.getByTestId("asked");
+    await expect(asked).toContainText("Every client");
+    await expect(asked.getByTestId("answered-on")).toHaveText("Answered on studio");
+  });
+
+  test("shows the refusal where no other answer comes", async ({ page }) => {
+    await asksHere(page);
+    await page.getByTestId("question-option").nth(1).click();
+    await expect(page.getByTestId("dock-error")).toContainText("not waiting");
+    await expect(page.getByTestId("question-dock")).toBeVisible();
+  });
+
+  test("says studio stopped it", async ({ page }) => {
+    const handle = await onStudiosSession(page);
+    await page.evaluate(
+      ({ handle, studio }) => {
+        const fake = (window as unknown as Acting).__integrated;
+        fake.by = studio;
+        fake.stop(handle);
+      },
+      { handle, studio: STUDIO },
+    );
+    await expect(page.getByTestId("session-ended")).toContainText("Stopped from studio.");
+  });
+});
+
+test("names studio where a message is refused as studio takes the session back", async ({ page }) => {
+  await onStudiosSession(page);
+  await page.evaluate(
+    ({ studio }) => {
+      const w = window as unknown as {
+        __clients: (news: unknown) => void;
+        __integrated: { send: () => void };
+      };
+      w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+      w.__integrated.send = () => {
+        throw new Error("the session is going back");
+      };
+    },
+    { studio: STUDIO },
+  );
+  await page.getByTestId("composer-input").fill("One more thing");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("user-message").last()).toContainText("studio is taking this session back");
+});

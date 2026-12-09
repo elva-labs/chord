@@ -14,6 +14,7 @@
   import { renderSaid } from "$lib/media.svelte";
   import { goTo } from "$lib/workspace.svelte";
   import { reduced } from "$lib/motion";
+  import { elsewhere } from "$lib/computers.svelte";
   import Copy from "./Copy.svelte";
   import Icon from "./Icon.svelte";
   import Parts from "./Parts.svelte";
@@ -182,7 +183,9 @@
   /** The newest of the user's own messages that wait, which the chord
       takes back. */
   let newestOwn = $derived(
-    conversation.waiting.findLast((said) => said.state === "queued" && (sender?.(said) ?? null) === null)?.id ?? null,
+    conversation.waiting.findLast(
+      (said) => said.state === "queued" && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
+    )?.id ?? null,
   );
 
   shareFolds(() => conversation.opened);
@@ -1357,8 +1360,11 @@
           <Icon name={entry.tone === "info" ? "info" : "warn"} size={13} /><Plain text={entry.text} />
         </p>
       {:else if entry.kind === "rewound"}
+        {@const place = elsewhere(entry.by)}
         <div class="divider" data-testid="rewound">
-          <span>Rewound here, <time class="num">{clock(entry.at)}</time></span>
+          <span
+            >Rewound here{#if place !== null}&nbsp;from <Plain text={place} />{/if}, <time class="num">{clock(entry.at)}</time></span
+          >
           {#if entry.undo && onUndo !== undefined}
             <button class="link undo" tabindex="-1" data-thread-item onclick={onUndo} data-testid="rewound-undo">Undo</button>
           {/if}
@@ -1481,6 +1487,7 @@
       ? pluginWords(said.text)
       : spoken(said.text, from === null)}
   {@const putBack = from?.workbench ? undefined : onPutBack}
+  {@const place = from === null ? elsewhere(said.by) : null}
   {@const images = ownImages(said.text, said.images)}
   <article
     class="msg you"
@@ -1500,6 +1507,7 @@
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
         <b>You</b>
+        {#if place !== null}<span class="place" data-testid="message-place">from <Plain text={place} /></span>{/if}
       {:else if from.asked}
         <i class="mark asker"></i><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span><span>asked</span>
       {:else}
@@ -1632,7 +1640,7 @@
     {#if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
-      {@const take = waiting !== undefined && from === null && waiting.canTake}
+      {@const take = waiting !== undefined && from === null && place === null && waiting.canTake}
       <p class="state" data-testid="message-waiting">
         {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"

@@ -2127,7 +2127,7 @@ describe("an integrated session behind its row", () => {
     expect(link.compactError).toBeNull();
   });
 
-  it("says why an answer was refused and lets it be tried again", async () => {
+  it("says why an answer was refused, once no other answer came, and lets it be tried again", async () => {
     const { session, handle } = await started();
     send(session.key, "go");
     fake.startTurn(handle);
@@ -2145,8 +2145,10 @@ describe("an integrated session behind its row", () => {
     answer(session.key, "no-such-request", "allow");
     await settled();
     const refused = conversationOf(session.key).requests.find((known) => known.request === "no-such-request")!;
+    // Held a moment for word of an answer from another computer.
+    expect(refused.error).toBeNull();
+    await vi.waitFor(() => expect(refused.error).toBe("the agent is not waiting on that request"), { timeout: 3000 });
     expect(refused.answering).toBe(false);
-    expect(refused.error).toBe("the agent is not waiting on that request");
   });
 
   it("is stopped when its row is closed, and its last words are let go", async () => {
