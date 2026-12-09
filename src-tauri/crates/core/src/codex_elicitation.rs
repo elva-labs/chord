@@ -30,6 +30,72 @@ const GO_ON: &str = "Continue";
 const YES: &str = "Yes";
 const NO: &str = "No";
 
+/// A form a text field's answer takes, as the schema names it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Format {
+    Email,
+    Uri,
+    Date,
+    DateTime,
+}
+
+impl Format {
+    fn read(name: &Value) -> Option<Format> {
+        match name.as_str()? {
+            "email" => Some(Format::Email),
+            "uri" => Some(Format::Uri),
+            "date" => Some(Format::Date),
+            "date-time" => Some(Format::DateTime),
+            _ => None,
+        }
+    }
+
+    /// The format in words, with an example where one helps.
+    fn words(self) -> &'static str {
+        match self {
+            Format::Email => "An email address",
+            Format::Uri => "A web address, such as https://example.com",
+            Format::Date => "A date, such as 2026-12-31",
+            Format::DateTime => "A date and time, such as 2026-12-31T09:30:00Z",
+        }
+    }
+
+    /// Whether the text has this format's shape, at a glance: the server
+    /// checks it whole.
+    fn fits(self, text: &str) -> bool {
+        let digits = |part: &str, count: usize| {
+            part.len() == count && part.bytes().all(|b| b.is_ascii_digit())
+        };
+        let date = |text: &str| {
+            let parts: Vec<&str> = text.split('-').collect();
+            matches!(parts.as_slice(), [year, month, day]
+                if digits(year, 4) && digits(month, 2) && digits(day, 2)
+                    && (1..=12).contains(&month.parse::<u8>().unwrap_or(0))
+                    && (1..=31).contains(&day.parse::<u8>().unwrap_or(0)))
+        };
+        match self {
+            Format::Email => text
+                .split_once('@')
+                .is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+                && !text.contains(char::is_whitespace),
+            Format::Uri => text.split_once(':').is_some_and(|(scheme, rest)| {
+                scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && scheme
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+                    && !rest.is_empty()
+            }) && !text.contains(char::is_whitespace),
+            Format::Date => date(text),
+            Format::DateTime => text.split_once(['T', 't']).is_some_and(|(day, time)| {
+                date(day)
+                    && time.len() >= 5
+                    && time.is_char_boundary(5)
+                    && time[..5].split_once(':').is_some_and(|(h, m)| digits(h, 2) && digits(m, 2))
+            }),
+        }
+    }
+}
+
 /// A form being answered, by what each of its fields takes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Form {
@@ -48,6 +114,7 @@ enum Takes {
     Text {
         min: Option<u64>,
         max: Option<u64>,
+        format: Option<Format>,
     },
     Number {
         integer: bool,
@@ -197,6 +264,7 @@ fn takes(property: &Value) -> Option<(Takes, Vec<QuestionOption>)> {
             Takes::Text {
                 min: count("minLength"),
                 max: count("maxLength"),
+                format: Format::read(&property["format"]),
             },
             vec![],
         )),
@@ -260,13 +328,20 @@ fn strings(list: &Value) -> Option<Vec<String>> {
 /// answered: a number and its range, or how long or how many.
 fn hint(takes: &Takes) -> Option<String> {
     match takes {
-        Takes::Text { min, max } => range(*min, *max).map(|range| {
-            let range = format!("{range} characters");
-            let mut chars = range.chars();
-            chars.next().map_or(range.clone(), |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        }),
+        Takes::Text { min, max, format } => {
+            let range = range(*min, *max).map(|range| format!("{range} characters"));
+            match (format, range) {
+                (Some(format), Some(range)) => Some(format!("{}, {range}", format.words())),
+                (Some(format), None) => Some(format.words().to_string()),
+                (None, Some(range)) => {
+                    let mut chars = range.chars();
+                    chars
+                        .next()
+                        .map(|first| first.to_uppercase().chain(chars).collect())
+                }
+                (None, None) => None,
+            }
+        }
         Takes::Number { integer, min, max } => {
             let kind = if *integer { "A whole number" } else { "A number" };
             Some(match range(*min, *max) {
@@ -366,8 +441,14 @@ impl Form {
                 _ => Err(format!("{label} takes one answer")),
             };
             let value = match &field.takes {
-                Takes::Text { min, max } => {
+                Takes::Text { min, max, format } => {
                     let text = one()?;
+                    if let Some(format) = format.filter(|format| !format.fits(text)) {
+                        return Err(format!(
+                            "{label} takes {}",
+                            format.words().to_lowercase()
+                        ));
+                    }
                     let length = text.chars().count() as u64;
                     if min.is_some_and(|min| length < min) {
                         return Err(format!(
@@ -694,6 +775,34 @@ mod tests {
         assert!(questions[0]
             .question
             .ends_with("The name of the release branch to tag. Where to tag"));
+    }
+
+    #[test]
+    fn a_text_field_with_a_format_says_it_and_turns_back_what_does_not_fit() {
+        let (form, questions) = drawn(json!({"type": "object", "properties": {
+            "a": {"type": "string", "format": "email"},
+            "b": {"type": "string", "format": "date", "description": "When"},
+            "c": {"type": "string", "format": "date-time"},
+            "d": {"type": "string", "format": "uri", "maxLength": 80}
+        }}))
+        .unwrap();
+        assert!(questions[0].question.ends_with(": Fill in the ticket. An email address"));
+        assert!(questions[1].question.ends_with(": When. A date, such as 2026-12-31"));
+        assert!(questions[3]
+            .question
+            .ends_with(": A web address, such as https://example.com, at most 80 characters"));
+        let fine = ["me@example.com", "2026-12-31", "2026-12-31T09:30:00Z", "https://x.org"];
+        let given = |at: usize, text: &str| {
+            let mut all: Vec<Vec<String>> = fine.iter().map(|f| vec![f.to_string()]).collect();
+            all[at] = vec![text.to_string()];
+            form.content(&all)
+        };
+        assert!(given(0, fine[0]).is_ok());
+        for (at, wrong) in [(0, "me"), (0, "me@here"), (1, "31/12/2026"), (1, "2026-13-01"),
+                            (2, "2026-12-31"), (2, "2026-12-31T9"), (3, "example.com")] {
+            let error = given(at, wrong).unwrap_err();
+            assert!(error.contains(" takes a"), "{wrong}: {error}");
+        }
     }
 
     #[test]
