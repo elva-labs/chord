@@ -1612,6 +1612,16 @@ impl Inner {
             let passes = runner.passes();
             match &status {
                 Status::Stopped(error) => {
+                    // A runner that finds the session already gone was
+                    // beaten to the account's refusal by another call; the
+                    // refusal is what ended it.
+                    let refused = matches!(
+                        error,
+                        Some(sync::Error::Api(account_api::Error::NotSignedIn))
+                    )
+                    .then(|| self.wiring.get().and_then(|wiring| wiring.client.refused()))
+                    .flatten();
+                    let error = &refused.map(sync::Error::Api).or_else(|| error.clone());
                     let ended = {
                         let mut slot = self.slot();
                         let ours = slot
