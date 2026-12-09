@@ -1849,6 +1849,7 @@ fn course(out: Vec<Event>) -> Vec<Event> {
                     | Event::TurnEnded { .. }
                     | Event::ReviewStarted { .. }
                     | Event::Reviewed { .. }
+                    | Event::Text { .. }
             )
         })
         .collect()
@@ -1892,6 +1893,21 @@ fn a_review_is_a_turn_of_its_own_told_as_it_goes_with_the_review_at_its_end() {
             item("item/completed", entered),
             item("item/started", exited.clone()),
             item("item/completed", exited),
+            // Codex says the review again as an agent message.
+            item(
+                "item/started",
+                json!({"type": "agentMessage", "id": "m-1", "text": ""}),
+            ),
+            notification(
+                "item/agentMessage/delta",
+                json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "m-1",
+                       "delta": "[P1] Names with commas break the row"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "[P1] Names with commas break the row"}),
+            ),
             completed("completed"),
         ],
     );
@@ -1906,7 +1922,7 @@ fn a_review_is_a_turn_of_its_own_told_as_it_goes_with_the_review_at_its_end() {
             },
             ended(Outcome::Done, None),
         ],
-        "the start was told already, and each bracket once"
+        "the start was told already, each bracket once, and the message that says the review again not at all"
     );
 
     // Once it is over another can be asked for.
@@ -1940,7 +1956,12 @@ fn a_review_stopped_or_refused_tells_no_review() {
             ),
             item(
                 "item/completed",
-                json!({"type": "exitedReviewMode", "id": "r-2", "review": "Reviewer was interrupted."}),
+                json!({"type": "exitedReviewMode", "id": "r-2", "review": "Reviewer failed to output a response."}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "Review was interrupted. Please re-run /review and wait for it to complete."}),
             ),
             completed("interrupted"),
         ],

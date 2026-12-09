@@ -285,15 +285,14 @@ export type Entry =
   /** Where the session took up a team, left one or switched, in `text`. */
   | { kind: "team"; key: string; at: number; text: string }
   /** A review began, above the run of its turn: what it reviews in the
-      agent's words, and the kind of target the window asked for where it
-      did. `review` is what the agent wrote, once the review is done. */
+      agent's words, and the target the window asked for where it did. `review` is what the agent wrote, once the review is done. */
   | {
       kind: "review";
       key: string;
       at: number;
       turn: number;
       target: string;
-      asked: ReviewTarget["type"] | null;
+      asked: ReviewTarget | null;
       review: string | null;
       reviewedAt: number | null;
     };
@@ -401,9 +400,9 @@ export class Conversation {
   #turnCount = 0;
   /** The usage limit the agent last said refused the running turn. */
   #limitHeard: Turn["limit"] = null;
-  /** The kind of target this window asked the agent to review, until the
-      review begins. */
-  #reviewAsked: ReviewTarget["type"] | null = null;
+  /** The target this window asked the agent to review, until the review
+      begins. */
+  #reviewAsked: ReviewTarget | null = null;
   /** Turns made for runs no turn of the agent's held: what a subagent this
       window never saw start said, or what a window that came late heard of
       a turn before it knew one ran. */
@@ -452,10 +451,10 @@ export class Conversation {
     return this.turn?.review ?? null;
   }
 
-  /** This window asked the agent to review a target of this kind: the
-      review that begins next is of it. Null where the asking failed. */
-  reviewAsked(type: ReviewTarget["type"] | null) {
-    this.#reviewAsked = type;
+  /** This window asked the agent to review this target: the review that
+      begins next is of it. Null where the asking failed. */
+  reviewAsked(target: ReviewTarget | null) {
+    this.#reviewAsked = target;
   }
 
   /** The requests still waiting for an answer, in the order asked. */

@@ -248,5 +248,34 @@
   {
     "state": "idle",
     "type": "state"
+  },
+  {
+    "messages": [],
+    "type": "turnStarted"
+  },
+  {
+    "state": "working",
+    "type": "state"
+  },
+  {
+    "target": "current changes",
+    "type": "reviewStarted"
+  },
+  {
+    "review": "The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two.",
+    "type": "reviewed"
+  },
+  {
+    "activity": 4,
+    "durationMs": 5,
+    "error": null,
+    "outcome": "done",
+    "totalCostUsd": null,
+    "type": "turnEnded",
+    "usage": null
+  },
+  {
+    "state": "idle",
+    "type": "state"
   }
 ]

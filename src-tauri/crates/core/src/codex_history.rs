@@ -807,6 +807,10 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
     let mut open: Vec<String> = Vec::new();
     let mut children = Children::default();
     let mut reviewed: Option<(u64, String)> = None;
+    // Codex follows the end of a review with an agent message that says
+    // the review again, or that it was interrupted; the review has its own
+    // card, so that message is passed over.
+    let mut echo_due = false;
     for (at, item) in items.iter().enumerate() {
         let Some(id) = item["id"].as_str() else {
             continue;
@@ -847,6 +851,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                     tokens_after: None,
                 },
             ),
+            Some("agentMessage") if std::mem::take(&mut echo_due) => {}
             Some("agentMessage" | "reasoning" | "plan") => {
                 for event in said(item, id, |_| false) {
                     push(&mut out, ended, event);
@@ -863,6 +868,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                 if let Some(review) = item["review"].as_str() {
                     reviewed = Some((ended, review.to_string()));
                 }
+                echo_due = true;
             }
             _ if user_shell(item) => push(&mut out, started, ran(item, turn, running)),
             _ => {

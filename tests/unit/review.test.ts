@@ -12,10 +12,12 @@ import {
   firstOn,
   fixMessage,
   foundNothing,
+  priorityMarks,
   REVIEW_DONE,
+  reviewedChanges,
   reviewingSaid,
-  reviewsUncommitted,
   stepMark,
+  tagPriorities,
   targetRows,
 } from "$lib/review";
 
@@ -76,6 +78,38 @@ describe("the review picker's targets", () => {
     expect(stepMark(rows, 2, -1)).toBe(3);
   });
 
+  it("offer a base branch on a detached head, against the branches there are", () => {
+    const detached: ReviewTargets = { ...FEATURE, branch: null };
+    const rows = targetRows([], detached, "Codex");
+    expect(rows.slice(1, 3).map((row) => [row.id, row.about, row.off])).toEqual([
+      ["base", "HEAD against main, by default", false],
+      ["commit", "One of the recent commits", false],
+    ]);
+    expect(rows[1].commits).toBe(3);
+    expect(branchRows(detached, "")[0].about).toBe("HEAD has 3 commits on top of it");
+    // With no default branch among them, against one the user picks.
+    const noDefault = targetRows([], { ...detached, defaultBranch: null }, "Codex");
+    expect(noDefault[1].about).toBe("HEAD against a branch you pick");
+  });
+
+  it("say there are no commits yet in a repository with none, whatever its branch is called", () => {
+    const unborn: ReviewTargets = { branch: null, defaultBranch: null, branches: [], commits: [] };
+    for (const targets of [unborn, { ...unborn, branch: "main", defaultBranch: "main" }]) {
+      const rows = targetRows([changed("a.ts", 1, 0)], targets, "Codex");
+      expect(rows.map((row) => [row.id, row.about, row.off])).toEqual([
+        ["uncommitted", "Staged, unstaged and untracked files", false],
+        ["base", "No commits yet", true],
+        ["commit", "No commits yet", true],
+        ["custom", "Say what Codex should look at", false],
+      ]);
+    }
+  });
+
+  it("say there is no other branch where the only one is checked out", () => {
+    const alone: ReviewTargets = { ...ON_MAIN, branch: "topic", defaultBranch: null, branches: [] };
+    expect(targetRows([], alone, "Codex")[1]).toMatchObject({ about: "No other branch to compare with", off: true });
+  });
+
   it("hold nothing back while git is still read", () => {
     const rows = targetRows(null, null, "Codex");
     expect(rows.every((row) => !row.off)).toBe(true);
@@ -122,19 +156,77 @@ describe("a review done", () => {
     expect(foundNothing("Findings:\n1. The export is built in memory")).toBe(false);
   });
 
-  it("asks to fix what it found, and heads its card by a commit's hash alone", () => {
+  it("asks to fix what it found, naming what it looked at, and heads its card by a commit's hash alone", () => {
     expect(fixMessage()).toBe("Fix the issues the review found.");
+    expect(fixMessage("current changes")).toBe("Fix the issues the review of current changes found.");
+    expect(fixMessage("changes against 'main'")).toBe("Fix the issues the review of changes against 'main' found.");
+    expect(fixMessage("commit 4e1a9c2: Write rows")).toBe("Fix the issues the review of commit 4e1a9c2 found.");
+    // The user's own words are not repeated back.
+    expect(fixMessage("Check that the CSV escapes commas")).toBe("Fix the issues the review found.");
     expect(cardTarget("commit 4e1a9c2: Write rows")).toBe("commit 4e1a9c2");
     expect(cardTarget("uncommitted changes")).toBe("uncommitted changes");
     expect(reviewingSaid("uncommitted changes")).toBe("Reviewing uncommitted changes");
   });
 
-  it("shows its changes only for a review of the changes not committed", () => {
-    expect(reviewsUncommitted("uncommittedChanges", "anything")).toBe(true);
-    expect(reviewsUncommitted("baseBranch", "changes against 'main'")).toBe(false);
-    expect(reviewsUncommitted(null, "uncommitted changes")).toBe(true);
-    expect(reviewsUncommitted(null, "current changes")).toBe(true);
-    expect(reviewsUncommitted(null, "commit 4e1a9c2")).toBe(false);
+  it("shows the changes it looked at, from the target asked for where the window asked", () => {
+    expect(reviewedChanges({ type: "uncommittedChanges" }, "anything")).toEqual({ type: "uncommitted" });
+    expect(reviewedChanges({ type: "baseBranch", branch: "release/2.4" }, "changes against 'main'")).toEqual({
+      type: "base",
+      branch: "release/2.4",
+    });
+    expect(reviewedChanges({ type: "commit", sha: "4e1a9c2b7d0f", title: "Write rows" }, "")).toEqual({
+      type: "commit",
+      sha: "4e1a9c2b7d0f",
+    });
+    expect(reviewedChanges({ type: "custom", instructions: "look at the dates" }, "current changes")).toBeNull();
+  });
+
+  it("reads the changes it looked at from the agent's words after a resume", () => {
+    expect(reviewedChanges(null, "current changes")).toEqual({ type: "uncommitted" });
+    expect(reviewedChanges(null, "uncommitted changes")).toEqual({ type: "uncommitted" });
+    expect(reviewedChanges(null, "Working tree changes")).toEqual({ type: "uncommitted" });
+    expect(reviewedChanges(null, "changes against 'release/2.4'")).toEqual({ type: "base", branch: "release/2.4" });
+    expect(reviewedChanges(null, "changes against main")).toEqual({ type: "base", branch: "main" });
+    expect(reviewedChanges(null, "commit 4e1a9c2: Write filtered invoice rows as CSV")).toEqual({
+      type: "commit",
+      sha: "4e1a9c2",
+    });
+    expect(reviewedChanges(null, "commit 4e1a9c2")).toEqual({ type: "commit", sha: "4e1a9c2" });
+    expect(reviewedChanges(null, "Check that the CSV escapes commas")).toBeNull();
+    expect(reviewedChanges(null, "commit messages for typos")).toBeNull();
+    expect(reviewedChanges(null, "")).toBeNull();
+  });
+
+  it("cuts its text at the priority marks", () => {
+    expect(priorityMarks("- [P1] Names break [P2]x")).toEqual([
+      { text: "- " },
+      { priority: 1 },
+      { text: " Names break " },
+      { priority: 2 },
+      { text: "x" },
+    ]);
+    expect(priorityMarks("No marks, [P] or [PX] or [p1]")).toEqual([{ text: "No marks, [P] or [PX] or [p1]" }]);
+  });
+
+  it("draws each priority mark as a tag, leaving code, links and markup in the text as text", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<div data-testid="markdown"><ul><li>[P1] Names <b>break</b> [P3]</li></ul>' +
+      "<p><code>[P2]</code> <a href='#'>[P2]</a> [P2] &lt;img src=x onerror=alert(1)&gt;</p></div>";
+    tagPriorities(root);
+    const tags = [...root.querySelectorAll(".priority")];
+    expect(tags.map((tag) => [tag.className, tag.textContent])).toEqual([
+      ["priority p1", "P1"],
+      ["priority p3", "P3"],
+      ["priority p2", "P2"],
+    ]);
+    expect(root.querySelector("li")?.textContent).toBe("P1 Names break P3");
+    expect(root.querySelector("code")?.textContent).toBe("[P2]");
+    expect(root.querySelector("a")?.textContent).toBe("[P2]");
+    expect(root.querySelector("img")).toBeNull();
+    // Drawn once: a second pass finds nothing more.
+    tagPriorities(root);
+    expect(root.querySelectorAll(".priority")).toHaveLength(3);
   });
 });
 
@@ -157,14 +249,14 @@ describe("a conversation's review", () => {
 
   it("stands above its turn's run while it runs, then holds the review", () => {
     const { said, apply, end, tick } = conversation();
-    said.reviewAsked("uncommittedChanges");
+    said.reviewAsked({ type: "uncommittedChanges" });
     apply({ type: "turnStarted", messages: [] });
     apply({ type: "reviewStarted", target: "uncommitted changes" });
     expect(said.entries.map((entry) => entry.kind)).toEqual(["review", "agent"]);
     expect(said.reviewing).toBe("uncommitted changes");
     expect(nowDoing(said, [])).toBe("Reviewing");
     const started = said.entries[0];
-    expect(started.kind === "review" && [started.asked, started.review]).toEqual(["uncommittedChanges", null]);
+    expect(started.kind === "review" && [started.asked, started.review]).toEqual([{ type: "uncommittedChanges" }, null]);
 
     tick();
     apply({ type: "reviewed", review: "- [P1] Names with commas break the row" });

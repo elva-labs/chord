@@ -3156,11 +3156,18 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
     assert!(has(&taken, "spawn_agent"), "{taken}");
 }
 
+/// The review the replayed session's review ends with, as Codex writes it.
+const REVIEW_TEXT: &str = "The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two.";
+
+/// The item that ends the replayed session's review.
+const REVIEW_EXITED: &str = r#"{"type":"exitedReviewMode","id":"rv-out","review":"The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two."}"#;
+
 /// One session through the real driver that holds what a window drawing a
 /// Codex session must know: a mode the user's configuration sets that is
 /// not among the modes, a command as Codex wraps it, its output only at the
 /// end, a question that resolves itself, an approval withdrawn at the
-/// turn's end, and a message Codex refuses. The events go to a file the
+/// turn's end, a message Codex refuses, and a review with the agent message
+/// Codex says it again in. The events go to a file the
 /// window's tests replay, so the view is tried against what the driver
 /// says rather than a guess at it. `CHORD_WRITE_FIXTURES=1` writes the
 /// file anew; otherwise the events must match it.
@@ -3187,6 +3194,17 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
         done("turn-1", "completed"),
         r#"expect "method":"turn/start""#.into(),
         r#"reply {"id":@ID@,"error":{"code":-32600,"message":"the input is too long"}}"#.into(),
+        r#"expect "method":"review/start""#.into(),
+        format!(r#"reply {{"id":@ID@,"result":{{"reviewThreadId":"{THREAD}","turn":{{"id":"turn-3","status":"inProgress","items":[]}}}}}}"#),
+        notify("turn/started", &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"turn-3","status":"inProgress","items":[]}}}}"#)),
+        item("item/started", "turn-3", r#"{"type":"enteredReviewMode","id":"rv-in","review":"current changes"}"#),
+        item("item/completed", "turn-3", r#"{"type":"enteredReviewMode","id":"rv-in","review":"current changes"}"#),
+        item("item/started", "turn-3", REVIEW_EXITED),
+        item("item/completed", "turn-3", REVIEW_EXITED),
+        item("item/started", "turn-3", r#"{"type":"agentMessage","id":"rv-echo","text":""}"#),
+        notify("item/agentMessage/delta", &format!(r#"{{"threadId":"{THREAD}","turnId":"turn-3","itemId":"rv-echo","delta":{REVIEW_TEXT:?}}}"#)),
+        item("item/completed", "turn-3", &format!(r#"{{"type":"agentMessage","id":"rv-echo","text":{REVIEW_TEXT:?}}}"#)),
+        done("turn-3", "completed"),
         "drain".into(),
     ]
     .join("\n");
@@ -3210,6 +3228,16 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
     )
     .unwrap();
     h.until(|e| e["type"] == "message" && e["state"] == "dropped");
+    control(
+        &h.sessions,
+        &h.id,
+        &Control::Review {
+            target: crate::integrated::ReviewTarget::UncommittedChanges,
+        },
+    )
+    .unwrap();
+    h.until(|e| e["type"] == "reviewed");
+    h.until(|e| e["type"] == "turnEnded" && e["outcome"] == "done");
     let project = h.dir.to_string_lossy().to_string();
     let events: Vec<Value> = h
         .events()

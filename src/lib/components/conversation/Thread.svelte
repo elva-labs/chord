@@ -126,8 +126,8 @@
         for a review whose target the viewer shows. Absent where a thread
         offers neither. */
     reviews?: {
-      fix: () => void;
-      changes: (asked: ReviewTarget["type"] | null, target: string) => (() => void) | null;
+      fix: (target: string) => void;
+      changes: (asked: ReviewTarget | null, target: string) => (() => void) | null;
     };
   }
 
@@ -1380,7 +1380,7 @@
               target={review.target}
               review={review.review}
               at={review.reviewedAt}
-              onfix={reviews?.fix}
+              onfix={reviews === undefined ? undefined : () => reviews.fix(review.target)}
               onchanges={reviews?.changes(review.asked, review.target) ?? undefined}
             />
           {/if}

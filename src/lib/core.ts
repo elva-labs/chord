@@ -1934,6 +1934,11 @@ export interface ReviewTargets {
   commits: { sha: string; subject: string; time: number }[];
 }
 
+/** Commits whose changes the diff view shows in place of the working
+    tree's: those the head has on top of a branch, as `branch...HEAD` reads
+    them, or one commit's own, against its first parent. */
+export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
+
 export interface ChangedFile {
   path: string;
   status: string;
@@ -4308,6 +4313,10 @@ export interface Core {
     scope: "changed" | "all",
   ): Promise<GrepResult>;
   gitDiff(root: string, file: string): Promise<FileDiff>;
+  /** The files a range of commits changed, counted as `gitStatus` counts. */
+  gitRangeStatus(root: string, range: GitRange): Promise<ChangedFile[]>;
+  /** One file's changes across a range of commits. */
+  gitRangeDiff(root: string, range: GitRange, file: string): Promise<FileDiff>;
   gitContent(root: string, file: string): Promise<FileContent>;
   /** Starts watching a worktree, replacing whatever was watched before. */
   gitWatch(root: string): Promise<void>;
@@ -4987,6 +4996,8 @@ const tauriCore: Core = {
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
   gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),
+  gitRangeStatus: (root, range) => invoke<ChangedFile[]>("git_range_status", { root, range }),
+  gitRangeDiff: (root, range, file) => invoke<FileDiff>("git_range_diff", { root, range, file }),
   gitContent: (root, file) =>
     invoke<FileContent>("git_content", { root, file }),
   gitWatch: (root) => invoke("git_watch", { root }),
@@ -5706,6 +5717,12 @@ const detachedCore: Core = {
     return { hits: [], truncated: false };
   },
   async gitDiff() {
+    return { lines: [], binary: false, truncated: false };
+  },
+  async gitRangeStatus() {
+    return [];
+  },
+  async gitRangeDiff() {
     return { lines: [], binary: false, truncated: false };
   },
   async gitContent() {

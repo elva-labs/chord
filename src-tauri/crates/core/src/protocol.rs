@@ -864,6 +864,19 @@ struct FileParams {
 }
 
 #[derive(Deserialize)]
+struct RangeParams {
+    root: PathBuf,
+    range: crate::git::Range,
+}
+
+#[derive(Deserialize)]
+struct RangeFileParams {
+    root: PathBuf,
+    range: crate::git::Range,
+    file: String,
+}
+
+#[derive(Deserialize)]
 struct FileWriteParams {
     root: PathBuf,
     file: String,
@@ -1265,6 +1278,14 @@ pub fn dispatch(
         "git_diff" => {
             let p: FileParams = parse(params)?;
             value(core.git_diff(&p.root, &p.file)?)
+        }
+        "git_range_status" => {
+            let p: RangeParams = parse(params)?;
+            value(core.git_range_status(&p.root, &p.range)?)
+        }
+        "git_range_diff" => {
+            let p: RangeFileParams = parse(params)?;
+            value(core.git_range_diff(&p.root, &p.range, &p.file)?)
         }
         "git_content" => {
             let p: FileParams = parse(params)?;

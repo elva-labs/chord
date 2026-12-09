@@ -2799,7 +2799,7 @@ export async function review(key: string, target: ReviewTarget): Promise<boolean
   const session = byKey(key);
   if (link === undefined || link.handle === null || session === null) return false;
   link.reviewError = null;
-  link.conversation.reviewAsked(target.type);
+  link.conversation.reviewAsked(target);
   try {
     await core().integratedReview(link.handle, target);
     return true;
@@ -2811,11 +2811,12 @@ export async function review(key: string, target: ReviewTarget): Promise<boolean
 }
 
 /** Writes a message asking the agent to fix what a review found into the
-    composer, after anything written there, for the user to send. */
-export function fixReview(key: string) {
+    composer, after anything written there, for the user to send. `target`
+    is what the review looked at, in the agent's words. */
+export function fixReview(key: string, target = "") {
   const link = links.get(key);
   if (link === undefined) return;
-  const said = fixMessage();
+  const said = fixMessage(target);
   link.upChain = null;
   link.draft = link.draft.trim() === "" ? said : `${link.draft}\n\n${said}`;
   void tick().then(() => {

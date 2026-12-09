@@ -115,6 +115,29 @@ test("the changes not committed are reviewed at once, then the card offers Fix t
   await expect(card).toBeVisible();
   await expect(page.getByTestId("review-card-target")).toHaveText("· uncommitted changes");
   await expect(page.getByTestId("review-text")).toContainText("Names with commas break the row");
+  // The priority mark is a tag in the first level's tone, ahead of the
+  // finding's words, and the brackets are gone.
+  const tag = card.getByTestId("review-priority");
+  await expect(tag).toHaveText("P1");
+  await expect(tag).toBeVisible();
+  await expect(page.getByTestId("review-text")).not.toContainText("[P1]");
+  const [tagRight, wordsLeft, wordsTop, tagTop] = await tag.evaluate((el) => {
+    const words = document.createRange();
+    words.selectNodeContents(el.nextSibling!);
+    const [box, text] = [el.getBoundingClientRect(), words.getBoundingClientRect()];
+    return [box.right, text.left, text.top, box.top];
+  });
+  expect(tagRight).toBeLessThanOrEqual(wordsLeft);
+  expect(Math.abs(tagTop - wordsTop)).toBeLessThan(6);
+  const tone = await tag.evaluate((el) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--del)";
+    el.parentElement!.append(probe);
+    const del = getComputedStyle(probe).color;
+    probe.remove();
+    return [getComputedStyle(el).color, del];
+  });
+  expect(tone[0]).toBe(tone[1]);
   await expect(page.locator("section[data-pane='agent'] .meta")).toHaveCount(0);
   await expect(page.getByTestId("session-review")).toHaveCount(0);
   // At the end of its turn, under the line.
@@ -122,7 +145,7 @@ test("the changes not committed are reviewed at once, then the card offers Fix t
   expect(drawn!.y).toBeGreaterThan(line!.y);
 
   await page.getByTestId("review-fix").click();
-  await expect(input(page)).toHaveValue("Fix the issues the review found.");
+  await expect(input(page)).toHaveValue("Fix the issues the review of uncommitted changes found.");
   await expect(input(page)).toBeFocused();
   expect((await calls(page)).filter((call) => call.method === "send")).toEqual([]);
 
@@ -131,6 +154,96 @@ test("the changes not committed are reviewed at once, then the card offers Fix t
   await expect(viewer).toBeVisible();
   await expect(viewer).toHaveAttribute("data-view", "diff");
   await expect(viewer.locator(".bar .path")).toHaveText("src/cache/mod.rs");
+  await expect(page.getByTestId("changes-range")).toHaveCount(0);
+});
+
+/** The files the changes pane's tree lists, by path. */
+const listedFiles = (page: Page) =>
+  page
+    .getByTestId("file-tree")
+    .locator("[role='treeitem']:not([aria-expanded]) .name")
+    .evaluateAll((names) => names.map((name) => name.getAttribute("data-path")));
+const WORKING_TREE = ["src/cache/mod.rs", "src/lib.rs", "src/token_cache.rs"];
+
+/** Reviews a target from the picker's step, then ends the review with a
+    finding, and presses Show changes on its card. */
+async function reviewAndShow(page: Page, step: "base" | "commit") {
+  await pick(page);
+  await targets(page).filter({ hasText: step === "base" ? "Against a base branch" : "A commit" }).click();
+  await expect(picker(page)).toHaveAttribute("data-step", step);
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("review-started")).toBeVisible();
+  await agent(page, `f.emit("${H}", { type: "reviewed", review: "- [P2] Dates use the browser's time zone" }); f.endTurn("${H}");`);
+  await expect(page.getByTestId("review-card")).toBeVisible();
+  await page.getByTestId("review-changes").click();
+}
+
+test("Show changes on a branch's review lists the branch's own changes, with the way back to the working tree", async ({
+  page,
+}) => {
+  await open(page);
+  await reviewAndShow(page, "base");
+  expect(await reviews(page)).toEqual([{ type: "baseBranch", branch: "main" }]);
+
+  const range = page.getByTestId("changes-range");
+  await expect(range).toBeVisible();
+  await expect(page.getByTestId("changes-range-said")).toHaveText("Changes against main");
+  await expect.poll(() => listedFiles(page)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+  const viewer = page.getByTestId("viewer");
+  await expect(viewer).toHaveAttribute("data-view", "diff");
+  await expect(viewer.locator(".bar .path")).toHaveText("src/export/csv.ts");
+  await expect(viewer).toContainText("// src/export/csv.ts in main...HEAD");
+  // The second file's diff is the range's too.
+  await page.getByTestId("file-tree").locator(".name[data-path='src/export/download.ts']").click();
+  await expect(viewer.locator(".bar .path")).toHaveText("src/export/download.ts");
+  await expect(viewer).toContainText("// src/export/download.ts in main...HEAD");
+  // The notice stands above the tree, across the pane.
+  const [notice, tree] = await Promise.all([range.boundingBox(), page.getByTestId("file-tree").boundingBox()]);
+  expect(notice!.y + notice!.height).toBeLessThanOrEqual(tree!.y);
+
+  await page.getByTestId("changes-range-back").click();
+  await expect(range).toHaveCount(0);
+  await expect.poll(() => listedFiles(page)).toEqual(WORKING_TREE);
+});
+
+test("Show changes on a commit's review lists that commit's changes", async ({ page }) => {
+  await open(page);
+  await reviewAndShow(page, "commit");
+  await expect(page.getByTestId("changes-range-said")).toHaveText("Commit 4e1a9c2");
+  await expect.poll(() => listedFiles(page)).toEqual(["src/export/csv.ts"]);
+  await expect(page.getByTestId("viewer")).toContainText("// src/export/csv.ts in 4e1a9c2");
+
+  // The scope's own way also puts the working tree back.
+  await page.getByTestId("changes-menu").click();
+  await page.getByTestId("menu-scope-changed").click();
+  await expect(page.getByTestId("changes-range")).toHaveCount(0);
+  await expect.poll(() => listedFiles(page)).toEqual(WORKING_TREE);
+});
+
+test("a review read back after a resume shows its changes by the agent's words, and custom instructions show none", async ({
+  page,
+}) => {
+  await open(page);
+  // As history tells it: no target asked by this window.
+  await agent(
+    page,
+    `f.emit("${H}", { type: "turnStarted", messages: [] });
+     f.emit("${H}", { type: "reviewStarted", target: "commit b07d3f1: Add the export button" });
+     f.emit("${H}", { type: "reviewed", review: "- [P3] The whole export is built in memory" });
+     f.endTurn("${H}");`,
+  );
+  await expect(page.getByTestId("review-card-target")).toHaveText("· commit b07d3f1");
+  await page.getByTestId("review-changes").click();
+  await expect(page.getByTestId("changes-range-said")).toHaveText("Commit b07d3f1");
+  await expect(page.getByTestId("viewer")).toContainText("// src/export/csv.ts in b07d3f1");
+
+  await input(page).fill("/review look at the date format");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("review-started")).toHaveCount(2);
+  await agent(page, `f.emit("${H}", { type: "reviewed", review: "- [P2] Dates use the browser's time zone" }); f.endTurn("${H}");`);
+  await expect(page.getByTestId("review-card")).toHaveCount(2);
+  await expect(page.getByTestId("review-card").last().getByTestId("review-fix")).toBeVisible();
+  await expect(page.getByTestId("review-card").last().getByTestId("review-changes")).toHaveCount(0);
 });
 
 test("a base branch is picked from its own list, filtered by what is typed", async ({ page }) => {
@@ -262,6 +375,49 @@ test("a target with nothing to review is greyed out, saying why, and the mark st
   await off.click({ force: true });
   await expect(picker(page)).toHaveAttribute("data-step", "targets");
   expect(await reviews(page)).toEqual([]);
+});
+
+test("on a detached head a base branch is still offered, and with no commits yet both say so", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __reviewTargets: unknown };
+    w.__reviewTargets = {
+      branch: null,
+      defaultBranch: "main",
+      branches: [
+        { name: "main", ahead: 2 },
+        { name: "release/2.4", ahead: 4 },
+      ],
+      commits: [{ sha: "9c52e80d1f3b5d7f9a1c3e5b7d9f1b3d5f7a9c1e", subject: "Merge the export", time: 0 }],
+    };
+  });
+  await pick(page);
+  await expect(targets(page)).toHaveText([
+    /Uncommitted changes/,
+    /Against a base branch, HEAD against main, by default 2 commits\s*→$/,
+    /A commit, One of the recent commits\s*→$/,
+    /Custom instructions/,
+  ]);
+  await expect(targets(page).nth(1)).not.toHaveAttribute("aria-disabled", "true");
+  await targets(page).nth(1).click();
+  await expect(page.getByTestId("review-branch").first()).toContainText("HEAD has 2 commits on top of it");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(picker(page)).toHaveCount(0);
+
+  await input(page).fill("");
+  await page.evaluate(() => {
+    const w = window as unknown as { __reviewTargets: unknown };
+    w.__reviewTargets = { branch: null, defaultBranch: null, branches: [], commits: [] };
+  });
+  await pick(page);
+  await expect(targets(page)).toHaveText([
+    /Uncommitted changes/,
+    /Against a base branch, No commits yet\s*$/,
+    /A commit, No commits yet\s*$/,
+    /Custom instructions/,
+  ]);
 });
 
 test("a review that finds nothing is quiet, and one stopped ends on a line with no card", async ({ page }) => {

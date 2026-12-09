@@ -3753,6 +3753,25 @@ impl Core {
         git::diff(root, file)
     }
 
+    /// The files a range of commits changes; see [`git::Range`].
+    pub fn git_range_status(
+        &self,
+        root: &Path,
+        range: &git::Range,
+    ) -> Result<Vec<git::ChangedFile>, String> {
+        git::range_status(root, range)
+    }
+
+    /// How a range of commits changes a file; see [`git::Range`].
+    pub fn git_range_diff(
+        &self,
+        root: &Path,
+        range: &git::Range,
+        file: &str,
+    ) -> Result<git::FileDiff, String> {
+        git::range_diff(root, range, file)
+    }
+
     pub fn git_content(&self, root: &Path, file: &str) -> Result<git::FileContent, String> {
         git::content(root, file)
     }

@@ -2955,6 +2955,32 @@ export async function installFakeCore(
           binary: false,
           truncated: false,
         }),
+        // A range of commits: a branch's own changes touch the export and
+        // its download, a commit only the export. Each diff names the file
+        // and the range it is of.
+        gitRangeStatus: async (_root: string, range: { type: string; branch?: string; sha?: string }) =>
+          range.type === "base"
+            ? [
+                { path: "src/export/csv.ts", status: "M", add: 42, del: 3, binary: false },
+                { path: "src/export/download.ts", status: "A", add: 18, del: 0, binary: false },
+              ]
+            : [{ path: "src/export/csv.ts", status: "M", add: 12, del: 2, binary: false }],
+        gitRangeDiff: async (_root: string, range: { type: string; branch?: string; sha?: string }, file: string) => ({
+          lines: [
+            { kind: "hunk", text: "@@ -40,3 +40,4 @@", old: null, new: null },
+            { kind: "ctx", text: "export function toCsv(rows) {", old: 40, new: 40 },
+            { kind: "del", text: "  return rows.join(',');", old: 41, new: null },
+            { kind: "add", text: "  return rows.map(quote).join(',');", old: null, new: 41 },
+            {
+              kind: "add",
+              text: `// ${file} in ${range.type === "base" ? `${range.branch}...HEAD` : range.sha?.slice(0, 7)}`,
+              old: null,
+              new: 42,
+            },
+          ],
+          binary: false,
+          truncated: false,
+        }),
         gitContent: async (_root: string, file: string) => {
           const text = disk.get(file);
           return {

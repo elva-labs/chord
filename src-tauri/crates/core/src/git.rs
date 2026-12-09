@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use git2::{AttrCheckFlags, AttrValue, DiffFormat, DiffOptions, Repository, Status, StatusOptions};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Above this a diff stops being something you read and starts being something
 /// that makes the pane crawl. The viewer says so rather than rendering it.
@@ -294,6 +294,11 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
         .diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut options))
         .map_err(|e| format!("could not diff {file}: {}", e.message()))?;
 
+    Ok(patch_lines(&diff))
+}
+
+/// A diff's lines as the viewer shows them, cut at [`MAX_DIFF_LINES`].
+fn patch_lines(diff: &git2::Diff) -> FileDiff {
     let mut lines = Vec::new();
     let mut binary = false;
     let mut truncated = false;
@@ -332,11 +337,122 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
         true
     });
 
-    Ok(FileDiff {
+    FileDiff {
         lines,
         binary,
         truncated,
-    })
+    }
+}
+
+/// Commits whose changes the diff view shows in place of the working
+/// tree's: those the head has on top of where it left a branch, as
+/// `branch...HEAD` reads them, or one commit's own, against its first
+/// parent, or against nothing for a commit with none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Range {
+    Base { branch: String },
+    Commit { sha: String },
+}
+
+/// The trees a range's changes run between: from none where the commit
+/// has no parent.
+fn range_trees<'r>(
+    repo: &'r Repository,
+    range: &Range,
+) -> Result<(Option<git2::Tree<'r>>, git2::Tree<'r>), String> {
+    let commit = |spec: &str| {
+        repo.revparse_single(spec)
+            .and_then(|object| object.peel_to_commit())
+            .map_err(|_| format!("{spec} is not a commit here"))
+    };
+    let tree = |commit: &git2::Commit<'r>| commit.tree().map_err(|e| e.message().to_string());
+    match range {
+        Range::Base { branch } => {
+            let head = repo
+                .head()
+                .and_then(|head| head.peel_to_commit())
+                .map_err(|_| "there are no commits yet".to_string())?;
+            let base = commit(&format!("refs/heads/{branch}")).or_else(|_| commit(branch))?;
+            let fork = repo
+                .merge_base(base.id(), head.id())
+                .map_err(|_| format!("{branch} shares no history with the head"))?;
+            let fork = repo
+                .find_commit(fork)
+                .map_err(|e| e.message().to_string())?;
+            Ok((Some(tree(&fork)?), tree(&head)?))
+        }
+        Range::Commit { sha } => {
+            let commit = commit(sha)?;
+            let parent = match commit.parent(0) {
+                Ok(parent) => Some(tree(&parent)?),
+                Err(_) => None,
+            };
+            Ok((parent, tree(&commit)?))
+        }
+    }
+}
+
+/// The diff of a range, of `file` alone where one is named.
+fn range_diff_of<'r>(
+    repo: &'r Repository,
+    range: &Range,
+    file: Option<&str>,
+) -> Result<git2::Diff<'r>, String> {
+    let (old, new) = range_trees(repo, range)?;
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    if let Some(file) = file {
+        options.pathspec(inside_worktree(file)?);
+    }
+    repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options))
+        .map_err(|e| format!("could not diff: {}", e.message()))
+}
+
+/// The files a range changes, as [`status`] lists the working tree's, by
+/// path.
+pub fn range_status(root: &Path, range: &Range) -> Result<Vec<ChangedFile>, String> {
+    let repo = open(root)?;
+    let diff = range_diff_of(&repo, range, None)?;
+    let mut files = Vec::new();
+    for (index, delta) in diff.deltas().enumerate() {
+        let file = match delta.status() {
+            git2::Delta::Deleted => delta.old_file(),
+            _ => delta.new_file(),
+        };
+        let Some(path) = file.path().and_then(Path::to_str).map(str::to_string) else {
+            continue;
+        };
+        let status = match delta.status() {
+            git2::Delta::Added => "A",
+            git2::Delta::Deleted => "D",
+            git2::Delta::Renamed => "R",
+            git2::Delta::Copied => "C",
+            _ => "M",
+        };
+        let patch = git2::Patch::from_diff(&diff, index).ok().flatten();
+        let binary = patch.is_none() || delta.flags().is_binary();
+        let (add, del) = patch
+            .filter(|_| !binary)
+            .and_then(|patch| patch.line_stats().ok())
+            .map_or((0, 0), |(_, add, del)| (add as u32, del as u32));
+        files.push(ChangedFile {
+            path,
+            status: status.to_string(),
+            add,
+            del,
+            binary,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// How a range changes `file`, as [`diff`] shows the working tree's.
+pub fn range_diff(root: &Path, range: &Range, file: &str) -> Result<FileDiff, String> {
+    let repo = open(root)?;
+    let diff = range_diff_of(&repo, range, Some(file))?;
+    Ok(patch_lines(&diff))
 }
 
 /// A path inside the worktree, and nothing else: the frontend only ever asks
@@ -1334,8 +1450,10 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
                 .find(|name| local(name))
                 .map(str::to_string)
         });
-    let mut branches: Vec<(BaseBranch, i64)> = Vec::new();
-    if let Some((_, tip)) = &head {
+    // Branches are sorted and cut by their tips' times first, so only those
+    // kept are walked for how far ahead of them the head is.
+    let mut tips: Vec<(String, git2::Oid, i64)> = Vec::new();
+    if head.is_some() {
         for (branch, _) in repo
             .branches(Some(git2::BranchType::Local))
             .map_err(|e| e.message().to_string())?
@@ -1350,19 +1468,29 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
             let Ok(commit) = branch.get().peel_to_commit() else {
                 continue;
             };
-            let ahead = repo
-                .graph_ahead_behind(*tip, commit.id())
-                .map_or(0, |(ahead, _)| ahead);
-            branches.push((BaseBranch { name, ahead }, commit.time().seconds()));
+            tips.push((name, commit.id(), commit.time().seconds()));
         }
     }
-    branches.sort_by(|(a, a_time), (b, b_time)| {
-        let default = |branch: &BaseBranch| Some(&branch.name) != default_branch.as_ref();
+    tips.sort_by(|(a, _, a_time), (b, _, b_time)| {
+        let default = |name: &String| Some(name) != default_branch.as_ref();
         default(a)
             .cmp(&default(b))
             .then(b_time.cmp(a_time))
-            .then(a.name.cmp(&b.name))
+            .then(a.cmp(b))
     });
+    tips.truncate(REVIEW_BRANCHES);
+    let branches = match &head {
+        Some((_, tip)) => tips
+            .into_iter()
+            .map(|(name, branch, _)| BaseBranch {
+                name,
+                ahead: repo
+                    .graph_ahead_behind(*tip, branch)
+                    .map_or(0, |(ahead, _)| ahead),
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let mut commits = Vec::new();
     if let Some((_, tip)) = &head {
         let mut walk = repo.revwalk().map_err(|e| e.message().to_string())?;
@@ -1386,11 +1514,7 @@ pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
     Ok(ReviewTargets {
         branch: current,
         default_branch,
-        branches: branches
-            .into_iter()
-            .take(REVIEW_BRANCHES)
-            .map(|(branch, _)| branch)
-            .collect(),
+        branches,
         commits,
     })
 }
@@ -1789,6 +1913,15 @@ mod tests {
         }
     }
 
+    fn head_sha(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     #[test]
     fn the_diff_stat_names_changed_and_untracked_files() {
         let dir = repo("diff-stat");
@@ -1839,6 +1972,111 @@ mod tests {
         let detached = review_targets(&dir).unwrap();
         assert_eq!(detached.branch, None);
         assert_eq!(detached.branches.len(), 3, "every branch, none current");
+    }
+
+    #[test]
+    fn review_targets_keep_the_default_and_the_newest_branches_up_to_the_most() {
+        let dir = repo("review-many");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        {
+            let repo = Repository::open(&dir).unwrap();
+            let tip = repo.head().unwrap().peel_to_commit().unwrap();
+            for n in 0..REVIEW_BRANCHES + 2 {
+                repo.branch(&format!("b{n:03}"), &tip, false).unwrap();
+            }
+        }
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "a.txt", "two\n");
+        git(&["commit", "-qam", "Two"]);
+        let targets = review_targets(&dir).unwrap();
+        assert_eq!(targets.branches.len(), REVIEW_BRANCHES);
+        assert_eq!(targets.branches[0].name, "main");
+        assert_eq!(targets.branches[1].name, "b000", "same time, by name");
+        assert!(targets.branches.iter().all(|b| b.ahead == 1));
+    }
+
+    #[test]
+    fn a_range_lists_and_diffs_a_branch_s_own_changes_and_a_commit_s() {
+        let dir = repo("range");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        write(&dir, "gone.txt", "bye\n");
+        commit(&dir);
+        let first = head_sha(&dir);
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "a.txt", "one\ntwo\n");
+        git(&["commit", "-qam", "Two"]);
+        let second = head_sha(&dir);
+        write(&dir, "b.txt", "new\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Three"]);
+        // A later commit on main is not the branch's own.
+        git(&["checkout", "-q", "main"]);
+        write(&dir, "main.txt", "main\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Main"]);
+        git(&["checkout", "-q", "feature"]);
+        // Nor is a change not committed.
+        write(&dir, "a.txt", "dirty\n");
+
+        let listed = |range: &Range| -> Vec<(String, String, u32, u32)> {
+            range_status(&dir, range)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.path, f.status, f.add, f.del))
+                .collect()
+        };
+        let base = Range::Base {
+            branch: "main".into(),
+        };
+        assert_eq!(
+            listed(&base),
+            [
+                ("a.txt".into(), "M".into(), 1, 0),
+                ("b.txt".into(), "A".into(), 1, 0),
+                ("gone.txt".into(), "D".into(), 0, 1),
+            ]
+        );
+        let diff = range_diff(&dir, &base, "a.txt").unwrap();
+        let added: Vec<_> = diff
+            .lines
+            .iter()
+            .filter(|l| l.kind == "add")
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["two"]);
+
+        let commit = Range::Commit { sha: second };
+        assert_eq!(listed(&commit), [("a.txt".into(), "M".into(), 1, 0)]);
+        assert!(range_diff(&dir, &commit, "b.txt").unwrap().lines.is_empty());
+
+        let root = Range::Commit { sha: first };
+        assert_eq!(
+            listed(&root),
+            [
+                ("a.txt".into(), "A".into(), 1, 0),
+                ("gone.txt".into(), "A".into(), 1, 0),
+            ],
+            "the first commit against nothing"
+        );
+
+        assert!(range_status(&dir, &Range::Commit { sha: "f00d".into() }).is_err());
+        assert!(range_diff(&dir, &base, "../a.txt").is_err());
     }
 
     #[test]

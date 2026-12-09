@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { cardTarget, foundNothing } from "$lib/review";
+  import { tick } from "svelte";
+  import { cardTarget, foundNothing, tagPriorities } from "$lib/review";
   import { clock, exactTime } from "$lib/thread";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -7,12 +8,13 @@
 
   /**
    * A review the agent wrote, at the end of its turn: headed by what it
-   * reviewed and when, its text drawn as any of the agent's messages is.
-   * Under a review that found something, Fix these writes a message into
-   * the composer asking the agent to fix it, and Show changes, where the
-   * review looked at the changes not committed, opens them in the viewer's
-   * diff. A review that found nothing is drawn quiet, with a check and
-   * neither button.
+   * reviewed and when, its text drawn as any of the agent's messages is,
+   * with each priority mark the agent wrote, such as `[P1]`, drawn as a
+   * tag in its level's tone. Under a review that found something, Fix
+   * these writes a message into the composer asking the agent to fix it,
+   * and Show changes, where the review looked at changes the diff shows,
+   * opens them there. A review that found nothing is drawn quiet, with a
+   * check and neither button.
    */
   interface Props {
     /** What was reviewed, in the agent's words. */
@@ -32,6 +34,15 @@
 
   let clean = $derived(foundNothing(review));
   let head = $derived(cardTarget(target));
+
+  let body = $state<HTMLDivElement | null>(null);
+
+  // Once the text is drawn, and each time it is drawn again.
+  $effect(() => {
+    review;
+    const node = body;
+    if (node !== null) void tick().then(() => tagPriorities(node));
+  });
 </script>
 
 <section class="card" class:clean data-testid="review-card" data-clean={clean ? "" : undefined}>
@@ -42,7 +53,7 @@
     <span class="sp"></span>
     {#if at !== null}<time class="num" datetime={new Date(at).toISOString()} title={exactTime(at)}>{clock(at)}</time>{/if}
   </header>
-  <div class="body" data-testid="review-text">
+  <div class="body" data-testid="review-text" bind:this={body}>
     <Markdown text={review} />
   </div>
   {#if !clean && (onfix !== undefined || onchanges !== undefined)}
@@ -64,7 +75,8 @@
 <style>
   .card {
     min-width: 0;
-    border-radius: 12px;
+    /* Twice the look's corner, at most 12px: square where the look is. */
+    border-radius: min(12px, calc(var(--radius) * 2));
     background: var(--surface);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
     overflow: hidden;
@@ -118,6 +130,30 @@
     padding: 10px 14px 12px;
     font-size: var(--conv-small);
     line-height: 1.5;
+  }
+
+  /* A priority mark, `[P1]` as written, drawn as a tag: the first level
+     in the tone of what is taken out, the second in the warm tone, the
+     rest quiet. */
+  .body :global(.priority) {
+    display: inline-block;
+    margin-right: 2px;
+    padding: 0 5px;
+    border-radius: var(--radius-tag);
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: 600 10.5px/1.5 var(--chrome);
+    color: var(--ink-3);
+    vertical-align: 1px;
+  }
+
+  .body :global(.priority.p1) {
+    color: var(--del);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--del) 50%, transparent);
+  }
+
+  .body :global(.priority.p2) {
+    color: var(--dormant);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dormant) 50%, transparent);
   }
 
   .ways {

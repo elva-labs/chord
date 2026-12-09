@@ -13,6 +13,8 @@ git_content
 git_diff
 git_files
 git_grep
+git_range_diff
+git_range_status
 git_review_targets
 git_status
 git_unwatch

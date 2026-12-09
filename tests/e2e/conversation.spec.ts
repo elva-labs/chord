@@ -1060,6 +1060,21 @@ test.describe("a session of an agent shaped as Codex is", () => {
     await expect(dropped).toContainText("And again");
     await expect(dropped).toContainText("Not answered: the input is too long");
     await expect(dropped.getByTestId("put-back")).toHaveCount(1);
+    // The review ends the session: its card, once, with its priority as a
+    // tag, and its words nowhere else in the thread, since the core drops
+    // the message Codex repeats them in.
+    const card = page.getByTestId("review-card");
+    await expect(card).toHaveCount(1);
+    await expect(page.getByTestId("review-card-target")).toHaveText("· current changes");
+    await expect(card.getByTestId("review-priority")).toHaveText(["P1"]);
+    await expect(card.getByTestId("review-priority")).toBeVisible();
+    await expect(page.getByTestId("thread")).not.toContainText("[P1]");
+    expect(
+      await page
+        .getByTestId("thread")
+        .getByText("Names with commas break the row", { exact: false })
+        .evaluateAll((found) => found.map((node) => node.closest("[data-testid='review-card']") !== null)),
+    ).toEqual([true]);
   });
 
   test("asked about by what its request is, a command shown whole, under the agent's own name", async ({ page }) => {

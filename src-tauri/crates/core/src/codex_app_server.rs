@@ -474,6 +474,31 @@ pub(crate) fn unrevertable(thread: &Value) -> Option<&'static str> {
     }
 }
 
+/// The agent message that follows the end of a review in its turn.
+#[derive(Debug, PartialEq)]
+enum Echo {
+    None,
+    /// The review ended and the message has not begun.
+    Awaited,
+    /// The message, by its item's id.
+    Item(String),
+}
+
+impl Echo {
+    /// Whether the agent message `item` is the review's echo, taking it as
+    /// the echo where the review ended and none has begun.
+    fn takes(&mut self, item: &str) -> bool {
+        match self {
+            Echo::None => false,
+            Echo::Awaited => {
+                *self = Echo::Item(item.to_string());
+                true
+            }
+            Echo::Item(echo) => echo == item,
+        }
+    }
+}
+
 /// A request this side sent, by what its answer means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
@@ -1311,6 +1336,11 @@ struct AppServer {
     /// The review the running turn made, told just before its end where
     /// the turn was done.
     reviewed: Option<String>,
+    /// Codex follows the item that ends a review with an agent message
+    /// that says the review again, or says it was interrupted. This is set
+    /// from that item until the message comes, and the message's id is kept
+    /// while it streams, so it is never told: the review has its own card.
+    review_echo: Echo,
     /// Whether the running turn answers a message, so its end is a stop
     /// the team's run may hold; one Codex began by itself, such as to
     /// compact, is not held.
@@ -1992,6 +2022,7 @@ impl AppServer {
             review_told: false,
             review_item: None,
             reviewed: None,
+            review_echo: Echo::None,
             answers: false,
             held: None,
             going_on: false,
@@ -3012,6 +3043,7 @@ impl AppServer {
         };
         self.notice(NoticeLevel::Info, allowed, out);
         self.review_item = None;
+        self.review_echo = Echo::None;
         if let Some(review) = self.reviewed.take().filter(|_| outcome == Outcome::Done) {
             out.events.push(Event::Reviewed { review });
         }
@@ -3185,8 +3217,12 @@ impl AppServer {
                 if let Some(review) = text(&item["review"]) {
                     self.reviewed = Some(review);
                 }
+                if self.review_echo == Echo::None {
+                    self.review_echo = Echo::Awaited;
+                }
                 true
             }
+            Some("agentMessage") => self.review_echo.takes(id),
             _ => false,
         }
     }
@@ -3690,6 +3726,9 @@ impl AppServer {
                 if let (Some(block), Some(delta)) =
                     (params["itemId"].as_str(), params["delta"].as_str())
                 {
+                    if self.review_echo.takes(block) {
+                        return;
+                    }
                     out.events.push(Event::Text {
                         block: block.to_string(),
                         parent: None,

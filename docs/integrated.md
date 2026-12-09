@@ -785,7 +785,10 @@ naming the session and its kind:
 - **review started**, with the harness's words for what it reviews, just
   after the start of the turn the review runs in; and **reviewed**, with
   the review the harness wrote, just before that turn's end, for a turn
-  that ended done and for none that ended any other way.
+  that ended done and for none that ended any other way. Codex follows the
+  end of a review with an agent message that says the review again, or
+  that it was interrupted; that message is not told, live or read back,
+  since the review is told on its own.
 - **context**: how much of the model's context window the conversation
   takes, and how big the window is, where the harness says.
 - **limits**: the usage limits of the account the session runs under,

@@ -1523,6 +1523,45 @@ async fn git_diff(
     .await
 }
 
+#[tauri::command]
+async fn git_range_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+) -> Result<Value, String> {
+    let r = range.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_status",
+        move |rest| json!({ "root": rest, "range": range }),
+        move |core, root| core.git_range_status(Path::new(root), &r),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_diff(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+    file: String,
+) -> Result<Value, String> {
+    let (r, f) = (range.clone(), file.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_diff",
+        move |rest| json!({ "root": rest, "range": range, "file": file }),
+        move |core, root| core.git_range_diff(Path::new(root), &r, &f),
+    )
+    .await
+}
+
 /// An image or a PDF the agent presented, read where it is.
 #[tauri::command]
 async fn read_media(
@@ -4067,6 +4106,8 @@ pub fn run() {
             git_files,
             git_grep,
             git_diff,
+            git_range_status,
+            git_range_diff,
             git_content,
             file_read,
             file_write,
