@@ -39,6 +39,7 @@ use crate::adapter::{
     CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
     ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::codex_commands::{builtin_commands, renamed, Skills};
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
 use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
@@ -519,6 +520,11 @@ enum Sent {
     },
     /// A read of the thread's goal on a resume, which nothing waits on.
     GoalRead,
+    /// A read of the project's skills, which nothing waits on.
+    Skills,
+    /// A message of the user's that names the thread, by the window's id,
+    /// with the name.
+    Rename(String, String),
 }
 
 /// Who Chord says a change to a thread's goal comes from.
@@ -1342,6 +1348,9 @@ struct AppServer {
     /// The account's limits as Codex last answered a read of them, with
     /// what it pushed since merged in.
     rate_limits: Option<Value>,
+    /// The skills Codex last listed for the project, which a message
+    /// names by a slash and its name.
+    skills: Skills,
     /// When the last read of the limits was asked, and when the last one
     /// answered was taken, in seconds since the epoch.
     rate_limits_asked: Option<Instant>,
@@ -1991,7 +2000,24 @@ impl AppServer {
             rate_limits: None,
             rate_limits_asked: None,
             read_at: None,
+            skills: Skills::default(),
         }
+    }
+
+    /// A message as a turn's input: its text and images, and the skill it
+    /// starts with, where it names one Codex listed.
+    fn input(&self, text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
+        let mut input = user_input(text, images)?;
+        input.extend(self.skills.item(text));
+        Ok(input)
+    }
+
+    /// Asks Codex for the project's skills, once the thread is ready and
+    /// again whenever it says they changed.
+    fn ask_skills(&mut self, out: &mut Reading) {
+        let params = json!({ "cwds": [self.project.to_string_lossy()] });
+        let (line, _) = self.request(Sent::Skills, "skills/list", params);
+        out.writes.push(line);
     }
 
     /// Asks Codex for the account's limits, once the thread is ready and
@@ -2370,7 +2396,7 @@ impl AppServer {
                 .map(ModeInfo::from)
                 .collect(),
             efforts: self.efforts_of(self.model.as_deref()),
-            commands: vec![],
+            commands: builtin_commands(),
             default_model: self.configured_model.clone(),
         });
         if self.signed_out {
@@ -2381,6 +2407,7 @@ impl AppServer {
             });
         }
         self.ask_rate_limits(out);
+        self.ask_skills(out);
     }
 
     /// An answer to a request this side sent.
@@ -2631,6 +2658,37 @@ impl AppServer {
                     .replies
                     .push((key.to_string(), Ok(json!({ "unsettled": error })))),
                 (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
+            },
+            Sent::Skills => {
+                // A Codex that cannot list them keeps the built-in commands.
+                if let Ok(result) = &reply {
+                    self.skills = Skills::read(result);
+                    out.events.push(Event::Commands {
+                        commands: self.skills.commands(),
+                    });
+                }
+            }
+            // Naming the thread is a turn of its own to the window, with no
+            // model asked, as a command of the terminal's is.
+            Sent::Rename(message, name) => match reply {
+                Ok(_) => {
+                    out.events.push(Event::TurnStarted {
+                        messages: vec![message],
+                    });
+                    out.events.push(Event::Titled { title: name });
+                    out.events.push(Event::TurnEnded {
+                        outcome: Outcome::Done,
+                        error: None,
+                        total_cost_usd: None,
+                        duration_ms: None,
+                        usage: None,
+                        activity: None,
+                    });
+                }
+                Err(error) => {
+                    out.events
+                        .push(Event::message(&message, MessageState::Dropped, Some(error)))
+                }
             },
             Sent::GoalRead => {
                 // A Codex with no goals, or a read that fails, tells nothing.
@@ -3702,6 +3760,11 @@ impl AppServer {
                     out.events.push(self.configured());
                 }
             }
+            "skills/changed" => {
+                if self.ready {
+                    self.ask_skills(out);
+                }
+            }
             "thread/compacted" => {
                 // What an older Codex says in place of a compaction item.
                 if self.compacting.is_empty() {
@@ -4252,7 +4315,16 @@ impl Driver for AppServer {
             .thread
             .clone()
             .ok_or("Codex has no thread to take the message yet")?;
-        let input = user_input(text, images)?;
+        if let Some(name) = renamed(text).filter(|_| images.is_empty()) {
+            if name.is_empty() {
+                return Err("Write the conversation's name after /rename".into());
+            }
+            let params = json!({ "threadId": thread, "name": name });
+            let sent = Sent::Rename(message.to_string(), name.to_string());
+            let (line, _) = self.request(sent, "thread/name/set", params);
+            return Ok(line);
+        }
+        let input = self.input(text, images)?;
         let mut params = json!({
             "threadId": thread,
             "input": input,
@@ -4278,7 +4350,10 @@ impl Driver for AppServer {
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else {
             return Err("no turn runs to send the message into".into());
         };
-        let input = user_input(text, images)?;
+        if renamed(text).is_some() && images.is_empty() {
+            return Err("Codex names the conversation once the turn ends".into());
+        }
+        let input = self.input(text, images)?;
         let params = json!({
             "threadId": thread,
             "input": input,

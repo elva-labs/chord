@@ -409,14 +409,30 @@ test.describe("the slash menu", () => {
     expect(name.x + name.width).toBeLessThanOrEqual(box.x + box.width);
   });
 
-  test("stays away for an agent that lists no commands, where a slash is text", async ({ page }) => {
+  test("lists Codex's own commands and its skills, and sends a compact as the core's compact", async ({ page }) => {
     await openIntegrated(page, { agent: "codex" });
     await input(page).click();
-    await page.keyboard.type("/compact");
-    await expect(menu(page)).toHaveCount(0);
+    await page.keyboard.type("/");
+    await expect(menu(page)).toBeVisible();
+    const names = menu(page).getByTestId("slash-name");
+    // Chord's own `/goal` sits among them; Codex's own skills come before the project's.
+    await expect(names).toHaveText([/^\/compact/, /^\/rename/, /^\/goal/, /^\/skill-creator/, /^\/release/]);
+    await page.keyboard.type("compact");
+    await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
     const made = await calls(page);
-    expect(made.filter((call) => call.method === "send").map((call) => call.text)).toEqual(["/compact"]);
-    expect(made.filter((call) => call.method === "compact")).toEqual([]);
+    expect(made.filter((call) => call.method === "compact")).toHaveLength(1);
+    expect(made.filter((call) => call.method === "send")).toEqual([]);
+  });
+
+  test("sends a picked Codex skill as a message that starts with its name", async ({ page }) => {
+    await openIntegrated(page, { agent: "codex" });
+    await input(page).click();
+    await page.keyboard.type("/rel");
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("1.2.0");
+    await page.keyboard.press("Enter");
+    const made = await calls(page);
+    expect(made.filter((call) => call.method === "send").map((call) => call.text)).toEqual(["/release 1.2.0"]);
   });
 });

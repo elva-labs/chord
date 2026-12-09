@@ -1,6 +1,23 @@
 [
   {
-    "commands": [],
+    "commands": [
+      {
+        "builtin": true,
+        "description": "Summarize the conversation to free context",
+        "hint": null,
+        "name": "compact",
+        "skill": false,
+        "source": null
+      },
+      {
+        "builtin": true,
+        "description": "Name the conversation",
+        "hint": "<name>",
+        "name": "rename",
+        "skill": false,
+        "source": null
+      }
+    ],
     "effort": "medium",
     "efforts": [
       "low",

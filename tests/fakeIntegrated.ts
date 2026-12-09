@@ -570,7 +570,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     knowsSubagents: true,
     subagentThreads: true,
     titleFromTerminal: false,
-    commands: false,
+    commands: true,
     compactsWhenAsked: true,
     compactsAtFigure: false,
     messageClosesQuestions: true,
@@ -843,6 +843,14 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const ANTIGRAVITY_COMMANDS = [
     { ...command("goal", "Set a goal for the conversation", null), builtin: false },
     { ...command("compact", "Compact the conversation", null), builtin: false },
+  ];
+  /** Codex's commands that have a method of their own, then the skills
+      it lists for the project. */
+  const CODEX_COMMANDS = [
+    command("compact", "Summarize the conversation to free context", null),
+    command("rename", "Name the conversation", "<name>"),
+    command("release", "Cut a release", null, "project", true),
+    command("skill-creator", "Make a skill", null, null, true),
   ];
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // Why the core says a conversation cannot go back.
@@ -1933,7 +1941,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       undo: null,
     });
     // Before the caller has the id, as the core's own may arrive. An
-    // agent that makes its own id says it here. Codex lists no commands.
+    // agent that makes its own id says it here.
     const ready: Extract<IntegratedEventBody, { type: "ready" }> = {
       type: "ready",
       sessionId: sessionId ?? `agent-thread-${count}`,
@@ -1942,7 +1950,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       models: antigravity ? ANTIGRAVITY_MODELS : harness.caps.listsModels ? CODEX_MODELS : MODELS,
       modes: menu(harness),
       efforts: efforts(settings.model),
-      commands: !harness.caps.commands ? [] : antigravity ? ANTIGRAVITY_COMMANDS : COMMANDS,
+      commands: !harness.caps.commands
+        ? []
+        : antigravity
+          ? ANTIGRAVITY_COMMANDS
+          : codex
+            ? CODEX_COMMANDS
+            : COMMANDS,
     };
     sessions.get(id)!.heldReady = ready;
     return { id, sessionId, ...compactionOf(startOptions) };

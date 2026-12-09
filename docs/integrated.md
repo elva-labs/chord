@@ -712,7 +712,15 @@ naming the session and its kind:
   calls it by, `mcp__`, the server and the prompt joined by two
   underscores, each with what is not a letter, a digit, an underscore or a
   dash made an underscore; it counts as a command with the server as its
-  source, and goes once a turn's start does not name it. Codex lists none.
+  source, and goes once a turn's start does not name it. Codex's
+  app-server takes no slash commands, so the core lists the two of its
+  terminal's that it has a method for, compact and rename, then the skills
+  Codex lists for the project, those turned off left out, and lists them
+  again whenever Codex says its skills changed. A message that starts with
+  a slash and a skill's name goes as it was written, with the skill's file
+  named beside it, so that Codex reads the skill. Compact goes as the
+  core's own compaction, and rename names Codex's thread as a turn of its
+  own in which no model is asked.
 - **configured**: the model, the mode or the effort changed. Claude Code
   says nothing in its stream of a model or an effort that a slash command
   such as `/model` or `/effort` sets, so after a turn that ran a command
@@ -720,8 +728,7 @@ naming the session and its kind:
   changed. Codex says when a thread's settings change; an effort it sets
   to none is the model's own default, and the chip shows that one.
 - **titled**: the user named the conversation through the harness's own
-  rename command, with the name. Codex, which takes no slash commands
-  here, never says it.
+  rename command, with the name.
 - **message**: a sent message went to the harness with nothing ahead of it,
   is queued behind a running turn, was taken into the running turn, was
   dropped and will not be answered, because the harness refused, discarded

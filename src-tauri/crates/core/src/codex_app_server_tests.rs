@@ -259,7 +259,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
             "model/list",
             "config/read",
             "thread/start",
-            "account/rateLimits/read"
+            "account/rateLimits/read",
+            "skills/list"
         ]
     );
     assert_eq!(lines[0]["params"]["clientInfo"]["name"], "chord");
@@ -349,7 +350,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     assert_eq!(efforts, &["low", "medium", "high"]);
     let modes: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
-    assert!(commands.is_empty());
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename"]);
 }
 
 /// Starts a session whose `model/list` answers its first page with a
@@ -1681,6 +1683,150 @@ fn a_message_is_steered_into_the_turn_that_runs_and_taken_once_codex_answers() {
         reading.unsteered,
         [(M1.to_string(), Some("turn is not steerable".to_string()))]
     );
+}
+
+/// The answer to the skills read a ready session asked for, with one
+/// skill for the project.
+fn skills_listed(driver: &mut AppServer, id: &Value) -> Vec<Event> {
+    events(
+        driver,
+        &[
+            json!({"id": id, "result": {"data": [{"cwd": "/work/demo", "errors": [], "skills": [
+                {"name": "release", "path": "/work/demo/.agents/skills/release/SKILL.md",
+                 "description": "Cut a release", "enabled": true, "scope": "repo"}
+            ]}]}}),
+        ],
+    )
+}
+
+#[test]
+fn a_ready_session_lists_codex_s_commands_and_then_the_project_s_skills() {
+    let mut driver = fresh();
+    let (lines, out) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let Some(Event::Ready { commands, .. }) = out.iter().find(|e| matches!(e, Event::Ready { .. }))
+    else {
+        panic!("not ready: {out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename"]);
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .expect("skills asked for");
+    assert_eq!(asked["params"], json!({"cwds": ["/work/demo"]}));
+    let out = skills_listed(&mut driver, &asked["id"]);
+    let [Event::Commands { commands }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "release"]);
+    assert!(commands[2].skill);
+
+    // A change Codex reports asks for them again.
+    let reading = read(&mut driver, notification("skills/changed", json!({})));
+    let again = written(&reading.writes);
+    assert_eq!(again[0]["method"], "skills/list");
+    // A list that fails keeps what was listed.
+    let out = events(
+        &mut driver,
+        &[json!({"id": again[0]["id"], "error": {"code": -32601, "message": "no"}})],
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_message_that_starts_with_a_skill_goes_with_the_skill_s_file() {
+    let mut driver = fresh();
+    let (lines, _) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .unwrap();
+    skills_listed(&mut driver, &asked["id"]);
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/release 1.2.0", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "turn/start");
+    assert_eq!(
+        line["params"]["input"],
+        json!([
+            {"type": "text", "text": "/release 1.2.0", "text_elements": []},
+            {"type": "skill", "name": "release",
+             "path": "/work/demo/.agents/skills/release/SKILL.md"}
+        ])
+    );
+    // A slash and a name Codex did not list goes as words alone.
+    events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"turn": {"id": "turn-1"}}}),
+            completed("completed"),
+        ],
+    );
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/etc is odd", &[]).unwrap()).unwrap();
+    assert_eq!(line["params"]["input"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rename_names_the_thread_in_a_turn_of_its_own() {
+    let mut driver = ready();
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/rename Fix the login", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "thread/name/set");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "name": "Fix the login"})
+    );
+    let out = events(&mut driver, &[json!({"id": line["id"], "result": {}})]);
+    assert_eq!(
+        out,
+        [
+            Event::TurnStarted {
+                messages: vec![M1.into()]
+            },
+            Event::Titled {
+                title: "Fix the login".into()
+            },
+            Event::TurnEnded {
+                outcome: Outcome::Done,
+                error: None,
+                total_cost_usd: None,
+                duration_ms: None,
+                usage: None,
+                activity: None,
+            },
+        ]
+    );
+
+    // One Codex refuses is dropped with its words, and one with no name
+    // is refused before it goes.
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/rename Again", &[]).unwrap()).unwrap();
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no thread"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::message(
+            M2,
+            MessageState::Dropped,
+            Some("no thread".into())
+        )]
+    );
+    assert!(driver.message(M2, "/rename  ", &[]).is_err());
+
+    // While a turn runs it waits for the turn to end.
+    turn(&mut driver, M1);
+    assert!(driver.steer(M2, "/rename Later", &[]).is_err());
 }
 
 #[test]

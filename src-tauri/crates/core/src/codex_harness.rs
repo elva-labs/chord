@@ -145,7 +145,7 @@ pub const CODEX_HARNESS: Description = Description {
         knows_subagents: true,
         subagent_threads: true,
         title_from_terminal: false,
-        commands: false,
+        commands: true,
         compacts_when_asked: true,
         compacts_at_figure: false,
         message_closes_questions: true,

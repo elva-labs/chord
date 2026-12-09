@@ -211,7 +211,7 @@
       "knowsSubagents": true,
       "subagentThreads": true,
       "titleFromTerminal": false,
-      "commands": false,
+      "commands": true,
       "compactsWhenAsked": true,
       "compactsAtFigure": false,
       "messageClosesQuestions": true,
