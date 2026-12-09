@@ -41,7 +41,7 @@
     handle as conductRequested,
   } from "$lib/conductor.svelte";
   import { handle as browserRequested } from "$lib/browserTools.svelte";
-  import { callSettled, conductsHere, heardAsking } from "$lib/computers.svelte";
+  import { callSettled, conductsHere, heardAsking, heardConductedThere } from "$lib/computers.svelte";
   import { handle as settingsRequested, settingsAsk } from "$lib/settingsTools.svelte";
   import { folderToRead, load as loadOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { chats, isChatsFolder, load as loadChats } from "$lib/chats.svelte";
@@ -290,6 +290,7 @@
         // own handling of it included where it was handed over.
         if (!conductsHere(request)) {
           conductHandedOver(request.id);
+          heardConductedThere(request);
           return;
         }
         callSettled(request.id);

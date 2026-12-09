@@ -7,7 +7,7 @@
  * where it was this one.
  */
 
-import type { By, ConductAsking, Present, PtySized } from "$lib/core";
+import type { By, ConductAsking, ConductRequest, Present, PtySized } from "$lib/core";
 
 export const clients = $state({
   /** This app as the machines know it, once the app said. */
@@ -77,6 +77,66 @@ export function heardAsking(news: ConductAsking) {
 /** A call that is over, or that this window carries out now. */
 export function callSettled(id: string) {
   delete asksThere[id];
+  delete conductedThere[id];
+}
+
+/** The calls another computer carries out, by id: the calling session's
+    token, the tool and its arguments as the agent gave them, and that
+    computer's name. The latest few are kept, for the calling agent's
+    thread to say where each was carried out. */
+const conductedThere = $state<Record<string, { session: string; tool: string; args: string; label: string }>>({});
+const CONDUCTED_KEPT = 200;
+
+/** The arguments of a call as the agent gave them, written one way
+    whatever their order, less the deadline the tool server adds. */
+function argsKey(args: unknown): string {
+  const sorted = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(sorted)
+      : value !== null && typeof value === "object"
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
+          )
+        : value;
+  const own: Record<string, unknown> =
+    args !== null && typeof args === "object" && !Array.isArray(args) ? { ...(args as Record<string, unknown>) } : {};
+  delete own.deadline;
+  return JSON.stringify(sorted(own));
+}
+
+/** Takes in that another computer carries out a call of a session's. */
+export function heardConductedThere(request: ConductRequest) {
+  if (request.session === null || request.conductor === undefined) return;
+  const label = Object.values(clients.byHost)
+    .flat()
+    .find((one) => one.client === request.conductor)?.label;
+  conductedThere[request.id] = {
+    session: request.session,
+    tool: request.tool,
+    args: argsKey(request.arguments),
+    label: label || "another computer",
+  };
+  const ids = Object.keys(conductedThere);
+  for (const old of ids.slice(0, Math.max(0, ids.length - CONDUCTED_KEPT))) delete conductedThere[old];
+}
+
+/** Where a call a session made on a conductor's tool was carried out,
+    where that was another computer: its name, and whether it waits on
+    the user there now. Null for a call carried out here. */
+export function conductedElsewhere(
+  session: string | null,
+  tool: string,
+  args: unknown,
+): { label: string; waiting: boolean } | null {
+  if (session === null) return null;
+  const key = argsKey(args);
+  const found = Object.entries(conductedThere).findLast(
+    ([, one]) => one.session === session && one.tool === tool && one.args === key,
+  );
+  if (found === undefined) return null;
+  return { label: found[1].label, waiting: asksThere[found[0]] !== undefined };
 }
 
 /** The computer a session waits on the user on, by its token, where it

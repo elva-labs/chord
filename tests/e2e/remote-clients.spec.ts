@@ -297,6 +297,59 @@ test.describe("an agent's calls another computer carries out", () => {
       .toEqual(["c-3"]);
   });
 
+  test("say on their steps that they wait on studio, then that they were done from there", async ({ page }) => {
+    const handle = await onStudiosSession(page);
+    const args = { project: PROJECT, prompt: "Move token code to auth/tokens" };
+    await page.evaluate(
+      ({ handle, args }) => {
+        const f = (window as unknown as { __integrated: Record<string, (...rest: unknown[]) => unknown> }).__integrated;
+        f.startTurn(handle);
+        (window as unknown as { __startCall: unknown }).__startCall = f.startTool(handle, "mcp__chord__start", args, {
+          kind: "mcp",
+        });
+      },
+      { handle, args },
+    );
+    await page.evaluate(
+      ({ project, studio, args }) => {
+        const w = window as unknown as {
+          __clients: (news: unknown) => void;
+          __conductRequest: (call: unknown) => void;
+          __conductAsking: (news: unknown) => void;
+        };
+        w.__clients({ host: "lab", clients: [{ client: "c-laptop", label: "laptop", since: 1 }, { ...studio, since: 2 }] });
+        w.__conductRequest({
+          id: "c-1",
+          tool: "start",
+          arguments: { ...args, deadline: 1 },
+          cwd: project,
+          session: "tok-studio",
+          conductor: studio.client,
+        });
+        w.__conductAsking({ id: "c-1", asking: true, conductor: studio.client, session: "tok-studio", host: "lab" });
+      },
+      { project: PROJECT, studio: STUDIO, args },
+    );
+    await page.getByRole("button", { name: /^Working for/ }).click();
+    const step = page.getByTestId("step");
+    await expect(step.getByTestId("step-status")).toHaveText("Waiting for you on studio");
+    await page.evaluate(
+      ({ handle, studio }) => {
+        const w = window as unknown as {
+          __integrated: Record<string, (...rest: unknown[]) => unknown>;
+          __startCall: unknown;
+          __conductAsking: (news: unknown) => void;
+        };
+        w.__conductAsking({ id: "c-1", asking: false, conductor: studio.client, session: "tok-studio", host: "lab" });
+        w.__integrated.finishTool(handle, w.__startCall, "Started session integrated-session-9 in demo.");
+      },
+      { handle, studio: STUDIO },
+    );
+    await expect(step.getByTestId("step-status")).toHaveText("from studio");
+    // This window carried out none of it.
+    await expect(page.getByTestId("conduct-ask")).toHaveCount(0);
+  });
+
   test("handed to studio while its question is up here, closes it with no answer", async ({ page }) => {
     await onStudiosSession(page, { askEveryStart: true });
     const start = (conductor: string) =>

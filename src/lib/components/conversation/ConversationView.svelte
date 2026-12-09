@@ -65,6 +65,7 @@
   import { agentHeld, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
+  import { shareCaller } from "$lib/stepCaller";
 
   /**
    * What the agent pane draws for an integrated session in place of a
@@ -84,6 +85,10 @@
   }
 
   let { session, active, covered = false }: Props = $props();
+
+  // The steps of its calls on a conductor's tool say where each was
+  // carried out, which the session's token tells.
+  shareCaller(() => session.token);
 
   let link = $derived(linkFor(session.key));
   let conversation = $derived(link.conversation);

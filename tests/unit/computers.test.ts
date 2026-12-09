@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   callSettled,
   clients,
+  conductedElsewhere,
   conductsHere,
   elsewhere,
   heardAsking,
+  heardConductedThere,
   heardSized,
   here,
   othersNamed,
@@ -38,6 +40,33 @@ describe("the window a terminal is sized for", () => {
     expect(sizedElsewhere("ssh://lab#pty-2")).toBeNull();
     heardSized({ id, cols: 120, rows: 40, by: LAPTOP });
     expect(sizedElsewhere(id)).toBeNull();
+  });
+});
+
+describe("a call another computer carries out", () => {
+  it("is found by its session, tool and arguments in any order, and says while it waits there", () => {
+    clients.byHost.lab = [
+      { ...LAPTOP, since: 1 },
+      { ...STUDIO, since: 2 },
+    ];
+    heardConductedThere({
+      id: "c-9",
+      tool: "start",
+      arguments: { prompt: "Fix it", project: "/p", deadline: 5 },
+      cwd: "ssh://lab/p",
+      session: "tok",
+      conductor: STUDIO.client,
+    });
+    const args = { project: "/p", prompt: "Fix it" };
+    expect(conductedElsewhere("tok", "start", args)).toEqual({ label: "studio", waiting: false });
+    expect(conductedElsewhere("other", "start", args)).toBeNull();
+    expect(conductedElsewhere("tok", "send", args)).toBeNull();
+    expect(conductedElsewhere("tok", "start", { ...args, prompt: "Else" })).toBeNull();
+    heardAsking({ id: "c-9", asking: true, conductor: STUDIO.client, session: "tok", host: "lab" });
+    expect(conductedElsewhere("tok", "start", args)).toEqual({ label: "studio", waiting: true });
+    // Handed to this window, it is carried out here.
+    callSettled("c-9");
+    expect(conductedElsewhere("tok", "start", args)).toBeNull();
   });
 });
 
