@@ -4,11 +4,15 @@
   import type { GoalTarget, HarnessId, SessionGoal } from "$lib/core";
   import {
     GOAL_TRIES,
+    budgetShare,
     clearGoal,
     closeGoalForm,
     goalForms,
+    minutes,
     openGoalForm,
     pauseGoal,
+    budgetRefusal,
+    readBudget,
     resumeGoal,
     setGoal,
     setSaid,
@@ -16,8 +20,8 @@
     whoChecks,
     whoWillCheck,
   } from "$lib/goals.svelte";
-  import { capsOf } from "$lib/harness.svelte";
-  import { clock } from "$lib/thread";
+  import { capsOf, harnessProfile } from "$lib/harness.svelte";
+  import { clock, tokens } from "$lib/thread";
   import Icon from "./Icon.svelte";
   import Plain from "./Plain.svelte";
 
@@ -28,7 +32,9 @@
    * Opened upward, the objective whole, who checks it, what was spent, the
    * last check that found it not met, the tries in a row, who set it, and
    * Edit, Pause or Resume, and Clear goal. Setting or editing it is a small
-   * form in the line's place.
+   * form in the line's place. Where the harness keeps a budget of tokens
+   * for a goal, the form takes one, and the line measures what is spent
+   * against it.
    */
   interface Props {
     sessionKey: string;
@@ -50,6 +56,7 @@
   let refused = $state<string | null>(null);
   let busy = $state(false);
   let field = $state<HTMLTextAreaElement | null>(null);
+  let budgetField = $state<HTMLInputElement | null>(null);
   let box = $state<HTMLDivElement | null>(null);
   /** The form was opened from the opened line's Edit, which takes the
       keyboard back when the form closes and the line is still open. */
@@ -68,16 +75,35 @@
 
   /** What is written in the form, from what it opened with. */
   let draft = $state("");
+  let budgetDraft = $state("");
   // The form takes what it opened with, and the keyboard.
   $effect(() => {
     if (form === null) return;
     draft = form.draft;
+    budgetDraft = form.budget;
+    const toBudget = form.toBudget;
     void tick().then(() => {
       fit();
+      if (toBudget && budgetField !== null) {
+        budgetField.focus();
+        budgetField.select();
+        return;
+      }
       field?.focus();
       field?.setSelectionRange(draft.length, draft.length);
     });
   });
+
+  /** The harness keeps a budget of tokens for a goal. */
+  let budgeted = $derived(capsOf(harness).goalBudget);
+  /** The budget written in the form, null for none, undefined where it is
+      not a number of tokens. */
+  let budget = $derived(budgeted ? readBudget(budgetDraft) : null);
+  /** Why the form refuses the budget, null while it takes it or a number
+      is still being written. */
+  let budgetRefused = $derived(budgeted ? budgetRefusal(budgetDraft) : null);
+  /** How far the goal's budget is spent, where it has one. */
+  let share = $derived(goal === null ? null : budgetShare(goal));
 
   /** Where the goal's work stands, as the closed line says it. */
   let stands = $derived.by(() => {
@@ -116,6 +142,8 @@
   }
 
   let warm = $derived(stands !== null && stands.tone === "w");
+  /** A spent budget can be raised from the line, where the harness keeps one. */
+  let canRaise = $derived(stands?.kind === "spent" && budgeted && target !== null);
   /** The goal can be paused, resumed or cleared here: an engine this Chord
       knows runs it. */
   let known = $derived(goal !== null && (goal.engine === "native" || goal.engine === "chord"));
@@ -170,7 +198,13 @@
   function edit() {
     if (goal === null) return;
     fromEdit = true;
-    openGoalForm(sessionKey, goal.objective);
+    openGoalForm(sessionKey, goal.objective, goal.budget);
+  }
+
+  /** Opens the form on the goal with the keyboard in its budget. */
+  function raise() {
+    if (goal === null) return;
+    openGoalForm(sessionKey, goal.objective, goal.budget, true);
   }
 
   function cancel() {
@@ -182,9 +216,9 @@
   async function submit() {
     if (form === null || target === null || busy) return;
     const objective = draft.trim();
-    if (objective === "") return;
+    if (objective === "" || budget === undefined) return;
     busy = true;
-    const why = await setGoal(target, objective);
+    const why = await setGoal(target, objective, budget);
     busy = false;
     refused = why;
     if (why === null) {
@@ -221,7 +255,7 @@
 
 {#if form !== null}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div class="gbox edit" role="group" aria-label="Goal" onkeydown={formKeys} data-testid="goal-form">
+  <div class="gbox edit" role="group" aria-label="Goal" onkeydown={formKeys} data-part="goal" data-tone="form" data-testid="goal-form">
     <div class="gform">
       <div class="h"><span class="gl"><Icon name="target" size={13} /></span>Goal</div>
       <textarea
@@ -234,6 +268,25 @@
         aria-label="The goal's objective"
         data-testid="goal-objective"
       ></textarea>
+      {#if budgeted}
+        <div class="budget">
+          <label for="goal-budget-{sessionKey}">Token budget</label>
+          <input
+            id="goal-budget-{sessionKey}"
+            bind:this={budgetField}
+            bind:value={budgetDraft}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="No limit"
+            aria-invalid={budgetRefused !== null}
+            aria-describedby="goal-budget-hint-{sessionKey}"
+            data-testid="goal-budget"
+          />
+          <span id="goal-budget-hint-{sessionKey}" class="hint" class:bad={budgetRefused !== null} data-testid="goal-budget-hint"
+            >{budgetRefused ?? `${harnessProfile(harness).product} stops when it is spent.`}</span
+          >
+        </div>
+      {/if}
       {#if refused !== null}<p class="refused" role="alert" data-testid="goal-refused"><Plain text={refused} /></p>{/if}
       <div class="ways">
         <span class="hint" data-testid="goal-form-checks">{willCheck}.</span>
@@ -242,7 +295,7 @@
         <button
           type="button"
           class="btn pri"
-          disabled={busy || draft.trim() === "" || target === null}
+          disabled={busy || draft.trim() === "" || budget === undefined || target === null}
           onclick={() => void submit()}
           data-testid="goal-set">Set goal</button
         >
@@ -260,6 +313,8 @@
     aria-label="Goal"
     tabindex="-1"
     onkeydown={lineKeys}
+    data-part="goal"
+    data-tone={warm ? "warm" : undefined}
     data-testid="goal-line"
     data-state={stands.kind}
   >
@@ -283,7 +338,12 @@
             ><Plain text={goal.objective} /></span
           >
         {/if}
-        {#if stands.kind !== "pausing" && stands.kind !== "stopped"}
+        {#if stands.kind === "active" && share !== null}
+          <span class="meter" data-testid="goal-meter"><i style:width="{share * 100}%"></i></span>
+          <span class="gnum" data-testid="goal-spent">{tokens(goal.tokensUsed)} of {tokens(goal.budget ?? 0)}</span>
+        {:else if stands.kind === "spent"}
+          <span class="gnum" data-testid="goal-spent">{tokens(goal.tokensUsed)}</span>
+        {:else if stands.kind !== "pausing" && stands.kind !== "stopped"}
           <span class="gnum" data-testid="goal-spent">{spent(goal)}</span>
         {/if}
       </button>
@@ -291,7 +351,9 @@
         {#if canResume}
           <button type="button" class="btn" disabled={busy} onclick={() => void resume()} data-testid="goal-line-resume">Resume</button>
         {/if}
-        {#if stands.kind === "met" || stands.kind === "stuck" || stands.kind === "stopped" || stands.kind === "spent"}
+        {#if canRaise}
+          <button type="button" class="btn" disabled={busy} onclick={raise} data-testid="goal-line-raise">Raise budget</button>
+        {:else if stands.kind === "met" || stands.kind === "stuck" || stands.kind === "stopped" || stands.kind === "spent"}
           <button type="button" class="btn t" disabled={busy} onclick={() => void clear()} data-testid="goal-line-clear">Clear</button>
         {/if}
       {/if}
@@ -305,8 +367,19 @@
           <div class="obj" tabindex="-1" data-testid="goal-body-scroll"><Plain text={goal.objective} /></div>
           <p class="by" data-testid="goal-who">{checks}</p>
           <dl class="facts">
-            <dt>Used</dt>
-            <dd data-testid="goal-used">{spent(goal)}</dd>
+            {#if share !== null}
+              <dt>Budget</dt>
+              <dd class="metered" data-testid="goal-budget-used">
+                <span class="meter wide" class:ok={stands.kind === "met"} class:w={warm}><i style:width="{share * 100}%"></i></span>{tokens(
+                  goal.tokensUsed,
+                )} of {tokens(goal.budget ?? 0)} tokens
+              </dd>
+              <dt>Time</dt>
+              <dd data-testid="goal-time">{minutes(goal.secondsUsed)}</dd>
+            {:else}
+              <dt>Used</dt>
+              <dd data-testid="goal-used">{spent(goal)}</dd>
+            {/if}
             {#if goal.lastCheck !== undefined && goal.status !== "met"}
               <dt>Last check</dt>
               <dd class="flow" data-testid="goal-last-check">
@@ -326,6 +399,8 @@
           <button type="button" class="btn" disabled={busy || target === null} onclick={edit} data-testid="goal-edit">Edit</button>
           {#if canResume}
             <button type="button" class="btn" disabled={busy} onclick={() => void resume()} data-testid="goal-resume">Resume</button>
+          {:else if canRaise}
+            <button type="button" class="btn" disabled={busy} onclick={raise} data-testid="goal-raise">Raise budget</button>
           {:else if canPause}
             <button type="button" class="btn" disabled={busy} onclick={() => void pause()} data-testid="goal-pause">Pause</button>
           {/if}
@@ -455,6 +530,40 @@
 
   .gobj.done {
     color: var(--ink-2);
+  }
+
+  .meter {
+    flex: none;
+    width: 46px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--rule);
+    overflow: hidden;
+  }
+
+  .meter i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+
+  .meter.ok i {
+    background: var(--add);
+  }
+
+  .meter.w i {
+    background: var(--dormant);
+  }
+
+  .meter.wide {
+    width: 120px;
+  }
+
+  .facts dd.metered {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .gnum {
@@ -647,6 +756,44 @@
 
   .hint {
     font-size: var(--conv-fine);
+    color: var(--ink-3);
+  }
+
+  .hint.bad {
+    color: var(--del);
+  }
+
+  .budget {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    color: var(--ink-2);
+  }
+
+  .budget input {
+    width: 84px;
+    height: 26px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    box-shadow: inset 0 0 0 1px var(--rule);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+  }
+
+  .budget input:focus {
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .budget input[aria-invalid="true"] {
+    box-shadow: inset 0 0 0 1px var(--del);
+  }
+
+  .budget input::placeholder {
     color: var(--ink-3);
   }
 

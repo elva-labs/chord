@@ -921,6 +921,7 @@ export async function installFakeCore(
             ask,
             objective: asked.objective,
             generation: asked.generation,
+            ...(ask === "set" && asked.budget !== undefined ? { budget: asked.budget } : {}),
           });
         }
         if (next === null) delete goals[target.conversation];
