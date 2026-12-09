@@ -820,6 +820,43 @@ describe("what a conversation said before, read back", () => {
     expect(conversation.earlierWhy).toBeNull();
   });
 
+  it("draws the kept team lines where they stood, each before what was said after it", () => {
+    const conversation = new Conversation(() => 99_000);
+    conversation.keptTeamLines = () => [
+      { text: "Left Quick fix here", at: 6_000 },
+      { text: "Leads Quick fix from here", at: 3_000 },
+    ];
+    conversation.lay({ items: [...turn(1_000, "one"), ...turn(5_000, "two")], cut: false }, { at: 8_000, since: null });
+    expect(outline(conversation.entries)).toEqual([
+      "you:one",
+      "agent:1:tool,text",
+      "team:Leads Quick fix from here",
+      "you:two",
+      "agent:2:tool,text",
+      "team:Left Quick fix here",
+    ]);
+    expect(conversation.entries.filter((entry) => entry.kind === "team").map((entry) => entry.at)).toEqual([3_000, 6_000]);
+    // The line where this run began stands under the last of them.
+    expect(conversation.began).toEqual({ after: conversation.entries.at(-1)!.key, at: 8_000 });
+  });
+
+  it("draws a kept team line once, where the thread already draws it", () => {
+    const conversation = new Conversation(() => 99_000);
+    conversation.teamLine("Leads Quick fix from here", 3_000);
+    conversation.keptTeamLines = () => [{ text: "Leads Quick fix from here", at: 3_000 }];
+    conversation.lay({ items: turn(1_000, "one"), cut: false }, null);
+    expect(outline(conversation.entries)).toEqual(["you:one", "agent:1:tool,text", "team:Leads Quick fix from here"]);
+  });
+
+  it("draws the kept team lines above what the thread holds where what was said before was not read", () => {
+    const { fake, conversation, id, send } = played();
+    conversation.keptTeamLines = () => [{ text: "Leads Quick fix from here", at: 3_000 }];
+    send(M1, "hi");
+    fake.turn(id, "hello");
+    conversation.unread("Codex does not have this conversation");
+    expect(outline(conversation.entries)).toEqual(["team:Leads Quick fix from here", `you:${M1}`, "agent:1:text"]);
+  });
+
   it("marks this run before the first of the main thread's events from when it began", () => {
     const conversation = new Conversation(() => 99_000);
     conversation.lay({ items: [...turn(1_000, "one"), ...turn(5_000, "two")], cut: false }, { at: 4_000, since: 4_000 });

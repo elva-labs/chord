@@ -1734,6 +1734,13 @@ pub fn begin(
     })
 }
 
+/// The name of the team a run was stored with, trimmed, where it can be
+/// read.
+fn named(stored: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(stored).ok()?;
+    Some(value.get("name")?.as_str()?.trim().to_string())
+}
+
 /// How a lead started again went on with the run it had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejoined {
@@ -1745,12 +1752,15 @@ pub enum Rejoined {
     NotKept,
 }
 
-/// Engages again the run of a lead started again: the run it has goes on
-/// with its record and the team it began with, whatever team the start
-/// names and whatever that team has become since, and an ended one holds
-/// again from then on without the waivers the user gave it before it
-/// ended, as [`begin`] reopens it. Never begins a run.
-pub fn rejoin(home: &Path, lead: &str) -> Result<Rejoined, String> {
+/// Engages again the run of a lead started again with the team named
+/// `team`: a run that goes on keeps its record and the team it began
+/// with, whatever team the start names and whatever that team has become
+/// since. An ended one of the team named holds again from then on without
+/// the waivers the user gave it before it ended, as [`begin`] reopens it;
+/// an ended one of another team is one the lead left, and stays ended, so
+/// none is kept for the team named. Team names match as settings name
+/// teams, trimmed and in any case. Never begins a run.
+pub fn rejoin(home: &Path, lead: &str, team: &str) -> Result<Rejoined, String> {
     let lead = lead.trim();
     if lead.is_empty() {
         return Ok(Rejoined::NotKept);
@@ -1762,13 +1772,18 @@ pub fn rejoin(home: &Path, lead: &str) -> Result<Rejoined, String> {
         runs.prune()?;
         let kept = runs
             .conn
-            .query_row("SELECT 1 FROM runs WHERE lead = ?1", params![lead], |_| {
-                Ok(())
-            })
+            .query_row(
+                "SELECT team, lead IN (SELECT lead FROM ended) FROM runs WHERE lead = ?1",
+                params![lead],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
             .optional()
-            .map_err(failed)?
-            .is_some();
-        if !kept {
+            .map_err(failed)?;
+        let Some((stored, ended)) = kept else {
+            return Ok(Rejoined::NotKept);
+        };
+        let same = named(&stored).is_some_and(|name| name.eq_ignore_ascii_case(team.trim()));
+        if ended && !same {
             return Ok(Rejoined::NotKept);
         }
         Ok(if runs.reopen(lead)? {

@@ -53,7 +53,18 @@ import {
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
 import { earlierAtStart, layEarlier, runFrom } from "$lib/earlier";
-import { noneTakenUp, rereadHeld, spokeTo, tookUpHere } from "$lib/teamSwitch.svelte";
+import {
+  keepTeamLine,
+  noneTakenUp,
+  putBack,
+  rereadHeld,
+  spokeTo,
+  startedFromHere,
+  startsFromHere,
+  takenUpOf,
+  teamLinesOf,
+  tookUpHere,
+} from "$lib/teamSwitch.svelte";
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
 import {
@@ -259,11 +270,6 @@ export class Link {
   attaching: Promise<boolean> | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
-  /** The run being started takes up the row's team from here, partway
-      through its conversation: the core begins the team's run anew. It
-      stays so until a start goes through, so a start that failed is not
-      taken for one of a run already begun. */
-  takesTeamUp = false;
   /** The run behind the row is being started again under the workflow
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
@@ -360,6 +366,10 @@ export function linkFor(key: string): Link {
   if (link === undefined) {
     link = new Link(clock);
     links.set(key, link);
+    link.conversation.keptTeamLines = () => {
+      const row = byKey(key);
+      return row === null ? [] : teamLinesOf(row.token);
+    };
     const session = byKey(key);
     const carried = session === null || session.kind !== "integrated" ? null : carriedFor(session);
     if (carried !== null && session !== null && session.status === "starting")
@@ -854,7 +864,7 @@ function runOfStart(
 ): { team?: string; again?: boolean; fromHere?: boolean; joining?: Joining } {
   if (starting.team === null) return joiningOf(key, starting);
   if (!switches.agents) return {};
-  if (link.takesTeamUp) return { team: starting.team, fromHere: true };
+  if (startsFromHere(starting.token)) return { team: starting.team, fromHere: true };
   const first = starting.resumedFrom === null && link.conversation.untouched;
   return first ? { team: starting.team } : { team: starting.team, again: true };
 }
@@ -920,8 +930,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(lastChosen === undefined ? {} : { lastChosen }),
   });
   link.busy = false;
-  // A team taken up from here is begun once a start of it went through.
-  link.takesTeamUp = false;
+  if (run.fromHere === true) startedFromHere(starting.token);
   const row = byKey(key);
   if (row === null) {
     // The row was closed while the agent came up: nothing owns it now.
@@ -1118,12 +1127,15 @@ export function teamTakesNow(key: string): boolean {
  * run the session led is ended first, which the core does only once its
  * lead is stopped; the sessions its team started keep running, in no
  * run. The agent the session worked as is dropped on taking a team up.
- * The model and the effort stay as they are, a line in the thread says
- * what changed, and what the row leads is kept for its conversation, so a
- * reload goes on with it. Where the run could not be ended, the row leads
- * the team it led. `held` is how many files are not committed where the
- * team is taken up, as last read. A conversation nothing was said in goes
- * the way `lead` takes. Answers whether it went.
+ * The model and the effort stay as they are, and what the row leads is
+ * kept for its conversation, so a reload goes on with it: until a start of
+ * it goes through, the team taken up begins from here. A line in the
+ * thread says what changed, kept for the conversation too, once the run
+ * the session led has ended. Where the run could not be ended, the row
+ * leads the team it led, as it did, and the thread says nothing of it.
+ * `held` is how many files are not committed where the team is taken up,
+ * as last read. A conversation nothing was said in goes the way `lead`
+ * takes. Answers whether it went.
  */
 export async function leadFromHere(key: string, name: string | null, held: number | null = null): Promise<boolean> {
   const session = byKey(key);
@@ -1143,17 +1155,22 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   }
   const leads = (team: string | null) => {
     session.team = team;
-    link.takesTeamUp = team !== null && team !== left;
     keepToken(session);
   };
+  const takenUp = takenUpOf(session.token);
   leads(name);
   session.resumedFrom = session.id;
-  if (name !== null) {
-    tookUpHere(session.token, held);
-    rereadHeld(session.token, session.startIn ?? session.project);
-  }
+  if (name !== null) tookUpHere(session.token, held);
   else noneTakenUp(session.token);
-  link.conversation.teamLine(teamLineWords(left, name), Date.now());
+  // Once the run the session led has ended, or where it led none.
+  const went = () => {
+    const at = Date.now();
+    const text = teamLineWords(left, name);
+    keepTeamLine(session.token, { text, at });
+    link.conversation.teamLine(text, at);
+    if (name !== null) rereadHeld(session.token, session.startIn ?? session.project);
+  };
+  if (left === null) went();
   const handle = link.handle!;
   link.handle = null;
   byHandle.delete(handle);
@@ -1171,11 +1188,12 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
       try {
         await core().runEnd(session.project, session.token);
       } catch (error) {
-        // The run goes on, so the row still leads it.
+        // The run goes on, so the row still leads it as it did.
         leads(left);
-        noneTakenUp(session.token);
+        putBack(session.token, takenUp);
         throw error;
       }
+      went();
     }
     await begin(key, link, session, toldFor(session));
     if (left !== null) void readRun(key);

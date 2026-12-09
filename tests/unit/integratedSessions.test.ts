@@ -66,6 +66,7 @@ import {
 import { leftOutOf, resetSenders, typedOf } from "$lib/senders.svelte";
 import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
+import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
 import { forgetAgentRow, keepLastAgent, lastAgent } from "$lib/sessionAgents.svelte";
 import {
@@ -5529,8 +5530,10 @@ describe("a team's lead", () => {
 
   it("still leads the team it led where its run could not be ended", async () => {
     const { key } = await spoken();
-    await leadFromHere(key, "Quick fix");
-    const { id } = byKey(key)!;
+    await leadFromHere(key, "Quick fix", 3);
+    const { id, token } = byKey(key)!;
+    const kept = takenUpOf(token);
+    expect(kept).toMatchObject({ begun: true, held: 3, fromHere: false });
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.runEnd = async () => {
       throw new Error("the runs cannot be read");
@@ -5538,9 +5541,85 @@ describe("a team's lead", () => {
     expect(await leadFromHere(key, null)).toBe(false);
     expect(byKey(key)!.team).toBe("Quick fix");
     expect(sessions.tokens[id!].team).toBe("Quick fix");
+    // Its run stands as it did, and the thread says nothing of a leave.
+    expect(takenUpOf(token)).toEqual(kept);
+    expect(beganHere(token)).toBe(true);
+    expect(heldBefore(token)).toBe(3);
+    expect(lines(key)).toEqual(["Leads Quick fix from here"]);
+    // Nor of a switch.
+    expect(await leadFromHere(key, "Ship with checks", 5)).toBe(false);
+    expect(byKey(key)!.team).toBe("Quick fix");
+    expect(takenUpOf(token)).toEqual(kept);
+    expect(lines(key)).toEqual(["Leads Quick fix from here"]);
     await resume(key);
     await settled();
     expect(starts().at(-1)).toMatchObject({ team: "Quick fix", again: true });
+    expect(starts().at(-1)!.fromHere).toBeUndefined();
+  });
+
+  it("begins the team it switched to from here after a restart where the start after the switch failed", async () => {
+    const { key } = await spoken();
+    await leadFromHere(key, "Quick fix");
+    const { id, token } = byKey(key)!;
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.runEnd = async () => true;
+    const start = core.integratedStart;
+    core.integratedStart = async () => {
+      throw new Error("not signed in");
+    };
+    expect(await leadFromHere(key, "Ship with checks")).toBe(false);
+    expect(startsFromHere(token)).toBe(true);
+    core.integratedStart = start;
+    // The app is quit and opened again before any retry.
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    loadRemembered();
+    const row = reopened(PROJECT, id!, "claude-code", null, null, null, "integrated");
+    expect(row.token).toBe(token);
+    expect(row.team).toBe("Ship with checks");
+    const before = starts().length;
+    await resume(row.key);
+    await settled();
+    expect(starts().length).toBe(before + 1);
+    expect(starts().at(-1)).toMatchObject({ team: "Ship with checks", fromHere: true, token });
+    expect(starts().at(-1)!.again).toBeUndefined();
+    expect(startsFromHere(token)).toBe(false);
+  });
+
+  it("draws its team lines again after a restart, each where it stood in the thread", async () => {
+    const { key, handle } = await spoken();
+    const { id } = byKey(key)!;
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.runEnd = async () => true;
+    await leadFromHere(key, "Quick fix");
+    send(key, "Plan it");
+    fake.turn(handleOf(key)!, "Planned.");
+    await settled();
+    await leadFromHere(key, null);
+    expect(handle).not.toBe(handleOf(key));
+    const before = conversationOf(key).entries.map((entry) => (entry.kind === "team" ? entry.text : entry.kind));
+    expect(before.filter((kind) => kind !== "note")).toEqual([
+      "user",
+      "agent",
+      "Leads Quick fix from here",
+      "user",
+      "agent",
+      "Left Quick fix here",
+    ]);
+    const last = handleOf(key)!;
+    resetSessions();
+    resetIntegrated();
+    stopListening();
+    stopListening = await listenIntegrated();
+    loadRemembered();
+    const row = reopened(PROJECT, id!, "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, last)).toBe("up");
+    const conversation = conversationOf(row.key);
+    expect(conversation.entries.map((entry) => (entry.kind === "team" ? entry.text : entry.kind))).toEqual(
+      before.filter((kind) => kind !== "note"),
+    );
   });
 
   it("does not take a team up while a turn runs", async () => {
