@@ -285,6 +285,12 @@ impl Connection {
                     payload,
                     seq,
                 } => {
+                    // What an opening that was replaced still had buffered
+                    // came before the new one's hello, which already
+                    // settled where this end stands.
+                    if self.opening.load(Ordering::SeqCst) != opening {
+                        continue;
+                    }
                     if let Some(seq) = seq {
                         let mut place = self.place.lock().expect("place lock");
                         place.seq = place.seq.max(seq);

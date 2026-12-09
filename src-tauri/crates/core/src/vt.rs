@@ -6,6 +6,13 @@
 //! not have. The first says where a stream can be cut and resumed; the
 //! second, with [`Vt::restore`], says what to send a terminal that resumes
 //! from such a cut so that it is in the modes the stream left it in.
+//!
+//! The modes kept are the alternate screen, mouse tracking and its
+//! encoding, bracketed paste, focus reports, application cursor keys and
+//! keypad, the cursor's visibility and autowrap. The scroll region
+//! (DECSTBM), origin mode and the character sets chosen for G0 and G1 are
+//! not: a cut inside a program that set them, line drawing selected for
+//! one, shows plain letters for its lines until the program draws again.
 
 /// The most parameters kept of one control sequence.
 const MAX_PARAMS: usize = 32;
