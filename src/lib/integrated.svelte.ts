@@ -64,6 +64,9 @@ import {
   takenUpOf,
   teamLinesOf,
   tookUpHere,
+  keepOwedTeamLine,
+  owesNoTeamLine,
+  owesTeamLine,
 } from "$lib/teamSwitch.svelte";
 import { readRun } from "$lib/runs.svelte";
 import { logUsage } from "$lib/usageLog";
@@ -931,6 +934,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   });
   link.busy = false;
   if (run.fromHere === true) startedFromHere(starting.token);
+  const owed = keepOwedTeamLine(starting.token);
+  if (owed !== null) link.conversation.teamLine(owed.text, owed.at);
   const row = byKey(key);
   if (row === null) {
     // The row was closed while the agent came up: nothing owns it now.
@@ -1163,14 +1168,16 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
   if (name !== null) tookUpHere(session.token, held);
   else noneTakenUp(session.token);
   // Once the run the session led has ended, or where it led none.
+  const at = Date.now();
+  const text = teamLineWords(left, name);
   const went = () => {
-    const at = Date.now();
-    const text = teamLineWords(left, name);
+    owesNoTeamLine(session.token);
     keepTeamLine(session.token, { text, at });
     link.conversation.teamLine(text, at);
     if (name !== null) rereadHeld(session.token, session.startIn ?? session.project);
   };
   if (left === null) went();
+  else owesTeamLine(session.token, { text, at });
   const handle = link.handle!;
   link.handle = null;
   byHandle.delete(handle);
@@ -1191,6 +1198,7 @@ export async function leadFromHere(key: string, name: string | null, held: numbe
         // The run goes on, so the row still leads it as it did.
         leads(left);
         putBack(session.token, takenUp);
+        owesNoTeamLine(session.token);
         throw error;
       }
       went();

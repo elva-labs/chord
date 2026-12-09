@@ -207,6 +207,70 @@ export function keepTeamLine(token: string, line: TeamLine) {
   }
 }
 
+const OWED_KEY = "chord.teamLineOwed";
+
+function readOwed(): Record<string, TeamLine> {
+  const out: Record<string, TeamLine> = {};
+  try {
+    const raw = localStorage.getItem(OWED_KEY);
+    const kept: unknown = raw === null ? null : JSON.parse(raw);
+    if (kept === null || typeof kept !== "object") return out;
+    for (const [token, line] of Object.entries(kept as Record<string, unknown>)) {
+      const { text, at } = (line ?? {}) as Partial<Record<keyof TeamLine, unknown>>;
+      if (typeof text === "string" && typeof at === "number") out[token] = { text, at };
+    }
+  } catch {
+    // A store that cannot be read owes no line.
+  }
+  return out;
+}
+
+/** The line of a switch that left a run, by the token of the session, from
+    the switch until the line is kept: the app may be quit between the
+    two, and the line is then kept once the next start of the session
+    goes through. */
+let owed = readOwed();
+
+function saveOwed() {
+  const newest = Object.entries(owed)
+    .sort(([, a], [, b]) => b.at - a.at)
+    .slice(0, MOST);
+  owed = Object.fromEntries(newest);
+  try {
+    localStorage.setItem(OWED_KEY, JSON.stringify(owed));
+  } catch {
+    // Non-fatal: the line is kept while the window lasts.
+  }
+}
+
+/** A switch is leaving a run: its line is owed until it is kept. */
+export function owesTeamLine(token: string, line: TeamLine) {
+  owed[token] = line;
+  saveOwed();
+}
+
+/** The switch's line is kept, or the switch did not go: none is owed. */
+export function owesNoTeamLine(token: string) {
+  if (!(token in owed)) return;
+  delete owed[token];
+  saveOwed();
+}
+
+/** Reads the owed lines again, as a window opening does. */
+export function rereadOwedLines() {
+  owed = readOwed();
+}
+
+/** A start of the session went through: the line it owes, if any, is
+    kept and returned for the thread to draw. */
+export function keepOwedTeamLine(token: string): TeamLine | null {
+  const line = owed[token];
+  if (line === undefined) return null;
+  owesNoTeamLine(token);
+  keepTeamLine(token, line);
+  return line;
+}
+
 /** The team lines kept for the session with `token`, oldest first. */
 export function teamLinesOf(token: string): TeamLine[] {
   return teamLines[token] ?? [];
