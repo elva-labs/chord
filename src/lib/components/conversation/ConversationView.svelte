@@ -621,6 +621,7 @@
       bind:this={thread}
       room={finding ? 28 : 0}
       {conversation}
+      stalled={offLine !== null}
       root={folder}
       {intro}
       agent={name}
@@ -692,7 +693,7 @@
           />
           {/if}
         </div>
-        <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
+        <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} off={offLine !== null} />
         <Composer
           sessionKey={session.key}
           {conversation}

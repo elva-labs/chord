@@ -47,6 +47,9 @@
    */
   interface Props {
     conversation: Conversation;
+    /** The session's machine is out of reach: the thread stops where its
+        stream stopped, with nothing said as live. */
+    stalled?: boolean;
     /** The folder paths in the thread are shown from. */
     root: string | null;
     /** What stands above a thread with nothing in it yet. */
@@ -120,6 +123,7 @@
 
   let {
     conversation,
+    stalled = false,
     root,
     intro,
     agent,
@@ -208,7 +212,7 @@
   /** The agent's last run in the running turn, where what it is doing now
       is said. */
   let liveKey = $derived.by(() => {
-    if (!conversation.working || conversation.ended !== null) return null;
+    if (stalled || !conversation.working || conversation.ended !== null) return null;
     // With no turn running the run that ended says how it ended; only a
     // compaction or subagents still to report are said under it.
     if (
