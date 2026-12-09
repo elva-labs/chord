@@ -53,7 +53,7 @@ use sha2::Digest;
 
 use crate::caller::By;
 use crate::events::{Output, Sink};
-use crate::hub::{ClientId, Closer, Hub, Replay};
+use crate::hub::{ClientId, Closer, Hello, Hub, Replay};
 use crate::protocol::{agreed, dispatch, Message, Request, PROTOCOL, PROTOCOL_OLDEST};
 use crate::Core;
 
@@ -390,6 +390,11 @@ struct HelloParams {
     /// The idle limit the client asks for, in seconds.
     #[serde(default)]
     idle_limit: Option<u64>,
+    /// Whether the client carries out only the conductor's, browser's and
+    /// settings calls that name it conductor. One that does not say so is
+    /// never named, and is not told of a call that names another.
+    #[serde(default)]
+    conducts: bool,
 }
 
 #[derive(Deserialize)]
@@ -517,7 +522,7 @@ impl Served {
                 let line = serde_json::to_string(&Message::err(hello.id, error)).ok();
                 return Err(self
                     .hub
-                    .join(writer, closer, None, 0, By::default(), |_| line)
+                    .join(writer, closer, None, Hello::default(), |_| line)
                     .0);
             }
         };
@@ -547,9 +552,16 @@ impl Served {
             .collect();
         let id = hello.id;
         let instance = self.instance.clone();
-        let (client, _) = self
-            .hub
-            .join(writer, closer, after, protocol, who, |joined| {
+        let (client, _) = self.hub.join(
+            writer,
+            closer,
+            after,
+            Hello {
+                protocol,
+                who,
+                conducts: params.conducts,
+            },
+            |joined| {
                 let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
                 let replayed = matches!(joined.replay, Replay::Tail { .. });
                 answer["instance"] = json!(instance);
@@ -581,7 +593,8 @@ impl Served {
                     });
                 }
                 serde_json::to_string(&Message::ok(id, answer)).ok()
-            });
+            },
+        );
         Ok(client)
     }
 

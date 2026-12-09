@@ -173,6 +173,17 @@ const OPEN_KEPT: Duration = Duration::from_secs(60 * 60);
 /// connects again at once, as a reconnect does, never seems to have gone.
 const LEAVING_GRACE: Duration = Duration::from_secs(1);
 
+/// What a client's hello said of it.
+#[derive(Debug, Clone, Default)]
+pub struct Hello {
+    /// The protocol it agreed, 0 for none.
+    pub protocol: u32,
+    /// Who it said it is.
+    pub who: By,
+    /// Whether it carries out only the calls that name it conductor.
+    pub conducts: bool,
+}
+
 /// A client that is there, by the id its hello gave: the name of its
 /// computer as last given, and since when it has been there, in
 /// milliseconds since the Unix epoch. Several connections of one id are
@@ -187,6 +198,10 @@ pub struct Present {
     /// there since the same millisecond.
     #[serde(skip)]
     first: ClientId,
+    /// Whether its hello said it carries out only the calls that name it
+    /// conductor, which a client may be named only then.
+    #[serde(skip)]
+    conducts: bool,
 }
 
 /// A running pty and the offsets of the first byte its ring holds and of
@@ -313,6 +328,10 @@ struct Client {
     protocol: u32,
     /// Who the client's hello said it is, empty until one has.
     who: By,
+    /// Whether its hello said it carries out only the calls that name it
+    /// conductor. One that did not is never named, and while a call names
+    /// a conductor it is not told of it, since it would carry it out too.
+    conducts: bool,
     /// When it joined, in milliseconds since the Unix epoch.
     since: u64,
     /// The hub's number for it.
@@ -323,6 +342,9 @@ struct Logged {
     seq: u64,
     at: Instant,
     line: Arc<str>,
+    /// A call that names its conductor, which only clients that conduct
+    /// are told of.
+    withheld: bool,
 }
 
 impl Hub {
@@ -493,7 +515,11 @@ impl Hub {
         session: Option<&str>,
         now: Instant,
     ) -> Option<String> {
-        let present = state.present(now);
+        let present: Vec<Present> = state
+            .present(now)
+            .into_iter()
+            .filter(|p| p.conducts)
+            .collect();
         let starter = session
             .zip(self.starts.get())
             .and_then(|(token, starts)| starts.starter_of(token));
@@ -665,11 +691,11 @@ impl Hub {
         closer: Option<Closer>,
         after: Option<u64>,
     ) -> (ClientId, Replay) {
-        self.join(writer, closer, after, 0, By::default(), |_| None)
+        self.join(writer, closer, after, Hello::default(), |_| None)
     }
 
-    /// Takes a client as [`Hub::connect`] does, agreed on `protocol` and
-    /// named `who` by its hello, and sends it the line `first` makes of
+    /// Takes a client as [`Hub::connect`] does, as its `hello` said it is,
+    /// and sends it the line `first` makes of
     /// how it joined ahead of anything else: the answer to a hello, which
     /// says what the client missed. It runs under the hub's lock, so it
     /// must not call into the core.
@@ -678,10 +704,14 @@ impl Hub {
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
         after: Option<u64>,
-        protocol: u32,
-        who: By,
+        hello: Hello,
         first: impl FnOnce(&Joined) -> Option<String>,
     ) -> (ClientId, Replay) {
+        let Hello {
+            protocol,
+            who,
+            conducts,
+        } = hello;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
         state.away.remove(&who.client);
@@ -691,7 +721,7 @@ impl Hub {
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after) {
+            Some(after) => match state.tail(after, conducts) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -708,6 +738,7 @@ impl Hub {
                 closer,
                 protocol,
                 who,
+                conducts,
                 since: now_ms(),
                 id,
             },
@@ -809,6 +840,7 @@ impl Hub {
                 label: client.who.label.clone(),
                 since,
                 first,
+                conducts: client.conducts,
             };
             state.leaving.insert(id.clone(), (now, listed));
             state.away.insert(id.clone(), now);
@@ -1254,9 +1286,11 @@ impl State {
                 label: client.who.label.clone(),
                 since: client.since,
                 first: client.id,
+                conducts: client.conducts,
             });
             if client.id >= entry.first {
                 entry.label = client.who.label.clone();
+                entry.conducts = client.conducts;
             }
             entry.since = entry.since.min(client.since);
             entry.first = entry.first.min(client.id);
@@ -1290,7 +1324,9 @@ impl State {
 
     /// The logged lines after `after`, where the log holds every one of
     /// them; None where it does not or the number is not one given yet.
-    fn tail(&self, after: u64) -> Option<Vec<Arc<str>>> {
+    /// One that does not conduct is not given the calls that name their
+    /// conductor.
+    fn tail(&self, after: u64, conducts: bool) -> Option<Vec<Arc<str>>> {
         let next = after.checked_add(1)?;
         if next > self.next_seq {
             return None;
@@ -1308,6 +1344,7 @@ impl State {
             self.log
                 .iter()
                 .skip(skip)
+                .filter(|logged| conducts || !logged.withheld)
                 .map(|logged| Arc::clone(&logged.line))
                 .collect(),
         )
@@ -1346,6 +1383,11 @@ impl Hub {
         let seq = state.next_seq;
         state.next_seq += 1;
         let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
+        let withheld = CONDUCTED.contains(&event)
+            && payload
+                .get("conductor")
+                .and_then(Value::as_str)
+                .is_some_and(|conductor| !conductor.is_empty());
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
@@ -1358,6 +1400,7 @@ impl Hub {
                 seq,
                 at: now,
                 line: Arc::clone(&line),
+                withheld,
             });
         } else {
             // A replay from before this event would leave it out, so none
@@ -1369,6 +1412,7 @@ impl Hub {
         let over: Vec<ClientId> = state
             .clients
             .iter()
+            .filter(|(_, client)| client.conducts || !withheld)
             .filter(|(_, client)| !client.queue.put(Arc::clone(&line), self.limits.queue_bytes))
             .map(|(id, _)| *id)
             .collect();
@@ -2012,10 +2056,20 @@ mod tests {
     /// told were there as it joined.
     fn join_as(hub: &Hub, lines: &Lines, label: &str) -> (ClientId, Vec<String>) {
         let mut told = Vec::new();
-        let (id, _) = hub.join(lines.writer(), None, None, 1, named(label), |joined| {
-            told = joined.clients.iter().map(|c| c.label.clone()).collect();
-            None
-        });
+        let (id, _) = hub.join(
+            lines.writer(),
+            None,
+            None,
+            Hello {
+                protocol: 1,
+                who: named(label),
+                conducts: true,
+            },
+            |joined| {
+                told = joined.clients.iter().map(|c| c.label.clone()).collect();
+                None
+            },
+        );
         (id, told)
     }
 
@@ -2200,6 +2254,70 @@ mod tests {
     }
 
     #[test]
+    fn a_client_that_does_not_conduct_is_never_named_nor_told_of_a_named_call() {
+        let hub = Hub::new(Limits::default());
+        let (old, new) = (Lines::default(), Lines::default());
+        // An older desktop alone is told of a call, as it always was.
+        hub.join(
+            old.writer(),
+            None,
+            None,
+            Hello {
+                protocol: 1,
+                who: named("old"),
+                conducts: false,
+            },
+            |_| None,
+        );
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        let heard =
+            old.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        // Once one that conducts is there, it is named, and the older one
+        // is told of none of it, live or replayed.
+        join_as(&hub, &new, "new");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-2", "lead"));
+        let heard =
+            new.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-2").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-new"]
+        );
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2"),
+            ["client-new"]
+        );
+        hub.emit("tick", json!({}));
+        let heard = old.until(|lines| events(lines).iter().any(|line| line["event"] == "tick"));
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+        let replay = Lines::default();
+        hub.join(
+            replay.writer(),
+            None,
+            Some(0),
+            Hello {
+                protocol: 1,
+                who: named("old"),
+                conducts: false,
+            },
+            |_| None,
+        );
+        let heard = replay.until(|lines| events(lines).iter().any(|line| line["event"] == "tick"));
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+    }
+
+    #[test]
     fn a_conductor_back_within_the_grace_keeps_its_calls() {
         crate::scratch::isolate();
         let hub = Hub::new(Limits::default());
@@ -2252,7 +2370,17 @@ mod tests {
         hub.emit(crate::show::CONDUCT_REQUEST, late);
         let laptop = Lines::default();
         // Its first telling names nobody, as nobody was there.
-        let (_, _) = hub.join(laptop.writer(), None, Some(0), 1, named("laptop"), |_| None);
+        let (_, _) = hub.join(
+            laptop.writer(),
+            None,
+            Some(0),
+            Hello {
+                protocol: 1,
+                who: named("laptop"),
+                conducts: true,
+            },
+            |_| None,
+        );
         let heard =
             laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 2);
         assert_eq!(

@@ -1000,6 +1000,7 @@ export async function otherComputer(home: string, label: string): Promise<OtherC
     label,
     protocol: protocols(),
     daemon: true,
+    conducts: true,
   });
   return {
     hello,

@@ -244,6 +244,7 @@ impl Front {
             "label": label,
             "protocol": [PROTOCOL_OLDEST, PROTOCOL],
             "daemon": true,
+            "conducts": true,
         });
         if let Some((instance, seq)) = resume {
             params["resume"] = json!({ "instance": instance, "seq": seq });

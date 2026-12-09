@@ -1384,8 +1384,9 @@ pub fn client_by() -> chord_core::caller::By {
 }
 
 /// The hello this app opens every connection with: who it is, as
-/// [`client_by`] says, the protocols it speaks, and that it wants the
-/// daemon that keeps sessions between connections.
+/// [`client_by`] says, the protocols it speaks, that it wants the daemon
+/// that keeps sessions between connections, and that it carries out only
+/// the calls that name it conductor.
 fn introduction() -> Value {
     let by = client_by();
     json!({
@@ -1393,6 +1394,7 @@ fn introduction() -> Value {
         "label": by.label,
         "protocol": [PROTOCOL_OLDEST, PROTOCOL],
         "daemon": true,
+        "conducts": true,
     })
 }
 
