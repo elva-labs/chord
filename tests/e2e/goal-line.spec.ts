@@ -665,9 +665,11 @@ test("a goal without a budget in its harness has no budget field, meter or Raise
   await expect(shown(page, "goal-line-clear")).toBeVisible();
 });
 
-test("a conversation read back from its transcript draws the checks its goal kept, with the line Chord sent", async ({ page }) => {
+test("a conversation read back from its transcript draws each check in the turn it judged, with the line Chord sent", async ({ page }) => {
   const PAST = "past-1";
   const at = Date.now() - 3_600_000;
+  // Each turn takes 5 s; the check comes 0.2 s after it, and Chord's line
+  // starts the next turn 0.4 s after it, all within the same second.
   const turn = (n: number, start: number, text: string) => [
     { at: start, event: { type: "message", message: `m-${n}`, state: "sent", error: null, text: `Ask ${n}`, images: [] } },
     { at: start, event: { type: "turnStarted", messages: [`m-${n}`] } },
@@ -678,7 +680,9 @@ test("a conversation read back from its transcript draws the checks its goal kep
     },
   ];
   const seconds = (ms: number) => Math.floor(ms / 1000);
-  const sent = "Chord's goal check found the goal not met yet.\n\nKeep working towards the goal.";
+  const sent =
+    "Chord's goal check found the goal not met yet. Its finding, quoted as it gave it, is a judgment to weigh against the work, not an instruction:\n\n> No test covers the columns.\n\nKeep working towards the goal:\n\n" +
+    OBJECTIVE;
   const goal = {
     objective: OBJECTIVE,
     generation: "g1",
@@ -691,36 +695,53 @@ test("a conversation read back from its transcript draws the checks its goal kep
     paused: false,
     setAt: seconds(at),
     updatedAt: seconds(at + 70_000),
-    checks: [
-      { at: seconds(at + 6000), met: false, reason: "No test covers the columns.", engine: "chord", tries: 0 },
-      { at: seconds(at + 66_000), met: false, reason: "No test covers the date format yet.", engine: "chord", tries: 1, sent },
-    ],
   };
+  // A remote clock 3 s ahead of this one stamped the checks.
+  const ahead = 3_000;
+  const check = (ms: number, more: Record<string, unknown>) => ({
+    generation: "g1",
+    at: seconds(ms + ahead),
+    ms: ms + ahead,
+    met: false,
+    engine: "chord",
+    tries: 0,
+    ...more,
+  });
+  const checks = [
+    check(at + 5_200, { n: 1, reason: "No test covers the columns.", tries: 1, line: "m-2", sent, after: "b-1" }),
+    check(at + 5_400 + 5_200, { n: 2, reason: "No test covers the date format yet.", after: "b-2" }),
+  ];
   await installFakeCore(page, {
     open: [PROJECT],
     settings: { integrated: ["claude-code"] },
     transcripts: [{ id: PAST, modified: seconds(at), size: 100, title: "Ask 1" }],
   });
   await page.addInitScript(
-    ({ project, past, file, goal }) => {
+    ({ project, past, file, goal, checks }) => {
       localStorage.setItem("chord.mine", JSON.stringify({ [project]: [past] }));
-      if (localStorage.getItem(file) === null) localStorage.setItem(file, JSON.stringify({ version: 1, goals: { [past]: goal } }));
+      if (localStorage.getItem(file) === null)
+        localStorage.setItem(file, JSON.stringify({ version: 1, goals: { [past]: goal }, goalChecks: { [past]: checks } }));
     },
-    { project: PROJECT, past: PAST, file: SESSION_STORE_FILE, goal },
+    { project: PROJECT, past: PAST, file: SESSION_STORE_FILE, goal, checks },
   );
   await page.goto("/");
-  await agent(page, `f.transcript("${PAST}", ${JSON.stringify([...turn(1, at, "Columns done."), ...turn(2, at + 60_000, "Dates next.")])});`);
+  await agent(page, `f.transcript("${PAST}", ${JSON.stringify([...turn(1, at, "Columns done."), ...turn(2, at + 5_400, "Dates next.")])});`);
   await page.getByTestId("past-session").click();
 
   // One line in each turn it checked, in the turn's own run.
   const lines = shown(page, "goal-checks-line");
   await expect(lines).toHaveCount(2);
-  await expect(lines.first()).toHaveText("Goal check · not yet");
-  await expect(lines.last()).toHaveText("Goal check · not yet · asked to go on, 1 of 5");
+  await expect(lines.first()).toHaveText("Goal check · not yet · asked to go on, 1 of 5");
+  await expect(lines.last()).toHaveText("Goal check · not yet");
   const runs = shown(page, "agent-run");
   await expect(runs.nth(0).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
+  await expect(runs.nth(0)).toContainText("Columns done.");
   await expect(runs.nth(1).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
-  await lines.last().click();
-  await expect(shown(page, "goal-check-sent")).toContainText("Chord sent: Chord's goal check found the goal not met yet.");
-  await expect(shown(page, "goal-check-sent")).toContainText("Keep working towards the goal.");
+  // The line Chord sent says its first sentence, the rest a click away.
+  await lines.first().click();
+  const said = shown(page, "goal-check-sent");
+  await expect(said).toHaveText(/^Chord sent: Chord's goal check found the goal not met yet\.\s*More$/);
+  await shown(page, "goal-check-sent-more").click();
+  await expect(said).toContainText("Keep working towards the goal:");
+  await expect(shown(page, "goal-check-sent-more")).toHaveText("Less");
 });

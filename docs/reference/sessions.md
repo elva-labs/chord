@@ -1905,14 +1905,11 @@ whether the user set it or the harness did in its own terminal, who runs
 it, a budget of tokens where the harness keeps one, which is the most it
 may spend in all, the tokens and time spent on it, the last check that
 found it not met with why and when, the tries in a row it has had, and
-whether it is paused. It also keeps its latest hundred checks, each with
-when it was made, whether it found the goal met or why not, who ran the
-goal then, the tries in a row once work went on after it, and for the
-latest five, the line Chord's judge sent the session on with; and for a
-goal Chord's judge runs, the model and harness that ran its latest check.
-Each time a goal is set it is a new setting of it,
-with nothing spent, no tries and no check, even with the same objective.
-Its budget can be changed without setting it again: what was spent, the
+whether it is paused; and for a goal Chord's judge runs, the model and
+harness that ran its latest check. Each time a goal is set it is a new
+setting of it, with nothing spent, no tries and no check, even with the
+same objective. Its budget can be changed without setting it again: what
+was spent, the
 tries and the last check are kept, a budget at or below what was spent is
 refused, and a goal whose budget was spent is active again under the
 larger one.
@@ -2315,12 +2312,22 @@ The checks made after one turn fold into one quiet line at that turn's
 end, such as "3 goal checks · not yet", which opens on each check's time
 and reason; a met check ends it with "met" in green. Where Chord's judge
 runs the goal the line says "Goal check" and how many of the five tries
-in a row it has asked the agent to go on, and opened, the line Chord sent
-after each check where it is kept. The check lines are drawn from the
-checks the goal keeps, each in the turn that began last before it, so
-they come back after a restart and show in every window. The checks of
-a goal since set again or cleared stay in the thread while the window
-runs.
+in a row it has asked the agent to go on, and opened, the first sentence
+of the line Chord sent after each check, with More showing the rest.
+
+The store keeps the checks of each conversation's goals, those of a goal
+since set again or cleared too: when each was made, whether it found the
+goal met or why not, who ran the goal then, the tries in a row once work
+went on after it, the text the turn it judged ended with, and the line
+Chord sent after it, whose words are kept for the latest five. It keeps
+the latest forty, fewer where their words come to more than 16 KB, and
+lets them go two weeks after the latest of them once the goal is no
+longer at work. So the check lines come back after a restart and show in
+every window. Each is drawn in the turn it judged: the one before the
+turn Chord's line started, else the one that ended with the text it
+judged, and only where neither is in the thread, the last turn to end
+before it, by time. A core that keeps no checks has those made while the
+window runs drawn where the thread stood as they were made.
 
 A row whose goal is met says Goal met, in green, on its second line in
 place of the agent's note until the session is read. One whose goal

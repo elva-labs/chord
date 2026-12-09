@@ -67,8 +67,8 @@ use serde_json::Value;
 
 use crate::events::Sink;
 use crate::goals::{
-    engine_for, judge, Ask, Goal, GoalCheck, GoalEngine, GoalGone, GoalOrigin, GoalSaid,
-    GoalStatus, Held, Lanes, NativeSetting, Sent, Target, Verdict, MOST_TRIES,
+    engine_for, judge, Anchor, Ask, Goal, GoalEngine, GoalGone, GoalOrigin, GoalSaid, GoalStatus,
+    Held, Lanes, NativeSetting, Sent, Target, Verdict, MOST_TRIES,
 };
 
 /// What goal work is carried out with: the lanes that keep it in order per
@@ -136,6 +136,7 @@ pub fn tap(
         harness: harness.to_string(),
         conversation,
         live: None,
+        block: None,
         pending: None,
         settings: HashMap::new(),
         running: None,
@@ -165,6 +166,7 @@ pub(crate) fn heard_now(
         harness: harness.to_string(),
         conversation: Some(conversation.to_string()),
         live: None,
+        block: None,
         pending: None,
         settings: HashMap::new(),
         running: None,
@@ -239,6 +241,9 @@ struct Watch {
     conversation: Option<String>,
     /// The integrated session, as its events name it.
     live: Option<String>,
+    /// The latest block of text the agent wrote in the main thread, which
+    /// a check after it judged.
+    block: Option<String>,
     /// The setting of the goal a check found not met in the running turn,
     /// until the agent goes on with it, which is a try.
     pending: Option<String>,
@@ -256,6 +261,11 @@ impl Watch {
             self.live = Some(id.to_string());
         }
         let main = payload["parent"].is_null();
+        if main && payload["type"] == "text" {
+            if let Some(block) = payload["block"].as_str() {
+                self.block = Some(block.to_string());
+            }
+        }
         match payload["type"].as_str() {
             Some("ready") => {
                 if let Some(session) = payload["sessionId"].as_str().filter(|s| !s.is_empty()) {
@@ -498,6 +508,7 @@ impl Watch {
         };
         let running = setting.is_some() && self.running == setting;
         let desk = self.desk.clone();
+        let anchor = Anchor::now(self.block.clone());
         let mut pending = None;
         self.run(|conversation, harness, target| {
             let Some(kept) = desk.store.goal(conversation)? else {
@@ -512,7 +523,7 @@ impl Watch {
             let now = crate::api::now_secs();
             let mut verdict = Verdict::Holds;
             let reported = desk.change(conversation, &kept.generation, |goal| {
-                goal.not_met(reason.trim(), now);
+                goal.not_met(reason.trim(), now, &anchor);
                 verdict = if running {
                     goal.next_running_try(now)
                 } else {
@@ -561,6 +572,7 @@ impl Watch {
             self.running = None;
         }
         let desk = self.desk.clone();
+        let anchor = Anchor::now(self.block.clone());
         self.run(|conversation, _, _| {
             let Some(kept) = desk.store.goal(conversation)? else {
                 return Ok(());
@@ -568,7 +580,7 @@ impl Watch {
             if kept.generation != of.generation {
                 return Ok(());
             }
-            ended_with(&desk, conversation, ended, &kept, of.spent)
+            ended_with(&desk, conversation, ended, &kept, of.spent, &anchor)
         });
     }
 
@@ -763,7 +775,11 @@ impl Watch {
                         }
                         Some(ended) => {
                             if kept.status == GoalStatus::Active {
-                                ended_with(&desk, conversation, ended, &kept, before)?;
+                                let anchor = Anchor {
+                                    after: held.ended_after.clone(),
+                                    ms: held.ended_at,
+                                };
+                                ended_with(&desk, conversation, ended, &kept, before, &anchor)?;
                             }
                         }
                     }
@@ -855,6 +871,10 @@ fn standing(kept: &Goal, held: &Held, setting: Option<u64>) -> Standing {
     }
 }
 
+/// How near in time a check the harness's record holds is to the one kept
+/// with the same words for the two to be one, in milliseconds.
+const SAME_CHECK_MS: u64 = 5_000;
+
 /// Brings `goal` up to what the harness's record says of its `setting`,
 /// `held`, which runs it: that setting, its tries since the user last
 /// wrote, and its last check where newer than the one kept.
@@ -871,11 +891,24 @@ fn caught_up(goal: &mut Goal, held: &Held, setting: Option<u64>) {
         goal.tries = held.tries.min(MOST_TRIES);
     }
     if let Some(check) = &held.check {
+        // An untimed check, or one timed within a few seconds of the one
+        // kept with the same words, is that one, heard live or read before.
+        let check = check.trim();
+        let kept = goal.last_check.as_ref().filter(|last| {
+            last.reason == check
+                && held
+                    .check_at
+                    .is_none_or(|ms| last.at.saturating_mul(1000).abs_diff(ms) < SAME_CHECK_MS)
+        });
         let at = held
             .check_at
             .map_or_else(crate::api::now_secs, |ms| ms / 1000);
-        if goal.last_check.as_ref().is_none_or(|last| at >= last.at) {
-            goal.last_check = Some(GoalCheck::new(check.trim(), at));
+        if kept.is_none() && goal.last_check.as_ref().is_none_or(|last| at >= last.at) {
+            let anchor = Anchor {
+                after: held.check_after.clone(),
+                ms: held.check_at,
+            };
+            goal.checked_now(check, at, &anchor);
         }
     }
 }
@@ -961,11 +994,21 @@ fn adopted_from(held: &Held, setting: Option<u64>) -> Result<Option<Goal>, Strin
     });
     if let Some(check) = &held.check {
         let at = held.check_at.map_or(now, |ms| ms / 1000);
-        goal.last_check = Some(GoalCheck::new(check.trim(), at));
+        let anchor = Anchor {
+            after: held.check_after.clone(),
+            ms: held.check_at,
+        };
+        goal.checked_now(check.trim(), at, &anchor);
     }
     goal.tries = held.tries.min(MOST_TRIES);
     if let Some(ended) = held.ended.as_deref() {
-        ending(&mut goal, ended, Spent::default(), now);
+        let anchor = Anchor {
+            after: held.ended_after.clone(),
+            ms: held.ended_at,
+        };
+        let at = held.ended_at.map_or(now, |ms| ms / 1000);
+        ending(&mut goal, ended, Spent::default(), at, &anchor);
+        goal.updated_at = now;
     }
     Ok(Some(goal))
 }
@@ -1020,7 +1063,7 @@ fn judged(desk: &Desk, conversation: &str, target: &Target, kept: &Goal) -> Resu
 /// harness counted for its setting added to `before`, what the goal had
 /// spent as that setting began. What the turns counted meanwhile stands
 /// where it is more.
-fn ending(goal: &mut Goal, ended: &GoalSaid, before: Spent, now: u64) {
+fn ending(goal: &mut Goal, ended: &GoalSaid, before: Spent, now: u64, anchor: &Anchor) {
     let (iterations, tokens, seconds) = match ended {
         GoalSaid::Met {
             iterations,
@@ -1028,7 +1071,7 @@ fn ending(goal: &mut Goal, ended: &GoalSaid, before: Spent, now: u64) {
             seconds,
             ..
         } => {
-            goal.status = GoalStatus::Met;
+            goal.found_met(now, anchor);
             (*iterations, *tokens, *seconds)
         }
         GoalSaid::Failed {
@@ -1039,7 +1082,7 @@ fn ending(goal: &mut Goal, ended: &GoalSaid, before: Spent, now: u64) {
             ..
         } => {
             goal.status = GoalStatus::Stuck;
-            goal.last_check = Some(GoalCheck::new(reason.trim(), now));
+            goal.checked_now(reason.trim(), now, anchor);
             (*iterations, *tokens, *seconds)
         }
         _ => return,
@@ -1067,6 +1110,7 @@ fn ended_with(
     ended: &GoalSaid,
     kept: &Goal,
     before: Spent,
+    anchor: &Anchor,
 ) -> Result<(), String> {
     let objective = match ended {
         GoalSaid::Met { objective, .. } | GoalSaid::Failed { objective, .. } => objective,
@@ -1077,7 +1121,65 @@ fn ended_with(
     }
     let now = crate::api::now_secs();
     desk.change(conversation, &kept.generation, |goal| {
-        ending(goal, ended, before, now);
+        ending(goal, ended, before, now, anchor);
     })
     .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checked(check: Option<u64>) -> Held {
+        Held {
+            objective: "ship".into(),
+            checks: 1,
+            check: Some("no tests".into()),
+            check_at: check,
+            check_after: Some("msg_1".into()),
+            ..Held::default()
+        }
+    }
+
+    #[test]
+    fn a_check_read_again_is_the_same_check() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Native, 1).unwrap();
+        // Untimed, it is stamped once, and read again it stays that check.
+        caught_up(&mut goal, &checked(None), Some(1));
+        let first = goal.last_check.clone().unwrap();
+        assert_eq!((first.n, first.after.as_deref()), (1, Some("msg_1")));
+        caught_up(&mut goal, &checked(None), Some(1));
+        assert_eq!(goal.last_check.as_ref(), Some(&first));
+        assert_eq!(goal.checked, 1);
+        // Timed close to it, with the same words, it is that check too.
+        caught_up(&mut goal, &checked(Some(first.at * 1000 + 800)), Some(1));
+        assert_eq!(goal.checked, 1);
+        // Later, it is the next.
+        caught_up(&mut goal, &checked(Some(first.at * 1000 + 60_000)), Some(1));
+        assert_eq!(goal.last_check.as_ref().map(|check| check.n), Some(2));
+    }
+
+    #[test]
+    fn a_goal_adopted_met_keeps_where_it_was_met() {
+        let held = Held {
+            ended: Some(Box::new(GoalSaid::Met {
+                objective: "ship".into(),
+                reason: "done".into(),
+                iterations: None,
+                tokens: None,
+                seconds: None,
+            })),
+            ended_at: Some(5_000),
+            ended_after: Some("msg_9".into()),
+            ..checked(Some(4_000))
+        };
+        let goal = adopted_from(&held, Some(1)).unwrap().unwrap();
+        assert_eq!(goal.status, GoalStatus::Met);
+        let met = goal.met_check.unwrap();
+        assert_eq!(
+            (met.n, met.at, met.ms, met.after.as_deref()),
+            (2, 5, Some(5_000), Some("msg_9"))
+        );
+        assert_eq!(goal.last_check.unwrap().n, 1);
+    }
 }

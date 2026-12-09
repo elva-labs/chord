@@ -119,6 +119,7 @@
     return anchorGoal(key, (): GoalAnchor => {
       return {
         after: live.entries.at(-1)?.key ?? null,
+        agent: live.entries.findLast((entry) => entry.kind === "agent")?.key ?? null,
         running: live.current !== null,
       };
     });

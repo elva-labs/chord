@@ -92,27 +92,43 @@ describe("the goals of a session store", () => {
 });
 
 describe("the goal's lines in the thread", () => {
-  const anchor = { after: "e3", running: true };
-  /** A thread of two turns: turn 6 began at 100 s and turn 7 at 200 s. */
+  const anchor = { after: "e3", agent: "e2", running: true };
+  /** The agent's text in block `block`, heard from `at` until `until`. */
+  const text = (block: string, at: number, until: number) => ({
+    kind: "text" as const,
+    block,
+    text: "…",
+    done: true,
+    gap: false,
+    at,
+    until,
+  });
+  /** A thread of two turns as a goal runs them: turn 6 from 0 to 5 s, its
+      check at 5.2 s, and turn 7 started by Chord's line `m2` at 5.4 s, all
+      within the same second. */
   const entries: Entry[] = [
     { kind: "user", key: "e1", message: "m1" },
-    { kind: "agent", key: "e2", turn: 6, parts: [], at: 100_000 },
+    { kind: "agent", key: "e2", turn: 6, parts: [text("msg_a#0", 1_000, 5_000)], at: 0 },
     { kind: "user", key: "e3", message: "m2" },
-    { kind: "agent", key: "e4", turn: 7, parts: [], at: 200_000 },
+    { kind: "agent", key: "e4", turn: 7, parts: [text("blk-b", 5_600, 9_000)], at: 5_400 },
   ];
-  const check = (at: number, more: Partial<SessionGoalCheck> = {}): SessionGoalCheck => ({
-    at,
+  const check = (ms: number, more: Partial<SessionGoalCheck> = {}): SessionGoalCheck => ({
+    generation: "g1",
+    at: Math.floor(ms / 1000),
+    ms,
     met: false,
-    reason: `r${at}`,
-    engine: "native",
+    reason: `r${ms}`,
+    engine: "chord",
     tries: 0,
     ...more,
   });
+  const take = (checks: SessionGoalCheck[], kept: Record<string, SessionGoal> = { c1: goal() }) =>
+    goals.takeStoredGoals(null, kept, { c1: checks });
   const lines = (project = PROJECT, id = "c1") => goals.goalCheckLines(goals.goalChecksOf(project, id), entries);
 
   it("says a pause lets the running turn finish", () => {
     const stop = goals.anchorGoal(goals.goalKey(null, "c1"), () => anchor);
-    goals.takeStoredGoals(null, {});
+    goals.takeStoredGoals(null, {}, {});
     changed!({ conversation: "c1", goal: goal() });
     changed!({ conversation: "c1", goal: goal({ paused: true }) });
     expect(kinds()).toEqual(["set", "paused"]);
@@ -120,44 +136,77 @@ describe("the goal's lines in the thread", () => {
     stop();
   });
 
-  it("draws the checks the core keeps in the turns they followed, from the first snapshot on", () => {
-    goals.takeStoredGoals(null, { c1: goal({ checks: [check(150), check(210), check(230), check(260)] }) });
-    const drawn = lines();
-    expect(drawn).toHaveLength(2);
-    expect(drawn[0]).toMatchObject({ after: "e2", turn: 6, met: false });
-    expect(drawn[1]).toMatchObject({ after: "e4", turn: 7, met: false });
-    expect(drawn[1].checks.map((said) => said.reason)).toEqual(["r210", "r230", "r260"]);
-    expect(goals.checksSaid(drawn[1])).toEqual({ count: "3 goal checks", verdict: "not yet", then: null });
-    // The same line keeps its id as it is drawn again.
-    expect(lines()[1].id).toBe(drawn[1].id);
+  it("draws a check in the turn it judged when the next began within the same second", () => {
+    // By the line Chord sent after it, by the text the turn ended with,
+    // and by time against the turn's end.
+    for (const anchored of [{ line: "m2" }, { after: "msg_a#0" }, { after: "msg_a" }, {}]) {
+      take([check(5_200, anchored)]);
+      const drawn = lines();
+      expect(drawn, JSON.stringify(anchored)).toHaveLength(1);
+      expect(drawn[0]).toMatchObject({ after: "e2", turn: 6 });
+    }
+  });
+
+  it("draws a check in the turn it judged with a remote clock ahead", () => {
+    // The remote core's clock is 3 s ahead of the window's: its check of
+    // turn 6 reads 8.2 s, after turn 7 began here.
+    const ahead = 3_000;
+    take([check(5_200 + ahead, { line: "m2" }), check(9_100 + ahead, { after: "blk-b" })]);
+    expect(lines().map((group) => group.after)).toEqual(["e2", "e4"]);
+  });
+
+  it("puts a check before every turn's end with the first, and only by time", () => {
+    take([check(-60_000)]);
+    expect(lines().map((group) => group.after)).toEqual(["e2"]);
   });
 
   it("says what Chord's judge asked, and ends a turn's checks with a met one", () => {
-    const chord = { engine: "chord" as const };
-    goals.takeStoredGoals(null, {
-      c1: goal({ ...chord, checks: [check(210, { ...chord, tries: 2, sent: "Keep working towards the goal" })] }),
-    });
+    take([check(5_100, { tries: 2, sent: "Keep working towards the goal", line: "m2" })]);
     const [first] = lines();
     expect(goals.checksSaid(first)).toEqual({ count: "Goal check", verdict: "not yet", then: "asked to go on, 2 of 5" });
     expect(first.checks[0].sent).toBe("Keep working towards the goal");
-    changed!({
-      conversation: "c1",
-      goal: goal({ ...chord, status: "met", checks: [check(210, { ...chord, tries: 2 }), check(240, { ...chord, met: true, reason: undefined })] }),
-    });
+    take([check(5_100, { tries: 2, line: "m2" }), check(5_150, { met: true, reason: undefined, after: "msg_a#0", n: 2 })]);
     const [met] = lines();
-    expect(met).toMatchObject({ met: true });
-    expect(met.checks.map((said) => said.reason)).toEqual(["r210", null]);
+    expect(met).toMatchObject({ met: true, after: "e2" });
+    expect(met.checks.map((said) => said.reason)).toEqual(["r5100", null]);
+    // The same line keeps its id as it is drawn again.
+    expect(lines()[0].id).toBe(met.id);
   });
 
-  it("keeps the checks of a goal set again, and hears those of a core that keeps none", () => {
-    goals.takeStoredGoals(null, { c1: goal({ checks: [check(150)] }) });
-    changed!({ conversation: "c1", goal: goal({ generation: "g2" }) });
-    changed!({ conversation: "c1", goal: goal({ generation: "g2", lastCheck: { reason: "late", at: 220 } }) });
-    changed!({ conversation: "c1", goal: goal({ generation: "g2", status: "met", lastCheck: { reason: "late", at: 220 } }) });
+  it("draws one line for the checks of goals set one after another in the same turn", () => {
+    take([
+      check(5_100, { met: true, reason: undefined, after: "msg_a#0" }),
+      check(5_150, { generation: "g2", after: "msg_a#0" }),
+    ]);
     const drawn = lines();
-    expect(drawn.map((group) => group.after)).toEqual(["e2", "e4"]);
-    expect(drawn[1].checks.map((said) => said.reason)).toEqual(["late", null]);
-    expect(drawn[1].met).toBe(true);
+    expect(drawn).toHaveLength(1);
+    expect(drawn[0].checks.map((said) => said.reason)).toEqual([null, "r5150"]);
+    expect(drawn[0].met).toBe(true);
+  });
+
+  it("keeps the checks of a goal set again or cleared, as the core keeps them", () => {
+    take([check(5_200, { line: "m2" }), check(9_100, { generation: "g2", after: "blk-b" })], {});
+    expect(lines().map((group) => group.after)).toEqual(["e2", "e4"]);
+  });
+
+  it("hears the checks of a core that keeps none, where the thread stood then", () => {
+    const stop = goals.anchorGoal(goals.goalKey(null, "c1"), () => anchor);
+    goals.takeStoredGoals(null, { c1: goal() });
+    changed!({ conversation: "c1", goal: goal({ lastCheck: { reason: "late", at: 9_999 } }) });
+    changed!({ conversation: "c1", goal: goal({ status: "met", lastCheck: { reason: "late", at: 9_999 } }) });
+    const drawn = lines();
+    expect(drawn.map((group) => group.after)).toEqual(["e2"]);
+    expect(drawn[0].checks.map((said) => said.reason)).toEqual(["late", null]);
+    stop();
+  });
+
+  it("says the first sentence of the line Chord sent, with the rest apart", () => {
+    expect(goals.firstSentence("Chord's goal check found the goal not met yet. Its finding:\n\n> no tests")).toEqual({
+      first: "Chord's goal check found the goal not met yet.",
+      rest: "Its finding:\n\n> no tests",
+    });
+    expect(goals.firstSentence("Keep going")).toEqual({ first: "Keep going", rest: "" });
+    expect(goals.firstSentence("Work on v1.2 now\nthen more")).toEqual({ first: "Work on v1.2 now", rest: "then more" });
   });
 
   it("says a resume of a stopped goal, and stuck and stopped", () => {

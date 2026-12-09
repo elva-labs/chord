@@ -3265,6 +3265,9 @@ export interface SessionStoreData {
   /** Each conversation's goal, by conversation id. The core alone writes
       them, through the goal requests. */
   goals?: Record<string, SessionGoal>;
+  /** The checks of each conversation's goals, by conversation. Absent from
+      a core that keeps none. */
+  goalChecks?: Record<string, SessionGoalCheck[]>;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which
@@ -3299,9 +3302,6 @@ export interface SessionGoal {
   /** The tries in a row since the user last wrote, each a time it was
       found not met and work went on. It stops after five. */
   tries: number;
-  /** Each check of it, oldest first, the latest hundred. Absent from a
-      core that keeps none. */
-  checks?: SessionGoalCheck[];
   /** What ran Chord's judge for its latest check, where it ran one: the
       model, as its harness names it, and the harness. */
   judge?: { model: string; harness: string };
@@ -3312,16 +3312,24 @@ export interface SessionGoal {
   updatedAt: number;
 }
 
-/** A check of a goal: when, in seconds since the epoch, and whether it
-    found the goal met, or why not; who ran the goal then; its tries in a
-    row once work went on after it, none where none did; and the line
-    Chord sent the session on with, kept for the latest checks. */
+/** A check of a goal as the core keeps it: the setting it checked and
+    which check of it it was; when, in seconds and, where known,
+    milliseconds since the epoch; whether it found the goal met, or why
+    not; who ran the goal then; its tries in a row once work went on after
+    it; the text the turn it judged ended with, or the agent's message
+    holding it; and the line Chord sent after it, by its id, with the line
+    itself kept for the latest checks. */
 export interface SessionGoalCheck {
+  generation: string;
+  n?: number;
   at: number;
+  ms?: number;
   met: boolean;
   reason?: string;
   engine: GoalEngine;
   tries: number;
+  after?: string;
+  line?: string;
   sent?: string;
 }
 
