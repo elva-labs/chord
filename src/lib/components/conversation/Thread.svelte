@@ -1363,8 +1363,9 @@
           {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
               name={entry.tone === "info" ? "info" : "warn"}
               size={13}
-            />{/if}<span><Plain text={entry.text} />{#if signIn !== null && onSignIn === null && signIn.state !== "done" && signIn.state !== "signingIn"}{" "}Sign in to it from a terminal
-              on the machine {agent} runs on.{/if}</span
+            />{/if}<span><Plain text={entry.text} />{#if signIn !== null && onSignIn === null && signIn.state !== "done" && signIn.state !== "signingIn"}{" "}{#if signIn.login !== null}Run <code class="login">{signIn.login}</code> in a terminal
+              on the machine {agent} runs on.{:else}Sign in to it from a terminal on the machine {agent} runs
+              on.{/if}{/if}</span
           >
           {#if signIn !== null && onSignIn !== null && (signIn.state === "needed" || signIn.state === "failed")}
             <button
@@ -2250,6 +2251,14 @@
 
   .note.warning {
     color: var(--ink-2);
+  }
+
+  /* The command that signs in again from a terminal, for a session that
+     runs on another machine. */
+  .note .login {
+    font-family: var(--mono);
+    color: var(--ink);
+    user-select: all;
   }
 
   /* The way to sign in again, on the note that says it is needed. */

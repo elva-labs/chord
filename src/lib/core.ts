@@ -1079,12 +1079,14 @@ export type IntegratedEventBody =
   /** Where signing in again to an MCP server the agent uses stands:
       `needed` until the user signs in with `integratedSignIn`, then
       `signingIn` while the page is out in the browser, and `done` or
-      `failed`, with the agent's words why. */
+      `failed`, with the agent's words why. `login` is the command that
+      signs in from a terminal on the machine the agent runs on. */
   | {
       type: "mcpSignIn";
       server: string;
       state: "needed" | "signingIn" | "done" | "failed";
       error?: string;
+      login?: string;
     }
   /** Streamed pieces left out because the window or its connection fell
       behind; the whole that follows each holds all of it. */

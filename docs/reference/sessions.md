@@ -1087,8 +1087,9 @@ A Codex MCP server that needs signing in again says so in a note with a
 Sign in button, which opens the server's sign-in page in the browser; the
 note then says it is signing in, and once that ends, that it is done or
 why it failed, with Try again. A session on another machine has no button,
-since the sign-in page would answer there: the note says to sign in from
-a terminal on that machine. A question is
+since the sign-in page would answer there: the note gives the command to
+run in a terminal on that machine, such as `codex mcp login linear`, the
+name quoted where a shell needs it. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the

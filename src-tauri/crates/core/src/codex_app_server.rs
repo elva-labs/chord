@@ -1692,6 +1692,21 @@ fn described(permissions: &Value) -> String {
 }
 
 /// What a question tool asks, from its request.
+/// Where signing in again to the MCP server `server` stands, with the
+/// command that signs in to it from a terminal.
+fn sign_in(server: String, state: SignInState, error: Option<String>) -> Event {
+    let login = format!(
+        "codex mcp login {}",
+        crate::codex_elicitation::shell_word(&server)
+    );
+    Event::McpSignIn {
+        server,
+        state,
+        error,
+        login: Some(login),
+    }
+}
+
 fn questions(params: &Value) -> (Vec<Question>, Vec<String>) {
     params["questions"]
         .as_array()
@@ -2630,11 +2645,7 @@ impl AppServer {
                     }
                     Err(error) => (SignInState::Failed, Some(error.clone())),
                 };
-                out.events.push(Event::McpSignIn {
-                    server,
-                    state,
-                    error,
-                });
+                out.events.push(sign_in(server, state, error));
                 out.replies
                     .push((id.to_string(), page.map(|(url, _)| json!({ "url": url }))));
             }
@@ -3860,11 +3871,8 @@ impl AppServer {
                 let message = match text(&params["error"]).filter(|e| !e.is_empty()) {
                     _ if reauth => match name.filter(|name| !name.trim().is_empty()) {
                         Some(name) => {
-                            out.events.push(Event::McpSignIn {
-                                server: name.to_string(),
-                                state: SignInState::Needed,
-                                error: None,
-                            });
+                            out.events
+                                .push(sign_in(name.to_string(), SignInState::Needed, None));
                             return;
                         }
                         None => format!("{server} needs you to sign in again"),
@@ -3886,15 +3894,12 @@ impl AppServer {
                             .filter(|error| !error.is_empty())
                             .unwrap_or_else(|| "Codex did not say why".to_string())
                     });
-                    out.events.push(Event::McpSignIn {
-                        server: server.to_string(),
-                        state: if done {
-                            SignInState::Done
-                        } else {
-                            SignInState::Failed
-                        },
-                        error,
-                    });
+                    let state = if done {
+                        SignInState::Done
+                    } else {
+                        SignInState::Failed
+                    };
+                    out.events.push(sign_in(server.to_string(), state, error));
                 }
             }
             "account/rateLimits/updated" => self.rate_limits_updated(&params["rateLimits"], out),

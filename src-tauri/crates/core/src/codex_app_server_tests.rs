@@ -1568,6 +1568,7 @@ fn a_server_that_needs_signing_in_again_is_offered_a_sign_in() {
             server: "my docs".into(),
             state: SignInState::Needed,
             error: None,
+            login: Some("codex mcp login 'my docs'".into()),
         }]
     );
 }
@@ -1638,6 +1639,7 @@ fn signing_in_hands_the_window_the_page_and_tells_how_it_ended() {
             server: "linear".into(),
             state: SignInState::SigningIn,
             error: None,
+            login: Some("codex mcp login linear".into()),
         }]
     );
     let done = events(
@@ -1653,6 +1655,7 @@ fn signing_in_hands_the_window_the_page_and_tells_how_it_ended() {
             server: "linear".into(),
             state: SignInState::Done,
             error: None,
+            login: Some("codex mcp login linear".into()),
         }]
     );
     // One the window did not start is not its to tell.
@@ -1689,6 +1692,7 @@ fn a_sign_in_that_fails_says_why() {
             server: "linear".into(),
             state: SignInState::Failed,
             error: Some("the page was closed".into()),
+            login: Some("codex mcp login linear".into()),
         }]
     );
 }
@@ -1726,6 +1730,7 @@ fn a_retried_sign_in_hears_only_its_own_end() {
             server: "linear".into(),
             state: SignInState::Done,
             error: None,
+            login: Some("codex mcp login linear".into()),
         }]
     );
 }
@@ -1745,6 +1750,7 @@ fn a_sign_in_page_not_on_the_web_is_never_handed_on() {
             server: "linear".into(),
             state: SignInState::Failed,
             error: Some("Codex gave no web page to sign in on".into()),
+            login: Some("codex mcp login linear".into()),
         }]
     );
 }

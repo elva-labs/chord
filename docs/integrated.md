@@ -1609,12 +1609,15 @@ plain `http` or `https` with a host is declined unasked, with a notice.
 An MCP server that needs signing in again is an `mcpSignIn` event in state
 `needed`. The window asks for the sign-in with `integrated_sign_in`, whose
 answer is the page to open in the browser, and the events go on to
-`signingIn`, then `done`, or `failed` with Codex's words why. Only the
-end of the latest sign-in to a server is told, matched by the login id
-Codex gives, or by the server's name where it gives none, so a sign-in
-tried again never hears that the one before it failed. Codex
-refreshes the MCP servers of its loaded threads once a sign-in succeeds,
-so the server's tools are there from the next message without a reload.
+`signingIn`, then `done`, or `failed` with Codex's words why. Each event
+carries under `login` the command that signs in from a terminal, `codex
+mcp login` with the name quoted where a shell needs it, which the window
+shows for a session on another machine. Only the end of the latest
+sign-in to a server is told, matched by the login id Codex gives, or by
+the server's name where it gives none, so a sign-in tried again never
+hears that the one before it failed. Codex refreshes the MCP servers of
+its loaded threads once a sign-in succeeds, so the server's tools are
+there from the next message without a reload.
 
 ## History
 

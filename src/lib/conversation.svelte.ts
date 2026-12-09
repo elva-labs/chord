@@ -250,11 +250,13 @@ export interface Turn {
   limit: { window: string | null; resetsAt: number | null } | null;
 }
 
-/** Where signing in again to an MCP server stands, and why it failed. */
+/** Where signing in again to an MCP server stands, why it failed, and
+    the command that signs in from a terminal. */
 export interface SignIn {
   server: string;
   state: "needed" | "signingIn" | "done" | "failed";
   error: string | null;
+  login: string | null;
 }
 
 /** What the note of a sign-in says, and in what tone. */
@@ -1384,7 +1386,12 @@ export class Conversation {
       stays where it first stood; a server that needs signing in again
       once that is done gets a note of its own. */
   #signIn(event: Extract<IntegratedEventBody, { type: "mcpSignIn" }>, now: number) {
-    const signIn: SignIn = { server: event.server, state: event.state, error: event.error ?? null };
+    const signIn: SignIn = {
+      server: event.server,
+      state: event.state,
+      error: event.error ?? null,
+      login: event.login ?? null,
+    };
     const told = signInNote(signIn);
     const last = this.entries.findLast((entry) => entry.kind === "note" && entry.signIn?.server === event.server);
     if (last?.kind === "note" && !(last.signIn?.state === "done" && event.state === "needed")) {

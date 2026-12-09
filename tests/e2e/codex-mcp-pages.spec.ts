@@ -18,9 +18,10 @@ const dock = (page: Page) => shown(page).getByTestId("permission-dock");
 const note = (page: Page) => shown(page).locator("[data-testid='note'][data-sign-in]");
 const opened = (page: Page) => page.evaluate(() => (window as unknown as { __openedUrls?: string[] }).__openedUrls ?? []);
 
-/** A Codex session on screen, sent a message and at work on it. */
-async function working(page: Page) {
-  await installFakeCore(page, { open: [PROJECT], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
+/** A Codex session on screen in `project`, sent a message and at work
+    on it. */
+async function working(page: Page, project = PROJECT) {
+  await installFakeCore(page, { open: [project], agents: ["codex"], integrable: ["codex"], settings: { integrated: ["codex"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -129,6 +130,16 @@ test.describe("An MCP server Codex's user needs to sign in to again", () => {
     await note(page).getByTestId("sign-in").click();
     await expect(note(page)).toHaveAttribute("data-sign-in", "signingIn");
     expect(await opened(page)).toHaveLength(2);
+  });
+
+  test("on another machine says the command to sign in there, the name quoted", async ({ page }) => {
+    await working(page, "ssh://lab/home/ada/dev/demo");
+    await agent(page, `f.emit("int-1", { type: "mcpSignIn", server: "my docs", state: "needed", login: "codex mcp login 'my docs'" });`);
+    await expect(note(page)).toHaveText(
+      "The my docs MCP server needs you to sign in again. Run codex mcp login 'my docs' in a terminal on the machine Codex runs on.",
+    );
+    await expect(note(page).locator("code")).toHaveText("codex mcp login 'my docs'");
+    await expect(note(page).getByTestId("sign-in")).toHaveCount(0);
   });
 
   test("that cannot begin says why on the same note", async ({ page }) => {

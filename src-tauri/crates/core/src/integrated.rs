@@ -503,12 +503,16 @@ pub enum Event {
     /// which the window offers: `needed` until it is asked for with
     /// [`Control::SignIn`], `signingIn` while its page is out in the
     /// browser, then `done`, or `failed` with the agent's `error`. Each
-    /// tells where signing in to `server` stands now.
+    /// tells where signing in to `server` stands now. `login` is the
+    /// command that signs in from a terminal on the machine the agent
+    /// runs on, for a window that cannot open the page there.
     McpSignIn {
         server: String,
         state: SignInState,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
     },
     /// A request to the agent's model failed and the agent will try again
     /// by itself: the turn goes on. `attempt` of `attempts`, where told.

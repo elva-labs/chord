@@ -272,6 +272,20 @@ pub(crate) fn server(name: Option<&str>) -> String {
     }
 }
 
+/// A server's name as one word of a command typed in a shell, quoted
+/// where it holds anything but letters, digits, `-`, `_` and `.`.
+pub(crate) fn shell_word(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
+        name.to_string()
+    } else {
+        crate::hook::shell_quote(name)
+    }
+}
+
 /// What a field takes and the options it is picked from, none where it
 /// takes the user's own words. None for a field this side cannot draw.
 fn takes(property: &Value) -> Option<(Takes, Vec<QuestionOption>)> {
