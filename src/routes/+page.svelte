@@ -36,6 +36,7 @@
   import { toggleWrap } from "$lib/wrap.svelte";
   import {
     cancelled as conductCancelled,
+    handedOver as conductHandedOver,
     conductor,
     handle as conductRequested,
   } from "$lib/conductor.svelte";
@@ -285,8 +286,12 @@
       .then((unlisten) => offs.push(unlisten));
     core()
       .onConductRequest((request) => {
-        // Another computer on the machine carries it out.
-        if (!conductsHere(request)) return;
+        // Another computer on the machine carries it out, this window's
+        // own handling of it included where it was handed over.
+        if (!conductsHere(request)) {
+          conductHandedOver(request.id);
+          return;
+        }
         callSettled(request.id);
         void conductRequested(request);
       })

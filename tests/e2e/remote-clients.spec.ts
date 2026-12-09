@@ -107,8 +107,8 @@ type Acting = Fake & {
 };
 
 /** Studio's session, open here. Hands back its handle. */
-async function onStudiosSession(page: Page): Promise<string> {
-  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+async function onStudiosSession(page: Page, settings: Record<string, unknown> = {}): Promise<string> {
+  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"], ...settings } });
   await page.goto("/");
   const { id } = await studioStarts(page, "tok-studio");
   await page.getByTestId("session-row").click();
@@ -295,5 +295,32 @@ test.describe("an agent's calls another computer carries out", () => {
         ),
       )
       .toEqual(["c-3"]);
+  });
+
+  test("handed to studio while its question is up here, closes it with no answer", async ({ page }) => {
+    await onStudiosSession(page, { askEveryStart: true });
+    const start = (conductor: string) =>
+      page.evaluate(
+        ({ project, conductor }) =>
+          (window as unknown as { __conductRequest: (call: unknown) => void }).__conductRequest({
+            id: "c-start",
+            tool: "start",
+            arguments: { project, prompt: "Fix the flaky test" },
+            cwd: project,
+            session: "tok-studio",
+            conductor,
+          }),
+        { project: PROJECT, conductor },
+      );
+    await start("c-laptop");
+    await expect(page.getByTestId("conduct-ask")).toBeVisible();
+    // Laptop was away long enough for the machine to give the call to
+    // studio, which asks there now.
+    await start(STUDIO.client);
+    await expect(page.getByTestId("conduct-ask")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(
+      await page.evaluate(() => ((window as unknown as { __conductAnswers?: unknown[] }).__conductAnswers ?? []).length),
+    ).toBe(0);
   });
 });

@@ -69,6 +69,10 @@ pub struct Limits {
     /// what was held back goes out up to half of this, and the oldest of it
     /// is skipped where more would not fit.
     pub queue_bytes: usize,
+    /// How long a client that left keeps the calls it carries out before
+    /// they go to another: long enough for it to connect again, as after
+    /// a network drop or waking from sleep.
+    pub handover_grace: Duration,
 }
 
 impl Limits {
@@ -96,6 +100,7 @@ impl Default for Limits {
             log_age: Duration::from_secs(10 * 60),
             ring_bytes: 1024 * 1024,
             queue_bytes: 16 * 1024 * 1024,
+            handover_grace: Duration::from_secs(45),
         }
     }
 }
@@ -232,6 +237,9 @@ struct State {
     leaving: HashMap<String, (Instant, Present)>,
     /// The clients last told, which a change is told against.
     told: Vec<Present>,
+    /// Each client id none of whose connections is left, with when the
+    /// last of them went, until it comes back or the handover grace ends.
+    away: HashMap<String, Instant>,
     /// The [`CONDUCTED`] calls not answered yet, by id.
     open: HashMap<String, Open>,
     /// The files each client's viewer shows, by the client's key.
@@ -327,6 +335,7 @@ impl Hub {
                 empty_since: Some(Instant::now()),
                 leaving: HashMap::new(),
                 told: Vec::new(),
+                away: HashMap::new(),
                 open: HashMap::new(),
                 watched: HashMap::new(),
                 sizes: HashMap::new(),
@@ -534,23 +543,30 @@ impl Hub {
         payload
     }
 
-    /// Hands each open call whose conductor is not there any more, or that
-    /// had none, to the client to carry it out now, and tells every client
-    /// of it again with that one named. One already handed over stays with
-    /// the client it went to while that one is there.
+    /// Hands each open call whose conductor has been gone longer than the
+    /// handover grace, or that had none, to the client to carry it out
+    /// now, and tells every client of it again with that one named. One
+    /// already handed over stays with the client it went to while that
+    /// one is there. A conductor back within the grace keeps its calls,
+    /// so a call is never carried out by two computers at once.
     fn hand_over(&self) {
         let now = Instant::now();
         let clock = now_ms();
+        let grace = self.limits.handover_grace;
         let mut state = self.lock();
         state.open.retain(|_, open| match open.deadline {
             Some(deadline) => deadline > clock,
             None => now.saturating_duration_since(open.at) < OPEN_KEPT,
         });
-        let present: Vec<String> = state.present(now).into_iter().map(|p| p.client).collect();
+        state
+            .away
+            .retain(|_, went| now.saturating_duration_since(*went) < grace);
+        let mut kept: Vec<String> = state.present(now).into_iter().map(|p| p.client).collect();
+        kept.extend(state.away.keys().cloned());
         let orphans: Vec<String> = state
             .open
             .iter()
-            .filter(|(_, open)| open.conductor.is_empty() || !present.contains(&open.conductor))
+            .filter(|(_, open)| open.conductor.is_empty() || !kept.contains(&open.conductor))
             .map(|(id, _)| id.clone())
             .collect();
         let mut again = Vec::new();
@@ -654,6 +670,7 @@ impl Hub {
     ) -> (ClientId, Replay) {
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
+        state.away.remove(&who.client);
         let id = state.next_client;
         state.next_client += 1;
         state.empty_since = None;
@@ -706,8 +723,24 @@ impl Hub {
             queue.put(line, usize::MAX);
         }
         let changed = state.changed(Instant::now());
+        // A client that comes back without hearing what it missed may not
+        // know of the calls it still carries out: they are told again.
+        let again: Vec<(String, Value)> = if matches!(replay, Replay::Tail { .. }) {
+            Vec::new()
+        } else {
+            let me = &state.clients[&id].who.client;
+            state
+                .open
+                .values()
+                .filter(|open| !me.is_empty() && open.conductor == *me)
+                .map(|open| (open.event.clone(), open.payload.clone()))
+                .collect()
+        };
         drop(state);
         self.tell_clients(changed);
+        for (event, payload) in again {
+            self.publish(&event, payload);
+        }
         self.hand_over();
         let hub = self.me.clone();
         std::thread::Builder::new()
@@ -764,26 +797,34 @@ impl Hub {
                 first,
             };
             state.leaving.insert(id.clone(), (now, listed));
+            state.away.insert(id.clone(), now);
             any = true;
         }
         if !any {
             return;
         }
         let hub = self.me.clone();
+        let handover = self.limits.handover_grace.saturating_sub(LEAVING_GRACE);
         let spawned = std::thread::Builder::new()
             .name("hub-leaving".into())
             .spawn(move || {
                 std::thread::sleep(LEAVING_GRACE);
+                let Some(strong) = hub.upgrade() else {
+                    return;
+                };
+                let changed = strong.lock().changed(Instant::now());
+                strong.tell_clients(changed);
+                strong.forget_gone();
+                drop(strong);
+                std::thread::sleep(handover);
                 if let Some(hub) = hub.upgrade() {
-                    let changed = hub.lock().changed(Instant::now());
-                    hub.tell_clients(changed);
                     hub.hand_over();
-                    hub.forget_gone();
                 }
             });
         if spawned.is_err() {
             // No thread to wait the grace out: told at the next change.
             state.leaving.clear();
+            state.away.clear();
         }
     }
 
@@ -2107,7 +2148,10 @@ mod tests {
     #[test]
     fn a_call_whose_conductor_leaves_is_handed_to_the_one_there_longest() {
         crate::scratch::isolate();
-        let hub = Hub::new(Limits::default());
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::from_secs(2),
+            ..Limits::default()
+        });
         let core = Arc::new(Core::new(hub.clone()));
         hub.know_core(&core);
         let (laptop, studio, box_) = (Lines::default(), Lines::default(), Lines::default());
@@ -2139,6 +2183,49 @@ mod tests {
         );
         assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
         assert_eq!(hub.lock().open["c-2"].conductor, "client-laptop");
+    }
+
+    #[test]
+    fn a_conductor_back_within_the_grace_keeps_its_calls() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio, again) = (Lines::default(), Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        hub.leave(on_studio);
+        // Past the presence grace, studio is no longer listed, and its
+        // call is still its own.
+        laptop.until(|lines| {
+            let told = clients_told(lines);
+            told.iter()
+                .position(|names| names.len() == 2)
+                .is_some_and(|both| told[both + 1..].iter().any(|names| names.len() == 1))
+        });
+        hub.hand_over();
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-studio");
+        // Back with nothing replayed, it is told the call again as its own,
+        // and nobody else ever is.
+        let (on_again, _) = join_as(&hub, &again, "studio");
+        let heard =
+            again.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-studio"]
+        );
+        assert!(laptop
+            .now()
+            .iter()
+            .filter(|line| line["event"] == crate::show::CONDUCT_REQUEST)
+            .all(|line| line["payload"]["conductor"] == "client-studio"));
+        let answered = hub.not_conductor(on_again, &json!({ "id": "c-1" }));
+        assert_eq!(answered, None);
     }
 
     #[test]
