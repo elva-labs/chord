@@ -3832,7 +3832,8 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let registry = chord_core::adapter::Registry::default();
+    let registry =
+        chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A

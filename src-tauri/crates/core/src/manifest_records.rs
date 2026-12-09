@@ -1,0 +1,384 @@
+//! The records of a harness a manifest describes, read through the Agent
+//! Client Protocol: its past conversations in a project by `session/list`,
+//! with their titles, and what was said in one by `session/load`, which
+//! has the agent send the conversation again as updates.
+//!
+//! Each read starts the agent, as its conversation would, says
+//! `initialize`, asks, and stops it, so it is slower than reading files.
+//! An agent that does not advertise listing or loading has no past
+//! conversations or history here. Every request has a deadline, and an
+//! agent that does not answer in time is stopped and has read nothing.
+//!
+//! The agent is offered no file system and no terminal, and a request of
+//! its own is refused, so a read cannot change anything.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::acp::Profile;
+use crate::adapter::{prepare_process, process};
+use crate::integrated::{Event, History, MessageState, Outcome, Said};
+use crate::records::{Records, RecordsCtx};
+use crate::transcripts::Transcript;
+
+/// How long the agent has to answer each request.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The most pages of a project's conversations read.
+const PAGES_MOST: usize = 20;
+
+/// The protocol version this side speaks, as the conversation's driver does.
+const PROTOCOL_VERSION: u64 = 1;
+
+pub(crate) struct AcpRecords {
+    profile: &'static Profile,
+}
+
+impl AcpRecords {
+    pub(crate) fn new(profile: &'static Profile) -> Self {
+        Self { profile }
+    }
+}
+
+/// The agent, started and initialized, for one read.
+struct Agent {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    next: i64,
+    label: &'static str,
+    /// What the agent advertised in `initialize`.
+    caps: Value,
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Agent {
+    /// Starts the agent of `profile` in `folder` and initializes it.
+    fn start(profile: &'static Profile, ctx: &RecordsCtx, folder: &Path) -> Result<Agent, String> {
+        let binary = crate::env::find_on_path(ctx.vars, profile.binary)
+            .ok_or_else(|| format!("{} was not found on the PATH", profile.binary))?;
+        let mut command = process(&binary, ctx.vars);
+        command.args(profile.args);
+        prepare_process(&mut command, folder, ctx.vars);
+        command.envs(profile.env.iter().copied());
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("{} could not be started: {error}", profile.label))?;
+        let stdout = child.stdout.take().ok_or("the agent has no output")?;
+        let (sender, lines) = channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut agent = Agent {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+            next: 1,
+            label: profile.label,
+            caps: Value::Null,
+        };
+        let (answer, _) = agent.call(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "clientCapabilities": {
+                    "fs": { "readTextFile": false, "writeTextFile": false },
+                    "terminal": false,
+                },
+                "clientInfo": { "name": "chord", "version": env!("CARGO_PKG_VERSION") },
+            }),
+        )?;
+        agent.caps = answer["agentCapabilities"].clone();
+        Ok(agent)
+    }
+
+    /// Sends a request and waits for its answer, with the `session/update`
+    /// notifications that came before it. A request of the agent's own is
+    /// refused.
+    fn call(&mut self, method: &str, params: Value) -> Result<(Value, Vec<Value>), String> {
+        let id = self.next;
+        self.next += 1;
+        self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let until = Instant::now() + DEADLINE;
+        let mut updates = Vec::new();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let line = self
+                .lines
+                .recv_timeout(left)
+                .map_err(|_| format!("{} did not answer {method} in time", self.label))?;
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let asked = message.get("method").and_then(Value::as_str);
+            match (message.get("id"), asked) {
+                (Some(their), Some(_)) => {
+                    let refusal = json!({
+                        "jsonrpc": "2.0",
+                        "id": their,
+                        "error": { "code": crate::acp_rpc::METHOD_NOT_FOUND, "message": "not offered while reading records" },
+                    });
+                    self.write(&refusal)?;
+                }
+                (None, Some("session/update")) => updates.push(message["params"]["update"].clone()),
+                (Some(answered), None) if answered.as_i64() == Some(id) => {
+                    if let Some(error) = message.get("error") {
+                        let said = error["message"].as_str().unwrap_or("no reason given");
+                        return Err(format!("{} could not {method}: {said}", self.label));
+                    }
+                    return Ok((message["result"].clone(), updates));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn write(&mut self, message: &Value) -> Result<(), String> {
+        let stdin = self.stdin.as_mut().ok_or("the agent's input is closed")?;
+        writeln!(stdin, "{message}")
+            .and_then(|()| stdin.flush())
+            .map_err(|error| format!("{} stopped reading: {error}", self.label))
+    }
+}
+
+/// A folder by its resolved path, as a session's `cwd` names it.
+fn resolved(folder: &Path) -> PathBuf {
+    dunce::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf())
+}
+
+impl AcpRecords {
+    /// The conversations the agent lists in `project`, newest first.
+    fn listed(&self, agent: &mut Agent, project: &Path) -> Result<Vec<Transcript>, String> {
+        let folder = resolved(project);
+        let mut found = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..PAGES_MOST {
+            let mut params = json!({ "cwd": folder.to_string_lossy() });
+            if let Some(cursor) = &cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let (answer, _) = agent.call("session/list", params)?;
+            for session in answer["sessions"].as_array().into_iter().flatten() {
+                let Some(id) = session["sessionId"].as_str() else {
+                    continue;
+                };
+                let modified = session["updatedAt"]
+                    .as_str()
+                    .and_then(crate::transcripts::epoch_seconds)
+                    .unwrap_or_default();
+                let cwd = session["cwd"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|cwd| resolved(cwd) != folder)
+                    .map(|cwd| cwd.to_string_lossy().to_string());
+                found.push(Transcript {
+                    id: id.to_string(),
+                    modified,
+                    active: None,
+                    size: 0,
+                    title: session["title"]
+                        .as_str()
+                        .filter(|title| !title.trim().is_empty())
+                        .map(str::to_string),
+                    cwd,
+                });
+            }
+            cursor = answer["nextCursor"].as_str().map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        found.sort_by_key(|transcript| std::cmp::Reverse(transcript.modified));
+        Ok(found)
+    }
+}
+
+impl Records for AcpRecords {
+    fn list_many(&self, ctx: &RecordsCtx, projects: &[PathBuf]) -> Vec<Vec<Transcript>> {
+        let Some(first) = projects.first() else {
+            return Vec::new();
+        };
+        let Ok(mut agent) = Agent::start(self.profile, ctx, first) else {
+            return vec![Vec::new(); projects.len()];
+        };
+        if agent.caps["sessionCapabilities"].get("list").is_none() {
+            return vec![Vec::new(); projects.len()];
+        }
+        projects
+            .iter()
+            .map(|project| self.listed(&mut agent, project).unwrap_or_default())
+            .collect()
+    }
+
+    fn title(&self, _ctx: &RecordsCtx, _session: &str) -> Option<String> {
+        None
+    }
+
+    fn history(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Result<History, String> {
+        let folder = resolved(cwd.unwrap_or(project));
+        let mut agent = Agent::start(self.profile, ctx, &folder)?;
+        if agent.caps["loadSession"] != true {
+            return Err(format!(
+                "{} cannot send a past conversation again, so its history cannot be read",
+                self.profile.label
+            ));
+        }
+        let (_, updates) = agent.call(
+            "session/load",
+            json!({ "sessionId": session, "cwd": folder.to_string_lossy(), "mcpServers": [] }),
+        )?;
+        Ok(replayed(&updates))
+    }
+}
+
+/// A conversation as the updates of its replay tell it: the user's
+/// messages, each beginning a turn, and what the agent said and thought in
+/// it.
+pub(crate) fn replayed(updates: &[Value]) -> History {
+    let mut told = Told::default();
+    for update in updates {
+        let text = update["content"]["text"].as_str().unwrap_or_default();
+        match update["sessionUpdate"].as_str() {
+            Some("user_message_chunk") => told.user(text),
+            Some("agent_message_chunk") => told.said(false, text),
+            Some("agent_thought_chunk") => told.said(true, text),
+            _ => {}
+        }
+    }
+    told.close();
+    told.end();
+    History {
+        items: told.items,
+        cut: false,
+    }
+}
+
+#[derive(Default)]
+struct Told {
+    items: Vec<Said>,
+    /// The user's message being read, until the agent says something.
+    message: Option<String>,
+    /// The block being read, whether it is a thought, and its text.
+    block: Option<(bool, String)>,
+    turn: bool,
+    count: usize,
+}
+
+impl Told {
+    fn push(&mut self, event: Event) {
+        self.items.push(Said {
+            at: 0,
+            model: None,
+            event: History::kept(event),
+        });
+    }
+
+    fn user(&mut self, text: &str) {
+        self.close();
+        if self.message.is_none() {
+            self.end();
+        }
+        self.message.get_or_insert_with(String::new).push_str(text);
+    }
+
+    /// Begins the turn a user's message read whole begins.
+    fn begin(&mut self) {
+        let Some(text) = self.message.take() else {
+            if !self.turn {
+                self.turn = true;
+                self.push(Event::TurnStarted { messages: vec![] });
+            }
+            return;
+        };
+        self.count += 1;
+        let id = format!("replayed-{}", self.count);
+        self.push(Event::Message {
+            message: id.clone(),
+            state: MessageState::Sent,
+            error: None,
+            text: Some(text),
+            images: vec![],
+        });
+        self.turn = true;
+        self.push(Event::TurnStarted { messages: vec![id] });
+    }
+
+    fn said(&mut self, thinking: bool, text: &str) {
+        if self.message.is_some() || !self.turn {
+            self.begin();
+        }
+        if self.block.as_ref().is_some_and(|(was, _)| *was != thinking) {
+            self.close();
+        }
+        self.block
+            .get_or_insert_with(|| (thinking, String::new()))
+            .1
+            .push_str(text);
+    }
+
+    fn close(&mut self) {
+        let Some((thinking, text)) = self.block.take() else {
+            return;
+        };
+        self.count += 1;
+        let block = format!("replayed-{}", self.count);
+        self.push(if thinking {
+            Event::Thinking {
+                block,
+                parent: None,
+                text,
+                done: true,
+            }
+        } else {
+            Event::Text {
+                block,
+                parent: None,
+                text,
+                done: true,
+            }
+        });
+    }
+
+    fn end(&mut self) {
+        if self.message.is_some() {
+            self.begin();
+        }
+        if !self.turn {
+            return;
+        }
+        self.turn = false;
+        self.push(Event::TurnEnded {
+            outcome: Outcome::Done,
+            error: None,
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+        });
+    }
+}

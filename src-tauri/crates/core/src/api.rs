@@ -1581,6 +1581,24 @@ impl Core {
         Ok(crate::setup::check(&self.registry, home, fresh))
     }
 
+    /// The manifest files on this machine, as the settings list them. See
+    /// the manifest module.
+    pub fn manifest_harnesses(&self) -> Result<Vec<crate::manifest::Listed>, String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        Ok(crate::manifest::list(
+            home,
+            &self.registry,
+            &env::environment().vars,
+        ))
+    }
+
+    /// Turns the manifest in `file` on or off on this machine, as it is
+    /// now. It takes effect on the next start.
+    pub fn manifest_harness_set(&self, file: &str, on: bool) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest::set(home, file, on)
+    }
+
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
         let adapter = self
             .registry

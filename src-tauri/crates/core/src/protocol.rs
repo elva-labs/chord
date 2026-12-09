@@ -914,6 +914,13 @@ fn value<T: Serialize>(result: T) -> Result<Value, String> {
     serde_json::to_value(result).map_err(|e| format!("could not encode the result: {e}"))
 }
 
+/// A manifest's file and whether to turn it on.
+#[derive(Debug, Deserialize)]
+pub struct ManifestSwitchParams {
+    pub file: String,
+    pub on: bool,
+}
+
 /// Runs one request against the core. A pty started here gets its output
 /// from `make_output`, given the new pty's id.
 pub fn dispatch(
@@ -932,6 +939,11 @@ pub fn dispatch(
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)
+        }
+        "manifest_harnesses" => value(core.manifest_harnesses()?),
+        "manifest_harness_set" => {
+            let p: ManifestSwitchParams = parse(params)?;
+            value(core.manifest_harness_set(&p.file, p.on)?)
         }
         "setup_checks" => {
             let fresh = params
@@ -1566,6 +1578,40 @@ mod tests {
 
     fn no_output(_: &str) -> Output {
         Box::new(|_| true)
+    }
+
+    #[test]
+    fn manifests_are_listed_and_switched_on_for_the_next_start() {
+        let core = core();
+        let home = core.home().unwrap().to_path_buf();
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("wren.toml"),
+            crate::manifest::tests::TERMINAL_ONLY,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["file"], "wren.toml");
+        assert_eq!(listed[0]["on"], false);
+        assert_eq!(listed[0]["terminal"], "wren --session {session}");
+        dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "wren.toml", "on": true }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["on"], true);
+        assert_eq!(listed[0]["running"], false, "it runs from the next start");
+        assert!(dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "gone.toml", "on": true }),
+            no_output,
+        )
+        .is_err());
     }
 
     #[test]

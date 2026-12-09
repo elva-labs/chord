@@ -862,6 +862,12 @@ pub trait Harness: Send + Sync {
         &self.describe().id
     }
 
+    /// The manifest file the harness was read from, in the manifests'
+    /// folder, for a harness a manifest describes. None for one built in.
+    fn source(&self) -> Option<&str> {
+        None
+    }
+
     /// Where the agent's binary lives, looked up on the captured environment's
     /// PATH rather than on this process's own.
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf>;
@@ -2094,6 +2100,20 @@ impl Default for Registry {
 }
 
 impl Registry {
+    /// The built-in harnesses, then each manifest harness turned on on the
+    /// machine whose home is `home`, in its file's order. One whose id is
+    /// taken is left out, as the settings say.
+    pub fn with_manifests(home: Option<&Path>) -> Self {
+        let mut registry = Self::default();
+        for (file, manifest) in home.map(crate::manifest::turned_on).unwrap_or_default() {
+            let harness = crate::manifest_harness::ManifestHarness::new(&file, manifest);
+            if let Err(error) = registry.register(std::sync::Arc::new(harness)) {
+                eprintln!("{file}: {error}");
+            }
+        }
+        registry
+    }
+
     /// Adds a harness after the others, or names its id when already registered.
     pub fn register(&mut self, harness: std::sync::Arc<dyn Harness>) -> Result<(), String> {
         if self.adapter_for(harness.id()).is_some() {
