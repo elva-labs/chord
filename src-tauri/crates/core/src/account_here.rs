@@ -835,7 +835,7 @@ impl AccountHere {
     /// at once.
     pub fn launch(&self) {
         let inner = self.inner.clone();
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("account-launch".into())
             .spawn(move || {
                 let wired = inner.wiring().map(|_| ());
@@ -854,6 +854,9 @@ impl AccountHere {
                 }
                 inner.poke();
             });
+        if let Err(error) = spawned {
+            eprintln!("account: could not start: {error}");
+        }
     }
 
     /// The account on this machine as it is now.
@@ -1568,7 +1571,9 @@ impl Inner {
             .unwrap_or_else(|| host_name().to_string())
     }
 
-    /// Watches the runner on a thread of its own, once.
+    /// Watches the runner on a thread of its own, once. A thread the system
+    /// refuses is logged and leaves the watch unstarted, so the next call
+    /// tries again.
     fn watch(self: &Arc<Self>) {
         {
             let mut slot = self.slot();
@@ -1578,7 +1583,7 @@ impl Inner {
             slot.watching = true;
         }
         let weak: Weak<Inner> = Arc::downgrade(self);
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("account-watch".into())
             .spawn(move || {
                 while let Some(inner) = weak.upgrade() {
@@ -1596,6 +1601,10 @@ impl Inner {
                     let _ = inner.poked.wait_timeout(slot, WATCH_EVERY);
                 }
             });
+        if let Err(error) = spawned {
+            eprintln!("account: could not start watching: {error}");
+            self.slot().watching = false;
+        }
     }
 
     /// Looks at the runner: ends one stopped for good, asks for keys it
