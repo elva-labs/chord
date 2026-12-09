@@ -247,12 +247,39 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             payload["host"] = Value::String(host.to_string());
         }
         IDLE_STOPPED => put_back(&mut payload, "id", |id| with_host_id(host, id)),
+        chord_core::running::STARTED => payload = running_homeward(host, payload),
+        chord_core::hub::CLIENTS => {
+            payload["host"] = Value::String(host.to_string());
+        }
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
             payload["host"] = Value::String(host.to_string());
         }
         _ => {}
     }
     payload
+}
+
+/// What a start said of a session or terminal on a remote core, as
+/// `running` lists it and `started` tells it, with the host put back on its
+/// id and on the project its start named.
+pub fn running_homeward(host: &str, mut entry: Value) -> Value {
+    put_back(&mut entry, "id", |id| with_host_id(host, id));
+    if let Some(about) = entry.get_mut("about") {
+        put_back(about, "project", |path| with_host(host, path));
+    }
+    entry
+}
+
+/// What a window says of a session or terminal it starts on a machine,
+/// with the project as that machine names it.
+pub fn about_outward(about: Option<Value>, rest: &str) -> Value {
+    match about {
+        Some(Value::Object(mut fields)) => {
+            fields.insert("project".into(), Value::String(rest.to_string()));
+            Value::Object(fields)
+        }
+        _ => Value::Null,
+    }
 }
 
 /// A project described by a remote core, with the host put back on its paths.

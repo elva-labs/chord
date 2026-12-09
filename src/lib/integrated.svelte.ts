@@ -133,6 +133,7 @@ import {
   toldFor,
   compactsAt,
   goesOnAt,
+  aboutOf,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -933,6 +934,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     profile: starting.profile ?? undefined,
     ...told,
     ...originOf(starting),
+    ...aboutOf(starting, "integrated"),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
   });

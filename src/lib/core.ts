@@ -386,6 +386,8 @@ export interface Workflow {
 }
 
 export interface SpawnOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -470,6 +472,8 @@ export interface Spawned {
     the events of an id it does not know yet and plays them once it does.
     A message's id is the caller's own, chosen before it sends. */
 export interface IntegratedStartOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -849,6 +853,9 @@ export type IntegratedEventBody =
       /** A command about the session's goal, drawn as a goal line rather
           than as a message of the user's. */
       goal?: boolean;
+      /** The computer that sent it, on its first event, or took it back,
+          on `withdrawn`, where one connected to the machine's daemon did. */
+      by?: By;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -974,6 +981,9 @@ export type IntegratedEventBody =
       answers: (string[] | null)[] | null;
       message: string | null;
       inChat?: string;
+      /** The computer that answered, where one connected to the machine's
+          daemon did. */
+      by?: By;
     }
   /** The agent stopped waiting for that permission or question. */
   | { type: "withdrawn"; request: string }
@@ -1093,13 +1103,61 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; code: number | null; clean: boolean }
+  | { type: "ended"; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
       where only the conversation went back. Told on the session that goes
       on, after its `ready` where it was started again. */
-  | { type: "rewound"; message: string; conversation: boolean; files: string[] };
+  | { type: "rewound"; message: string; conversation: boolean; files: string[]; by?: By };
+
+/** A computer connected to a machine's daemon: the id its app keeps and
+    the computer's name. */
+export interface By {
+  client: string;
+  label: string;
+}
+
+/** A computer connected to a machine's daemon, and since when, in
+    milliseconds since the epoch. */
+export interface Present extends By {
+  since: number;
+}
+
+/** Which computers are connected to a machine, each time that changes. */
+export interface ClientsNews {
+  host: string;
+  clients: Present[];
+}
+
+/** What a window says of a session or terminal it starts on another
+    machine, for a window on another computer that did not start it. The
+    app fills in the project. */
+export interface About {
+  project?: string;
+  /** `integrated`, `terminal` for an agent in a terminal, or `shell`. */
+  kind: "integrated" | "terminal" | "shell";
+  agent?: HarnessId;
+  /** The conversation's id, where it is known at the start. */
+  id?: string | null;
+  token?: string;
+  startIn?: string | null;
+  model?: string | null;
+  account?: string | null;
+  /** For a shell, the conversation of the session it was opened beside. */
+  owner?: string | null;
+}
+
+/** A session or terminal a machine runs, with what its start said of it. */
+export interface RunningEntry {
+  id: string;
+  kind: "integrated" | "pty";
+  about: About | null;
+  startedBy?: By;
+  startedAt?: number;
+  /** For a session, its conversation once its agent said it. */
+  sessionId?: string | null;
+}
 
 /** An event with the session it belongs to. */
 export type IntegratedEvent = IntegratedEventBody & { id: string };
@@ -1806,6 +1864,8 @@ export interface ShellOptions {
   project: string;
   cols: number;
   rows: number;
+  /** What another computer's window needs to show it. */
+  about?: About;
 }
 
 /** Machines the window can offer: named in the user's ssh configuration,
@@ -4358,6 +4418,16 @@ export interface Core {
   /** A remote terminal's bytes jumped past the earlier ones, which the
       machine no longer keeps: by the pty's id. */
   onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
+  /** Every session and terminal a connected machine runs, with what its
+      start said of it; none for a machine not connected. */
+  remoteRunning(host: string): Promise<RunningEntry[]>;
+  /** This app as a client of the machines it reaches. */
+  remoteClient(): Promise<By>;
+  /** A session or terminal started on a connected machine, by any
+      computer. */
+  onStarted(handler: (entry: RunningEntry) => void): Promise<() => void>;
+  /** Which computers are connected to a machine, each time that changes. */
+  onClients(handler: (news: ClientsNews) => void): Promise<() => void>;
 }
 
 /**
@@ -4999,6 +5069,14 @@ const tauriCore: Core = {
   },
   async onPtyTruncated(handler) {
     return listen<{ id: string }>("pty_truncated", (event) => handler(event.payload.id));
+  },
+  remoteRunning: (host) => invoke<RunningEntry[]>("remote_running", { host }),
+  remoteClient: () => invoke<By>("remote_client"),
+  async onStarted(handler) {
+    return listen<RunningEntry>("started", (event) => handler(event.payload));
+  },
+  async onClients(handler) {
+    return listen<ClientsNews>("clients", (event) => handler(event.payload));
   },
 };
 
@@ -5721,6 +5799,18 @@ const detachedCore: Core = {
     return () => {};
   },
   async onPtyTruncated() {
+    return () => {};
+  },
+  async remoteRunning() {
+    return [];
+  },
+  async remoteClient() {
+    return { client: "", label: "" };
+  },
+  async onStarted() {
+    return () => {};
+  },
+  async onClients() {
     return () => {};
   },
 };

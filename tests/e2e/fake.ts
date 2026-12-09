@@ -2614,6 +2614,21 @@ export async function installFakeCore(
             handler;
           return () => {};
         },
+        // What runs on a machine as `running` lists it: a test puts the
+        // entries in `__running`. This computer is "laptop"; a test tells
+        // the window of another's start through `__started`, and of who
+        // is connected through `__clients`.
+        remoteRunning: async () =>
+          (window as unknown as { __running?: unknown[] }).__running ?? [],
+        remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
+        onStarted: async (handler: (entry: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__started = handler;
+          return () => {};
+        },
+        onClients: async (handler: (news: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__clients = handler;
+          return () => {};
+        },
         onOpenSettings: async (handler: () => void) => {
           (window as unknown as Record<string, unknown>).__openSettings =
             handler;

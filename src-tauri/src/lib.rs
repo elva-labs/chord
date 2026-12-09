@@ -188,6 +188,7 @@ async fn pty_spawn(
     plugin_start: Option<String>,
     cols: u16,
     rows: u16,
+    about: Option<Value>,
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -231,7 +232,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -279,6 +280,7 @@ async fn integrated_start(
     joining: Option<chord_core::run::Joining>,
     wrap_up_at: Option<u64>,
     account: Option<chord_core::account::Dirs>,
+    about: Option<Value>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -318,7 +320,7 @@ async fn integrated_start(
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -1052,6 +1054,7 @@ async fn pty_shell(
     project: String,
     cols: u16,
     rows: u16,
+    about: Option<Value>,
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -1065,7 +1068,7 @@ async fn pty_shell(
             let connection = remotes.connection(&host)?;
             let id = connection.call(
                 "pty_shell",
-                json!({ "project": rest, "cols": cols, "rows": rows }),
+                json!({ "project": rest, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = id.as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -3742,6 +3745,43 @@ fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
     remotes.retry(&host);
 }
 
+/// Every session and terminal a connected host runs, each with what its
+/// start said of it, for a window that shows what another computer
+/// started there. None for a host this app is not connected to, or whose
+/// daemon cannot say.
+#[tauri::command]
+async fn remote_running(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+) -> Result<Vec<Value>, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let Ok(connection) = remotes.connection(&host) else {
+            return Ok(Vec::new());
+        };
+        let listed = match connection.call("running", json!({})) {
+            Ok(listed) => listed,
+            Err(error) if chord_core::protocol::unknown_method(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(listed
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| remote::running_homeward(&host, entry))
+            .collect())
+    })
+    .await
+}
+
+/// This app as a client of the machines it reaches: the id it keeps and
+/// this computer's name, which the events of what it does there carry.
+#[tauri::command]
+fn remote_client() -> chord_core::caller::By {
+    remote::client_by()
+}
+
 /// Where each host that is not connected stands, as `remote_state` last
 /// said, for a window that starts while one is away.
 #[tauri::command]
@@ -4153,6 +4193,8 @@ pub fn run() {
             remote_disconnect,
             remote_retry,
             remote_states,
+            remote_running,
+            remote_client,
             pty_reattach,
             remote_stop_sessions,
             remote_dirs,

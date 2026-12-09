@@ -391,6 +391,10 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onRemoteState: async () => () => {},
         onIdleStopped: async () => () => {},
         onPtyTruncated: async () => () => {},
+        remoteRunning: async () => [],
+        remoteClient: async () => ({ client: "", label: "" }),
+        onStarted: async () => () => {},
+        onClients: async () => () => {},
         remoteRetry: async () => {},
         remoteStopSessions: async () => {},
         // The account hears of the window's sessions and of the ones that

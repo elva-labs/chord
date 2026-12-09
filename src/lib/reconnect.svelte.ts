@@ -20,6 +20,7 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { hostOf, machineName } from "$lib/remote.svelte";
+import { adoptFrom } from "$lib/clients.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -300,6 +301,8 @@ export function heardState(news: RemoteState) {
   delete reconnect.hosts[host];
   tick();
   back(news);
+  // What another computer started there while this window was away.
+  void adoptFrom(host);
 }
 
 /** A machine is back. Its terminals that are gone end, and where the
