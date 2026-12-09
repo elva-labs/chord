@@ -25,6 +25,9 @@ const WORDS_KEEP: usize = 1000;
 /// How many characters of a field's title its chip shows.
 const CHIP_KEEP: usize = 28;
 
+/// The largest whole number a number holds exactly, 2^53 - 1.
+const EXACT: f64 = 9_007_199_254_740_991.0;
+
 /// The one answer to a form with no fields.
 const GO_ON: &str = "Continue";
 const YES: &str = "Yes";
@@ -474,6 +477,11 @@ impl Form {
                     if *integer && number.fract() != 0.0 {
                         return Err(format!("{label} takes a whole number"));
                     }
+                    if *integer && number.abs() > EXACT {
+                        return Err(format!(
+                            "{label} takes a whole number from -{EXACT} to {EXACT}"
+                        ));
+                    }
                     if let Some(min) = min.filter(|min| number < *min) {
                         return Err(format!("{label} takes a number of at least {min}"));
                     }
@@ -803,6 +811,22 @@ mod tests {
             let error = given(at, wrong).unwrap_err();
             assert!(error.contains(" takes a"), "{wrong}: {error}");
         }
+    }
+
+    #[test]
+    fn a_whole_number_too_large_to_keep_exactly_is_turned_back() {
+        let (form, _) = drawn(json!({"type": "object", "properties": {
+            "n": {"type": "integer"}
+        }}))
+        .unwrap();
+        for big in ["1e20", "9007199254740993", "-9007199254740993"] {
+            let error = form.content(&answers(&[&[big]])).unwrap_err();
+            assert!(error.contains("from -9007199254740991"), "{big}: {error}");
+        }
+        assert_eq!(
+            form.content(&answers(&[&["9007199254740991"]])).unwrap(),
+            json!({"n": 9_007_199_254_740_991_i64})
+        );
     }
 
     #[test]
