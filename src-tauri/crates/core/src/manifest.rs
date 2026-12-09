@@ -286,6 +286,19 @@ impl Manifest {
             .map(|args| shown(&self.binary, args))
     }
 
+    /// What its conversation sets in the environment, as the settings show
+    /// it: each entry as `KEY=value`, the value as [`shown_args`] shows an
+    /// argument. None where it sets nothing.
+    pub fn env_line(&self) -> Option<String> {
+        let env = &self.conversation.as_ref()?.env;
+        (!env.is_empty()).then(|| {
+            env.iter()
+                .map(|(key, value)| format!("{key}={}", shown_args(std::slice::from_ref(value))))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
     /// The command its version is checked with, as the settings show it.
     pub fn version_command(&self) -> String {
         shown(&self.binary, &self.version)
@@ -534,6 +547,15 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
     }
     let product = top.required_str("product")?;
     let name = top.str("name")?.unwrap_or_else(|| product.clone());
+    for (key, text) in [("product", &product), ("name", &name)] {
+        if text.chars().any(hidden) {
+            return Err(format!(
+                "{} has a hidden character in {}, so it could read as another harness's name",
+                code(key),
+                code(text)
+            ));
+        }
+    }
     let binary = top.required_str("binary")?;
     if !is_program_name(&binary) {
         return Err(format!(
@@ -733,9 +755,9 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                             ));
                         }
                         let value = env.required_str(&key)?;
-                        if value.chars().any(char::is_control) {
+                        if value.chars().any(hidden) {
                             return Err(format!(
-                                "{} has a control character in its value",
+                                "{} has a hidden character in its value, so what is shown would differ from what is set",
                                 code(&format!("conversation.env.{key}"))
                             ));
                         }
@@ -1464,6 +1486,9 @@ pub struct Listed {
     /// The file in each project its hooks are written into, where it has
     /// hooks.
     pub hooks_file: Option<String>,
+    /// What its conversation sets in the environment, as `KEY=value`
+    /// entries, where it sets anything.
+    pub env: Option<String>,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
     /// Why it adds no harness: it does not read, or its id is taken.
@@ -1525,6 +1550,7 @@ pub fn list(
                 hooks_file: manifest
                     .and_then(|manifest| manifest.hooks.as_ref())
                     .map(|hooks| hooks.file.clone()),
+                env: manifest.and_then(Manifest::env_line),
                 error,
                 hash: found.hash,
                 file: found.file,

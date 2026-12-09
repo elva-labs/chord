@@ -178,6 +178,9 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         (&FULL.replace("oldest = \"0.9.0\"", "oldest = \"soon\""), "kestrel", "is not a version"),
         (&FULL.replace("KESTREL_HOME\"\n", "HOME\"\n"), "kestrel", "moves the whole home"),
         (&FULL.replace("args = [\"agent\", \"stdio\"]", "args = [\"agent\", \"std\\u202Eio\"]"), "kestrel", "`conversation.args` has a hidden character in `std\\u{202e}io`"),
+        (&FULL.replace("Kestrel Code", "Kestrel \\u202ECode"), "kestrel", "`product` has a hidden character in `Kestrel \\u{202e}Code`"),
+        (&FULL.replace("name = \"Kestrel\"", "name = \"Kes\\u200Btrel\""), "kestrel", "`name` has a hidden character in `Kes\\u{200b}trel`"),
+        (&FULL.replace("KESTREL_HOOKS = \"0\"", "KESTREL_HOOKS = \"0\\u202E\""), "kestrel", "`conversation.env.KESTREL_HOOKS` has a hidden character in its value"),
     ];
     for (text, stem, expected) in cases {
         let said = error(text, stem);
@@ -544,13 +547,17 @@ fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
 #[test]
 fn a_listing_shows_every_command_the_switch_approves() {
     let home = Scratch::new("manifest-listed-commands");
-    write(&home, "kestrel.toml", FULL);
+    let full = FULL.replace(
+        "KESTREL_HOOKS = \"0\"",
+        "KESTREL_HOOKS = \"0\", KESTREL_NOTE = \"from chord\"",
+    );
+    write(&home, "kestrel.toml", &full);
     write(&home, "wren.toml", TERMINAL_ONLY);
     let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
     let kestrel = &listed[0];
     assert_eq!(
         kestrel.hash.as_deref(),
-        Some(hash(FULL.as_bytes()).as_str())
+        Some(hash(full.as_bytes()).as_str())
     );
     assert_eq!(kestrel.version.as_deref(), Some("kestrel --version"));
     assert_eq!(
@@ -570,10 +577,14 @@ fn a_listing_shows_every_command_the_switch_approves() {
         kestrel.hooks_file.as_deref(),
         Some(".kestrel/hooks/chord.json")
     );
+    assert_eq!(
+        kestrel.env.as_deref(),
+        Some("KESTREL_HOOKS=0 KESTREL_NOTE=\"from chord\"")
+    );
     let wren = &listed[1];
     assert_eq!(wren.sign_in.as_deref(), Some("wren"));
     assert!(wren.sign_in_browser.is_none() && wren.status.is_none() && wren.model.is_none());
-    assert!(wren.hooks_file.is_none());
+    assert!(wren.hooks_file.is_none() && wren.env.is_none());
 
     let json = serde_json::to_value(kestrel).unwrap();
     for key in [
@@ -587,6 +598,7 @@ fn a_listing_shows_every_command_the_switch_approves() {
         "mode",
         "prompt",
         "hooksFile",
+        "env",
     ] {
         assert!(json[key].is_string(), "{key}: {json}");
     }
