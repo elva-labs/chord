@@ -603,9 +603,6 @@ impl Remotes {
     /// is not dialled from here: its retries are, and what asks meanwhile
     /// is told it is not connected.
     pub fn connection(&self, host: &str) -> Result<Arc<Connection>, String> {
-        // The host came out of a path the window keeps, and a path is not
-        // trusted to be a name rather than a flag for ssh.
-        ssh::check_name(host, "host")?;
         self.open_first(host, true)
     }
 
@@ -616,6 +613,9 @@ impl Remotes {
     /// host is lost and tried again from then on; otherwise it is
     /// forgotten.
     fn open_first(&self, host: &str, keep: bool) -> Result<Arc<Connection>, String> {
+        // The host may come out of a path the window keeps, and a path is
+        // not trusted to be a name rather than a flag for ssh.
+        ssh::check_name(host, "host")?;
         let fresh = Arc::new(Mutex::new(()));
         // Held from before the host is entered, so a caller that finds it
         // opening waits for this dial to end.
