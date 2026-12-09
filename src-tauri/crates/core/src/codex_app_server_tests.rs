@@ -1495,7 +1495,11 @@ fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
     assert_eq!(questions.len(), 2);
     assert_eq!(
         questions[0].question,
-        "The tickets MCP server asks: Name the ticket"
+        "The tickets MCP server asks: Name the ticket. Title"
+    );
+    assert_eq!(
+        questions[1].question,
+        "The tickets MCP server asks: urgent"
     );
     assert!(driver.answer("20", Choice::Allow, None).is_err());
     let error = driver

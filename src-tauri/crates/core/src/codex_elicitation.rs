@@ -77,10 +77,14 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
     if properties.len() > FIELDS_KEEP {
         return None;
     }
-    let server = params["serverName"].as_str().unwrap_or("an");
-    let lead = match words(&params["message"]) {
-        Some(message) => format!("The {server} MCP server asks: {message}"),
-        None => format!("The {server} MCP server asks"),
+    let asker = match params["serverName"].as_str().map(str::trim) {
+        Some(server) if !server.is_empty() => format!("The {server} MCP server asks"),
+        _ => "An MCP server asks".to_string(),
+    };
+    let message = words(&params["message"]);
+    let lead = match &message {
+        Some(message) => format!("{asker}: {message}"),
+        None => asker.clone(),
     };
     if properties.is_empty() {
         let question = Question {
@@ -111,14 +115,12 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
         let label = words(&property["title"]).unwrap_or_else(|| kept(&key));
         let description = words(&property["description"]);
         let (takes, options) = takes(property)?;
-        let question = match (at, description) {
-            (0, Some(description)) if lead.ends_with(['.', '?', '!', ':']) => {
-                format!("{lead} {description}")
-            }
-            (0, Some(description)) => format!("{lead}. {description}"),
-            (0, None) => lead.clone(),
-            (_, Some(description)) => description,
-            (_, None) => label.clone(),
+        // Every question says who asks, since a server's words can read
+        // as anyone's.
+        let body = description.unwrap_or_else(|| label.clone());
+        let question = match (at, &message) {
+            (0, Some(_)) => sentences(&lead, &body),
+            _ => format!("{asker}: {body}"),
         };
         let multiple = matches!(takes, Takes::Pick { multiple: true, .. });
         questions.push(Question {
@@ -236,6 +238,15 @@ fn strings(list: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|each| each.as_str().map(str::to_string))
         .collect()
+}
+
+/// Two pieces of text as sentences, the first ended where it is not.
+fn sentences(first: &str, then: &str) -> String {
+    if first.ends_with(['.', '?', '!', ':']) {
+        format!("{first} {then}")
+    } else {
+        format!("{first}. {then}")
+    }
 }
 
 /// A string's words, trimmed and cut to what is kept, where it has any.
@@ -471,7 +482,10 @@ mod tests {
             questions[0].question,
             "The tickets MCP server asks: Fill in the ticket. A short summary"
         );
-        assert_eq!(questions[1].question, "count");
+        assert_eq!(questions[1].question, "The tickets MCP server asks: count");
+        assert!(questions
+            .iter()
+            .all(|q| q.question.starts_with("The tickets MCP server asks: ")));
         assert!(questions[0].other && questions[1].other);
         let labels = |at: usize| -> Vec<String> {
             questions[at]
@@ -609,6 +623,14 @@ mod tests {
             "requestedSchema": {"type": "object", "properties": {"b": {"type": "string"}, "a": {"type": "string"}}}});
         let (_, questions) = form(&params, "not json").unwrap();
         assert_eq!(questions[0].header.as_deref(), Some("a"));
-        assert_eq!(questions[0].question, "The s MCP server asks");
+        assert_eq!(questions[0].question, "The s MCP server asks: a");
+    }
+
+    #[test]
+    fn a_server_with_no_name_is_an_mcp_server() {
+        let params = json!({"mode": "form", "message": "Go on?",
+            "requestedSchema": {"type": "object", "properties": {}}});
+        let (_, questions) = form(&params, "").unwrap();
+        assert_eq!(questions[0].question, "An MCP server asks: Go on?");
     }
 }
