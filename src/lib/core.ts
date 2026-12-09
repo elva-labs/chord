@@ -3299,11 +3299,30 @@ export interface SessionGoal {
   /** The tries in a row since the user last wrote, each a time it was
       found not met and work went on. It stops after five. */
   tries: number;
+  /** Each check of it, oldest first, the latest hundred. Absent from a
+      core that keeps none. */
+  checks?: SessionGoalCheck[];
+  /** What ran Chord's judge for its latest check, where it ran one: the
+      model, as its harness names it, and the harness. */
+  judge?: { model: string; harness: string };
   /** Paused by the user: the running turn finishes and no more goal turns
       start until Resume. */
   paused: boolean;
   setAt: number;
   updatedAt: number;
+}
+
+/** A check of a goal: when, in seconds since the epoch, and whether it
+    found the goal met, or why not; who ran the goal then; its tries in a
+    row once work went on after it, none where none did; and the line
+    Chord sent the session on with, kept for the latest checks. */
+export interface SessionGoalCheck {
+  at: number;
+  met: boolean;
+  reason?: string;
+  engine: GoalEngine;
+  tries: number;
+  sent?: string;
 }
 
 /** The conversation a goal request is about: the project it runs in, which

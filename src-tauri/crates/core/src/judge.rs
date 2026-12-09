@@ -68,6 +68,10 @@ pub enum Verdict {
 pub struct Answer {
     pub verdict: Verdict,
     pub reason: String,
+    /// What ran the judge, which [`ask`] names; never part of the
+    /// judge's own answer.
+    #[serde(skip)]
+    pub judge: Option<crate::goals::Judged>,
 }
 
 impl Answer {
@@ -268,18 +272,22 @@ pub struct RunCtx<'a> {
     pub models: &'a [std::borrow::Cow<'static, str>],
 }
 
+/// What a run of the judge answered: the JSON it was held to, and the
+/// model it ran on, as its harness names it to the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ran {
+    pub answer: Value,
+    pub model: String,
+}
+
 /// How a harness answers the judge's question in one run on a small
 /// model of its own: started on its own with `policy` as the system's
 /// instructions and no tool, given `prompt`, and ended once it answered
-/// with JSON held to `schema`, which is what it hands back.
+/// with JSON held to `schema`, which it hands back with the model it ran
+/// on.
 pub trait Runner: Send + Sync {
-    fn answer(
-        &self,
-        ctx: &RunCtx,
-        policy: &str,
-        prompt: &str,
-        schema: &str,
-    ) -> Result<Value, String>;
+    fn answer(&self, ctx: &RunCtx, policy: &str, prompt: &str, schema: &str)
+        -> Result<Ran, String>;
 
     /// Whether it can run as the account whose directory for its harness
     /// is `config_dir`, the harness's own where None: where it cannot,
@@ -364,9 +372,18 @@ pub fn choose<'a>(
     })
 }
 
-/// The judge's answer for `turn`, from `runner`.
-pub fn ask(runner: &dyn Runner, ctx: &RunCtx, turn: &Turn) -> Result<Answer, String> {
-    Answer::of(&runner.answer(ctx, POLICY, &prompt(turn), SCHEMA)?)
+/// The judge's answer for `turn`, from `chosen`, naming the model and
+/// the harness that ran it.
+pub fn ask(chosen: &Chosen, ctx: &RunCtx, turn: &Turn) -> Result<Answer, String> {
+    let ran = chosen.runner.answer(ctx, POLICY, &prompt(turn), SCHEMA)?;
+    Ok(Answer {
+        judge: Some(crate::goals::Judged {
+            model: ran.model,
+            harness: chosen.harness.id().to_string(),
+            ..crate::goals::Judged::default()
+        }),
+        ..Answer::of(&ran.answer)?
+    })
 }
 
 #[cfg(test)]

@@ -1905,7 +1905,12 @@ whether the user set it or the harness did in its own terminal, who runs
 it, a budget of tokens where the harness keeps one, which is the most it
 may spend in all, the tokens and time spent on it, the last check that
 found it not met with why and when, the tries in a row it has had, and
-whether it is paused. Each time a goal is set it is a new setting of it,
+whether it is paused. It also keeps its latest hundred checks, each with
+when it was made, whether it found the goal met or why not, who ran the
+goal then, the tries in a row once work went on after it, and for the
+latest five, the line Chord's judge sent the session on with; and for a
+goal Chord's judge runs, the model and harness that ran its latest check.
+Each time a goal is set it is a new setting of it,
 with nothing spent, no tries and no check, even with the same objective.
 Its budget can be changed without setting it again: what was spent, the
 tries and the last check are kept, a budget at or below what was spent is
@@ -2283,7 +2288,9 @@ goal is not simply at work, a word for where it stands:
 Stuck, stopped and a spent budget draw the line's box in the warm colour.
 A click on the line opens it upward, the composer staying where it is: the
 objective whole; who checks it, Chord after each turn where its judge runs
-the goal and otherwise the harness in the words its description gives;
+the goal, with the model and harness its latest check ran on, as "with
+Haiku through Claude Code", and otherwise the harness in the words its
+description gives;
 what was spent, or for a goal with a budget a meter of it and the time
 spent; the last check that found it not met, with why and when,
 until the goal is met; the tries in a row of five since the user's last
@@ -2301,13 +2308,19 @@ Goal resumed, Goal met and Budget spent with what was spent, Budget raised
 or Budget lowered with what was spent of the new budget, or "no limit",
 Stuck, Goal
 stopped after 5 tries, and Goal cleared, each where the conversation
-stood then. The checks made in one turn fold into one quiet line at that
-turn's end, such as "3 goal checks · not yet", which opens on each check's
-time and reason; a met check ends it with "met" in green. Where Chord's
-judge runs the goal the line says "Goal check" and how many of the five
-tries in a row it has asked the agent to go on. These lines are the
-window's own: a window that opens later shows the goal as it stands, not
-how it got there.
+stood then. These lines are the window's own: a window that opens later
+shows the goal as it stands, not how it got there.
+
+The checks made after one turn fold into one quiet line at that turn's
+end, such as "3 goal checks · not yet", which opens on each check's time
+and reason; a met check ends it with "met" in green. Where Chord's judge
+runs the goal the line says "Goal check" and how many of the five tries
+in a row it has asked the agent to go on, and opened, the line Chord sent
+after each check where it is kept. The check lines are drawn from the
+checks the goal keeps, each in the turn that began last before it, so
+they come back after a restart and show in every window. The checks of
+a goal since set again or cleared stay in the thread while the window
+runs.
 
 A row whose goal is met says Goal met, in green, on its second line in
 place of the agent's note until the session is read. One whose goal

@@ -1003,7 +1003,9 @@ export async function installFakeCore(
       };
       // What an engine does to a goal as it works, which no engine of the
       // fake does by itself: a test changes the kept goal of a conversation
-      // with `patch`, and the window is told as the core tells it.
+      // with `patch`, and the window is told as the core tells it. Each
+      // check the change makes is kept with the goal as the core keeps it,
+      // where `patch` names no checks of its own.
       (window as unknown as Record<string, unknown>).__goalEngine = (
         project: string,
         conversation: string,
@@ -1014,6 +1016,18 @@ export async function installFakeCore(
         const kept = data.goals?.[conversation];
         if (kept === undefined) throw new Error("this session has no goal");
         const next = { ...kept, ...patch, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        if (!("checks" in patch)) {
+          type Check = { at: number; met: boolean; reason?: string; engine: unknown; tries: number };
+          const checks = [...((kept.checks as Check[] | undefined) ?? [])];
+          const check = next.lastCheck as { reason: string; at: number } | undefined;
+          if (check !== undefined && JSON.stringify(check) !== JSON.stringify(kept.lastCheck))
+            checks.push({ at: check.at, met: false, reason: check.reason, engine: next.engine, tries: 0 });
+          if (next.status === "met" && kept.status !== "met")
+            checks.push({ at: next.updatedAt as number, met: true, engine: next.engine, tries: 0 });
+          const last = checks[checks.length - 1];
+          if (last !== undefined && !last.met && next.tries > kept.tries) checks[checks.length - 1] = { ...last, tries: next.tries };
+          if (checks.length > 0) next.checks = checks;
+        }
         data.goals = { ...data.goals, [conversation]: next };
         data.revision = (data.revision ?? 0) + 1;
         localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));

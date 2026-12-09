@@ -885,10 +885,16 @@ impl GoalLoop {
                 return;
             }
         };
+        let judged = |goal: &mut Goal| {
+            if answer.judge.is_some() {
+                goal.judge.clone_from(&answer.judge);
+            }
+        };
         match answer.verdict {
             Verdict::Met => {
                 report(&mut |goal| {
                     if fresh() && goal.goes_on() {
+                        judged(goal);
                         goal.status = GoalStatus::Met;
                         goal.updated_at = now;
                     }
@@ -897,6 +903,7 @@ impl GoalLoop {
             Verdict::Impossible => {
                 report(&mut |goal| {
                     if fresh() && goal.goes_on() {
+                        judged(goal);
                         goal.last_check = Some(GoalCheck::new(&answer.reason, now));
                         goal.status = GoalStatus::Stuck;
                         goal.updated_at = now;
@@ -907,6 +914,7 @@ impl GoalLoop {
                 let mut next = Next::Holds;
                 report(&mut |goal| {
                     if fresh() {
+                        judged(goal);
                         goal.not_met(&answer.reason, now);
                         next = goal.next_try(now);
                     }
@@ -989,6 +997,7 @@ impl GoalLoop {
                 match after.next_try(now) {
                     Next::GoesOn => {
                         after.went_on(now);
+                        after.sent_on(&line);
                         Ok(after)
                     }
                     _ => Err("the goal has no try to go on with".into()),

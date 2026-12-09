@@ -45,6 +45,11 @@ impl StandIn {
         self.answers.lock().unwrap().push_back(Ok(Answer {
             verdict,
             reason: reason.into(),
+            judge: Some(crate::goals::Judged {
+                model: "Haiku".into(),
+                harness: "claude-code".into(),
+                ..Default::default()
+            }),
         }));
     }
 
@@ -251,6 +256,12 @@ fn a_turn_found_not_met_is_recorded_sent_on_and_counted() {
     assert_eq!(sent[0].0, "int-1");
     assert!(sent[0].1.contains("the parser test still fails"));
     assert!(sent[0].1.contains("make the tests pass"));
+    // The goal names what ran the judge.
+    let judge = kept.judge.unwrap();
+    assert_eq!(
+        (judge.model.as_str(), judge.harness.as_str()),
+        ("Haiku", "claude-code")
+    );
 }
 
 #[test]

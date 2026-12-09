@@ -30,6 +30,13 @@
 //! starts by itself are not counted as tries, so the cap does not stop
 //! them.
 //!
+//! Each check of a goal, met or not, is kept with it as [`Checked`],
+//! recorded wherever the store writes a goal whose last check changed or
+//! that was found met, so every engine's checks are kept alike and the
+//! window can draw them in any window and after a restart. A goal Chord's
+//! judge runs also keeps what ran its latest check, as [`Judged`], and the
+//! line Chord sent after a check.
+//!
 //! Every field of a kept goal defaults on read, and fields and values it
 //! does not know are kept through writes, so the store is read by the
 //! version before and the one after.
@@ -154,6 +161,46 @@ impl GoalCheck {
     }
 }
 
+/// The most checks a goal keeps, the latest.
+pub const CHECKS_KEPT: usize = 100;
+
+/// A check of a goal, as the thread draws it in the turn it was made
+/// after: found met, or not met with why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Checked {
+    /// When, in seconds since the epoch.
+    pub at: u64,
+    pub met: bool,
+    /// Why it is not met yet; empty for a check that found it met.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    /// Who ran the goal as it was checked.
+    pub engine: Kept<GoalEngine>,
+    /// The goal's tries in a row once work went on after it; none where
+    /// no work went on.
+    pub tries: u32,
+    /// The line Chord sent the session on with after it, kept for the
+    /// latest [`MOST_TRIES`] checks only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+    /// Fields a later version of Chord wrote.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// What ran Chord's judge: the model, as its harness names it to the
+/// user, and the harness by its id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Judged {
+    pub model: String,
+    pub harness: String,
+    /// Fields a later version of Chord wrote.
+    #[serde(flatten, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// A goal as a harness that runs goals of its own has it, in Chord's
 /// words.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +255,12 @@ pub struct Goal {
     /// The last check that found it not met. None before one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_check: Option<GoalCheck>,
+    /// Each check of it, oldest first, the latest [`CHECKS_KEPT`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Checked>,
+    /// What ran Chord's judge for its latest check, where it ran one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judge: Option<Judged>,
     /// The tries in a row since the user last wrote, each a time it was
     /// found not met and work went on.
     pub tries: u32,
@@ -455,8 +508,64 @@ impl Goal {
     /// Work went on for it at `at` after [`Goal::next_try`] let it: one
     /// more try.
     pub fn went_on(&mut self, at: u64) {
-        self.tries = self.tries.saturating_add(1);
+        self.tried(self.tries.saturating_add(1));
         self.updated_at = at;
+    }
+
+    /// Its tries in a row are `tries`, which the check that found it not
+    /// met last, where that is its latest, went on as.
+    pub fn tried(&mut self, tries: u32) {
+        self.tries = tries;
+        if let Some(last) = self.checks.last_mut().filter(|check| !check.met) {
+            last.tries = tries;
+        }
+    }
+
+    /// Chord sent the session on with `line` after its latest check, which
+    /// found it not met.
+    pub fn sent_on(&mut self, line: &str) {
+        let Some(last) = self.checks.last_mut().filter(|check| !check.met) else {
+            return;
+        };
+        last.sent = Some(line.to_string());
+        let older = self.checks.len().saturating_sub(MOST_TRIES as usize);
+        for check in &mut self.checks[..older] {
+            check.sent = None;
+        }
+    }
+
+    /// Records in [`Goal::checks`] each check made since `before`, where
+    /// that is the same setting of it: a last check that changed, and its
+    /// being found met.
+    pub fn record_checks(&mut self, before: &Goal) {
+        if before.generation != self.generation {
+            return;
+        }
+        if self.last_check != before.last_check {
+            if let Some(check) = self.last_check.clone() {
+                self.record(Checked {
+                    at: check.at,
+                    reason: check.reason,
+                    ..Checked::default()
+                });
+            }
+        }
+        if self.status == GoalStatus::Met && before.status != GoalStatus::Met {
+            self.record(Checked {
+                at: self.updated_at,
+                met: true,
+                ..Checked::default()
+            });
+        }
+    }
+
+    fn record(&mut self, check: Checked) {
+        self.checks.push(Checked {
+            engine: self.engine.clone(),
+            ..check
+        });
+        let over = self.checks.len().saturating_sub(CHECKS_KEPT);
+        self.checks.drain(..over);
     }
 
     /// The user wrote to the session: its tries are counted afresh.
@@ -1041,7 +1150,10 @@ impl Owed {
         if self.went {
             self.settle(goal)
         } else if self.belongs(goal) {
-            goal.pause_for_unknown_line(now)
+            let before = goal.clone();
+            let paused = goal.pause_for_unknown_line(now);
+            goal.record_checks(&before);
+            paused
         } else {
             false
         }
@@ -1052,7 +1164,7 @@ impl Owed {
     pub fn settle(&self, goal: &mut Goal) -> bool {
         let counts = self.went && self.belongs(goal);
         if counts {
-            goal.tries = self.after;
+            goal.tried(self.after);
         }
         counts
     }
@@ -1458,6 +1570,134 @@ mod tests {
         // No limit is more than any spent.
         assert!(goal.budgeted(None, 11).unwrap());
         assert_eq!(goal.budget, None);
+    }
+
+    /// The goal as a write of it after `change` keeps it, its checks
+    /// recorded as the store records them.
+    fn written(before: &Goal, change: impl FnOnce(&mut Goal)) -> Goal {
+        let mut after = before.clone();
+        change(&mut after);
+        after.record_checks(before);
+        after
+    }
+
+    #[test]
+    fn each_check_is_kept_with_the_tries_and_the_line_that_followed_it() {
+        let goal = Goal::new("ship", None, GoalEngine::Chord, 1).unwrap();
+        let goal = written(&goal, |goal| goal.not_met("no tests", 10));
+        let goal = written(&goal, |goal| {
+            goal.went_on(11);
+            goal.sent_on("Keep working");
+        });
+        let goal = written(&goal, |goal| goal.not_met("one fails", 20));
+        // A write that changes no check records none.
+        let goal = written(&goal, |goal| goal.tokens_used = 5);
+        let goal = written(&goal, |goal| {
+            goal.status = GoalStatus::Met;
+            goal.updated_at = 30;
+        });
+        let seen: Vec<_> = goal
+            .checks
+            .iter()
+            .map(|check| {
+                (
+                    check.at,
+                    check.met,
+                    check.reason.as_str(),
+                    check.tries,
+                    check.sent.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (10, false, "no tests", 1, Some("Keep working")),
+                (20, false, "one fails", 0, None),
+                (30, true, "", 0, None),
+            ]
+        );
+        assert!(goal
+            .checks
+            .iter()
+            .all(|check| check.engine == Kept::Known(GoalEngine::Chord)));
+        // A try counted after a met check changes no check.
+        let mut met = goal.clone();
+        met.went_on(31);
+        assert_eq!(met.checks, goal.checks);
+        // Set again, it starts with none of the checks before.
+        let again = Goal::new("ship", None, GoalEngine::Chord, 40).unwrap();
+        assert!(written(&goal, |kept| *kept = again.clone())
+            .checks
+            .is_empty());
+    }
+
+    #[test]
+    fn a_goal_keeps_its_latest_checks_and_the_latest_lines_sent() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 1).unwrap();
+        for at in 0..(CHECKS_KEPT as u64 + 3) {
+            goal = written(&goal, |goal| {
+                goal.not_met(&format!("r{at}"), at);
+            });
+            goal = written(&goal, |goal| {
+                goal.went_on(at);
+                goal.sent_on(&format!("line {at}"));
+            });
+        }
+        assert_eq!(goal.checks.len(), CHECKS_KEPT);
+        assert_eq!(goal.checks[0].reason, "r3");
+        let sent = goal
+            .checks
+            .iter()
+            .filter(|check| check.sent.is_some())
+            .count();
+        assert_eq!(sent, MOST_TRIES as usize);
+        assert_eq!(
+            goal.checks.last().unwrap().sent.as_deref(),
+            Some(format!("line {}", CHECKS_KEPT + 2).as_str())
+        );
+    }
+
+    #[test]
+    fn a_goal_paused_for_a_line_not_known_to_have_gone_keeps_that_as_a_check() {
+        let goal = Goal::new("ship", None, GoalEngine::Chord, 1).unwrap();
+        let mut after = goal.clone();
+        after.tries = 1;
+        let owed = Owed::of(&goal, &after);
+        let mut kept = goal.clone();
+        assert!(owed.apply(&mut kept, 9));
+        assert_eq!(kept.checks.len(), 1);
+        assert_eq!(kept.checks[0].reason, UNKNOWN_LINE);
+        // The line known to have gone counts its try on the check.
+        let mut kept = written(&goal, |goal| goal.not_met("no tests", 5));
+        assert!(owed.gone().settle(&mut kept));
+        assert_eq!((kept.tries, kept.checks[0].tries), (1, 1));
+    }
+
+    #[test]
+    fn a_goal_s_checks_and_judge_are_written_in_the_window_s_words() {
+        let mut goal = Goal::new("ship", None, GoalEngine::Chord, 1).unwrap();
+        goal.judge = Some(Judged {
+            model: "Haiku".into(),
+            harness: "claude-code".into(),
+            ..Judged::default()
+        });
+        let goal = written(&goal, |goal| goal.not_met("no tests", 10));
+        let written = serde_json::to_value(&goal).unwrap();
+        assert_eq!(
+            written["checks"],
+            json!([{ "at": 10, "met": false, "reason": "no tests", "engine": "chord", "tries": 0 }])
+        );
+        assert_eq!(
+            written["judge"],
+            json!({ "model": "Haiku", "harness": "claude-code" })
+        );
+        // Read back as it was written, by this version and with fields a
+        // later one adds.
+        let mut later = written.clone();
+        later["checks"][0]["verdictBy"] = json!("panel");
+        let read: Goal = serde_json::from_value(later.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), later);
     }
 
     #[test]

@@ -1441,6 +1441,9 @@
       <ol data-testid="goal-checks-list">
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
+          {#if check.sent !== null}
+            <li data-testid="goal-check-sent"><span></span><span class="sent">Chord sent: <q><Plain text={check.sent} /></q></span></li>
+          {/if}
         {/each}
       </ol>
     {/if}
@@ -2392,6 +2395,15 @@
   .chk li q {
     quotes: none;
     color: var(--ink);
+  }
+
+  .chk li .sent {
+    color: var(--ink-3);
+    white-space: pre-wrap;
+  }
+
+  .chk li .sent q {
+    color: var(--ink-2);
   }
 
   .divider .undo {

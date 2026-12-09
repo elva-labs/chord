@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeMadeUp } from "../madeUpHarness";
-import type { GoalChanged, GoalCleared, SessionGoal } from "$lib/core";
-import type { GoalChecks } from "$lib/goals.svelte";
+import type { GoalChanged, GoalCleared, SessionGoal, SessionGoalCheck } from "$lib/core";
+import type { Entry } from "$lib/conversation.svelte";
 
 let changed: ((event: GoalChanged) => void) | null = null;
 let cleared: ((event: GoalCleared) => void) | null = null;
@@ -92,37 +92,72 @@ describe("the goals of a session store", () => {
 });
 
 describe("the goal's lines in the thread", () => {
-  const anchor = { after: "e3", agent: { key: "e3", turn: 7 }, running: true };
+  const anchor = { after: "e3", running: true };
+  /** A thread of two turns: turn 6 began at 100 s and turn 7 at 200 s. */
+  const entries: Entry[] = [
+    { kind: "user", key: "e1", message: "m1" },
+    { kind: "agent", key: "e2", turn: 6, parts: [], at: 100_000 },
+    { kind: "user", key: "e3", message: "m2" },
+    { kind: "agent", key: "e4", turn: 7, parts: [], at: 200_000 },
+  ];
+  const check = (at: number, more: Partial<SessionGoalCheck> = {}): SessionGoalCheck => ({
+    at,
+    met: false,
+    reason: `r${at}`,
+    engine: "native",
+    tries: 0,
+    ...more,
+  });
+  const lines = (project = PROJECT, id = "c1") => goals.goalCheckLines(goals.goalChecksOf(project, id), entries);
 
-  it("folds one turn's checks into one line and says a pause lets the turn finish", () => {
+  it("says a pause lets the running turn finish", () => {
     const stop = goals.anchorGoal(goals.goalKey(null, "c1"), () => anchor);
     goals.takeStoredGoals(null, {});
     changed!({ conversation: "c1", goal: goal() });
-    for (const at of [10, 20, 30]) changed!({ conversation: "c1", goal: goal({ lastCheck: { reason: `r${at}`, at } }) });
-    changed!({ conversation: "c1", goal: goal({ lastCheck: { reason: "r30", at: 30 }, paused: true }) });
-    expect(kinds()).toEqual(["set", "checks:3", "paused"]);
-    const [, checks, paused] = goals.goalLinesOf(PROJECT, "c1");
-    expect(checks).toMatchObject({ after: "e3", turn: 7, met: false });
-    expect(goals.checksSaid(checks as GoalChecks)).toEqual({ count: "3 goal checks", verdict: "not yet", then: null });
-    expect(paused).toMatchObject({ detail: "this turn finishes, then no more", after: "e3" });
+    changed!({ conversation: "c1", goal: goal({ paused: true }) });
+    expect(kinds()).toEqual(["set", "paused"]);
+    expect(goals.goalLinesOf(PROJECT, "c1")[1]).toMatchObject({ detail: "this turn finishes, then no more", after: "e3" });
     stop();
   });
 
-  it("ends a turn's checks with a met one, and says what was spent", () => {
-    goals.anchorGoal(goals.goalKey(null, "c1"), () => anchor);
-    goals.takeStoredGoals(null, { c1: goal({ engine: "chord" }) });
-    changed!({ conversation: "c1", goal: goal({ engine: "chord", lastCheck: { reason: "no tests", at: 5 }, tries: 2 }) });
-    const [first] = goals.goalLinesOf(PROJECT, "c1");
-    expect(goals.checksSaid(first as GoalChecks)).toEqual({
-      count: "Goal check",
-      verdict: "not yet",
-      then: "asked to go on, 2 of 5",
+  it("draws the checks the core keeps in the turns they followed, from the first snapshot on", () => {
+    goals.takeStoredGoals(null, { c1: goal({ checks: [check(150), check(210), check(230), check(260)] }) });
+    const drawn = lines();
+    expect(drawn).toHaveLength(2);
+    expect(drawn[0]).toMatchObject({ after: "e2", turn: 6, met: false });
+    expect(drawn[1]).toMatchObject({ after: "e4", turn: 7, met: false });
+    expect(drawn[1].checks.map((said) => said.reason)).toEqual(["r210", "r230", "r260"]);
+    expect(goals.checksSaid(drawn[1])).toEqual({ count: "3 goal checks", verdict: "not yet", then: null });
+    // The same line keeps its id as it is drawn again.
+    expect(lines()[1].id).toBe(drawn[1].id);
+  });
+
+  it("says what Chord's judge asked, and ends a turn's checks with a met one", () => {
+    const chord = { engine: "chord" as const };
+    goals.takeStoredGoals(null, {
+      c1: goal({ ...chord, checks: [check(210, { ...chord, tries: 2, sent: "Keep working towards the goal" })] }),
     });
-    changed!({ conversation: "c1", goal: goal({ engine: "chord", status: "met", tokensUsed: 182_000, secondsUsed: 38 * 60, tries: 2 }) });
-    const [checks, met] = goals.goalLinesOf(PROJECT, "c1");
-    expect(checks).toMatchObject({ met: true });
-    expect((checks as GoalChecks).checks).toHaveLength(2);
-    expect(met).toMatchObject({ line: "met", detail: "182k tokens, 38 min" });
+    const [first] = lines();
+    expect(goals.checksSaid(first)).toEqual({ count: "Goal check", verdict: "not yet", then: "asked to go on, 2 of 5" });
+    expect(first.checks[0].sent).toBe("Keep working towards the goal");
+    changed!({
+      conversation: "c1",
+      goal: goal({ ...chord, status: "met", checks: [check(210, { ...chord, tries: 2 }), check(240, { ...chord, met: true, reason: undefined })] }),
+    });
+    const [met] = lines();
+    expect(met).toMatchObject({ met: true });
+    expect(met.checks.map((said) => said.reason)).toEqual(["r210", null]);
+  });
+
+  it("keeps the checks of a goal set again, and hears those of a core that keeps none", () => {
+    goals.takeStoredGoals(null, { c1: goal({ checks: [check(150)] }) });
+    changed!({ conversation: "c1", goal: goal({ generation: "g2" }) });
+    changed!({ conversation: "c1", goal: goal({ generation: "g2", lastCheck: { reason: "late", at: 220 } }) });
+    changed!({ conversation: "c1", goal: goal({ generation: "g2", status: "met", lastCheck: { reason: "late", at: 220 } }) });
+    const drawn = lines();
+    expect(drawn.map((group) => group.after)).toEqual(["e2", "e4"]);
+    expect(drawn[1].checks.map((said) => said.reason)).toEqual(["late", null]);
+    expect(drawn[1].met).toBe(true);
   });
 
   it("says a resume of a stopped goal, and stuck and stopped", () => {
@@ -160,6 +195,9 @@ describe("what the window says of a goal", () => {
     expect(goals.whoChecks(goal({ engine: "chord" }), own)).toBe("Chord checks after each turn");
     expect(goals.whoChecks(goal(), bare)).toBe("Bare CLI checks the goal itself");
     expect(goals.whoWillCheck(own, "chord")).toBe("Chord checks after each turn");
+    expect(goals.whoChecks(goal({ engine: "chord", judge: { model: "Haiku", harness: own } }), bare)).toBe(
+      "Chord checks after each turn, with Haiku through Own CLI",
+    );
   });
 
   it("puts a met or stopped goal on its row, and nothing for one at work", () => {

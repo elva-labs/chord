@@ -1,5 +1,6 @@
 import { SvelteMap } from "svelte/reactivity";
 import { core, type GoalTarget, type HarnessId, type SessionGoal } from "$lib/core";
+import type { Entry } from "$lib/conversation.svelte";
 import { harnessDescriptor, harnessProfile } from "$lib/harness.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { clock, tokens } from "$lib/thread";
@@ -14,8 +15,14 @@ import { clock, tokens } from "$lib/thread";
  * store and from the goal events, and asks the core to set, clear, pause
  * and resume one, and to change its budget. Every change heard after a machine's first snapshot is
  * one that happened while the window watched, and leaves a line in the
- * thread where the conversation stood then. The lines are the window's
+ * thread where the conversation stood then. Those lines are the window's
  * own and are not kept.
+ *
+ * The core keeps each check of a goal with it, so the thread's check
+ * lines are drawn from the goal, in any window and after a reload: each
+ * check in the turn that ran before it, by the time of both. The checks
+ * of a goal since replaced or cleared stay in the thread while the window
+ * runs.
  */
 
 /** The goal turns in a row without a message from the user after which the
@@ -59,6 +66,20 @@ export interface GoalLine {
   after: string | null;
 }
 
+/** A check of a goal, as the thread says it. */
+export interface GoalCheckSaid {
+  /** When, in milliseconds since the epoch. */
+  at: number;
+  /** Why it was not met; null for a check that found it met. */
+  reason: string | null;
+  /** Chord's judge made it. */
+  chord: boolean;
+  /** The goal's tries in a row once work went on after it. */
+  tries: number;
+  /** The line Chord sent the session on with after it, where it is kept. */
+  sent: string | null;
+}
+
 /** The checks of the goal in one turn, drawn as one line at the turn's end
     in the agent entry `after`. */
 export interface GoalChecks {
@@ -66,9 +87,9 @@ export interface GoalChecks {
   id: number;
   after: string;
   turn: number;
-  /** Each check that found the goal not met, with why and when; a met
-      check is the last and has no reason. */
-  checks: { at: number; reason: string | null }[];
+  /** Each check that found the goal not met, with why and when, and the
+      line Chord sent after it; a met check is the last and has no reason. */
+  checks: { at: number; reason: string | null; sent: string | null }[];
   met: boolean;
   /** Chord judged them, and asked the agent to go on after each. */
   chord: boolean;
@@ -80,13 +101,17 @@ export type GoalItem = GoalLine | GoalChecks;
 
 const lines = new SvelteMap<string, GoalItem[]>();
 let ids = 0;
+/** The checks of goals since replaced or cleared, and those heard of a goal
+    whose core keeps none, by conversation. */
+const earlier = new SvelteMap<string, GoalCheckSaid[]>();
+/** The id of the check line ending each agent entry, which stays the same
+    as the line is drawn again. */
+const checkIds = new Map<string, number>();
 
 /** Where a conversation stands, as a view on screen says it: the entry the
-    thread ends with, the last agent entry and its turn, and whether a turn
-    runs. */
+    thread ends with, and whether a turn runs. */
 export interface GoalAnchor {
   after: string | null;
-  agent: { key: string; turn: number } | null;
   running: boolean;
 }
 
@@ -111,6 +136,68 @@ export function goalOf(project: string, conversation: string | null): SessionGoa
 export function goalLinesOf(project: string, conversation: string | null): GoalItem[] {
   if (conversation === null) return [];
   return lines.get(goalKey(hostOf(project), conversation)) ?? [];
+}
+
+/** Every check of a conversation's goals the window knows, oldest first:
+    those of goals since replaced or cleared, then the goal's own. */
+export function goalChecksOf(project: string, conversation: string | null): GoalCheckSaid[] {
+  if (conversation === null) return [];
+  const key = goalKey(hostOf(project), conversation);
+  const goal = kept.get(key);
+  return [...(earlier.get(key) ?? []), ...(goal === undefined ? [] : keptChecks(goal))];
+}
+
+/** The checks the core keeps with `goal`, as the thread says them. */
+function keptChecks(goal: SessionGoal): GoalCheckSaid[] {
+  return (goal.checks ?? []).map((check) => ({
+    at: check.at * 1000,
+    reason: check.met ? null : (check.reason ?? ""),
+    chord: check.engine === "chord",
+    tries: check.tries,
+    sent: check.sent ?? null,
+  }));
+}
+
+/** The check lines of a thread holding `entries`: the checks of each turn
+    as one line ending the turn's last agent entry that began before them.
+    A check made before every agent entry, as a clock behind another
+    machine's makes it seem, goes with the last. */
+export function goalCheckLines(checks: GoalCheckSaid[], entries: Entry[]): GoalChecks[] {
+  const agents = entries.flatMap((entry) => (entry.kind === "agent" ? [entry] : []));
+  if (agents.length === 0) return [];
+  const groups: GoalChecks[] = [];
+  for (const check of checks) {
+    // A check's time is kept to the second; the turn it follows began
+    // before the end of that second.
+    const by = check.at + 999;
+    const entry = agents.findLast((agent) => agent.at !== null && agent.at <= by) ?? agents[agents.length - 1];
+    const last = groups[groups.length - 1];
+    const said = { at: check.at, reason: check.reason, sent: check.sent };
+    if (last !== undefined && last.turn === entry.turn && !last.met) {
+      last.after = entry.key;
+      last.checks.push(said);
+      last.met = check.reason === null;
+      last.chord = check.chord;
+      last.tries = check.tries;
+      continue;
+    }
+    groups.push({
+      kind: "checks",
+      id: 0,
+      after: entry.key,
+      turn: entry.turn,
+      checks: [said],
+      met: check.reason === null,
+      chord: check.chord,
+      tries: check.tries,
+    });
+  }
+  for (const group of groups) {
+    let id = checkIds.get(group.after);
+    if (id === undefined) checkIds.set(group.after, (id = ++ids));
+    group.id = id;
+  }
+  return groups;
 }
 
 /** Takes the goals of one machine's session store snapshot. The first is
@@ -164,19 +251,18 @@ export function minutes(seconds: number): string {
 /** What changed from `before` to `next`, written where the conversation
     stands. */
 function said(key: string, before: SessionGoal | null, next: SessionGoal | null) {
-  const anchor = anchors.get(key)?.() ?? { after: null, agent: null, running: false };
+  const anchor = anchors.get(key)?.() ?? { after: null, running: false };
   const items = [...(lines.get(key) ?? [])];
   const line = (kind: GoalLineKind, detail: string | null = null) =>
     items.push({ kind: "line", id: ++ids, line: kind, at: Date.now(), detail, after: anchor.after });
   const fresh = next !== null && (before === null || before.generation !== next.generation);
+  if (before !== null && (next === null || fresh)) retire(key, before);
   if (next === null) {
     if (before !== null) line("cleared");
   } else if (fresh) {
     line("set", next.budget === undefined ? null : `${tokens(next.budget)} token budget`);
   } else if (before !== null) {
-    const check = next.lastCheck;
-    if (check !== undefined && check.at !== before.lastCheck?.at) checked(items, anchor, next, check.reason, check.at * 1000);
-    if (next.status === "met" && before.status !== "met") checked(items, anchor, next, null, Date.now());
+    if (next.checks === undefined) heardChecks(key, before, next);
     if (!before.paused && next.paused) line("paused", anchor.running ? "this turn finishes, then no more" : null);
     const resumed = (before.paused && !next.paused) || (before.status === "stopped" && next.status === "active");
     if (resumed) line("resumed");
@@ -195,24 +281,23 @@ function said(key: string, before: SessionGoal | null, next: SessionGoal | null)
   lines.set(key, items);
 }
 
-/** A check of the goal, into the line of the turn it was made in. */
-function checked(items: GoalItem[], anchor: GoalAnchor, goal: SessionGoal, reason: string | null, at: number) {
-  if (anchor.agent === null) return;
-  const { key, turn } = anchor.agent;
-  const index = items.findIndex((item) => item.kind === "checks" && item.turn === turn);
-  const was = index === -1 ? null : (items[index] as GoalChecks);
-  const group: GoalChecks = {
-    kind: "checks",
-    id: was?.id ?? ++ids,
-    after: key,
-    turn,
-    checks: [...(was?.checks ?? []), { at, reason }],
-    met: reason === null,
-    chord: goal.engine === "chord",
-    tries: goal.tries,
-  };
-  if (index === -1) items.push(group);
-  else items[index] = group;
+/** Keeps the checks of `goal`, replaced or cleared, for the thread. */
+function retire(key: string, goal: SessionGoal) {
+  const checks = keptChecks(goal);
+  if (checks.length > 0) earlier.set(key, [...(earlier.get(key) ?? []), ...checks]);
+}
+
+/** The checks made from `before` to `next` of a goal whose core keeps
+    none: a last check that changed, and its being found met. */
+function heardChecks(key: string, before: SessionGoal, next: SessionGoal) {
+  const checks: GoalCheckSaid[] = [];
+  const chord = next.engine === "chord";
+  const check = next.lastCheck;
+  if (check !== undefined && check.at !== before.lastCheck?.at)
+    checks.push({ at: check.at * 1000, reason: check.reason, chord, tries: next.tries, sent: null });
+  if (next.status === "met" && before.status !== "met")
+    checks.push({ at: Date.now(), reason: null, chord, tries: next.tries, sent: null });
+  if (checks.length > 0) earlier.set(key, [...(earlier.get(key) ?? []), ...checks]);
 }
 
 /** The goal's words for a check line in the thread. */
@@ -326,7 +411,11 @@ export function budgetRefusal(text: string, spent = 0): string | null {
 /** Who checks a goal, in the small text under it opened: Chord where its
     judge runs it, and the harness in its own words where its own goals do. */
 export function whoChecks(goal: SessionGoal, harness: HarnessId): string {
-  if (goal.engine === "chord") return "Chord checks after each turn";
+  if (goal.engine === "chord") {
+    const judge = goal.judge;
+    if (judge === undefined || judge.model.trim() === "") return "Chord checks after each turn";
+    return `Chord checks after each turn, with ${judge.model} through ${harnessProfile(judge.harness).product}`;
+  }
   const product = harnessProfile(harness).product;
   const words = harnessDescriptor(harness)?.goalCheck ?? "";
   return words.trim() === "" ? `${product} checks the goal itself` : words.replaceAll("{product}", product);
@@ -437,6 +526,8 @@ export function resetGoals() {
   kept.clear();
   heard.clear();
   lines.clear();
+  earlier.clear();
+  checkIds.clear();
   anchors.clear();
   goalForms.clear();
 }

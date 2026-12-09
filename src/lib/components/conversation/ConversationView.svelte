@@ -55,7 +55,16 @@
   import LimitNotice from "./LimitNotice.svelte";
   import RunStrip from "./RunStrip.svelte";
   import GoalLine from "./GoalLine.svelte";
-  import { anchorGoal, goalKey, goalLinesOf, goalOf, openGoalForm, type GoalAnchor } from "$lib/goals.svelte";
+  import {
+    anchorGoal,
+    goalCheckLines,
+    goalChecksOf,
+    goalKey,
+    goalLinesOf,
+    goalOf,
+    openGoalForm,
+    type GoalAnchor,
+  } from "$lib/goals.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
@@ -93,7 +102,10 @@
 
   /** The conversation's goal, and its lines in the thread. */
   let goal = $derived(goalOf(session.project, session.id));
-  let goalLines = $derived(goalLinesOf(session.project, session.id));
+  let goalLines = $derived([
+    ...goalLinesOf(session.project, session.id),
+    ...goalCheckLines(goalChecksOf(session.project, session.id), conversation.entries),
+  ]);
   /** Its sessions take a goal: the harness runs one, and the conversation
       has begun, which names it. */
   let goals = $derived(caps.goals !== null && session.id !== null);
@@ -105,11 +117,8 @@
     const key = goalKey(hostOf(session.project), session.id);
     const live = conversation;
     return anchorGoal(key, (): GoalAnchor => {
-      const entries = live.entries;
-      const agent = entries.findLast((entry) => entry.kind === "agent");
       return {
-        after: entries.at(-1)?.key ?? null,
-        agent: agent?.kind === "agent" ? { key: agent.key, turn: agent.turn } : null,
+        after: live.entries.at(-1)?.key ?? null,
         running: live.current !== null,
       };
     });

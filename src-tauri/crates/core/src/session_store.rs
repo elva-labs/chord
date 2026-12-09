@@ -1327,7 +1327,7 @@ impl SessionStore {
         if let Some(goal) = next.as_mut() {
             match &kept {
                 Some(before) if before.generation != goal.generation => goal.replacing(before),
-                Some(_) => {}
+                Some(before) => goal.record_checks(before),
                 None => {
                     if let Some(gone) = data.gone_goals.get(id) {
                         goal.replacing_gone(gone);
@@ -2516,6 +2516,35 @@ mod tests {
         assert_eq!(events[1].1, serde_json::json!({ "conversation": "s1" }));
         assert!(store.get().unwrap().data.goals.is_empty());
         assert!(store.edit_goal("", |_| Ok(Some(goal("ship")))).is_err());
+    }
+
+    #[test]
+    fn each_check_of_a_goal_is_kept_with_it() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store.edit_goal("s1", |_| Ok(Some(goal("ship")))).unwrap();
+        for (reason, at) in [("no tests", 20), ("one fails", 30)] {
+            store
+                .edit_goal("s1", |kept| {
+                    let mut goal = kept.unwrap();
+                    goal.not_met(reason, at);
+                    Ok(Some(goal))
+                })
+                .unwrap();
+        }
+        let kept = store.goal("s1").unwrap().unwrap();
+        let checks: Vec<_> = kept
+            .checks
+            .iter()
+            .map(|check| (check.at, check.reason.as_str()))
+            .collect();
+        assert_eq!(checks, [(20, "no tests"), (30, "one fails")]);
+        // A goal set in its place starts with none.
+        let again = store
+            .edit_goal("s1", |_| Ok(Some(goal("other"))))
+            .unwrap()
+            .unwrap();
+        assert!(again.checks.is_empty());
     }
 
     #[test]
