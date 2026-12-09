@@ -296,6 +296,9 @@ struct IntegratedStartParams {
     /// Whether the lead is started again leading `team`, as its row says.
     #[serde(default)]
     again: bool,
+    /// Whether the lead takes `team` up partway through its conversation.
+    #[serde(default)]
+    from_here: bool,
     /// Which of `model` and `effort` are the user's last choice for the
     /// agent rather than picked for this session.
     #[serde(default)]
@@ -980,6 +983,7 @@ pub fn dispatch(
                 p.plugin_start.as_deref(),
                 p.team.as_deref(),
                 p.again,
+                p.from_here,
                 p.last_chosen,
                 p.joining,
                 p.wrap_up_at,

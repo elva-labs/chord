@@ -97,7 +97,8 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await expect(noBack).toHaveCount(0, { timeout: 6000 });
   expect(await paletteGoesBack(page)).toBe(false);
 
-  // Its own commands are listed, and go to it as typed.
+  // Its own commands are listed. `/goal` is Chord's, which checks an
+  // Antigravity CLI goal itself: it opens the goal form and goes nowhere.
   await field.focus();
   await field.fill("/");
   const names = shown(page, "slash-menu").getByTestId("slash-name");
@@ -105,8 +106,10 @@ test("an Antigravity CLI conversation offers what it can do, and Claude Code bes
   await field.fill("/goal Ship the retry");
   await field.press("Escape");
   await field.press("Enter");
-  await expect.poll(() => sent(page, AGY)).toContain("/goal Ship the retry");
-  await agent(page, `f.turn("${AGY}", "Goal set.");`);
+  await expect(shown(page, "goal-objective")).toHaveValue("Ship the retry");
+  await shown(page, "goal-objective").press("Escape");
+  await expect(shown(page, "goal-form")).toHaveCount(0);
+  expect(await sent(page, AGY)).not.toContain("/goal Ship the retry");
 
   // Compaction is asked of it through Chord, which sends its own command.
   await field.fill("/compact");

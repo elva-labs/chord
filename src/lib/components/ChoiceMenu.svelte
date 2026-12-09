@@ -503,7 +503,7 @@
     text-overflow: ellipsis;
   }
 
-  .end {
+  .name .end {
     display: flex;
     flex: none;
     max-width: 60%;

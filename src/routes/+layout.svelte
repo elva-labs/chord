@@ -37,6 +37,7 @@
   import { loadStarted, watchStops } from "$lib/conductor.svelte";
   import { followSetting } from "$lib/sessionMoves.svelte";
   import { followSessionStore, followWaiting, loadRemembered } from "$lib/sessions.svelte";
+  import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
   import { reopen, settleWhen } from "$lib/reopen.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
@@ -107,6 +108,16 @@
     // The core's session store loads before open rows come back so names and
     // tokens from `sessions.json` are already in place when rows reopen.
     let stopSessionStore = () => {};
+    // Goal events are listened to before the store loads, so a change made
+    // meanwhile is heard as well as its snapshot.
+    let stopGoals = () => {};
+    void followGoals().then(
+      (stop) => {
+        if (closed) stop();
+        else stopGoals = stop;
+      },
+      () => {},
+    );
     const sessionStoreReady = followSessionStore().then((stop) => {
       if (closed) stop();
       else stopSessionStore = stop;
@@ -130,6 +141,7 @@
       closed = true;
       stopSettings();
       stopSessionStore();
+      stopGoals();
       stopAccount();
       stopStops();
       stopStray();

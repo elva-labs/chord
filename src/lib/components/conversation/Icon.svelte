@@ -54,6 +54,12 @@
     comment: "M2.5 3.5h11v7.5H7l-3 2.5V11H2.5z",
     chat: "M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5v-2.5H3a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z",
     dot: "M8 5.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5",
+    /* A goal's: set, met, stopped short, paused, and held by a limit. */
+    target: "M8 2.4a5.6 5.6 0 1 1 0 11.2 5.6 5.6 0 0 1 0-11.2M8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2M8 8h.01",
+    "goal-met": "M8 2.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6M5.4 8.2l1.8 1.8 3.4-3.6",
+    "goal-warn": "M8 2.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6M8 5v3.6M8 11h.01",
+    "goal-pause": "M8 2.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6M6.6 5.8v4.4M9.4 5.8v4.4",
+    clock: "M8 2.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6M8 5v3.2l2 1.4",
     /* The file tree's: a folder closed and open, and a page for each kind
        of file, plain, text, code and hidden. */
     dir: "M2.5 4.2c0-.4.3-.7.7-.7h2.9l1.5 1.5h5.2c.4 0 .7.3.7.7v6.6c0 .4-.3.7-.7.7H3.2a.7.7 0 0 1-.7-.7z",
