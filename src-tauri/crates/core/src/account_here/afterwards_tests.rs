@@ -434,7 +434,45 @@ impl Moved {
             self.tick();
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("the move was never acted on: {:?}", self.view());
+        panic!("the move was never acted on: {}", self.stalled());
+    }
+
+    /// What holds a move back, for a test that waited for it in vain: the
+    /// move's view, what the account lists as moved away, the moves' and
+    /// the snapshots' reservations, and whether the engine, the runner and
+    /// the watch are there.
+    fn stalled(&self) -> String {
+        let view = self.view();
+        let away = self.engine().moved_away().map(|away| {
+            away.into_iter()
+                .map(|one| (one.token, one.at, one.there.is_some()))
+                .collect::<Vec<_>>()
+        });
+        let now = self.clock.now();
+        let slot = self.here.inner().slot();
+        let uploading: Vec<_> = slot
+            .snapshots
+            .checkouts
+            .iter()
+            .filter(|(_, snap)| snap.uploading)
+            .map(|(checkout, _)| checkout.clone())
+            .collect();
+        format!(
+            "view {view:?}; moved away {away:?}; moves working {}, acting {:?}, \
+             checked at {:?}, entries {:?}; snapshots working {}, deleting {}, \
+             uploading {uploading:?}; engine {}, runner {}, watching {}, poked {}; \
+             clock {now}",
+            slot.moves.working,
+            slot.moves.acting,
+            slot.moves.checked_at,
+            slot.moves.entries,
+            slot.snapshots.working,
+            slot.snapshots.deleting,
+            slot.engine.is_some(),
+            slot.runner.is_some(),
+            slot.watching,
+            slot.poked,
+        )
     }
 
     fn branch_at(&self, name: &str) -> String {
