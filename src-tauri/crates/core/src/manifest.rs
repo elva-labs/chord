@@ -1093,7 +1093,7 @@ fn taken(registry: &crate::adapter::Registry, manifest: &Manifest, files: usize)
         .filter(|harness| harness.source().is_none())
     {
         return Some(format!(
-            "id {:?} is {}'s, which is built in; give this harness an id of its own",
+            "its id {:?} is {}'s, which is built in; give this harness an id of its own",
             manifest.id,
             harness.describe().product
         ));
