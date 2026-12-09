@@ -41,6 +41,7 @@ const gemini = {
   modelPrefix: "",
   profiles: { noun: "", file: "", base: "" },
   agentAlias: false,
+  goalCheck: "",
   modes: [
     mode("default", "Default", 1, { kept: true, asksFirst: true }),
     mode("auto_edit", "Auto edit", 2, { kept: true }),

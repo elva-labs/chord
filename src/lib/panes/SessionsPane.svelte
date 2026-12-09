@@ -164,6 +164,7 @@
   import { movedAwayOf, movedMachine, movedNote } from "$lib/movedAway.svelte";
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
+  import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -1261,6 +1262,13 @@
   let gathered = new Map<string, { name: string; about: (string | null)[] }>();
   let gathering: ReturnType<typeof setTimeout> | null = null;
 
+  // The session on screen has shown where its goal stands, so its row's
+  // note waits for the next change.
+  $effect(() => {
+    const session = sessions.all.find((one) => one.key === sessions.active);
+    if (session !== undefined) sawGoal(session.key, goalOf(session.project, session.id));
+  });
+
   $effect(() => {
     for (const session of sessions.all)
       for (const one of liveSubagents(session)) {
@@ -2084,6 +2092,9 @@
   <!-- It went on on another machine: a quiet dot and label, that machine
        as a dashed tag, and how its work here stands. -->
   {@const moved = movedAwayOf(session.token)}
+  <!-- Its goal met, or stopped short of it, until the session is read,
+       once for each change. -->
+  {@const goalSaid = rowGoalNote(session.key, goalOf(session.project, session.id), session.unread)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2095,7 +2106,7 @@
   >
     <button
       class="row line"
-      class:two={moved !== null || step !== null || line !== null || marks.length > 0}
+      class:two={moved !== null || step !== null || line !== null || marks.length > 0 || goalSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2135,9 +2146,11 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
-      {:else if step !== null || line !== null || marks.length > 0}
+      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null}
         <span class="second">
-          {#if step !== null}
+          {#if goalSaid !== null}
+            <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
+          {:else if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
             >
@@ -4134,6 +4147,15 @@
     font-size: var(--label-size);
     line-height: 1.35;
     color: var(--ink-3);
+  }
+
+  /* A goal met, in the colour of done work, or stopped short, warm. */
+  .note.goal.ok {
+    color: var(--add);
+  }
+
+  .note.goal.warm {
+    color: var(--dormant);
   }
 
   .state {

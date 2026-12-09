@@ -20,13 +20,13 @@ fn repo(name: &str) -> Scratch {
     dir
 }
 
-fn write(dir: &Path, name: &str, body: &str) {
+pub(crate) fn write(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body).unwrap();
 }
 
-fn commit(dir: &Path) {
+pub(crate) fn commit(dir: &Path) {
     for args in [vec!["add", "-A"], vec!["commit", "-qm", "commit"]] {
         Command::new("git")
             .args(&args)
@@ -1867,19 +1867,66 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
 }
 
 #[test]
+fn a_run_begun_from_here_counts_from_the_commit_now_and_keeps_nothing_of_the_one_before() {
+    let (home, dir) = started("from-here", QUICK_FIX, &[("dev", "Developer", false)]);
+    plan(home.path(), "lead", "Fix it.", &[]).unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    write(&dir, "src/lib.rs", "pub fn lib() {}\n");
+    commit(&dir);
+    let at_pick = git::head(&dir);
+    write(&dir, "src/main.rs", "fn main() { work() }\n");
+    // The same team taken up from here begins anew: nothing of the run it
+    // had, ended or not, is kept, and its members are in no run.
+    assert!(end(home.path(), "lead").unwrap());
+    let run = begin(
+        &crate::adapter::Registry::default(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        true,
+    )
+    .unwrap();
+    assert_eq!(run.base, at_pick);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.plan, None);
+    assert!(now.members.is_empty());
+    let runs = Runs::open(home.path()).unwrap();
+    assert!(runs.waivers("lead").unwrap().is_empty());
+    assert_eq!(runs.lead_of("dev").unwrap(), None);
+    // What was not committed at the pick is the run's change.
+    assert_eq!(
+        now.places[0].changed.as_deref().unwrap(),
+        ["src/main.rs".to_string()]
+    );
+}
+
+#[test]
 fn a_lead_rejoined_keeps_its_run_reopens_an_ended_one_and_begins_none() {
     let (home, _dir) = started("rejoin", QUICK_FIX, &[("dev", "Developer", false)]);
     waived(home.path(), 1, "Checked it myself.").unwrap();
     // A run that goes on keeps its waivers.
-    assert_eq!(rejoin(home.path(), "lead").unwrap(), Rejoined::Kept);
+    assert_eq!(
+        rejoin(home.path(), "lead", QUICK_FIX).unwrap(),
+        Rejoined::Kept
+    );
     let runs = Runs::open(home.path()).unwrap();
     assert_eq!(runs.waivers("lead").unwrap().len(), 1);
     assert!(end(home.path(), "lead").unwrap());
     // A lead with no run kept rejoins nothing, and nothing is begun.
-    assert_eq!(rejoin(home.path(), "stranger").unwrap(), Rejoined::NotKept);
+    assert_eq!(
+        rejoin(home.path(), "stranger", QUICK_FIX).unwrap(),
+        Rejoined::NotKept
+    );
     assert!(state(home.path(), "stranger").unwrap().is_none());
-    assert_eq!(rejoin(home.path(), " ").unwrap(), Rejoined::NotKept);
-    assert_eq!(rejoin(home.path(), "lead").unwrap(), Rejoined::Reopened);
+    assert_eq!(
+        rejoin(home.path(), " ", QUICK_FIX).unwrap(),
+        Rejoined::NotKept
+    );
+    assert_eq!(
+        rejoin(home.path(), "lead", QUICK_FIX).unwrap(),
+        Rejoined::Reopened
+    );
     let state = state(home.path(), "lead").unwrap().unwrap();
     assert_eq!(state.run.team.name, QUICK_FIX);
     assert_eq!(runs.members("lead").unwrap().len(), 1);
@@ -4665,6 +4712,34 @@ fn a_new_plan_or_a_member_that_changes_files_takes_the_hand_over_back() {
 }
 
 #[test]
+fn a_lead_rejoined_under_another_team_leaves_the_ended_run_it_left_ended() {
+    let (home, _dir) = started("rejoin-other", QUICK_FIX, &[("dev", "Developer", false)]);
+    let home = home.path();
+    assert!(end(home, "lead").unwrap());
+    // The lead left the team for another, whose start did not go through.
+    assert_eq!(
+        rejoin(home, "lead", "Solo with a review").unwrap(),
+        Rejoined::NotKept
+    );
+    assert!(state(home, "lead").unwrap().is_none(), "it stays ended");
+    let runs = Runs::open(home).unwrap();
+    assert_eq!(runs.lead_of("dev").unwrap(), None);
+    // A run that goes on is kept whatever the start names.
+    assert_eq!(
+        rejoin(home, "lead", &format!(" {QUICK_FIX} ")).unwrap(),
+        Rejoined::Reopened
+    );
+    assert_eq!(
+        rejoin(home, "lead", "Solo with a review").unwrap(),
+        Rejoined::Kept
+    );
+    assert_eq!(
+        state(home, "lead").unwrap().unwrap().run.team.name,
+        QUICK_FIX
+    );
+}
+
+#[test]
 fn an_ended_run_started_again_keeps_its_hand_over() {
     let (home, dir) = started("hand-over-reopen", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let home = home.path();
@@ -4672,7 +4747,7 @@ fn an_ended_run_started_again_keeps_its_hand_over() {
     given(home, "rev", When::Change, true, "", None).unwrap();
     test_hand_over(home, "lead", "PR #1 opened").unwrap();
     assert!(end(home, "lead").unwrap());
-    assert_eq!(rejoin(home, "lead").unwrap(), Rejoined::Reopened);
+    assert_eq!(rejoin(home, "lead", QUICK_FIX).unwrap(), Rejoined::Reopened);
     assert_eq!(
         state(home, "lead")
             .unwrap()

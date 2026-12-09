@@ -147,6 +147,19 @@ describe("the conversation store going back", () => {
     expect(conversation.unrewound()).toBe(false);
   });
 
+  it("keeps the team lines it goes back past, the team staying as it is", () => {
+    const conversation = thread();
+    conversation.teamLine("Leads Quick fix from here", 1_500);
+    const line = conversation.entries.at(-1)!;
+    conversation.rewound("m-2", 2_000);
+    expect(kinds(conversation)).toEqual(["you:m-1", "agent", "team", "rewound"]);
+    expect(conversation.entries[2]).toMatchObject({ kind: "team", at: 1_500, text: "Leads Quick fix from here" });
+    expect(conversation.entries[2].key).not.toBe(line.key);
+    conversation.undoable(true);
+    expect(conversation.unrewound()).toBe(true);
+    expect(kinds(conversation)).toEqual(["you:m-1", "agent", "you:m-2", "agent", "you:m-3", "agent", "team"]);
+  });
+
   it("lets go of undo once a message is sent or a turn starts from there", () => {
     const conversation = thread();
     conversation.rewound("m-3", 2_000);

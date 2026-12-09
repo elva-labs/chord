@@ -1219,8 +1219,10 @@ agents by title, with a lock on each that reads only, and typing narrows
 it; a long list shows its first rows and how many more there are. Before
 the first message the list starts with No agent and ends with New agent,
 which opens the settings on a new agent's form. After it, the heading says
-the agent works from the next message, and only the agents are offered,
-since what the conversation was told stays in it. Picking an agent sets
+the agent works from the next message, and the agents are offered with
+the teams under them, starting with No agent while the session leads a
+team; picking a team there, or leaving one, is described in
+[teams](../teams.md#in-the-window). Picking an agent sets
 its model where that is on the session's harness, its effort where it names
 no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
@@ -2201,6 +2203,86 @@ resumed. It counts no try. A goal request that names a session is refused where 
 session does not run the named conversation on the named harness. Chord tells its own lines apart from the
 user's: a message of the user's counts the tries afresh, a line of
 Chord's does not.
+
+### The goal line
+
+A conversation of a harness that runs goals is offered one once it has
+begun, from Goal under the composer's plus, which lists it while the
+conversation has none, and from `/goal`, which the slash menu lists for
+every such harness in place of any `/goal` of the harness's own. Either
+opens a form above the composer: the objective, a token budget where the
+harness keeps one for a goal, the words of who will check it, Cancel and
+Set goal. The budget is empty for no limit, and takes a number of tokens
+of at least 1k, which may end in k or M for thousands or millions, group
+its digits with spaces, underscores or commas in threes, and write a
+decimal with a point; a decimal comma such as 1,5M is refused with a hint
+to write 1.5M, and anything else is refused in the form until it is
+changed. `/goal` with words after it opens the form with them written
+and the budget of the goal there is, alone it opens the form for the goal
+there is, filled, and `/goal clear` clears the goal there is, or opens the form
+empty where there is none. None of these goes to the agent as a message,
+and an image or file attached stays for the next one. The objective's
+field grows with what is written, up to a cap. Enter sets the goal,
+Shift+Enter starts a new line, and Escape puts the form away. Once the
+form closes the keyboard is back in the composer, or on Edit where the
+form was opened from the opened line and it is still open. A request the
+core refuses says why in the form, or under the line.
+
+Set, the goal is one line above the composer. A conversation that leads
+a team's run shows the run strip and the goal in one box, the run on top
+and the goal as its second line, each opening on its own; the box takes
+the accent while the run waits on the user, a softer accent while the
+goal's form is open, and the warm colour where the goal stopped short. Closed, the goal's line
+says the objective cut to the line and the tokens and time spent, or, for
+a goal with a budget, a meter and the tokens spent of it, or, where the
+goal is not simply at work, a word for where it stands:
+
+- Paused, with the objective and Resume. While a turn still runs after
+  Pause it says "Paused. No more goal turns after this one." in place of
+  the objective.
+- Met, in green, with Clear.
+- Stuck, judged impossible or blocked, with Clear.
+- Stopped after 5 tries, with Resume and Clear in place of what was spent.
+- Waits for the limit, with when the limit resets where the last turn
+  cut short says.
+- Budget spent, with the tokens spent and Raise budget, which opens the
+  form filled with the keyboard in the budget, or Clear where the harness
+  keeps no budget.
+
+Stuck, stopped and a spent budget draw the line's box in the warm colour.
+A click on the line opens it upward, the composer staying where it is: the
+objective whole; who checks it, Chord after each turn where its judge runs
+the goal and otherwise the harness in the words its description gives;
+what was spent, or for a goal with a budget a meter of it and the time
+spent; the last check that found it not met, with why and when,
+until the goal is met; the tries in a row of five since the user's last
+message; who set it and when; and Edit, which opens the form filled, Pause
+or Resume, or Raise budget where the budget is spent, and Clear goal. Pause and Resume are offered only for a goal an
+engine this version knows runs. A long objective scrolls in the opened
+line, which is at most four tenths of the window's height, so its actions
+and the composer stay in reach. Escape closes the opened line and leaves
+the keyboard on it; it does not stop the turn.
+
+The thread marks each change of the goal the window sees happen: Goal set,
+with its budget where it has one,
+Goal paused (with "this turn finishes, then no more" while a turn runs),
+Goal resumed, Goal met and Budget spent with what was spent, Stuck, Goal
+stopped after 5 tries, and Goal cleared, each where the conversation
+stood then. The checks made in one turn fold into one quiet line at that
+turn's end, such as "3 goal checks · not yet", which opens on each check's
+time and reason; a met check ends it with "met" in green. Where Chord's
+judge runs the goal the line says "Goal check" and how many of the five
+tries in a row it has asked the agent to go on. These lines are the
+window's own: a window that opens later shows the goal as it stands, not
+how it got there.
+
+A row whose goal is met says Goal met, in green, on its second line in
+place of the agent's note until the session is read. One whose goal
+stopped, stuck or spent its budget says Goal stopped, Goal stuck or Goal
+budget spent, in the warm colour. A note shows once for each change: once
+the session is read, later turns bring back the agent's note until the
+goal changes again. An active or paused goal adds nothing
+to the row.
 
 ## Usage log
 

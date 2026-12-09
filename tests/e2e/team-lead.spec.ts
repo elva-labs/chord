@@ -3,7 +3,7 @@ import { PROJECT, installFakeCore, startNew } from "./fake";
 
 // A team picked in the composer's agent list before the first message: the
 // session starts again as the team's lead, reading only, and keeps the
-// team for the run once something is said.
+// team once something is said, until another pick leaves it.
 
 type Call = { method: string; options?: Record<string, unknown>; text?: string };
 
@@ -79,14 +79,14 @@ test("no agent picked over a team ends the team's run before the session starts 
   expect((await starts(page)).at(-1)?.options?.team).toBeUndefined();
 });
 
-test("keeps the team for the run once something is said", async ({ page }) => {
+test("keeps the team once something is said, the chip still open to another pick", async ({ page }) => {
   await open(page);
   await page.getByTestId("agent-option").filter({ hasText: "Ship with checks" }).click();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");
   await page.getByTestId("composer-input").fill("Add refresh tokens");
   await page.keyboard.press("Enter");
-  await expect(chip(page, "agent")).toBeDisabled();
-  await expect(chip(page, "agent")).toHaveAttribute("title", "Team, kept for the run");
+  await expect(chip(page, "agent")).toBeEnabled();
+  await expect(chip(page, "agent")).toHaveAttribute("title", "The team this session leads");
   // A team and a joining never go in one start.
   for (const start of await starts(page)) expect(start.options?.team && start.options?.joining).toBeFalsy();
 
@@ -96,7 +96,6 @@ test("keeps the team for the run once something is said", async ({ page }) => {
   // holding again.
   await page.reload();
   await expect(chip(page, "agent")).toHaveText("Ship with checks");
-  await expect(chip(page, "agent")).toBeDisabled();
   await expect.poll(async () => (await starts(page)).at(-1)?.options?.session).toBeTruthy();
   expect((await starts(page)).at(-1)?.options).toMatchObject({ team: "Ship with checks", again: true });
 });

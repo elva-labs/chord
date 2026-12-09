@@ -688,6 +688,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       modelPrefix: "claude-",
       profiles: { noun: "", file: "", base: "" },
       agentAlias: true,
+      goalCheck: "{product} checks at each stop",
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -732,6 +733,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       modelPrefix: "",
       profiles: { noun: "Codex profile", file: "{name}.config.toml", base: "config.toml" },
       agentAlias: true,
+      goalCheck: "{product} checks its own work",
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -781,6 +783,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       modelPrefix: "",
       profiles: { noun: "", file: "", base: "" },
       agentAlias: false,
+      goalCheck: "",
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -875,6 +878,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   /** How deep in its own calls the fake is, and whether it is playing
       back what was kept across a reload. */
   let depth = 0;
+  /** The time a call played back was first made at, while it plays. */
+  let playedAt: number | null = null;
+  /** The time now, or the time a call played back was first made at, so
+      what it writes down is dated as it was. */
+  const now = () => playedAt ?? Date.now();
   let replaying = false;
   /** Runs `then` after the call that asked for it, as the agent would;
       while calls are played back, what it did then is played back too. */
@@ -1919,7 +1927,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       state: null,
       ended: false,
       limits: null,
-      resumedAt: startOptions.session ? Date.now() : null,
+      resumedAt: startOptions.session ? now() : null,
       started: startOptions,
       turned: false,
       undo: null,
@@ -2053,7 +2061,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     }
     if (session.agent === "codex") threads.add(conversation);
     const write = (event: IntegratedEventBody, model?: string | null) =>
-      written.push({ at: Date.now(), event, ...(model ? { model } : {}) });
+      written.push({ at: now(), event, ...(model ? { model } : {}) });
     const said = (message: string) => told.get(message);
     switch (body.type) {
       case "turnStarted":
@@ -2227,7 +2235,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   // follow from those and are not written down.
   if (options.keep !== undefined) {
     const key = options.keep;
-    const log: { name: string; args: unknown[] }[] = (() => {
+    const log: { name: string; args: unknown[]; at?: number }[] = (() => {
       try {
         return JSON.parse(sessionStorage.getItem(key) ?? "[]");
       } catch {
@@ -2255,7 +2263,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         continue;
       own[name] = (...args: unknown[]) => {
         if (depth === 0 && !replaying) {
-          log.push({ name, args });
+          log.push({ name, args, at: Date.now() });
           sessionStorage.setItem(key, JSON.stringify(log));
         }
         depth += 1;
@@ -2267,13 +2275,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
     }
     replaying = true;
-    for (const { name, args } of [...log]) {
+    for (const { name, args, at } of [...log]) {
+      playedAt = at ?? null;
       try {
         own[name](...args);
       } catch {
         // A call that failed the first time fails again, as it should.
       }
     }
+    playedAt = null;
     replaying = false;
     fake.calls.length = 0;
     fake.events.length = 0;

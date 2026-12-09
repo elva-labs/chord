@@ -275,7 +275,9 @@ export type Entry =
     }
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
-  | { kind: "rewound"; key: string; at: number; undo: boolean };
+  | { kind: "rewound"; key: string; at: number; undo: boolean }
+  /** Where the session took up a team, left one or switched, in `text`. */
+  | { kind: "team"; key: string; at: number; text: string };
 
 type Asked = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
 export type Ready = Extract<IntegratedEventBody, { type: "ready" }>;
@@ -364,6 +366,10 @@ export class Conversation {
   nextModel = $state<{ model: string | null; turn: number } | null>(null);
   /** When the latest turn to end ended; null before any has. */
   turnEnded = $state<number | null>(null);
+  /** The team lines kept for this conversation from before the window
+      took it up, each drawn where it stood once what was said before is
+      laid. */
+  keptTeamLines: () => { text: string; at: number }[] = () => [];
   /** Goes up whenever what the thread holds may change, so what follows
       it, find among them, knows when to read it again without reading all
       of it to tell. */
@@ -740,7 +746,8 @@ export class Conversation {
   /**
    * The conversation went back to before `message`: its entry and every
    * one after it leave the thread, with the messages and turns they held,
-   * and a line marks the place, at `at`. What left is kept until anything
+   * and a line marks the place, at `at`. The team lines among them stay,
+   * going back leaving the team as it is. What left is kept until anything
    * is said from there, for undoing it. Answers the ids of the messages
    * that left, oldest first; none where the thread does not hold the
    * message.
@@ -772,8 +779,16 @@ export class Conversation {
     this.order = this.order.filter((id) => !gone.includes(id) && !ran.has(id));
     this.current = null;
     this.entries = this.entries.slice(0, index);
+    for (const entry of left) if (entry.kind === "team") this.#push({ ...entry });
     this.#push({ kind: "rewound", key: "", at, undo: false });
     return gone;
+  }
+
+  /** The session took up a team here, left one or switched, as `text`
+      says, at `at`. */
+  teamLine(text: string, at: number) {
+    this.#changed();
+    this.#push({ kind: "team", key: "", at, text });
   }
 
   /** Going back can be undone from the line that marks it, or no longer. */
@@ -832,11 +847,27 @@ export class Conversation {
   }
 
   /** What was said before was not read, and `why` where the read said:
-      no line stands for it. */
+      no line stands for it. The kept team lines stand above what the
+      thread holds, all of it being from after them. */
   unread(why: string | null = null) {
     this.earlier = "unread";
     this.earlierWhy = why;
     if (this.began?.after === null) this.began = null;
+    const lines = this.#teamLinesToPlace();
+    if (lines.length === 0) return;
+    this.#changed();
+    const later = this.entries;
+    this.entries = [];
+    for (const line of lines) this.#push({ kind: "team", key: "", at: line.at, text: line.text });
+    this.entries = [...this.entries, ...later];
+  }
+
+  /** The kept team lines the thread does not draw yet, oldest first. */
+  #teamLinesToPlace(): { text: string; at: number }[] {
+    const drawn = new Set(this.entries.flatMap((entry) => (entry.kind === "team" ? [`${entry.at} ${entry.text}`] : [])));
+    return this.keptTeamLines()
+      .filter((line) => !drawn.has(`${line.at} ${line.text}`))
+      .sort((a, b) => a.at - b.at);
   }
 
   /**
@@ -848,9 +879,13 @@ export class Conversation {
    * which the session's own events and snapshot settle, unless all of it
    * is from before, or the thread already has a turn running: then it is
    * over, and with all of it from before its calls with no finish failed.
+   * The kept team lines go where they stood: each before the first of the
+   * main thread's events after it, else after all that was read.
    */
   lay(history: Earlier, run: Run | null) {
     this.#changed();
+    const lines = this.#teamLinesToPlace();
+    let line = 0;
     const later = this.entries;
     const running = this.current;
     this.entries = [];
@@ -863,6 +898,8 @@ export class Conversation {
     this.#laying = true;
     for (const item of history.items) {
       const main = !("parent" in item.event) || item.event.parent === null;
+      for (; main && line < lines.length && lines[line].at <= item.at; line++)
+        this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
       if (after === undefined && run !== null && run.since !== null && main && item.at >= run.since)
         after = this.entries[this.entries.length - 1]?.key ?? null;
       this.#layingIn = item.conversationId ?? null;
@@ -872,6 +909,7 @@ export class Conversation {
         if (turn !== null) turn.model = item.model;
       }
     }
+    for (; line < lines.length; line++) this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
     this.#laying = false;
     this.#layingIn = null;
     this.stoppedAt = stoppedAt;

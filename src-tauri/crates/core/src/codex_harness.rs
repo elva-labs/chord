@@ -124,6 +124,7 @@ pub const CODEX_HARNESS: Description = Description {
         base: Cow::Borrowed("config.toml"),
     },
     agent_alias: true,
+    goal_check: Cow::Borrowed("{product} checks its own work"),
     caps: Caps {
         resumable: true,
         titles: true,

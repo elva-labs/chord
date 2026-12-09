@@ -261,6 +261,10 @@ pub struct Client {
     http: Arc<dyn Http>,
     store: AccountStore,
     endpoints: Arc<Mutex<Option<Arc<Endpoints>>>>,
+    /// The account's refusal that dropped the session last, while no
+    /// tokens have been kept since. It is set and cleared under the
+    /// store's lock, with the change to the tokens.
+    refused: Arc<Mutex<Option<crate::account_api::Error>>>,
 }
 
 impl Client {
@@ -280,6 +284,7 @@ impl Client {
             http: Arc::new(http),
             store,
             endpoints: Arc::new(Mutex::new(None)),
+            refused: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -382,6 +387,7 @@ impl Client {
         let (replaced, _) = self.store.update_waiting(&claims.account, |account| {
             let replaced = account.tokens().map(|held| copy(held.refresh()));
             account.set_tokens(tokens);
+            self.dropped(None);
             account.set_profile(claims.profile.clone());
             Ok::<_, Error>(Change::Save(replaced))
         })?;
@@ -514,10 +520,12 @@ impl Client {
                     issued.saturating_add(expires_in),
                     rotated.unwrap_or(refresh),
                 ));
+                self.dropped(None);
                 Ok(Change::Save(Refreshed::Token(access)))
             }
             Err(Refusal::Grant) => {
                 account.drop_session();
+                self.dropped(None);
                 Ok(Change::Save(Refreshed::SignedOut))
             }
             Err(other) => Err(other.into_error()),
@@ -591,9 +599,38 @@ impl Client {
         Ok((record, api, device))
     }
 
+    /// Why the account refused this machine's session, when that refusal
+    /// dropped the session and the machine holds no tokens since.
+    pub fn refused(&self) -> Option<crate::account_api::Error> {
+        let refused = self
+            .refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let signed_in = self
+            .store
+            .load()
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.tokens().is_some());
+        (!signed_in).then_some(refused)
+    }
+
+    /// Keeps `refusal` as the reason the session was dropped, or forgets
+    /// the reason when the session was dropped for another or tokens were
+    /// kept again. The caller holds the store's lock.
+    fn dropped(&self, refusal: Option<&crate::account_api::Error>) {
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = refusal.cloned();
+    }
+
     /// Drops tokens and device keys only if `token` still belongs to the
-    /// current session. Keys, trust, epochs and local data stay.
-    pub(crate) fn refused_session(&self, token: &str) -> Result<bool, Error> {
+    /// current session, which the account refused with `refusal`. Keys,
+    /// trust, epochs and local data stay.
+    pub(crate) fn refused_session(
+        &self,
+        token: &str,
+        refusal: &crate::account_api::Error,
+    ) -> Result<bool, Error> {
         match self.store.update_current_waiting(|record, _| {
             if record
                 .tokens()
@@ -602,6 +639,7 @@ impl Client {
                 return Ok::<_, Error>(Change::Leave(false));
             }
             record.drop_session();
+            self.dropped(Some(refusal));
             Ok(Change::Save(true))
         }) {
             Ok((changed, _)) => Ok(changed),

@@ -61,7 +61,10 @@ runs at once.
 ## A team's run
 
 A run begins when its lead starts, with the team as it was then and the
-commit the lead's folder was at. It records the sessions the lead starts as
+commit the lead's folder was at. A session already under way that takes a
+team up begins its run there: from the commit its folder is at then, so
+whatever is not committed counts as the run's change (see
+[In the window](#in-the-window)). It records the sessions the lead starts as
 the team's members, each with its agent, its brief and the folder it works
 in, the plan the lead writes, the verdicts on its gates, the lead's keeps of
 approvals, the lead's hand-over and the user's waivers. It is kept in a small database in Chord's directory in the user's home, and nothing of it is written into
@@ -70,11 +73,13 @@ the project.
 Every later start of a lead that keeps its team goes on with the run it
 has, under the team the run began with. That includes a resume, a fresh
 conversation from its notes and a start after the window opens again. An
-ended run holds again from then, without the waivers it had. A later start
-never begins a run: where none is kept, or the team is no longer in use,
-the lead starts leading none, says so in its conversation and stops naming
-the team. While agents are switched off it leads none and says so on each
-start, and keeps the team for when they are on. A start is refused while
+ended run of the team the start names holds again from then, without the
+waivers it had. An ended run of another team is one the lead left, and
+stays ended. A later start never begins a run: where none is kept, or the
+team is no longer in use, the lead starts leading none, says so in its
+conversation and stops naming the team. While agents are switched off it
+leads none and says so on each start, and keeps the team for when they
+are on. A start is refused while
 the settings cannot be read.
 The lead starts only the team's agents in its run, and a session it starts
 outside the team is refused.
@@ -93,9 +98,15 @@ A member that only reads as it joins the run starts again and goes on
 reading only while the run has not ended and agents are switched on, unless
 reading only was switched off for its session.
 
-A run ends when its lead's session is closed for good. It does not end
+A run ends when its lead's session is closed for good, or when the session
+leaves its team for another team, an agent or no agent. It does not end
 while the lead still runs or is being started, such as a session resumed
-from History while its stopped row is still open. An ended run is kept for
+from History while its stopped row is still open, so leaving a team stops
+the session, ends the run and starts the session again on its
+conversation. The sessions the team started keep running, in no run.
+A team taken up after another begins a run of its own, which takes over
+none of the earlier run's plan, approvals or waivers, and nor does the
+same team taken up again; the earlier run's record is removed then. An ended run is kept for
 30 days and then removed.
 
 The plan is kept in versions, each with a hash of its text and the paths it
@@ -361,7 +372,7 @@ as not handed over.
 ## In the window
 
 A session is started as a team's lead by picking the team in the
-composer's agent list, under Teams, before the first message, or in the
+composer's agent list, under Teams, or in the
 palette's New session, under Teams in its As step or under `Leading which
 team` as the line is typed on. Both lists show the team under the cursor
 beside them as its flow: Lead, Plan, Build and Hand over, each with who
@@ -369,13 +380,54 @@ does it and the model it starts on, the approvals under the step whose
 result they approve, and the members the lead can also call. Where there
 is no room beside the list, each team says it in one line, such as `Lead
 plans · Developer builds · 4 gates`. Its chip
-names the team, and the session keeps it for the run once something is
-said, after the window opens again too. Until then the flow stands above
+names the team, and the session keeps it once something is said, after
+the window opens again too, until another pick leaves it. Until then the flow stands above
 the composer as one line, or as the team's summary where the line has
 no room for its steps, which opens to the whole flow, and the model
 chip shows the model the team starts its lead on, which can be changed
 before the first message and after it. A session picked that way leads
-the team's run and never joins another as a member. On the Agents tab a
+the team's run and never joins another as a member.
+
+A session leads one team at a time, and the list offers the teams after
+the first message as well, while the session is at rest; while a turn
+runs, a team says it can be picked once the turn ends. Picking one then is not
+asked: the session starts again on its conversation as the team's lead,
+and the run begins there. The team's flow beside the list names the
+session as its Lead where the team names no agent for it, and says under
+the flow where the run begins, how many files not committed count as its
+change, and, for a team with a builder, that the session then reads only
+while the builder builds. The agent the session worked as is dropped, as
+picking a team before the first message drops it; a team whose lead names
+an agent applies that agent. The model and effort stay as they are, since
+a team's lead model applies only to a fresh start. The thread says
+`Leads <team> from here` with the time, drawn as the line where a resumed
+run begins, and until the next message the run stands at Plan. Opened, its
+Build step says it already holds the files changed before the team
+joined, until it has built. The team taken up, or left, is kept for the
+session's conversation, and so are where its run stands, what its Build
+step says, and that its run begins here until a start of it goes through,
+so the window opening again, or the app started again, goes on with
+them. The lines in the thread are kept for the conversation too, and are
+drawn again where they stood among what was said, placed by the window's
+clock against the times history carries. Going back in the thread leaves
+them, as it leaves the team.
+
+While a team leads, the list starts with No agent, and the team in use is
+ticked. Picking another team, an agent or no agent ends the run first.
+While the run is on and not handed over, that is asked once, in the run's
+line above the composer, as End run asks: what is still open, that its
+gates stop holding, and what begins, with End and switch for a team and
+End run otherwise; Cancel keeps everything as it was, and a turn that
+starts meanwhile closes the ask with nothing changed. The flow of another
+team beside the list says the same before it is picked. Once handed over,
+the run ends without asking. A switch begins the next team's run from the
+commit at the switch, so the earlier run's work that is not committed
+counts as the next run's change, and once the earlier run has ended the
+thread says it in one line, `Left <team>, leads <team> from here`. Where
+the run cannot be ended, the session leads its team as before, with its
+run as it stood, and the thread says nothing of it. Leaving for an agent
+or no agent says `Left <team> here`, the line above the composer goes,
+and an agent picked works from the next message. On the Agents tab a
 team reads as its flow, Lead, Plan, Build and Hand over, with each
 approval under the step whose result it approves; with no teams in use,
 the tab offers the shipped teams to add, then a blank one.

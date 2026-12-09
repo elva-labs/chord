@@ -377,15 +377,6 @@ export async function installFakeCore(
     });
   }
 
-  // The scripted integrated session, as `window.__integrated`, for a test
-  // to drive with `page.evaluate`.
-  const integratedOptions = {
-    ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
-    ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
-  };
-  await page.addInitScript(
-    `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
-  );
   await page.addInitScript(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
@@ -557,7 +548,7 @@ export async function installFakeCore(
         },
       };
 
-      // Installed by the script before this one.
+      // Installed by the script after this one, read once the window runs.
       const integrated = () =>
         (window as unknown as { __integrated: FakeIntegrated }).__integrated;
 
@@ -921,6 +912,7 @@ export async function installFakeCore(
             ask,
             objective: asked.objective,
             generation: asked.generation,
+            ...(ask === "set" && asked.budget !== undefined ? { budget: asked.budget } : {}),
           });
         }
         if (next === null) delete goals[target.conversation];
@@ -936,6 +928,28 @@ export async function installFakeCore(
         };
         if (next === null) w.__goalCleared?.(told);
         else w.__goalChanged?.({ ...told, goal: next });
+        return next;
+      };
+      // What an engine does to a goal as it works, which no engine of the
+      // fake does by itself: a test changes the kept goal of a conversation
+      // with `patch`, and the window is told as the core tells it.
+      (window as unknown as Record<string, unknown>).__goalEngine = (
+        project: string,
+        conversation: string,
+        patch: Record<string, unknown>,
+      ) => {
+        const res = readSessionStore(project);
+        const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
+        const kept = data.goals?.[conversation];
+        if (kept === undefined) throw new Error("this session has no goal");
+        const next = { ...kept, ...patch, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        data.goals = { ...data.goals, [conversation]: next };
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
+        emitSessionStore(project, data);
+        const host = hostFromProject(project);
+        const w = window as unknown as { __goalChanged?: (event: unknown) => void };
+        w.__goalChanged?.({ ...(host === null ? {} : { host }), conversation, goal: next });
         return next;
       };
       const emitSessionStore = (project: string, data: ReturnType<typeof emptySessions>) => {
@@ -1366,7 +1380,9 @@ export async function installFakeCore(
           const fake = window as unknown as { __chimes?: number };
           fake.__chimes = (fake.__chimes ?? 0) + 1;
         },
+        // A start never answers while a test sets `__startHeld`.
         integratedStart: async (options: Parameters<FakeIntegrated["start"]>[0]) => {
+          if ((window as unknown as { __startHeld?: boolean }).__startHeld) return new Promise<never>(() => {});
           const started = integrated().start(options);
           const ready = integrated().events.findLast(
             (event) => event.id === started.id && event.type === "ready",
@@ -3966,6 +3982,16 @@ export async function installFakeCore(
       chatTranscripts: options.chatTranscripts ?? [],
       projectIdentities: options.projectIdentities ?? {},
     },
+  );
+  // The scripted integrated session, as `window.__integrated`, for a test
+  // to drive with `page.evaluate`. It comes after `__teamOf`, which the
+  // kept calls it replays read a team's builder through.
+  const integratedOptions = {
+    ...(options.keepIntegrated ? { keep: "fake.integrated" } : {}),
+    ...(options.defaultMode === undefined ? {} : { defaultMode: options.defaultMode }),
+  };
+  await page.addInitScript(
+    `window.__integrated = (${fakeIntegrated.toString()})(${JSON.stringify(integratedOptions)});`,
   );
 }
 

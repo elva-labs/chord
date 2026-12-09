@@ -242,6 +242,9 @@ struct Run {
     /// Whether the lead is started again leading `team`, as its row says,
     /// rather than beginning its run: see [`Core::integrated_start`].
     again: bool,
+    /// Whether the lead takes `team` up partway through its conversation,
+    /// beginning its run anew: see [`Core::integrated_start`].
+    from_here: bool,
     /// Which of `model` and `effort` are the user's last choice.
     last_chosen: LastChosen,
     /// What the session that asked for this one says of it, so it joins
@@ -1913,7 +1916,11 @@ impl Core {
     /// lead of a team's run that begins before its first turn, so the
     /// run's holds are on from then. Given no `instructions`, it is told
     /// the team's members and gates in their place, and unless the team
-    /// says otherwise it reads only and delegates only. A later start of
+    /// says otherwise it reads only and delegates only. With `from_here`,
+    /// a conversation taken up with `team` takes the team up from there:
+    /// its run begins anew from the commit the folder is at, what is not
+    /// committed counting as its change, and whatever run the lead had is
+    /// removed. A later start of
     /// the lead needs no `team`: its run holds on, and it is told the team
     /// the run began with. With `again`, a lead whose row says it leads
     /// `team` is started again as the lead of the run its token has kept:
@@ -1947,6 +1954,7 @@ impl Core {
         plugin_start: Option<&str>,
         team: Option<&str>,
         again: bool,
+        from_here: bool,
         last_chosen: LastChosen,
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
@@ -1981,6 +1989,7 @@ impl Core {
                 .filter(|team| !team.is_empty())
                 .map(str::to_string),
             again,
+            from_here,
             last_chosen,
             joining,
             wrap_up_at,
@@ -2395,7 +2404,8 @@ impl Core {
 
     /// Engages the run of a lead started again with its team before it is
     /// told the team: the run its token has kept goes on under the team it
-    /// began with, which the lead is told, and no run is begun. Answers why
+    /// began with, which the lead is told, and no run is begun. An ended
+    /// run of another team than the one named stays ended. Answers why
     /// it leads none where it does: no run kept, the team no longer in use,
     /// or agents switched off. Settings that cannot be read refuse it.
     fn lead_again(&self, run: &mut Run) -> Result<Option<crate::integrated::LedNone>, String> {
@@ -2422,7 +2432,7 @@ impl Core {
             .map(str::trim)
             .filter(|token| !token.is_empty())
             .ok_or("A lead started with a team needs its token.")?;
-        match crate::run::rejoin(home, lead)? {
+        match crate::run::rejoin(home, lead, &name)? {
             crate::run::Rejoined::Kept => Ok(None),
             crate::run::Rejoined::Reopened => {
                 self.run_changed(lead);
@@ -2554,7 +2564,7 @@ impl Core {
         if let Some(name) = &run.team {
             let lead = token.ok_or("A lead started with a team needs its token.")?;
             let team = self.team_named(name)?;
-            crate::run::begin(&self.registry, home, lead, &team, folder)?;
+            crate::run::begin(&self.registry, home, lead, &team, folder, run.from_here)?;
             self.run_changed(lead);
         }
         let Some(joining) = &run.joining else {
@@ -5300,6 +5310,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                false,
                 Default::default(),
                 None,
                 None,
@@ -5488,6 +5499,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -5879,6 +5891,7 @@ pub(crate) mod tests {
                     None,
                     None,
                     false,
+                    false,
                     Default::default(),
                     None,
                     None,
@@ -5938,6 +5951,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -6009,6 +6023,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: Some(team.into()),
             again: true,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -6021,6 +6036,7 @@ pub(crate) mod tests {
         };
         let first = Run {
             again: false,
+            from_here: false,
             session: None,
             ..again("lead", "quick fix")
         };
@@ -6042,6 +6058,16 @@ pub(crate) mod tests {
         let state = crate::run::state(&home, "lead").unwrap().unwrap();
         assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
         assert!(told(&mut other).starts_with("You lead the Chord team \"Quick fix\"."));
+        // An ended run of another team is one the lead left: it stays
+        // ended, and the lead leads none.
+        assert!(crate::run::end(&home, "lead").unwrap());
+        let mut left = again("lead", crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(core.lead_again(&mut left).unwrap(), Some(LedNone::NotKept));
+        assert_eq!(left.team, None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_none());
+        let mut back = again("lead", "quick fix");
+        assert_eq!(core.lead_again(&mut back).unwrap(), None);
+        assert!(crate::run::state(&home, "lead").unwrap().is_some());
         // With no run kept it leads none, and says why: the team is in use
         // but its run is no longer kept, or the team is gone.
         let mut fresh = again("fresh", "quick fix");
@@ -6070,6 +6096,7 @@ pub(crate) mod tests {
         // A start that does not say again is untouched.
         let mut plain = Run {
             again: false,
+            from_here: false,
             ..again("lead", "quick fix")
         };
         assert_eq!(core.lead_again(&mut plain).unwrap(), None);
@@ -6087,6 +6114,150 @@ pub(crate) mod tests {
         }
         assert!(core.run_end("lead").unwrap());
         assert!(crate::run::state(home.path(), "lead").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_lead_taking_a_team_up_partway_begins_its_run_from_here_and_a_switch_begins_another() {
+        use crate::run::tests::{commit, started, write};
+        let (home, dir) = started("api-from-here", crate::team::QUICK_FIX, &[]);
+        let core = Core {
+            settings: Some(Arc::new(crate::settings::Store::new(
+                &home,
+                Arc::new(Recorder::default()),
+            ))),
+            ..core_at(home.path())
+        };
+        let resumed = |team: &str| Run {
+            agent: "claude-code".into(),
+            project: dir.path().to_path_buf(),
+            cwd: None,
+            session: Some("conversation".into()),
+            token: Some("lead".into()),
+            model: Some("sonnet".into()),
+            mode: None,
+            effort: Some("high".into()),
+            config_dir: None,
+            profile: None,
+            instructions: None,
+            start_only: false,
+            afresh: false,
+            compact_at: None,
+            cache_ttl: None,
+            reads_only: false,
+            starter: None,
+            made_worktree: false,
+            plugin_start: None,
+            team: Some(team.into()),
+            again: false,
+            from_here: true,
+            last_chosen: LastChosen::default(),
+            joining: None,
+            wrap_up_at: None,
+            undo: None,
+            compaction: None,
+            account: None,
+        };
+        crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
+        // Work the session did as an agent, one commit and one file not
+        // committed, before the team is taken up.
+        write(&dir, "src/lib.rs", "pub fn lib() {}\n");
+        commit(&dir);
+        let at_pick = crate::git::head(&dir);
+        write(&dir, "src/main.rs", "fn main() { work() }\n");
+        crate::run::end(home.path(), "lead").unwrap();
+        let joined = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.engage(&joined, dir.path(), Some("conversation"))
+            .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::SHIP_WITH_CHECKS);
+        assert_eq!(
+            state.run.base, at_pick,
+            "it counts from the commit at the pick"
+        );
+        assert_eq!(state.plan, None, "nothing of the run before is taken over");
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/main.rs".to_string()],
+            "what was not committed is its change"
+        );
+        // The lead keeps the model and effort it ran at, and is told the team.
+        let mut lead = resumed(crate::team::SHIP_WITH_CHECKS);
+        core.tell_lead(&mut lead).unwrap();
+        assert_eq!(lead.model.as_deref(), Some("sonnet"));
+        assert_eq!(lead.effort.as_deref(), Some("high"));
+        assert!(lead
+            .instructions
+            .as_deref()
+            .is_some_and(|told| told.starts_with("You lead the Chord team \"Ship with checks\".")));
+        // A switch ends that run and begins the next from the commit at the
+        // switch, the earlier run's work not committed counting in its change.
+        crate::run::plan(home.path(), "lead", "Build it.", &[]).unwrap();
+        commit(&dir);
+        let at_switch = crate::git::head(&dir);
+        write(&dir, "src/more.rs", "fn more() {}\n");
+        assert!(core.run_end("lead").unwrap());
+        core.engage(
+            &resumed(crate::team::QUICK_FIX),
+            dir.path(),
+            Some("conversation"),
+        )
+        .unwrap();
+        let state = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(state.run.team.name, crate::team::QUICK_FIX);
+        assert_eq!(state.run.base, at_switch);
+        assert_eq!(state.plan, None);
+        assert_eq!(
+            state.places[0].changed.as_deref().unwrap(),
+            ["src/more.rs".to_string()]
+        );
+        // A fresh conversation started with the team its run has goes on
+        // with that run, as before.
+        crate::run::plan(home.path(), "lead", "Keep it.", &[]).unwrap();
+        let first = Run {
+            session: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&first, dir.path(), None).unwrap();
+        let kept = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert!(kept.plan.is_some());
+        // So does a conversation taken up with its team not from here,
+        // whether or not it has a session to resume.
+        let resumed_not_here = Run {
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&resumed_not_here, dir.path(), Some("conversation"))
+            .unwrap();
+        let kept = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert!(kept.plan.is_some(), "only from_here begins anew");
+        // A team taken up from here where the session went on from notes,
+        // with no session to resume, begins anew all the same.
+        let from_notes = Run {
+            session: None,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&from_notes, dir.path(), None).unwrap();
+        let anew = crate::run::state(home.path(), "lead").unwrap().unwrap();
+        assert_eq!(anew.plan, None, "from_here begins anew without a session");
+        // A lead that leaves its team ends the run, and its next start,
+        // with no team, neither reopens the run nor is told the team.
+        assert!(core.run_end("lead").unwrap());
+        let left = Run {
+            team: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.engage(&left, dir.path(), Some("conversation"))
+            .unwrap();
+        let mut told = Run {
+            team: None,
+            from_here: false,
+            ..resumed(crate::team::QUICK_FIX)
+        };
+        core.tell_lead(&mut told).unwrap();
+        assert_eq!(told.instructions, None, "a lead that left is told no team");
+        assert_eq!(crate::run::lead_of(home.path(), "lead").unwrap(), None);
     }
 
     #[test]
@@ -6123,6 +6294,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: team.map(str::to_string),
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining,
             wrap_up_at: None,
@@ -6329,6 +6501,7 @@ pub(crate) mod tests {
             cwd: None,
             session: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             token: Some("lead".into()),
             model: model.map(str::to_string),
@@ -6496,6 +6669,7 @@ pub(crate) mod tests {
                 None,
                 None,
                 false,
+                false,
                 Default::default(),
                 None,
                 None,
@@ -6544,6 +6718,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 team,
+                false,
                 false,
                 Default::default(),
                 joining,
@@ -7142,6 +7317,7 @@ pub(crate) mod tests {
         judge_models: std::borrow::Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
     static FIXED: Fixed = Fixed;
 
@@ -7494,6 +7670,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,
@@ -8069,6 +8246,7 @@ pub(crate) mod tests {
                 false,
                 None,
                 None,
+                false,
                 false,
                 Default::default(),
                 None,
@@ -11063,6 +11241,7 @@ pub(crate) mod tests {
             plugin_start: None,
             team: None,
             again: false,
+            from_here: false,
             last_chosen: LastChosen::default(),
             joining: None,
             wrap_up_at: None,

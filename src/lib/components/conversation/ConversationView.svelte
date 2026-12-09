@@ -52,6 +52,8 @@
   import FindBar from "./FindBar.svelte";
   import LimitNotice from "./LimitNotice.svelte";
   import RunStrip from "./RunStrip.svelte";
+  import GoalLine from "./GoalLine.svelte";
+  import { anchorGoal, goalKey, goalLinesOf, goalOf, openGoalForm, type GoalAnchor } from "$lib/goals.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor } from "$lib/teams.svelte";
   import Icon from "./Icon.svelte";
   import Thread from "./Thread.svelte";
@@ -86,6 +88,51 @@
   let caps = $derived(capsOf(session.agent));
   let agent = $derived(profile.product);
   let folder = $derived(session.startIn ?? session.project);
+
+  /** The conversation's goal, and its lines in the thread. */
+  let goal = $derived(goalOf(session.project, session.id));
+  let goalLines = $derived(goalLinesOf(session.project, session.id));
+  /** Its sessions take a goal: the harness runs one, and the conversation
+      has begun, which names it. */
+  let goals = $derived(caps.goals !== null && session.id !== null);
+
+  // Where the conversation stands, for a goal line written while it is on
+  // the page.
+  $effect(() => {
+    if (session.id === null) return;
+    const key = goalKey(hostOf(session.project), session.id);
+    const live = conversation;
+    return anchorGoal(key, (): GoalAnchor => {
+      const entries = live.entries;
+      const agent = entries.findLast((entry) => entry.kind === "agent");
+      return {
+        after: entries.at(-1)?.key ?? null,
+        agent: agent?.kind === "agent" ? { key: agent.key, turn: agent.turn } : null,
+        running: live.current !== null,
+      };
+    });
+  });
+
+  /** The goal form, opened from the composer's plus or `/goal`: filled
+      with the goal there is where nothing is written, and keeping its
+      budget either way. */
+  function goalForm(draft: string) {
+    if (goal === null) openGoalForm(session.key, draft);
+    else openGoalForm(session.key, draft === "" ? goal.objective : draft, goal.budget);
+  }
+
+  let goalLine = $state<GoalLine | null>(null);
+
+  /** `/goal clear`: clears the goal there is, through its line, which says
+      why when the core refuses. */
+  function goalCleared() {
+    goalLine?.clearAsked();
+  }
+
+  /** The keyboard back to the composer, once the goal form closes. */
+  function toComposer() {
+    view?.querySelector<HTMLTextAreaElement>("[data-testid='composer-input']")?.focus();
+  }
 
   let dock = $state<Dock | null>(null);
   let thread = $state<Thread | null>(null);
@@ -577,6 +624,7 @@
       opener={(path) => mentionOpener(session.key, path)}
       onImage={showPicture}
       {marked}
+      {goalLines}
       onGoBack={backable ? goBackHere : null}
       onUndo={() => void undoGoBack(session.key)}
       commands={{
@@ -617,7 +665,23 @@
         </div>
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
-        {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
+        <!-- A run and a goal share one box: the run on top, the goal under it. -->
+        <div class="lead" data-testid="lead-box">
+          {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
+          {#if goals}
+            <GoalLine
+            bind:this={goalLine}
+            sessionKey={session.key}
+            project={session.project}
+            id={session.id}
+            harness={session.agent}
+            handle={link.handle}
+            {goal}
+            {conversation}
+            onBack={toComposer}
+          />
+          {/if}
+        </div>
         <Dock bind:this={dock} sessionKey={session.key} agent={name} {active} onAnswered={answered} />
         <Composer
           sessionKey={session.key}
@@ -642,6 +706,7 @@
           workflow={session.workflow}
           {choosable}
           fresh={unspoken(session)}
+          goal={goals ? { has: goal !== null, open: goalForm, clear: goalCleared } : null}
         />
       {/if}
     </div>
@@ -695,6 +760,46 @@
   .foot {
     flex: none;
     padding: 0 max(14px, min(var(--conv-gutter), var(--conv-wide))) 14px;
+  }
+
+  /* A team's run and the conversation's goal stand in one box, the run
+     on top and the goal as its second line, each opening on its own. The
+     parts are found by the `data-part` and `data-tone` the run strip and
+     the goal line give their boxes. The box takes the accent where the run
+     waits on the user, a softer accent while the goal is being written,
+     and the warm colour where the goal stopped short. */
+  .lead:has(> :global([data-part="run"]) ~ :global([data-part="goal"])) {
+    max-width: 740px;
+    margin: 0 auto 6px;
+    border-radius: calc(var(--radius) + 5px);
+    background: var(--field-bg);
+    box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+  }
+
+  .lead:has(> :global([data-part="run"]:not([data-tone="ask"]))):has(> :global([data-part="goal"][data-tone="warm"])) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dormant) 55%, var(--divider, var(--rule)));
+  }
+
+  .lead:has(> :global([data-part="run"])):has(> :global([data-part="goal"][data-tone="form"])) {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, var(--divider, var(--rule)));
+  }
+
+  .lead:has(> :global([data-part="run"][data-tone="ask"])):has(> :global([data-part="goal"])) {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .lead :global([data-part="run"]:has(~ [data-part="goal"])),
+  .lead :global([data-part="run"] ~ [data-part="goal"]) {
+    max-width: none;
+    margin: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .lead :global([data-part="run"] ~ [data-part="goal"]) {
+    border-top: 1px solid var(--divider, var(--rule));
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
   }
 
   .ended {
