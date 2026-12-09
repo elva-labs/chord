@@ -107,6 +107,17 @@ goto loop
     agents and the node these tests run on first on PATH, whatever the real
     profile does to it. A plugin's runtime is looked for on this PATH, so
     the node here is the one a plugin runs on. */
+/** Stands in for ssh to the machine the remote tests reach: the daemon
+    there, unless the test has taken the network down by putting
+    `.remote-down` in the home, when it fails at once as ssh does. */
+const FAKE_REMOTE = `#!/bin/sh
+if [ -e "$HOME/.remote-down" ]; then
+  echo "ssh: connect to host test port 22: Network is unreachable" >&2
+  exit 255
+fi
+exec ${DAEMON} serve
+`;
+
 const FAKE_SHELL = (bin: string) => `#!/bin/sh
 PATH="${bin}:${dirname(process.execPath)}:$PATH"
 export PATH
@@ -136,6 +147,9 @@ export function fixtures(): { home: string; bin: string } {
     const shell = join(bin, "login-shell");
     writeFileSync(shell, FAKE_SHELL(bin));
     chmodSync(shell, 0o755);
+    const remote = join(bin, "remote-front");
+    writeFileSync(remote, FAKE_REMOTE);
+    chmodSync(remote, 0o755);
   }
   return { home, bin };
 }
@@ -181,7 +195,7 @@ function environment(home: string, bin: string): NodeJS.ProcessEnv {
         ...process.env,
         HOME: home,
         SHELL: join(bin, "login-shell"),
-        CHORD_REMOTE_COMMAND: `${DAEMON} serve`,
+        CHORD_REMOTE_COMMAND: join(bin, "remote-front"),
         // WebKitGTK's compositor has no GPU to talk to under Xvfb.
         WEBKIT_DISABLE_COMPOSITING_MODE: "1",
         WEBKIT_DISABLE_DMABUF_RENDERER: "1",

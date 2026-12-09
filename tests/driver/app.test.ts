@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1441,15 +1442,20 @@ describe("the real app", () => {
     },
   );
 
-  // The connection to a remote goes away while its agent is busy: the
-  // daemon there keeps the agent running, the app connects again by
-  // itself, and the bytes said while it was away reach the window, as do
-  // the ones after. A remote path is POSIX, and /proc names the front.
+  // The connection to a remote goes away while its agent is busy, and the
+  // network stays down while the agent finishes: the daemon there keeps
+  // the agent running and what it says, the window shows the machine as
+  // Reconnecting meanwhile, and once the network is back the bytes said
+  // while it was away reach the window once, with nothing before them
+  // written twice. A remote path is POSIX, and /proc names the front.
   it.skipIf(process.platform !== "linux")(
     "reconnects to a remote whose connection went away and catches its terminal up",
     async () => {
       const { driver, home } = app;
       const remote = `ssh://test${repo}`;
+      const down = join(home, ".remote-down");
+      const offs = async () => (await driver.findElements(By.css("[data-testid='session-off']"))).length;
+      const times = (text: string, part: string) => text.split(part).length - 1;
       await openProjects(driver, [remote]);
       await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
       await startHere(driver, "Claude Code");
@@ -1457,15 +1463,33 @@ describe("the real app", () => {
       await type(driver, "before the drop\n");
       await waitForText(driver, "echo: before the drop");
 
+      // The line reached the agent, as the terminal's echo of it shows,
+      // before the connection goes.
       await type(driver, "later\n");
-      expect(killRemoteFronts(home)).toBeGreaterThan(0);
-      // Said while the connection was away, and caught up once it is back.
+      await driver.wait(async () => times(await screenText(driver), "later") >= 1, 10_000, "the line never reached the agent");
+      writeFileSync(down, "");
+      try {
+        expect(killRemoteFronts(home)).toBeGreaterThan(0);
+        await driver.wait(async () => (await offs()) > 0, 15_000, "the window never said it was reconnecting");
+        // The agent finishes while nothing can reach it.
+        await new Promise((done) => setTimeout(done, 6_000));
+        expect(await screenText(driver)).not.toContain("later: done");
+        expect(await offs()).toBeGreaterThan(0);
+      } finally {
+        rmSync(down, { force: true });
+      }
+      // Try now, rather than the wait the tries have grown to.
+      await driver.wait(until.elementLocated(By.css("[data-testid='reach-action']")), 15_000);
+      await driver.findElement(By.css("[data-testid='reach-action']")).click();
       await waitForText(driver, "later: done", 30_000);
-      await driver.wait(async () => (await driver.findElements(By.css("[data-testid='session-off']"))).length === 0, 30_000);
+      await driver.wait(async () => (await offs()) === 0, 30_000, "the window stayed off once the machine was back");
+      const caught = await screenText(driver);
+      expect(times(caught, "later: done")).toBe(1);
+      expect(times(caught, "echo: before the drop")).toBe(1);
       await type(driver, "after the drop\n");
       await waitForText(driver, "echo: after the drop");
     },
-    90_000,
+    120_000,
   );
 
   it("offers codex too, and runs it", async () => {
