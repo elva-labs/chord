@@ -181,6 +181,30 @@ export async function startNew(page: Page) {
   await expect(page.getByTestId("palette")).toHaveCount(0);
 }
 
+/** Tells the window where a machine's connection stands, as the app does
+    when it drops, retries, is let go of or comes back. */
+export async function tellRemote(page: Page, state: Record<string, unknown>) {
+  await page.evaluate((news) => {
+    (window as unknown as { __remoteState: (news: unknown) => void }).__remoteState(news);
+  }, state);
+}
+
+/** The connection to a machine dropped: the first try is under way. */
+export const dropped = (host: string, more: Record<string, unknown> = {}) => ({
+  host,
+  state: "reconnecting",
+  kept: true,
+  tries: 0,
+  trying: true,
+  nextIn: null,
+  offline: false,
+  ...more,
+});
+
+/** What the window asked of the machines: retry, disconnect, stop. */
+export const remoteCalls = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __remoteCalls?: string[] }).__remoteCalls ?? []);
+
 /** The row of a palette step that offers choices, by its label. */
 export const paletteChoice = (page: Page, label: string) =>
   page
@@ -382,6 +406,12 @@ export async function installFakeCore(
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const remotes = { reachable: new Set(["lab", "ada@lab"]) };
+      // A pty on another machine is named with its host, as the app names
+      // it.
+      const ptyOn = (project: string | undefined, id: string) => {
+        const host = project?.startsWith("ssh://") ? project.slice(6).split(/[/#]/)[0] : null;
+        return host === null ? id : `ssh://${host}#${id}`;
+      };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
       const remoteState = () =>
@@ -1536,14 +1566,14 @@ export async function installFakeCore(
           handler: Parameters<FakeIntegrated["subscribe"]>[0],
         ) => integrated().subscribe(handler),
         spawn: async (
-          spawnOptions: { agent?: string; session?: string; token?: string; bringBack?: boolean },
+          spawnOptions: { agent?: string; project?: string; session?: string; token?: string; bringBack?: boolean },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
           // A Claude Code conversation held where it went back is refused a
           // terminal unless the user agreed, as the core refuses it.
           if (spawnOptions.agent === "claude-code" && spawnOptions.session !== undefined)
             integrated().terminalResume(spawnOptions.session, spawnOptions.bringBack === true);
-          const ptyId = `pty-${++ptyCount}`;
+          const ptyId = ptyOn(spawnOptions.project, `pty-${++ptyCount}`);
           agentPtys.add(ptyId);
           // Antigravity CLI mints its own id, which the core hands the row
           // only once the agent has told it, through `__identify`.
@@ -1565,11 +1595,14 @@ export async function installFakeCore(
         },
         // A shell draws its prompt a moment after it is up.
         spawnShell: async (
-          _options: unknown,
+          options: { project?: string },
           onOutput: (bytes: Uint8Array) => void,
         ) => {
           setTimeout(() => onOutput(new TextEncoder().encode("$ ")), 20);
-          return `pty-${++ptyCount}`;
+          const ptyId = ptyOn(options.project, `pty-${++ptyCount}`);
+          const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void> };
+          (w.__outputs ??= {})[ptyId] = onOutput;
+          return ptyId;
         },
         // What was written to a pty, for a test to read back.
         write: async (id: string, data: string) => {

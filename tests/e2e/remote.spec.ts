@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, startNew } from "./fake";
+import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
 
 /**
  * A project on another machine. The fake core plays two ways in: `lab`,
@@ -120,28 +120,43 @@ test.describe("a remote project", () => {
     await expect(page.getByTestId("remote-token")).toBeFocused();
   });
 
-  test("a connection going away ends the sessions on it and says why", async ({
+  test("a connection going away leaves its sessions waiting, dimmed, until it is back", async ({
     page,
   }) => {
     await installFakeCore(page, { open: ["ssh://lab/home/ada/dev/demo"] });
     await page.goto("/");
     await page.getByTestId("new-session").click();
     await startNew(page);
-    await expect(page.locator(SESSIONS)).toContainText("running");
-    await page.evaluate(() =>
-      (
-        window as unknown as { __remoteClosed: (c: unknown) => void }
-      ).__remoteClosed({
-        host: "lab",
-        reason: "the connection closed: Connection reset by peer",
-      }),
-    );
-    await expect(page.getByTestId("project-error")).toContainText(
-      "lab: the connection closed",
-    );
-    // The notice stays until dismissed; it is not in the way after that.
-    await page.getByTestId("project-error-dismiss").click();
-    await expect(page.getByTestId("project-error")).toHaveCount(0);
+    const row = page.getByTestId("session-row");
+    await expect(row).toHaveCount(1);
+
+    await tellRemote(page, dropped("lab"));
+    await expect(row.getByTestId("session-off")).toHaveText("Reconnecting");
+    const dimmed = await row.evaluate((el) => Number(getComputedStyle(el).opacity));
+    expect(dimmed).toBeLessThan(1);
+    // The first try runs at once and says nothing more.
+    await expect(page.getByTestId("reach-line")).toHaveCount(0);
+
+    await tellRemote(page, dropped("lab", { tries: 1, trying: false, nextIn: 20_000 }));
+    const line = page.getByTestId("reach-line");
+    await expect(line).toBeVisible();
+    await expect(line).toContainText("Can't reach lab. Its sessions keep running there.");
+    await expect(page.getByTestId("reach-status")).toHaveText(/Next try in (20|19) s/);
+    // It sits right under its project's row.
+    const head = await page.locator('[data-row="project:ssh://lab/home/ada/dev/demo"]').boundingBox();
+    const under = await line.boundingBox();
+    expect(under!.y).toBeGreaterThanOrEqual(head!.y + head!.height - 1);
+    expect(under!.y).toBeLessThan(head!.y + head!.height + 12);
+
+    await page.getByTestId("reach-action").click();
+    expect(await remoteCalls(page)).toContain("retry lab");
+    await expect(page.getByTestId("reach-status")).toHaveText("Trying now");
+    await expect(page.getByTestId("reach-action")).toBeDisabled();
+
+    await tellRemote(page, { host: "lab", state: "connected", resumed: true, ended: [] });
+    await expect(page.getByTestId("reach-line")).toHaveCount(0);
+    await expect(row.getByTestId("session-off")).toHaveCount(0);
+    expect(await row.evaluate((el) => Number(getComputedStyle(el).opacity))).toBe(1);
   });
 });
 
