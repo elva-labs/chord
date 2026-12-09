@@ -366,10 +366,12 @@ impl Hub {
 
     /// Keeps the size `client`'s window wants a pty at. One that typed in
     /// it or was clicked in it sets the pty's size; one that only measured
-    /// it sets it only where no other window has.
+    /// it sets it only where no other window has. Answers with the size the
+    /// pty runs at and who set it, so a window that only measured learns
+    /// it is drawn at another's.
     fn pty_resize(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
         let asked: ResizeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
-        let applied = {
+        let (applied, runs) = {
             let mut state = self.lock();
             let Some((key, who)) = state
                 .clients
@@ -394,7 +396,12 @@ impl Hub {
             if takes {
                 sizes.active = Some(key);
             }
-            takes.then_some(who)
+            let runs = sizes
+                .active
+                .as_ref()
+                .and_then(|key| sizes.each.get(key))
+                .map(|size| json!({ "cols": size.cols, "rows": size.rows, "by": size.who }));
+            (takes.then_some(who), runs)
         };
         if let Some(who) = applied {
             core.pty_resize(&asked.id, asked.cols, asked.rows)?;
@@ -403,7 +410,7 @@ impl Hub {
                 json!({ "id": asked.id, "cols": asked.cols, "rows": asked.rows, "by": who }),
             );
         }
-        Ok(Value::Null)
+        Ok(runs.unwrap_or(Value::Null))
     }
 
     /// Lets go of what clients no longer there held: the files they
@@ -2214,7 +2221,13 @@ mod tests {
         resize(on_studio, 2, 80, 24, false);
         resize(on_studio, 3, 90, 20, true);
         resize(on_laptop, 3, 120, 40, false);
-        answer_to(&laptop, 3);
+        // Laptop only measured, so it is told it runs at studio's size.
+        let runs = &answer_to(&laptop, 3)["result"];
+        assert_eq!(
+            (runs["cols"].as_u64(), runs["rows"].as_u64()),
+            (Some(90), Some(20))
+        );
+        assert_eq!(runs["by"]["label"], "studio");
         let heard = studio.until(|lines| sized(lines, &pty).len() == 2);
         assert_eq!(
             sized(&heard, &pty),

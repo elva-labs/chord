@@ -16,14 +16,14 @@
  */
 
 import { core, type About, type By, type ClientsNews, type RunningEntry } from "$lib/core";
-import { clients, here } from "$lib/computers.svelte";
+import { clients, heardSized, here, resetSizes } from "$lib/computers.svelte";
 import { handleOf, readAgain, reattach } from "$lib/integrated.svelte";
 import { hostOf } from "$lib/remote.svelte";
 import { reopened, sessions, takeUpTerminal, takingUpPty } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
 import { isOpen, workspace } from "$lib/workspace.svelte";
 
-export { clients, elsewhere, othersNamed, othersOn } from "$lib/computers.svelte";
+export { clients, elsewhere, othersNamed, othersOn, sizedElsewhere } from "$lib/computers.svelte";
 
 /** Takes in which computers are connected to a machine. */
 export function heardClients(news: ClientsNews) {
@@ -137,7 +137,8 @@ export async function adoptFrom(host: string) {
 }
 
 /** Follows the other computers for as long as the window is open: who is
-    connected, what they start, and each machine a project here is on as
+    connected, whose window each terminal is sized for, what they start,
+    and each machine a project here is on as
     it is reached or opened. `ready` settles once the window has brought
     back its own rows, which come first. */
 export async function followClients(ready: Promise<unknown>): Promise<() => void> {
@@ -147,6 +148,7 @@ export async function followClients(ready: Promise<unknown>): Promise<() => void
   await ready.catch(() => {});
   const offs = await Promise.all([
     core().onClients(heardClients),
+    core().onPtySized(heardSized),
     core().onStarted((entry) => {
       if (following) adopt(entry);
     }),
@@ -177,5 +179,6 @@ export async function followClients(ready: Promise<unknown>): Promise<() => void
 export function resetClients(me: By | null = null, follow = false) {
   clients.me = me;
   clients.byHost = {};
+  resetSizes();
   following = follow;
 }

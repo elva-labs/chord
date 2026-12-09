@@ -469,3 +469,90 @@ test.describe("terminals on a machine across a restart", () => {
     );
   });
 });
+
+test.describe("another computer connected to the machine", () => {
+  const STUDIO = { client: "c-studio", label: "studio", since: 2 };
+  const LAPTOP = { client: "c-laptop", label: "laptop", since: 1 };
+
+  async function studioJoins(page: Page) {
+    await page.waitForFunction(() => (window as unknown as { __clients?: unknown }).__clients !== undefined);
+    await page.evaluate(
+      ({ host, clients }) => (window as unknown as { __clients: (news: unknown) => void }).__clients({ host, clients }),
+      { host: HOST, clients: [LAPTOP, STUDIO] },
+    );
+  }
+
+  test("is said at the top of the host's menu and in the Stop sessions sheet", async ({ page }) => {
+    await terminal(page);
+    await menu(page);
+    await expect(page.getByTestId("project-menu-also")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await studioJoins(page);
+    await menu(page);
+    await expect(page.getByTestId("project-menu-also")).toHaveText("Also connected from studio");
+    await expect(page.getByTestId("project-menu-stop-sessions")).toContainText("End its 1 session there, for studio too.");
+    await page.getByTestId("project-menu-stop-sessions").click();
+    await expect(page.getByTestId("stop-sessions")).toContainText("studio is following it too.");
+  });
+
+  test("whose window a terminal is sized for draws it at that size, says so, and Fit here sizes it here", async ({ page }) => {
+    await terminal(page);
+    await studioJoins(page);
+    const id = `ssh://${HOST}#pty-1`;
+    const grid = () =>
+      page.evaluate(
+        () => {
+          const t = (window as unknown as { __CHORD_TERMINALS__: Record<string, { cols: number; rows: number }> })
+            .__CHORD_TERMINALS__;
+          const one = Object.values(t)[0];
+          return [one.cols, one.rows];
+        },
+      );
+    const own = await grid();
+    const sized = (by: typeof STUDIO | typeof LAPTOP, cols: number, rows: number) =>
+      page.evaluate(
+        (one) => (window as unknown as { __ptySized: (sized: unknown) => void }).__ptySized(one),
+        { id, cols, rows, by: { client: by.client, label: by.label } },
+      );
+    // Studio typed in it, at a size of its own.
+    await sized(STUDIO, 60, 12);
+    const strip = page.getByTestId("terminal-sized");
+    await expect(strip).toHaveText("Sized for the window on studio.Fit here");
+    await expect.poll(grid).toEqual([60, 12]);
+    // Fit here tells the machine this window's size, as used here.
+    await strip.getByText("Fit here").click();
+    const here = () =>
+      page.evaluate(() => (window as unknown as { __sizedHere?: { cols: number; rows: number }[] }).__sizedHere ?? []);
+    await expect.poll(async () => (await here()).map((one) => [one.cols, one.rows])).toEqual([own]);
+    await sized(LAPTOP, own[0], own[1]);
+    await expect(strip).toHaveCount(0);
+    await expect.poll(grid).toEqual(own);
+    // Sized for studio again, a key typed here sizes it here too.
+    await sized(STUDIO, 60, 12);
+    await expect(strip).toBeVisible();
+    await page.locator(".xterm").first().click();
+    await expect.poll(async () => (await here()).length).toBe(2);
+    await page.keyboard.type("l");
+    await expect.poll(async () => (await here()).length).toBe(3);
+  });
+
+  test("a window that only measured learns from the machine it is sized for another", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.addInitScript(
+      ({ id, studio }) => {
+        (window as unknown as { __ptyRuns: Record<string, unknown> }).__ptyRuns = {
+          [id]: { cols: 50, rows: 10, by: studio },
+        };
+      },
+      { id: `ssh://${HOST}#pty-1`, studio: { client: STUDIO.client, label: STUDIO.label } },
+    );
+    await page.goto("/");
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    await expect(page.getByTestId("terminal-sized")).toContainText("Sized for the window on studio.");
+    // Measuring alone never takes the size from studio.
+    expect(
+      await page.evaluate(() => (window as unknown as { __sizedHere?: unknown[] }).__sizedHere ?? []),
+    ).toEqual([]);
+  });
+});

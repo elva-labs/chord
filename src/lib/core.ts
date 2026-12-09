@@ -1947,6 +1947,19 @@ export type RemoteState =
       ended: string[];
     };
 
+/** The size a terminal on a machine runs at, and the computer whose
+    window it is sized for. */
+export interface PtySize {
+  cols: number;
+  rows: number;
+  by: By;
+}
+
+/** A terminal on a machine was sized for a window, by its pty id. */
+export interface PtySized extends PtySize {
+  id: string;
+}
+
 /** The machine stopped a session or closed a terminal after its idle
     limit with no window attached. */
 export interface IdleStopped {
@@ -3748,7 +3761,14 @@ export interface Core {
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   write(id: string, data: string): Promise<void>;
-  resize(id: string, cols: number, rows: number): Promise<void>;
+  /** Tells a pty the size its terminal is drawn at. `active` says it was
+      typed in or clicked here, which on a machine other computers reach
+      makes this the window the pty is sized for; a size only measured is
+      kept and used where no other window set one. Answers the size the
+      pty runs at on such a machine, and null elsewhere. */
+  resize(id: string, cols: number, rows: number, active?: boolean): Promise<PtySize | null>;
+  /** A terminal on a machine was sized for one window: by its pty id. */
+  onPtySized(handler: (sized: PtySized) => void): Promise<() => void>;
   kill(id: string): Promise<void>;
   /** Where the process is working now. Null when the OS will not say. */
   ptyCwd(id: string): Promise<string | null>;
@@ -4640,7 +4660,11 @@ const tauriCore: Core = {
   },
 
   write: (id, data) => invoke("pty_write", { id, data }),
-  resize: (id, cols, rows) => invoke("pty_resize", { id, cols, rows }),
+  resize: (id, cols, rows, active = false) =>
+    invoke<PtySize | null>("pty_resize", { id, cols, rows, active }),
+  async onPtySized(handler) {
+    return listen<PtySized>("pty_sized", (event) => handler(event.payload));
+  },
   kill: (id) => invoke("pty_kill", { id }),
   ptyCwd: (id) => invoke<string | null>("pty_cwd", { id }),
   ptyProcesses: (id) => invoke<Process[]>("pty_processes", { id }),
@@ -5263,7 +5287,12 @@ const detachedCore: Core = {
     return () => {};
   },
   async write() {},
-  async resize() {},
+  async resize() {
+    return null;
+  },
+  async onPtySized() {
+    return () => {};
+  },
   async kill() {},
   async ptyProcesses() {
     return [];

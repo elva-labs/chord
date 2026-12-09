@@ -5,8 +5,11 @@ import {
   conductsHere,
   elsewhere,
   heardAsking,
+  heardSized,
   here,
   othersNamed,
+  resetSizes,
+  sizedElsewhere,
   theOtherOn,
   waitsThere,
 } from "$lib/computers.svelte";
@@ -22,6 +25,20 @@ const M2 = "22222222-2222-4222-8222-222222222222";
 beforeEach(() => {
   clients.me = LAPTOP;
   clients.byHost = {};
+  resetSizes();
+});
+
+describe("the window a terminal is sized for", () => {
+  it("is said where it is another computer's, with its size, and not where it is this one's", () => {
+    const id = "ssh://lab#pty-1";
+    expect(sizedElsewhere(id)).toBeNull();
+    expect(sizedElsewhere(null)).toBeNull();
+    heardSized({ id, cols: 90, rows: 20, by: STUDIO });
+    expect(sizedElsewhere(id)).toEqual({ cols: 90, rows: 20, label: "studio" });
+    expect(sizedElsewhere("ssh://lab#pty-2")).toBeNull();
+    heardSized({ id, cols: 120, rows: 40, by: LAPTOP });
+    expect(sizedElsewhere(id)).toBeNull();
+  });
 });
 
 describe("which computer an action came from", () => {

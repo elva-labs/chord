@@ -1718,11 +1718,22 @@ export async function installFakeCore(
         },
         // Every size a pty is told, for a test to count the layouts its
         // terminal was measured in: a fit that changes nothing sends nothing.
-        resize: async (id: string, cols: number, rows: number) => {
+        // What a resize answers comes from `__ptyRuns` by pty id, as a
+        // machine other computers reach answers the size it runs at; the
+        // ones a click or a key sent are kept in `__sizedHere`.
+        resize: async (id: string, cols: number, rows: number, active?: boolean) => {
           const w = window as unknown as {
             __resizes?: { id: string; cols: number; rows: number }[];
+            __sizedHere?: { id: string; cols: number; rows: number }[];
+            __ptyRuns?: Record<string, unknown>;
           };
           (w.__resizes ??= []).push({ id, cols, rows });
+          if (active) (w.__sizedHere ??= []).push({ id, cols, rows });
+          return w.__ptyRuns?.[id] ?? null;
+        },
+        onPtySized: async (handler: (sized: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__ptySized = handler;
+          return () => {};
         },
         kill: async (id: string) => {
           const w = window as unknown as { __killed?: string[] };
