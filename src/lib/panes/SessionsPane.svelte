@@ -1138,6 +1138,10 @@
     for (const project of split.active) {
       const path = project.path;
       out.push({ id: `project:${path}`, run: () => pickProject(path) });
+      // The quiet line of a machine out of reach is a stop of its own, so
+      // Try now and Connect are in the keyboard's reach.
+      const reach = reachOf(path);
+      if (reach !== null) out.push({ id: `reach:${path}`, run: () => void (reach.resting || tryNow(reach.host)) });
       out.push(...body(path));
     }
     if (split.inactive.length > 0) {
@@ -2877,7 +2881,7 @@
 {#snippet reachLine(path: string)}
   {@const reach = reachOf(path)}
   {#if reach !== null}
-    <div class="reach" data-testid="reach-line">
+    <div class="reach" class:cursor={current === `reach:${path}`} data-row="reach:{path}" data-testid="reach-line">
       <p class="reach-text">{reach.text}</p>
       <div class="reach-foot">
         {#if reach.status !== null}
@@ -3961,7 +3965,7 @@
     background: var(--surface-2);
     font-size: var(--label-size);
     line-height: 1.4;
-    color: var(--ink-1);
+    color: var(--ink-2);
   }
 
   .reach-text {
@@ -3987,7 +3991,7 @@
     border: 1px solid var(--rule-strong);
     border-radius: var(--radius);
     background: var(--pane-bg);
-    color: var(--ink-1);
+    color: var(--ink);
     font: inherit;
     cursor: pointer;
   }
