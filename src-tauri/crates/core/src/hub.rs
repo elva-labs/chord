@@ -156,6 +156,11 @@ const CONDUCT_ANSWERS: &[&str] = &["conduct_answer", "browser_answer", "settings
 /// `{ id, asking, conductor, session }`.
 pub const CONDUCT_ASKING: &str = "conduct_asking";
 
+/// The event that says the size a pty runs at and the client whose
+/// window set it: `{ id, cols, rows, by }`. A pty has one size: that of
+/// the window that last typed in it or was clicked in it.
+pub const PTY_SIZED: &str = "pty_sized";
+
 /// How long a call with no deadline is kept open with no answer.
 const OPEN_KEPT: Duration = Duration::from_secs(60 * 60);
 
@@ -204,6 +209,8 @@ pub struct Hub {
     state: Mutex<State>,
     /// What each start said of what it started, once the core is made.
     starts: std::sync::OnceLock<Arc<crate::running::Running>>,
+    /// The core the hub serves, for what it does once a client has gone.
+    core: std::sync::OnceLock<Weak<Core>>,
     /// The hub itself, for the threads and pty outputs it hands out.
     me: Weak<Hub>,
 }
@@ -227,6 +234,53 @@ struct State {
     told: Vec<Present>,
     /// The [`CONDUCTED`] calls not answered yet, by id.
     open: HashMap<String, Open>,
+    /// The files each client's viewer shows, by the client's key.
+    watched: HashMap<String, Vec<std::path::PathBuf>>,
+    /// Each pty's sizes, one per client that measured it, by pty.
+    sizes: HashMap<String, Sizes>,
+}
+
+/// The sizes the clients' windows want a pty at, and whose it runs at.
+#[derive(Default)]
+struct Sizes {
+    each: HashMap<String, Size>,
+    /// The key of the client whose size the pty runs at.
+    active: Option<String>,
+}
+
+struct Size {
+    cols: u16,
+    rows: u16,
+    /// When the client last typed in it or clicked it, or measured it.
+    at: Instant,
+    who: By,
+}
+
+#[derive(Deserialize)]
+struct ResizeParams {
+    id: String,
+    cols: u16,
+    rows: u16,
+    /// Whether the window typed in it or was clicked in it; a window that
+    /// says nothing of it is taken as one that did.
+    #[serde(default)]
+    active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ShownParams {
+    #[serde(default)]
+    files: Vec<std::path::PathBuf>,
+}
+
+/// What the hub keys a client's own state by: its id, so a reconnect keeps
+/// it, or for a client with none, its connection.
+fn key_of(client: &Client) -> String {
+    if client.who.client.is_empty() {
+        format!("#{}", client.id)
+    } else {
+        client.who.client.clone()
+    }
 }
 
 /// A [`CONDUCTED`] call not answered yet.
@@ -274,8 +328,11 @@ impl Hub {
                 leaving: HashMap::new(),
                 told: Vec::new(),
                 open: HashMap::new(),
+                watched: HashMap::new(),
+                sizes: HashMap::new(),
             }),
             starts: std::sync::OnceLock::new(),
+            core: std::sync::OnceLock::new(),
             me: me.clone(),
         })
     }
@@ -284,10 +341,117 @@ impl Hub {
         self.state.lock().expect("hub lock")
     }
 
-    /// Gives the hub what each start said of what it started, by which it
-    /// finds the client that started a calling session.
-    pub fn know_starts(&self, starts: Arc<crate::running::Running>) {
-        let _ = self.starts.set(starts);
+    /// Gives the hub the core it serves: what each start said of what it
+    /// started, by which it finds the client that started a calling
+    /// session, and the core itself, for what a client leaving undoes.
+    pub fn know_core(&self, core: &Arc<Core>) {
+        let _ = self.starts.set(core.starts());
+        let _ = self.core.set(Arc::downgrade(core));
+    }
+
+    /// Keeps the files `client`'s viewer shows and watches every client's.
+    fn watch_shown(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
+        let shown: ShownParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let union = {
+            let mut state = self.lock();
+            let Some(key) = state.clients.get(&client).map(key_of) else {
+                return Ok(Value::Null);
+            };
+            state.watched.insert(key, shown.files);
+            watched_union(&state)
+        };
+        core.watch_shown(&union);
+        Ok(Value::Null)
+    }
+
+    /// Keeps the size `client`'s window wants a pty at. One that typed in
+    /// it or was clicked in it sets the pty's size; one that only measured
+    /// it sets it only where no other window has.
+    fn pty_resize(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
+        let asked: ResizeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let applied = {
+            let mut state = self.lock();
+            let Some((key, who)) = state
+                .clients
+                .get(&client)
+                .map(|c| (key_of(c), c.who.clone()))
+            else {
+                return Ok(Value::Null);
+            };
+            let sizes = state.sizes.entry(asked.id.clone()).or_default();
+            sizes.each.insert(
+                key.clone(),
+                Size {
+                    cols: asked.cols,
+                    rows: asked.rows,
+                    at: Instant::now(),
+                    who: who.clone(),
+                },
+            );
+            let takes = asked.active.unwrap_or(true)
+                || sizes.active.is_none()
+                || sizes.active.as_deref() == Some(key.as_str());
+            if takes {
+                sizes.active = Some(key);
+            }
+            takes.then_some(who)
+        };
+        if let Some(who) = applied {
+            core.pty_resize(&asked.id, asked.cols, asked.rows)?;
+            self.emit(
+                PTY_SIZED,
+                json!({ "id": asked.id, "cols": asked.cols, "rows": asked.rows, "by": who }),
+            );
+        }
+        Ok(Value::Null)
+    }
+
+    /// Lets go of what clients no longer there held: the files they
+    /// watched, and their sizes of each pty, where a pty that ran at one
+    /// goes to the size of the window that set one latest.
+    fn forget_gone(&self) {
+        let (union, resized) = {
+            let mut state = self.lock();
+            let mut there: Vec<String> = state.clients.values().map(key_of).collect();
+            there.extend(state.leaving.keys().cloned());
+            let before = state.watched.len();
+            state.watched.retain(|key, _| there.contains(key));
+            let union = (state.watched.len() != before).then(|| watched_union(&state));
+            let mut resized = Vec::new();
+            for (pty, sizes) in state.sizes.iter_mut() {
+                sizes.each.retain(|key, _| there.contains(key));
+                let gone = sizes
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| !sizes.each.contains_key(active));
+                if !gone {
+                    continue;
+                }
+                sizes.active = sizes
+                    .each
+                    .iter()
+                    .max_by_key(|(_, size)| size.at)
+                    .map(|(key, _)| key.clone());
+                if let Some(size) = sizes.active.as_ref().and_then(|key| sizes.each.get(key)) {
+                    resized.push((pty.clone(), size.cols, size.rows, size.who.clone()));
+                }
+            }
+            (union, resized)
+        };
+        let Some(core) = self.core.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Some(union) = union {
+            core.watch_shown(&union);
+        }
+        for (pty, cols, rows, who) in resized {
+            if core.pty_resize(&pty, cols, rows).is_ok() {
+                self.emit(
+                    PTY_SIZED,
+                    json!({ "id": pty, "cols": cols, "rows": rows, "by": who }),
+                );
+            }
+        }
     }
 
     /// The client to carry out a call the session `session` made: the one
@@ -559,6 +723,8 @@ impl Hub {
                 state.empty_since = Some(Instant::now());
             }
             self.left(&mut state, &[gone]);
+            drop(state);
+            self.forget_gone();
         }
     }
 
@@ -605,6 +771,7 @@ impl Hub {
                     let changed = hub.lock().changed(Instant::now());
                     hub.tell_clients(changed);
                     hub.hand_over();
+                    hub.forget_gone();
                 }
             });
         if spawned.is_err() {
@@ -687,6 +854,10 @@ impl Hub {
             self.pty_attach(client, request.params)
         } else if request.method == CONDUCT_ASKING {
             self.asking(client, &request.params)
+        } else if request.method == "watch_shown" {
+            self.watch_shown(core, client, request.params)
+        } else if request.method == "pty_resize" {
+            self.pty_resize(core, client, request.params)
         } else {
             let hub = self.me.clone();
             let make_output = move |id: &str| -> Output {
@@ -960,6 +1131,7 @@ impl Hub {
     /// as leaves room for events, and the ring stays, with nobody attached,
     /// while the end is in the log.
     fn end_ring(&self, state: &mut State, pty: &str, seq: u64, mut end: Value) {
+        state.sizes.remove(pty);
         let State { clients, rings, .. } = state;
         let Some(ring) = rings.get_mut(pty) else {
             return;
@@ -1142,6 +1314,14 @@ impl Hub {
         drop(state);
         run(closers);
     }
+}
+
+/// Every file any client's viewer shows, each once.
+fn watched_union(state: &State) -> Vec<std::path::PathBuf> {
+    let mut union: Vec<std::path::PathBuf> = state.watched.values().flatten().cloned().collect();
+    union.sort();
+    union.dedup();
+    union
 }
 
 fn run(closers: Vec<Closer>) {
@@ -1854,8 +2034,8 @@ mod tests {
     fn a_conductor_call_is_carried_out_by_the_client_that_started_the_caller() {
         crate::scratch::isolate();
         let hub = Hub::new(Limits::default());
-        let core = Core::new(hub.clone());
-        hub.know_starts(core.starts());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
         let (laptop, studio) = (Lines::default(), Lines::default());
         let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
         let (on_studio, _) = join_as(&hub, &studio, "studio");
@@ -1921,8 +2101,8 @@ mod tests {
     fn a_call_whose_conductor_leaves_is_handed_to_the_one_there_longest() {
         crate::scratch::isolate();
         let hub = Hub::new(Limits::default());
-        let core = Core::new(hub.clone());
-        hub.know_starts(core.starts());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
         let (laptop, studio, box_) = (Lines::default(), Lines::default(), Lines::default());
         join_as(&hub, &laptop, "laptop");
         let (on_studio, _) = join_as(&hub, &studio, "studio");
@@ -1977,6 +2157,96 @@ mod tests {
             [""]
         );
         assert!(!hub.lock().open.contains_key("w-1"));
+    }
+
+    /// The sizes told of `pty`, each with the label of the client that
+    /// set it.
+    fn sized(lines: &[Value], pty: &str) -> Vec<(u64, u64, String)> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == PTY_SIZED && line["payload"]["id"] == pty)
+            .map(|line| {
+                let payload = &line["payload"];
+                (
+                    payload["cols"].as_u64().unwrap(),
+                    payload["rows"].as_u64().unwrap(),
+                    payload["by"]["label"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pty_runs_at_the_size_of_the_window_used_last_and_each_watches_its_own_files() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(
+                "pty_shell",
+                1,
+                json!({"project": "/tmp", "cols": 80, "rows": 24}),
+            ),
+        );
+        let pty = answer_to(&laptop, 1)["result"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let resize = |client, id, cols: u16, rows: u16, active: bool| {
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    "pty_resize",
+                    id,
+                    json!({ "id": pty, "cols": cols, "rows": rows, "active": active }),
+                ),
+            )
+        };
+        resize(on_laptop, 2, 100, 30, true);
+        resize(on_studio, 2, 80, 24, false);
+        resize(on_studio, 3, 90, 20, true);
+        resize(on_laptop, 3, 120, 40, false);
+        answer_to(&laptop, 3);
+        let heard = studio.until(|lines| sized(lines, &pty).len() == 2);
+        assert_eq!(
+            sized(&heard, &pty),
+            [
+                (100, 30, "laptop".to_string()),
+                (90, 20, "studio".to_string())
+            ]
+        );
+        hub.serve(
+            &core,
+            on_laptop,
+            ask("watch_shown", 4, json!({ "files": ["/tmp/a"] })),
+        );
+        hub.serve(
+            &core,
+            on_studio,
+            ask("watch_shown", 4, json!({ "files": ["/tmp/b", "/tmp/a"] })),
+        );
+        answer_to(&studio, 4);
+        let union = |hub: &Hub| watched_union(&hub.lock());
+        assert_eq!(
+            union(&hub),
+            [std::path::PathBuf::from("/tmp/a"), "/tmp/b".into()]
+        );
+        // Studio gone, the pty goes back to the size laptop last measured,
+        // and laptop's files alone are watched.
+        hub.leave(on_studio);
+        let heard = laptop.until(|lines| sized(lines, &pty).len() == 3);
+        assert_eq!(sized(&heard, &pty)[2], (120, 40, "laptop".to_string()));
+        assert_eq!(union(&hub), [std::path::PathBuf::from("/tmp/a")]);
+        hub.serve(&core, on_laptop, ask("pty_kill", 5, json!({ "id": pty })));
+        answer_to(&laptop, 5);
     }
 
     #[test]

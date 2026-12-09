@@ -2654,17 +2654,21 @@ async fn pty_resize(
     id: String,
     cols: u16,
     rows: u16,
+    active: Option<bool>,
 ) -> Result<(), String> {
     match route(&id) {
         Route::Local(id) => core.pty_resize(&id, cols, rows),
         Route::Remote { host, rest } => {
             let remotes = Arc::clone(&remotes);
+            // A machine other computers' windows reach sizes a terminal to
+            // the window used last: whether this one was is said.
+            let active = active.unwrap_or(true);
             blocking(move || {
                 remotes
                     .connection(&host)?
                     .call(
                         "pty_resize",
-                        json!({ "id": rest, "cols": cols, "rows": rows }),
+                        json!({ "id": rest, "cols": cols, "rows": rows, "active": active }),
                     )
                     .map(|_| ())
             })
