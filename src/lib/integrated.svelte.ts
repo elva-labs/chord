@@ -195,7 +195,8 @@ export type SignInState =
 export class Link {
   /** The core's id for the session, while it runs. */
   handle = $state<string | null>(null);
-  conversation: Conversation;
+  /** Made anew when the session is read again from its machine. */
+  conversation = $state() as Conversation;
   /** The start was refused because the folder is not trusted yet. */
   untrusted = $state(false);
   /** A start, a trust or an attach is on its way. */
@@ -1732,6 +1733,40 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     if (link.attaching === attaching) link.attaching = null;
   });
   return attempt;
+}
+
+/**
+ * Reads a session again from its machine, which could not send what the
+ * window missed: the conversation is laid anew from the session's
+ * transcript and snapshot. With a line, the session was on screen, and the
+ * line is drawn where the thread was redrawn: after the message the turn
+ * that was cut off answered.
+ */
+export async function readAgain(key: string, handle: string, line: string | null): Promise<Reattached> {
+  const link = linkFor(key);
+  if (link.handle !== null && byHandle.get(link.handle) === key) byHandle.delete(link.handle);
+  link.handle = null;
+  const was = link.conversation;
+  const said = was.entries.filter((entry) => entry.kind === "user").length;
+  const fresh = new Conversation(clock);
+  fresh.keptTeamLines = was.keptTeamLines;
+  fresh.settings = was.settings;
+  link.conversation = fresh;
+  const how = await reattach(key, handle);
+  if (how === "up" && line !== null) fresh.readAgainAt(said, line);
+  if (how === "gone") {
+    const session = byKey(key);
+    if (session !== null) ended(session, link, null, false);
+  }
+  return how;
+}
+
+/** A session ended on its machine while the window was away from it. */
+export function endedAway(key: string) {
+  const link = links.get(key);
+  const session = byKey(key);
+  if (link === undefined || session === null || link.handle === null) return;
+  ended(session, link, null, false);
 }
 
 /** What goes ahead of the user's words in a message to a session, and

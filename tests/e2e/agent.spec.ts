@@ -388,7 +388,11 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
           `${project}/${name}`,
         setSelection: async () => {},
         onOpenSettings: async () => () => {},
-        onRemoteClosed: async () => () => {},
+        onRemoteState: async () => () => {},
+        onIdleStopped: async () => () => {},
+        onPtyTruncated: async () => () => {},
+        remoteRetry: async () => {},
+        remoteStopSessions: async () => {},
         // The account hears of the window's sessions and of the ones that
         // leave the list for good, whose tokens are kept in `__sessionsGone`.
         accountSessionsHere: async () => {},

@@ -382,6 +382,10 @@ export async function installFakeCore(
       const state = { fixture, changed: null as unknown, opened };
       (window as unknown as Record<string, unknown>).__fixture = state;
       const remotes = { reachable: new Set(["lab", "ada@lab"]) };
+      const remoteCalls = () =>
+        ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
+      const remoteState = () =>
+        (window as unknown as { __remoteState?: (state: unknown) => void }).__remoteState;
 
       if (open.length > 0) {
         localStorage.setItem(
@@ -2431,10 +2435,41 @@ export async function installFakeCore(
             dirs: names.map((name) => ({ name, path: `${base}/${name}` })),
           };
         },
-        remoteDisconnect: async () => {},
+        // A machine's connection, as the app tells where it stands: a test
+        // drops it, brings it back with a tail or a resync, and sees what
+        // the window asked, through `__remoteState` and `__remoteCalls`.
+        remoteDisconnect: async (host: string) => {
+          remoteCalls().push(`disconnect ${host}`);
+          remoteState()?.({ host, state: "disconnected" });
+        },
         remoteForget: async () => {},
-        onRemoteClosed: async (handler: (closed: unknown) => void) => {
-          (window as unknown as Record<string, unknown>).__remoteClosed =
+        remoteRetry: async (host: string) => {
+          remoteCalls().push(`retry ${host}`);
+          remoteState()?.({
+            host,
+            state: "reconnecting",
+            kept: true,
+            tries: 1,
+            trying: true,
+            nextIn: null,
+            offline: false,
+          });
+        },
+        remoteStopSessions: async (host: string) => {
+          remoteCalls().push(`stop ${host}`);
+        },
+        onRemoteState: async (handler: (state: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__remoteState =
+            handler;
+          return () => {};
+        },
+        onIdleStopped: async (handler: (stopped: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__idleStopped =
+            handler;
+          return () => {};
+        },
+        onPtyTruncated: async (handler: (id: string) => void) => {
+          (window as unknown as Record<string, unknown>).__ptyTruncated =
             handler;
           return () => {};
         },

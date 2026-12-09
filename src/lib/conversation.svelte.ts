@@ -276,6 +276,8 @@ export type Entry =
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
   | { kind: "rewound"; key: string; at: number; undo: boolean }
+  /** Where the conversation was read again from its machine. */
+  | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
   | { kind: "team"; key: string; at: number; text: string };
 
@@ -1329,6 +1331,23 @@ export class Conversation {
         this.order.push(told.message);
       } else if (known.state === "sending") known.state = told.state === "queued" ? "queued" : "sent";
     }
+  }
+
+  /** Marks where the conversation was read again: after the `said`th
+      message the user sent, or at its end when it has fewer. */
+  readAgainAt(said: number, text: string) {
+    let seen = 0;
+    let at = this.entries.length;
+    for (const [index, entry] of this.entries.entries()) {
+      if (entry.kind !== "user") continue;
+      seen += 1;
+      if (seen === said) {
+        at = index + 1;
+        break;
+      }
+    }
+    const line: Entry = { kind: "reread", key: `e${++this.#entryCount}`, text };
+    this.entries = [...this.entries.slice(0, at), line, ...this.entries.slice(at)];
   }
 
   #push(entry: Entry): Entry {

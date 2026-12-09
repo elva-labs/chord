@@ -961,14 +961,21 @@ fn open_at(
     }
 }
 
-/// What resets a remote pty's terminal in the window where its bytes jump:
-/// a message on the same channel as its bytes, so it lands between them
-/// in order.
-pub fn reset_to(channel: tauri::ipc::Channel) -> OnReset {
+/// A remote pty's bytes jumped past what the window had: `{ id }`, the
+/// id with the host on. The terminal was reset before the bytes after it.
+pub const PTY_TRUNCATED: &str = "pty_truncated";
+
+/// What resets a remote pty's terminal in the window where its bytes jump,
+/// sent on the channel its bytes take so it lands between them in order:
+/// CAN ends whatever sequence the bytes before were inside, RIS resets the
+/// terminal and its scrollback, and the modes the bytes after start in
+/// follow. The window is told as well, to say the earlier output is gone.
+pub fn reset_to(app: AppHandle, host: &str, id: &str, channel: tauri::ipc::Channel) -> OnReset {
+    let id = with_host_id(host, id);
     Box::new(move |modes| {
-        let _ = channel.send(tauri::ipc::InvokeResponseBody::Json(
-            json!({ "reset": modes }).to_string(),
-        ));
+        let bytes = format!("\x18\x1bc{modes}").into_bytes();
+        let _ = channel.send(tauri::ipc::InvokeResponseBody::Raw(bytes));
+        let _ = app.emit(PTY_TRUNCATED, json!({ "id": id }));
     })
 }
 

@@ -138,6 +138,7 @@ async fn agent_detect(core: State<'_, Arc<Core>>, id: String) -> Result<Value, S
 async fn pty_spawn(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
     agent: String,
     project: String,
     cwd: Option<String>,
@@ -209,7 +210,7 @@ async fn pty_spawn(
             connection.attach_terminal(
                 &id,
                 to_channel(on_output.clone()),
-                Some(remote::reset_to(on_output)),
+                Some(remote::reset_to(app.clone(), &host, &id, on_output)),
             );
             Ok(json!({ "ptyId": with_host_id(&host, &id), "sessionId": spawned["sessionId"] }))
         }
@@ -1020,6 +1021,7 @@ async fn integrated_stop(
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
+    app: AppHandle,
     project: String,
     cols: u16,
     rows: u16,
@@ -1042,7 +1044,7 @@ async fn pty_shell(
             connection.attach_terminal(
                 &id,
                 to_channel(on_output.clone()),
-                Some(remote::reset_to(on_output)),
+                Some(remote::reset_to(app.clone(), &host, &id, on_output)),
             );
             Ok(Value::String(with_host_id(&host, &id)))
         }
