@@ -128,8 +128,9 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
   await page.getByTestId("start-agent").click();
   await startNew(page);
   const token = await firstToken(page);
-  const written = () =>
-    page.evaluate(() => ((window as unknown as { __written?: [string, string][] }).__written ?? []).length);
+  const writes = () =>
+    page.evaluate(() => (window as unknown as { __written?: [string, string][] }).__written ?? []);
+  const written = async () => (await writes()).length;
   // Typing reaches it while it is this machine's.
   await page.locator(".xterm").first().click();
   await page.keyboard.type("a");
@@ -146,12 +147,15 @@ test("a session still up here takes no keys once it went on elsewhere", async ({
   });
   await expect(page.getByTestId("moved-away")).toBeVisible();
   await expect(page.getByTestId("moved-machine")).toHaveText("on Studio MacBook");
+  // What the first key sent may still be on its way, so what is checked is
+  // that none of the later keys arrive, not that nothing more is written.
   const before = await written();
   // The pane keeps the focus it had: keys typed into it reach nothing.
   await page.keyboard.type("hello");
   await page.keyboard.press("Enter");
   await page.waitForTimeout(300);
-  expect(await written()).toBe(before);
+  const after = (await writes()).slice(before).map(([, data]) => data).join("");
+  expect(after).not.toMatch(/[helo\r]/);
 });
 
 test("offers the newer work when it was not taken by itself, and says once it is", async ({ page }) => {

@@ -3726,7 +3726,9 @@
     top: 0;
     z-index: 2;
     margin: 0;
-    padding: 0 var(--row-inset);
+    /* The right side keeps its button clear of the overlay scroll bar,
+       which takes the pointer over the list's last 19px. */
+    padding: 0 max(var(--row-inset), 12px) 0 var(--row-inset);
     border-radius: 0;
     background: var(--pane-bg);
   }
