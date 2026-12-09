@@ -41,7 +41,16 @@ pub struct Entry {
 /// The entries of what runs, by id.
 #[derive(Default)]
 pub struct Running {
-    entries: Mutex<HashMap<String, Entry>>,
+    entries: Mutex<Entries>,
+}
+
+#[derive(Default)]
+struct Entries {
+    by_id: HashMap<String, Entry>,
+    /// The client that first started a run under each conversation token,
+    /// kept while anything under the token is: a start again, as a restart
+    /// is, never moves it.
+    first: HashMap<String, String>,
 }
 
 impl Running {
@@ -57,36 +66,47 @@ impl Running {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |since| since.as_millis() as u64),
         };
-        self.lock().insert(id.to_string(), entry.clone());
+        let mut entries = self.lock();
+        let token = entry.about.get("token").and_then(Value::as_str);
+        let client = entry.started_by.as_ref().map(|by| by.client.as_str());
+        if let (Some(token), Some(client)) = (token, client.filter(|c| !c.is_empty())) {
+            entries
+                .first
+                .entry(token.to_string())
+                .or_insert_with(|| client.to_string());
+        }
+        entries.by_id.insert(id.to_string(), entry.clone());
         entry
     }
 
     /// The entry kept for `id`, if one is.
     pub fn get(&self, id: &str) -> Option<Entry> {
-        self.lock().get(id).cloned()
+        self.lock().by_id.get(id).cloned()
     }
 
-    /// The client that started the latest of what runs under the
-    /// conversation token `token`, where a client of a daemon did.
+    /// The client that first started what runs under the conversation
+    /// token `token`, where a client of a daemon did, whoever started it
+    /// again since.
     pub fn starter_of(&self, token: &str) -> Option<String> {
-        self.lock()
-            .values()
-            .filter(|entry| entry.about.get("token").and_then(Value::as_str) == Some(token))
-            .max_by_key(|entry| entry.started_at)
-            .and_then(|entry| entry.started_by.as_ref())
-            .map(|by| by.client.clone())
-            .filter(|client| !client.is_empty())
+        self.lock().first.get(token).cloned()
     }
 
     /// Drops every entry whose id `alive` does not hold, and hands back
     /// those left.
     pub fn keep(&self, alive: impl Fn(&str) -> bool) -> HashMap<String, Entry> {
         let mut entries = self.lock();
-        entries.retain(|id, _| alive(id));
-        entries.clone()
+        entries.by_id.retain(|id, _| alive(id));
+        let tokens: std::collections::HashSet<String> = entries
+            .by_id
+            .values()
+            .filter_map(|entry| entry.about.get("token").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        entries.first.retain(|token, _| tokens.contains(token));
+        entries.by_id.clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -124,5 +144,31 @@ mod tests {
         });
         assert_eq!(running.starter_of("t2").as_deref(), Some("c-1"));
         assert_eq!(running.starter_of("t3"), None);
+    }
+
+    #[test]
+    fn a_run_started_again_by_another_client_keeps_its_first_starter() {
+        let running = Running::default();
+        let by = |client: &str| By {
+            client: client.into(),
+            label: client.into(),
+        };
+        crate::caller::acting(Some(by("studio")), || {
+            running.started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        // Laptop starts it again, as a restart does: the run is still
+        // studio's to conduct, though laptop is named as its starter.
+        crate::caller::acting(Some(by("laptop")), || {
+            running.started("integrated", "int-2", json!({ "token": "lead" }))
+        });
+        running.keep(|id| id == "int-2");
+        assert_eq!(running.starter_of("lead").as_deref(), Some("studio"));
+        assert_eq!(running.get("int-2").unwrap().started_by, Some(by("laptop")));
+        // Once nothing runs under the token, the next start is its first.
+        running.keep(|_| false);
+        crate::caller::acting(Some(by("laptop")), || {
+            running.started("integrated", "int-3", json!({ "token": "lead" }))
+        });
+        assert_eq!(running.starter_of("lead").as_deref(), Some("laptop"));
     }
 }
