@@ -53,6 +53,7 @@ integrated_trust
 integrated_withdraw
 keep_media
 list_dirs
+manifest_folder
 manifest_harness_set
 manifest_harnesses
 media_gone

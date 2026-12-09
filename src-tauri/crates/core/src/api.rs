@@ -1592,6 +1592,16 @@ impl Core {
         ))
     }
 
+    /// The folder the manifest files are kept in on this machine, made
+    /// first where it is not there yet, so it can be shown.
+    pub fn manifest_folder(&self) -> Result<String, String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        let folder = crate::manifest::folder(home);
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("could not create {}: {error}", folder.display()))?;
+        Ok(folder.to_string_lossy().to_string())
+    }
+
     /// Turns the manifest in `file` on or off on this machine, as it is
     /// now. It takes effect on the next start.
     pub fn manifest_harness_set(&self, file: &str, on: bool) -> Result<(), String> {

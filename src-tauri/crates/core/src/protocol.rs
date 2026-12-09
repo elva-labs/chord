@@ -941,6 +941,7 @@ pub fn dispatch(
             value(core.detect(&p.id)?)
         }
         "manifest_harnesses" => value(core.manifest_harnesses()?),
+        "manifest_folder" => value(core.manifest_folder()?),
         "manifest_harness_set" => {
             let p: ManifestSwitchParams = parse(params)?;
             value(core.manifest_harness_set(&p.file, p.on)?)
@@ -1617,6 +1618,29 @@ mod tests {
             no_output,
         )
         .is_err());
+    }
+
+    #[test]
+    fn the_manifests_folder_is_made_when_it_is_asked_for() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifest-folder");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let folder = crate::manifest::folder(&home);
+        assert!(!folder.exists());
+        let answered = dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(answered, json!(folder.to_string_lossy()));
+        assert!(folder.is_dir());
+        std::fs::write(folder.join("wren.toml"), "kept").unwrap();
+        dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("wren.toml")).unwrap(),
+            "kept",
+            "a folder already there is left as it is"
+        );
     }
 
     #[test]

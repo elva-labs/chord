@@ -108,6 +108,31 @@ async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result
     blocking(move || core.setup_checks(fresh).and_then(value)).await
 }
 
+/// The manifest files on this machine, as the Setup tab lists them.
+#[tauri::command]
+async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_harnesses().and_then(value)).await
+}
+
+/// Turns the manifest in `file` on or off for the next start.
+#[tauri::command]
+async fn manifest_harness_set(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    on: bool,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_harness_set(&file, on)).await
+}
+
+/// The folder the manifest files are kept in, made where it is missing.
+#[tauri::command]
+async fn manifest_folder(core: State<'_, Arc<Core>>) -> Result<String, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_folder()).await
+}
+
 /// The harnesses the core on the machine `path` is on drives, described:
 /// this machine's when no path is given.
 #[tauri::command]
@@ -3947,6 +3972,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             setup_checks,
+            manifest_harnesses,
+            manifest_harness_set,
+            manifest_folder,
             welcome::welcome_continue,
             welcome::welcome_show,
             welcome::about_open,
