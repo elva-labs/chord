@@ -2387,7 +2387,8 @@ fn a_queued_delete_does_not_replace_a_running_persisted_backoff() {
 }
 
 /// Takes a snapshot of the checkout after writing `file` into it, before a
-/// sleep, and answers it.
+/// sleep, and answers it once the sessions pass the new row sets off has
+/// ended.
 fn snapshot_with(w: &SnapWorld, file: &str, running: bool) -> WorkSnapshot {
     fs::write(w.repo.join(file), format!("// {file}\n")).unwrap();
     w.clock.advance(MIN_INTERVAL_MS + 5_000);
@@ -2396,7 +2397,20 @@ fn snapshot_with(w: &SnapWorld, file: &str, running: bool) -> WorkSnapshot {
         .unwrap();
     assert!(w.here.sleeping(SETTLE));
     w.here.woke();
+    sessions_written(w);
     w.work_snapshot().0.expect("a snapshot")
+}
+
+/// Waits for a sessions pass to end at the clock's present time. Each pass
+/// notes its rows for snapshots, and a running row clears the checkout's
+/// turn-end trigger, so a pass still to come would undo a trigger a test
+/// sets after it. The clock moved on since the last pass, so one is due.
+fn sessions_written(w: &SnapWorld) {
+    let now = w.clock.now();
+    until("the sessions pass ended", || {
+        let slot = w.here.inner().slot();
+        !slot.held.writing && slot.held.written_at == Some(now)
+    });
 }
 
 fn stream_of(snap: &WorkSnapshot) -> Id {
@@ -2811,16 +2825,8 @@ fn a_snapshot_worker_that_panics_while_deleting_leaves_the_scheduler_free() {
     feed_taken_in(&w.here, &w.clock, due);
 
     // A snapshot of the checkout is due in the same pass as the delete.
-    fs::write(w.repo.join("v3.rs"), "// v3.rs\n").unwrap();
     let before = w.work_snapshot().0.and_then(|snap| snap.stream);
-    {
-        let now = w.clock.now();
-        let mut slot = w.here.inner().slot();
-        let entry = slot.snapshots.checkouts.values_mut().next().unwrap();
-        entry.ran_since_snapshot = true;
-        entry.turn_end_due = Some(now);
-        entry.last_taken_at = None;
-    }
+    snapshot_due(&w, "v3.rs");
     drop(held);
     w.here.run_snapshots_now();
     until("the worker died", || panicked.load(Ordering::SeqCst));
