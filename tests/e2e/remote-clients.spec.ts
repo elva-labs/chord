@@ -19,14 +19,24 @@ type Fake = {
   __started?: (entry: unknown) => void;
 };
 
-/** Studio starts a session in the project, and the window is told so.
-    Hands back the machine's id for it. */
-async function studioStarts(page: Page, token: string): Promise<string> {
+/** Studio starts a session in the project, and the window is told so;
+    with `resume`, it starts that conversation again, as a restart does.
+    Hands back the machine's id for it and the conversation's. */
+async function studioStarts(
+  page: Page,
+  token: string,
+  resume?: string,
+): Promise<{ id: string; conversation: string | null }> {
   await page.waitForFunction(() => (window as unknown as Fake).__started !== undefined);
   return page.evaluate(
-    ({ project, token, studio }) => {
+    ({ project, token, studio, resume }) => {
       const fake = window as unknown as Fake;
-      const started = fake.__integrated.start({ agent: "claude-code", project, token });
+      const started = fake.__integrated.start({
+        agent: "claude-code",
+        project,
+        token,
+        ...(resume === undefined ? {} : { session: resume }),
+      });
       const ready = fake.__integrated.events.findLast((e) => e.id === started.id && e.type === "ready");
       const sessionId = started.sessionId ?? ready?.sessionId ?? null;
       fake.__started?.({
@@ -36,9 +46,9 @@ async function studioStarts(page: Page, token: string): Promise<string> {
         sessionId,
         about: { kind: "integrated", project, agent: "claude-code", token, id: sessionId },
       });
-      return started.id;
+      return { id: started.id, conversation: sessionId };
     },
-    { project: PROJECT, token, studio: STUDIO },
+    { project: PROJECT, token, studio: STUDIO, resume },
   );
 }
 
@@ -52,7 +62,7 @@ test.describe("a session another computer started", () => {
   test("shows under its project, unread, and takes a message here", async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
     await page.goto("/");
-    const handle = await studioStarts(page, "tok-studio");
+    const { id: handle } = await studioStarts(page, "tok-studio");
     const row = page.getByTestId("session-row");
     await expect(row).toHaveCount(1);
     await expect(row.locator(".dot")).toHaveClass(/unread/);
@@ -67,9 +77,9 @@ test.describe("a session another computer started", () => {
   test("started again on studio stays live in its row", async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
     await page.goto("/");
-    await studioStarts(page, "tok-studio");
+    const first = await studioStarts(page, "tok-studio");
     await page.getByTestId("session-row").click();
-    const again = await studioStarts(page, "tok-studio");
+    const { id: again } = await studioStarts(page, "tok-studio", first.conversation ?? undefined);
     await expect(page.getByTestId("session-row")).toHaveCount(1);
     const field = page.getByTestId("composer-input");
     await field.fill("Still here");
