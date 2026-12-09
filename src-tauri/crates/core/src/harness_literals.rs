@@ -441,6 +441,7 @@ const REACHES_IN: &[(&str, usize)] = &[
     // Claude Code's history and carry hold what the others' share: the
     // quoting and keeping of a conversation's history, and reading a
     // program's version.
+    ("antigravity_carry.rs", 1),
     ("antigravity_history.rs", 1),
     ("codex_carry.rs", 1),
     ("codex_rollout.rs", 1),

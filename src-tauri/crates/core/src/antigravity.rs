@@ -831,6 +831,18 @@ fn conversations_dir(ctx: &LaunchCtx) -> Option<PathBuf> {
     )
 }
 
+/// Lays an empty stored conversation `id` under `home`, as Antigravity CLI
+/// keeps one, so a resume of it there is not refused.
+#[cfg(test)]
+pub(crate) fn store_conversation(home: &Path, id: &str) {
+    let conversations = home
+        .join(ANTIGRAVITY_DIR)
+        .join(crate::antigravity_index::CLI_DIR)
+        .join("conversations");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::write(conversations.join(format!("{id}.db")), b"").unwrap();
+}
+
 /// The version `agy --version` prints within `limit`, None where it cannot
 /// be run in time or prints none.
 pub(crate) fn agy_version_within(
