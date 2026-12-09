@@ -16,6 +16,7 @@ git_grep
 git_status
 git_unwatch
 git_watch
+goal_budget
 goal_clear
 goal_pause
 goal_resume
