@@ -325,6 +325,13 @@ unsaved closes without a question. There is no setting to turn
 the question off. How it is held for unsaved edits is in
 [the editor](editor.md#nothing-unsaved-goes-unasked).
 
+Sessions and shells on another machine do not stop with the app: the
+machine keeps them. They ask by the same rule, and the question says they
+keep running there and that Chord picks them up when it opens again,
+beside what here stops with the app. Its answers are Quit, Stop them and
+quit, which ends them on that machine first, or Stop all and quit when
+some run here too, and Cancel. See [remote](remote.md#when-the-connection-goes-away).
+
 On Windows and Linux the shortcut is <kbd>Ctrl</kbd><kbd>W</kbd> outside a
 terminal, which keeps it, since it deletes a word there;
 <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>W</kbd> closes from anywhere, a terminal
