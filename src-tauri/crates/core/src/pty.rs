@@ -44,15 +44,21 @@ struct Session {
     /// Whether the child is the user's shell, as in the terminal panel,
     /// rather than an agent or a command started on its own.
     shell: bool,
+    /// The last moment the child wrote output or was written to, or its
+    /// start where neither has happened.
+    active: Arc<Mutex<Instant>>,
 }
 
-/// What the idle limit reads of a pty: whether it is a shell at its prompt,
-/// which is when the shell itself is the terminal's foreground process
-/// group. A shell running a command, or any other child, is not.
+/// What the idle limit reads of a pty: whether it is the user's shell,
+/// whether that shell is at its prompt, which is when the shell itself is
+/// the terminal's foreground process group, and the last moment anything
+/// went through it either way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
     pub id: String,
+    pub shell: bool,
     pub at_prompt: bool,
+    pub active: Instant,
 }
 
 #[derive(Default)]
@@ -81,7 +87,8 @@ impl Sessions {
         }
     }
 
-    /// Every pty here, each with whether it is a shell at its prompt.
+    /// Every pty here, each with whether it is a shell at its prompt and
+    /// when it was last active.
     pub fn standings(&self) -> Vec<Standing> {
         self.inner
             .lock()
@@ -89,7 +96,9 @@ impl Sessions {
             .iter()
             .map(|(id, session)| Standing {
                 id: id.clone(),
+                shell: session.shell,
                 at_prompt: session.shell && at_prompt(session),
+                active: *session.active.lock().expect("active lock"),
             })
             .collect()
     }
@@ -168,6 +177,7 @@ pub fn spawn(
     // The reader holds this for as long as it reads, so the end of the
     // session can wait for the last of the output to have gone out first.
     let (reading, read_done) = std::sync::mpsc::channel::<()>();
+    let active = Arc::new(Mutex::new(Instant::now()));
 
     sessions.inner.lock().expect("sessions lock").insert(
         id.clone(),
@@ -177,6 +187,7 @@ pub fn spawn(
             killer,
             pid,
             shell: false,
+            active: Arc::clone(&active),
         },
     );
 
@@ -190,6 +201,7 @@ pub fn spawn(
                     // EOF: the agent closed its end.
                     Ok(0) => break,
                     Ok(n) => {
+                        *active.lock().expect("active lock") = Instant::now();
                         if !output(&buffer[..n]) {
                             // The listener is gone. Nothing left to deliver to.
                             break;
@@ -232,6 +244,7 @@ pub fn spawn(
 pub fn write(sessions: &Sessions, id: &str, data: &[u8]) -> Result<(), String> {
     let mut guard = sessions.inner.lock().expect("sessions lock");
     let session = guard.get_mut(id).ok_or("no such session")?;
+    *session.active.lock().expect("active lock") = Instant::now();
     session
         .writer
         .write_all(data)

@@ -133,6 +133,23 @@ describe("the goal's lines in the thread", () => {
     expect(kinds()).toEqual(["stuck", "stopped", "resumed"]);
     expect(goals.lineSaid("stopped")).toBe("Goal stopped after 5 tries");
   });
+
+  it("says a budget changed on the same goal quietly, with what was spent of it", () => {
+    goals.takeStoredGoals(null, { c1: goal({ budget: 200_000, tokensUsed: 200_000, status: "budgetSpent" }) });
+    changed!({ conversation: "c1", goal: goal({ budget: 400_000, tokensUsed: 200_000 }) });
+    changed!({ conversation: "c1", goal: goal({ budget: 300_000, tokensUsed: 210_000 }) });
+    changed!({ conversation: "c1", goal: goal({ tokensUsed: 210_000 }) });
+    expect(kinds()).toEqual(["budgetRaised", "budgetLowered", "budgetRaised"]);
+    expect(goals.goalLinesOf(PROJECT, "c1").map((item) => (item.kind === "line" ? item.detail : null))).toEqual([
+      "200k of 400k tokens",
+      "210k of 300k tokens",
+      "no limit",
+    ]);
+    expect(goals.lineSaid("budgetRaised")).toBe("Budget raised");
+    // A goal set again with another budget is a new goal, not a change.
+    changed!({ conversation: "c1", goal: goal({ generation: "g2", budget: 9000 }) });
+    expect(kinds().at(-1)).toBe("set");
+  });
 });
 
 describe("what the window says of a goal", () => {
@@ -174,6 +191,20 @@ describe("what the window says of a goal", () => {
     expect(goals.budgetRefusal("1.")).toBeNull();
     expect(goals.budgetRefusal("200k")).toBeNull();
     expect(goals.budgetRefusal("lots")).toBe("Write a number of tokens, such as 200k.");
+    // For a goal with tokens spent on it, the budget is its total.
+    expect(goals.readBudget("400k", 200_000)).toBe(400_000);
+    expect(goals.readBudget("200k", 200_000)).toBeUndefined();
+    expect(goals.budgetRefusal("150k", 200_000)).toBe("More than the 200k spent so far.");
+    expect(goals.readBudget("", 200_000)).toBeNull();
+    // What was spent is said exactly where the rounded figure would hide it,
+    // so a figure above what is said is never refused.
+    expect(goals.spentWritten(200_000)).toBe("200k");
+    expect(goals.spentWritten(200_400)).toBe("200,400");
+    expect(goals.budgetRefusal("200.2k", 200_400)).toBe("More than the 200,400 spent so far.");
+    expect(goals.readBudget("200.5k", 200_400)).toBe(200_500);
+    // Raise budget offers twice the total, or twice what was spent past it.
+    expect(goals.raisedBudget(goal({ budget: 200_000, tokensUsed: 200_000 }))).toBe(400_000);
+    expect(goals.raisedBudget(goal({ budget: 200_000, tokensUsed: 200_400 }))).toBe(401_000);
     for (const budget of [200_000, 3_000_000, 12_345, 1_500_000]) expect(goals.readBudget(goals.budgetWritten(budget))).toBe(budget);
     expect(goals.budgetWritten(1_500_000)).toBe("1.5M");
     expect(goals.budgetWritten(1_250_000)).toBe("1250k");

@@ -505,6 +505,23 @@ fn a_terminal_running_a_command_outlasts_the_idle_limit_and_its_prompt_does_not(
 }
 
 #[test]
+fn an_idle_agent_terminal_closes_after_the_limit_and_then_the_daemon_ends() {
+    let mut home = Home::new("daemon-agent-pty");
+    home.limits = Some((1, 1));
+    let mut front = home.front();
+    front.hello(None);
+    let spawn = json!({ "agent": "claude-code", "project": *home.dir, "cols": 80, "rows": 24 });
+    let answer = front.call("pty_spawn", spawn);
+    assert!(answer.get("error").is_none(), "{answer}");
+    assert!(front.close().success());
+    // The stand-in waits on its input and writes nothing, so it is closed
+    // for the idle limit, and the daemon ends with nothing left running.
+    let place = home.place();
+    within("the daemon's end", move || wait_gone(&place)).unwrap();
+    assert!(Record::read(&home.place()).is_none());
+}
+
+#[test]
 fn a_daemon_killed_outright_is_replaced_by_the_next_login() {
     let home = Home::new("daemon-killed");
     let mut front = home.front();

@@ -4,6 +4,7 @@
   import type { GoalTarget, HarnessId, SessionGoal } from "$lib/core";
   import {
     GOAL_TRIES,
+    budgetGoal,
     budgetShare,
     clearGoal,
     closeGoalForm,
@@ -12,11 +13,13 @@
     openGoalForm,
     pauseGoal,
     budgetRefusal,
+    raisedBudget,
     readBudget,
     resumeGoal,
     setGoal,
     setSaid,
     spent,
+    spentWritten,
     whoChecks,
     whoWillCheck,
   } from "$lib/goals.svelte";
@@ -34,7 +37,9 @@
    * Edit, Pause or Resume, and Clear goal. Setting or editing it is a small
    * form in the line's place. Where the harness keeps a budget of tokens
    * for a goal, the form takes one, and the line measures what is spent
-   * against it.
+   * against it. The budget is the goal's total: written for the goal there
+   * is, with its objective as it was, it changes that goal's budget and
+   * keeps what was spent, so it must be more than that.
    */
   interface Props {
     sessionKey: string;
@@ -96,12 +101,28 @@
 
   /** The harness keeps a budget of tokens for a goal. */
   let budgeted = $derived(capsOf(harness).goalBudget);
+  /** The form is on the goal there is, with its objective as it was: what
+      it sets is that goal's budget, the goal going on with what was spent. */
+  let sameGoal = $derived(budgeted && goal !== null && goal.engine === "native" && draft.trim() === goal.objective);
+  /** What the budget written must be more than. */
+  let spentSoFar = $derived(sameGoal && goal !== null ? goal.tokensUsed : 0);
   /** The budget written in the form, null for none, undefined where it is
-      not a number of tokens. */
-  let budget = $derived(budgeted ? readBudget(budgetDraft) : null);
+      not a number of tokens the form takes. */
+  let budget = $derived(budgeted ? readBudget(budgetDraft, spentSoFar) : null);
   /** Why the form refuses the budget, null while it takes it or a number
       is still being written. */
-  let budgetRefused = $derived(budgeted ? budgetRefusal(budgetDraft) : null);
+  let budgetRefused = $derived(budgeted ? budgetRefusal(budgetDraft, spentSoFar) : null);
+  /** The form holds the goal there is as it stands, so Set changes nothing. */
+  let unchanged = $derived(sameGoal && goal !== null && budget === (goal.budget ?? null));
+  /** Set changes the budget of the goal there is rather than setting one. */
+  let amends = $derived(sameGoal && !unchanged);
+  /** What the form says under the budget it takes. */
+  let budgetHint = $derived.by(() => {
+    const product = harnessProfile(harness).product;
+    if (amends && budget === null) return `No limit: ${product} goes on until the goal is done.`;
+    if (amends && spentSoFar > 0) return `In all, with ${spentWritten(spentSoFar)} spent so far.`;
+    return `${product} stops when it is spent.`;
+  });
   /** How far the goal's budget is spent, where it has one. */
   let share = $derived(goal === null ? null : budgetShare(goal));
 
@@ -201,10 +222,11 @@
     openGoalForm(sessionKey, goal.objective, goal.budget);
   }
 
-  /** Opens the form on the goal with the keyboard in its budget. */
+  /** Opens the form on the goal with the keyboard in its budget, which
+      holds a budget the form takes, written over as soon as one is typed. */
   function raise() {
     if (goal === null) return;
-    openGoalForm(sessionKey, goal.objective, goal.budget, true);
+    openGoalForm(sessionKey, goal.objective, raisedBudget(goal), true);
   }
 
   function cancel() {
@@ -217,8 +239,14 @@
     if (form === null || target === null || busy) return;
     const objective = draft.trim();
     if (objective === "" || budget === undefined) return;
+    if (unchanged) {
+      closeGoalForm(sessionKey);
+      refused = null;
+      void back();
+      return;
+    }
     busy = true;
-    const why = await setGoal(target, objective, budget);
+    const why = amends && goal !== null ? await budgetGoal(target, goal.generation, budget) : await setGoal(target, objective, budget);
     busy = false;
     refused = why;
     if (why === null) {
@@ -283,7 +311,7 @@
             data-testid="goal-budget"
           />
           <span id="goal-budget-hint-{sessionKey}" class="hint" class:bad={budgetRefused !== null} data-testid="goal-budget-hint"
-            >{budgetRefused ?? `${harnessProfile(harness).product} stops when it is spent.`}</span
+            >{budgetRefused ?? budgetHint}</span
           >
         </div>
       {/if}
@@ -297,7 +325,7 @@
           class="btn pri"
           disabled={busy || draft.trim() === "" || budget === undefined || target === null}
           onclick={() => void submit()}
-          data-testid="goal-set">Set goal</button
+          data-testid="goal-set">{amends ? "Set budget" : "Set goal"}</button
         >
       </div>
     </div>
