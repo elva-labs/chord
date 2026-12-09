@@ -70,6 +70,7 @@ test.describe("the slash menu", () => {
       "Commands /init",
       "Commands /review",
       "Commands /security-review",
+      "Commands /goal",
       "Commands /release",
       "Skills /code-review",
       "Skills /run",
@@ -80,6 +81,8 @@ test.describe("the slash menu", () => {
     await expect(first).toContainText("Compact the conversation, keeping a summary");
     await expect(first).toContainText("built in");
     await expect(rows(page).filter({ hasText: "/release" })).toContainText("project");
+    // Chord's own `/goal`, for a harness that runs goals, says it is Chord's.
+    await expect(rows(page).filter({ hasText: "/goal" })).toContainText("Chord");
     await expect(rows(page).filter({ hasText: "/code-review" })).toContainText("user");
     // The first row is the marked one, and the field names it.
     await expect(first).toHaveAttribute("aria-selected", "true");
@@ -274,7 +277,7 @@ test.describe("the slash menu", () => {
     await page.keyboard.type("/");
     await expect(said).toHaveText("Claude is still starting. Its commands show here once it is ready.");
     await agent(page, `f.ready("${H}");`);
-    await expect(said).toHaveText("8 commands and skills");
+    await expect(said).toHaveText("9 commands and skills");
     await page.keyboard.type("rev");
     await expect(said).toHaveText("3 matches");
     await expect(rows(page).first()).toHaveAccessibleName("/review, [pr], Review a pull request, built in");
@@ -331,7 +334,7 @@ test.describe("the slash menu", () => {
     await agent(page, `f.ready("${H}");`);
     await expect(page.getByTestId("send")).toBeEnabled();
     await input(page).click();
-    await expect(rows(page)).toHaveCount(8);
+    await expect(rows(page)).toHaveCount(9);
     await expect(rows(page).first()).toHaveAttribute("aria-selected", "true");
   });
 
@@ -374,7 +377,7 @@ test.describe("the slash menu", () => {
     await agent(page, `f.commands("${H}", ${JSON.stringify(many)});`);
     await input(page).click();
     await page.keyboard.type("/");
-    await expect(rows(page)).toHaveCount(40);
+    await expect(rows(page)).toHaveCount(41);
     const pane = (await page.locator(PANE).boundingBox())!;
     const box = (await menu(page).boundingBox())!;
     expect(box.y).toBeGreaterThanOrEqual(pane.y);

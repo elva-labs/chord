@@ -43,6 +43,7 @@ function outline(entries: Entry[]): string[] {
       return `agent:${entry.turn}:${entry.parts.map((part) => part.kind).join(",")}`;
     if (entry.kind === "note") return `note:${entry.tone}:${entry.text}`;
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
+    if (entry.kind === "team") return `team:${entry.text}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
 }

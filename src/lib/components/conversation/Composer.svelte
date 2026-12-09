@@ -13,12 +13,15 @@
     goOnIfCold,
     interrupt,
     lead,
+    leadFromHere,
     linkFor,
     questionsAMessageAnswers,
     run,
     send,
+    teamTakesNow,
     workAs,
   } from "$lib/integrated.svelte";
+  import { pickNotes, switchAsks, uncommittedIn, endAskWords } from "$lib/teamSwitch.svelte";
   import { agentByKey, agents, allAgents, loadInstalled } from "$lib/agents.svelte";
   import { loadProjectTeams, teamByName, teams, teamsFor, teamSummary } from "$lib/teams.svelte";
   import TeamFlow from "../TeamFlow.svelte";
@@ -41,7 +44,7 @@
     workflowChoices,
   } from "$lib/settingChoices";
   import { asksFirst } from "$lib/lastChosen.svelte";
-  import type { HarnessId, Workflow } from "$lib/core";
+  import type { HarnessId, IntegratedCommand, Workflow } from "$lib/core";
   import { clock, modelName, offeredModel, tokens } from "$lib/thread";
   import { capsOf, harnessLabel, profileFile } from "$lib/harness.svelte";
   import {
@@ -164,9 +167,14 @@
    * harness, its effort and reads only, and its description goes ahead of
    * the next message. Before the first message the list starts with No
    * agent and ends with New agent, which opens the settings on a new one;
-   * after it, only the agents are offered, from the next message. A team
+   * after it, the agents are offered from the next message, with No agent
+   * first while a team leads. The teams follow the agents throughout. A team
    * in the list shows its flow beside it while it is marked, or while it
-   * is the one picked and nothing is marked. While
+   * is the one picked and nothing is marked. Partway through a session,
+   * picking a team leads it from there at once, at rest, and its preview
+   * says where its run begins and what the work not committed becomes;
+   * while a run is on and not handed over, a pick that leaves it is asked
+   * in the run's line first. While
    * the session reads only, the mode chip says so with a lock, and picking
    * a mode ends it.
    */
@@ -222,6 +230,10 @@
     /** Whether the session can go back to an earlier message now: it is
         at rest and its thread holds a message of the user's own. */
     backable?: boolean;
+    /** The conversation's goal, where its harness runs one: whether it has
+        one, opening the goal form with what to write in it, and clearing
+        it. `+ → Goal` and `/goal` open the form; `/goal clear` clears. */
+    goal?: { has: boolean; open: (draft: string) => void; clear: () => void } | null;
   }
 
   let {
@@ -247,6 +259,7 @@
     onUp,
     nowHint = null,
     backable = false,
+    goal = null,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -423,20 +436,40 @@
       a new word marks its best match. */
   let marked = $state({ query: "", index: 0 });
 
-  let commands = $derived(conversation.ready?.commands ?? []);
-  let word = $derived(slash && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
-  let groups = $derived(word === null || conversation.ready === null ? [] : slashGroups(commands, word.query));
+  /** Chord's own `/goal`, in place of any the agent lists. */
+  const GOAL_COMMAND: IntegratedCommand = {
+    name: "goal",
+    description: "Set a goal it keeps working on across turns",
+    hint: "<objective>",
+    skill: false,
+    builtin: false,
+    source: "Chord",
+  };
+  /** The agent's own commands, once it lists them. */
+  let listed = $derived(slash ? (conversation.ready?.commands ?? []) : []);
+  let commands = $derived(
+    goal === null ? listed : [GOAL_COMMAND, ...listed.filter((command) => command.name !== "goal")],
+  );
+  /** A slash opens the menu: the agent lists commands, or Chord's `/goal`
+      is offered. */
+  let menus = $derived(slash || goal !== null);
+  let word = $derived(menus && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
+  let groups = $derived(
+    word === null || (slash && conversation.ready === null) ? [] : slashGroups(commands, word.query),
+  );
   let matches = $derived(groups.flatMap((group) => group.matches));
   /** What the menu shows, when it is open: the agent's list, a word that
-      nothing matches, or the agent not ready to list anything yet. */
+      nothing matches, or the agent not ready to list anything yet. An agent
+      that lists no commands shows the menu only for a word `/goal` matches,
+      and a slash is text otherwise. */
   let slashMenu = $derived<"list" | "none" | "starting" | null>(
     word === null
       ? null
-      : conversation.ready === null
+      : slash && conversation.ready === null
         ? "starting"
         : matches.length > 0
           ? "list"
-          : commands.length > 0
+          : listed.length > 0
             ? "none"
             : null,
   );
@@ -444,7 +477,7 @@
     word !== null && marked.query === word.query ? Math.min(marked.index, Math.max(0, matches.length - 1)) : 0,
   );
   /** The argument hint after a command just put in the field. */
-  let ghost = $derived(slash && slashMenu === null ? waitingHint(link.draft, commands) : null);
+  let ghost = $derived(menus && slashMenu === null ? waitingHint(link.draft, commands) : null);
   /** A message that begins with a slash waits for the agent's list, so
       nothing it would take as a command goes as text before it can. */
   let unlisted = $derived(slash && conversation.ready === null && link.draft.startsWith("/"));
@@ -798,6 +831,19 @@
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
     if (shell !== null) return runLine(shell);
+    // `/goal` is Chord's: it never goes to the agent, and what is attached
+    // stays for the next message.
+    const goalAsked = goal !== null ? /^\/goal(?:\s+([\s\S]*))?$/.exec(link.draft.trim()) : null;
+    if (goalAsked !== null && goal !== null) {
+      const rest = (goalAsked[1] ?? "").trim();
+      if (rest === "clear") {
+        if (goal.has) goal.clear();
+        else goal.open("");
+      } else goal.open(rest);
+      link.draft = "";
+      void tick().then(grow);
+      return false;
+    }
     // After a rest, a cold and large conversation goes on from its notes
     // before the message goes: it counts as starting again meanwhile, so
     // the message is held below and goes to whichever run is left, once.
@@ -1255,6 +1301,14 @@
   const NEW_AGENT = "new";
   /** What a team's value starts with, which no agent's key does. */
   const TEAM = "team:";
+  /** The run of the team the session leads, while it is read to be on. */
+  let leadRun = $derived(leads && leading !== null ? (runs.of[sessionKey] ?? null) : null);
+  /** How many files are not committed where the session works, read as
+      the list opens partway through a session. */
+  let uncommitted = $state<number | null>(null);
+  /** Whether a team can be taken up, left or switched to now: before the
+      first message always, after it only at rest. */
+  let teamsNow = $derived(fresh || (menu === "agent" && ready && teamTakesNow(sessionKey)));
   let agentChoices = $derived.by(() => {
     if (menu !== "agent") return [];
     const listed = allAgents(projectPath).map((role) => ({
@@ -1264,26 +1318,46 @@
       lock: role.readsOnly,
       on: leading === null && role.key === working?.key,
     }));
-    if (!fresh) return listed;
-    // A team is led from the first message, so it is offered only before.
+    const later = "Once this turn ends";
     const led = teamsFor(projectPath).map((team) => ({
       value: TEAM + team.name,
       name: team.name,
-      about: teamSummary(team),
+      about: teamsNow || team.name === leading ? teamSummary(team) : later,
       icon: "team",
       on: team.name === leading,
+      off: !teamsNow && team.name !== leading,
       section: "Teams",
     }));
-    return [{ value: "", name: "No agent", about: null, on: working === null && leading === null }, ...listed, ...led];
+    const none = { value: "", name: "No agent", about: null, on: working === null && leading === null };
+    if (fresh) return [none, ...listed, ...led];
+    if (leading === null) return [...listed, ...led];
+    // A team that leads is left for no agent as well as for an agent.
+    const leaving = (choice: { value: string; name: string; about: string | null }) =>
+      teamsNow ? choice : { ...choice, about: later, off: true };
+    return [leaving(none), ...listed.map(leaving), ...led];
   });
 
   // The agents installed for the project, and the teams it has in use, are
-  // read once its list opens.
+  // read once its list opens, and partway through a session, how much is
+  // not committed where it works.
   $effect(() => {
     if (menu !== "agent" || projectPath === null) return;
     if (untrack(() => agents.installed[projectPath!]) === undefined) void loadInstalled(projectPath);
-    if (fresh && untrack(() => teams.byProject[projectPath!]) === undefined) void loadProjectTeams(projectPath);
+    if (untrack(() => teams.byProject[projectPath!]) === undefined) void loadProjectTeams(projectPath);
+    if (!fresh) {
+      const folder = untrack(() => row?.startIn ?? projectPath!);
+      void uncommittedIn(folder).then((count) => (uncommitted = count));
+    }
   });
+
+  /** What a team's preview says picking it does, partway through a
+      session, or while a turn runs, when it can be picked. */
+  function notesFor(value: string): string[] {
+    const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath));
+    if (fresh || team === undefined || team.name === leading) return [];
+    if (!teamsNow) return ["Can be picked once this turn ends."];
+    return pickNotes(team, uncommitted, leadRun);
+  }
 
   function pickRole(value: string) {
     menu = null;
@@ -1291,13 +1365,49 @@
       openNewAgent();
       return;
     }
-    if (value.startsWith(TEAM)) {
-      if (working !== null) workAs(sessionKey, null);
-      lead(sessionKey, value.slice(TEAM.length));
-    } else {
-      if (leading !== null) lead(sessionKey, null);
-      workAs(sessionKey, value === "" ? null : (allAgents(projectPath).find((role) => role.key === value) ?? null));
+    const team = value.startsWith(TEAM) ? value.slice(TEAM.length) : null;
+    const agent = team !== null || value === "" ? null : (allAgents(projectPath).find((role) => role.key === value) ?? null);
+    if (fresh) {
+      if (team !== null) {
+        if (working !== null) workAs(sessionKey, null);
+        lead(sessionKey, team);
+      } else {
+        if (leading !== null) lead(sessionKey, null);
+        workAs(sessionKey, agent);
+      }
+      field?.focus();
+      return;
     }
+    if (team === leading && team !== null) {
+      field?.focus();
+      return;
+    }
+    const key = sessionKey;
+    const from = leading;
+    // One picked on leaving a team is set on the run that starts then. A
+    // change of team waits for the session to be at rest, and nothing of
+    // the pick is made where it is not.
+    const go = () => {
+      if (team === null && from === null) {
+        workAs(key, agent);
+        return;
+      }
+      if (!teamTakesNow(key)) return;
+      void leadFromHere(key, team, uncommitted);
+      if (team === null) workAs(key, agent);
+    };
+    // A run on and not handed over is ended only once the user says so.
+    if (leading !== null && leadRun !== null && leadRun.handedOver == null) {
+      const begins =
+        team !== null
+          ? `${team} begins here.`
+          : agent !== null
+            ? `This session works as ${agent.title} from your next message.`
+            : "This session works as no agent from your next message.";
+      switchAsks.of[key] = { begins: endAskWords(leadRun, begins), button: team !== null ? "End and switch" : "End run", go };
+      return;
+    }
+    go();
     field?.focus();
   }
 
@@ -1346,11 +1456,13 @@
   /** What the plus offers: the settings the agent and the session take that
       are not shown. */
   let more = $derived.by(() => {
-    const list: { value: Setting; name: string; about: string }[] = [];
+    const list: { value: Setting | "goal"; name: string; about: string }[] = [];
     if (workflow === null && !showAgent && switches.agents)
       list.push({ value: "agent", name: "Agent", about: "Who the session works as" });
     if (modes.length > 0 && mode !== null && !showMode)
       list.push({ value: "mode", name: "Mode", about: "What the session may do without asking" });
+    if (goal !== null && !goal.has)
+      list.push({ value: "goal", name: "Goal", about: `One thing ${agent} keeps working on across turns` });
     if (choosable && !showWorkflow && working === null && !switches.agents)
       list.push({ value: "workflow", name: "Workflow", about: "Who directs, works and reviews" });
     if (resumable && resumeFollows === null && !showResume)
@@ -1359,6 +1471,11 @@
   });
 
   function pickMore(value: string) {
+    if (value === "goal") {
+      menu = null;
+      goal?.open("");
+      return;
+    }
     const which = value as Setting;
     kept[which] = true;
     menu = which;
@@ -1650,7 +1767,7 @@
           ? "Reply to the lead"
           : `Message ${agent}`}
       aria-label="Message to {agent}"
-      aria-autocomplete={slash || root !== null ? "list" : undefined}
+      aria-autocomplete={menus || root !== null ? "list" : undefined}
       aria-controls={back.phase !== null
         ? backId
         : slashMenu === "list"
@@ -1733,15 +1850,11 @@
           class="chip"
           tabindex="0"
           onclick={(e) => openMenu("agent", e)}
-          disabled={!ready || (leading !== null && !fresh)}
+          disabled={!ready}
           aria-haspopup="menu"
           aria-expanded={menu === "agent"}
           aria-label={leading === null ? `Agent: ${working?.title ?? "none"}` : `Team: ${leading}`}
-          title={leading === null
-            ? (workingAgent?.firstLine ?? "Who the session works as")
-            : fresh
-              ? "The team this session leads"
-              : "Team, kept for the run"}
+          title={leading === null ? (workingAgent?.firstLine ?? "Who the session works as") : "The team this session leads"}
           data-testid="agent-chip"
           data-team={leading ?? undefined}
           ><Icon name={leading === null ? "agent" : "team"} size={13} /><Plain
@@ -1758,14 +1871,14 @@
             onclose={closeMenu}
             pointer={byPointer}
             filter
-            most={fresh ? 9 : 8}
+            most={fresh || leading !== null ? 9 : 8}
             testid="agent-menu"
             optionTestid="agent-option"
             asides={(value) => value.startsWith(TEAM)}
           >
             {#snippet aside(value)}
               {@const team = teamByName(value.slice(TEAM.length), teamsFor(projectPath))}
-              {#if team !== undefined}<TeamFlow {team} testid="team-preview" />{/if}
+              {#if team !== undefined}<TeamFlow {team} self={!fresh} notes={notesFor(value)} testid="team-preview" />{/if}
             {/snippet}
           </ChoiceMenu>
         {/if}

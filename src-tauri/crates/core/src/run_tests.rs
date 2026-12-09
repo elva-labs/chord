@@ -20,13 +20,13 @@ fn repo(name: &str) -> Scratch {
     dir
 }
 
-fn write(dir: &Path, name: &str, body: &str) {
+pub(crate) fn write(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body).unwrap();
 }
 
-fn commit(dir: &Path) {
+pub(crate) fn commit(dir: &Path) {
     for args in [vec!["add", "-A"], vec!["commit", "-qm", "commit"]] {
         Command::new("git")
             .args(&args)
@@ -1864,6 +1864,41 @@ fn an_ended_run_holds_nothing_and_its_lead_started_again_with_the_team_reopens_i
         "a reopened run holds again without the waivers it had"
     );
     assert!(test_command_held(home.path(), "lead", "git push").is_some());
+}
+
+#[test]
+fn a_run_begun_from_here_counts_from_the_commit_now_and_keeps_nothing_of_the_one_before() {
+    let (home, dir) = started("from-here", QUICK_FIX, &[("dev", "Developer", false)]);
+    plan(home.path(), "lead", "Fix it.", &[]).unwrap();
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    write(&dir, "src/lib.rs", "pub fn lib() {}\n");
+    commit(&dir);
+    let at_pick = git::head(&dir);
+    write(&dir, "src/main.rs", "fn main() { work() }\n");
+    // The same team taken up from here begins anew: nothing of the run it
+    // had, ended or not, is kept, and its members are in no run.
+    assert!(end(home.path(), "lead").unwrap());
+    let run = begin(
+        &crate::adapter::Registry::default(),
+        home.path(),
+        "lead",
+        &team(QUICK_FIX),
+        &dir,
+        true,
+    )
+    .unwrap();
+    assert_eq!(run.base, at_pick);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.plan, None);
+    assert!(now.members.is_empty());
+    let runs = Runs::open(home.path()).unwrap();
+    assert!(runs.waivers("lead").unwrap().is_empty());
+    assert_eq!(runs.lead_of("dev").unwrap(), None);
+    // What was not committed at the pick is the run's change.
+    assert_eq!(
+        now.places[0].changed.as_deref().unwrap(),
+        ["src/main.rs".to_string()]
+    );
 }
 
 #[test]
