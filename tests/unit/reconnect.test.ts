@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
 const handles: Record<string, string> = {};
+/** Where the app says each machine stands as the window starts. */
+const standing: unknown[] = [];
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -10,6 +12,10 @@ vi.mock("$lib/core", () => ({
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),
     gitStatus: async () => [],
     projectInfo: async (path: string) => ({ path, name: "demo", repository: path, isGit: true }),
+    remoteStates: async () => standing,
+    onRemoteState: async () => () => {},
+    onIdleStopped: async () => () => {},
+    onPtyTruncated: async () => () => {},
   }),
 }));
 
@@ -30,6 +36,8 @@ import {
   heardIdleStopped,
   heardState,
   heardTruncated,
+  followReconnect,
+  keptRead,
   offFor,
   reachOf,
   reconnect,
@@ -78,6 +86,7 @@ function dropped(extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   calls.length = 0;
+  standing.length = 0;
   for (const key of Object.keys(handles)) delete handles[key];
   now = 1_000_000;
   resetReconnect(() => now);
@@ -225,6 +234,28 @@ describe("a machine that is back", () => {
     heardTruncated(`ssh://${HOST}#pty-2`);
     expect(truncatedFor(`ssh://${HOST}#pty-2`)).toBe(true);
     expect(truncatedFor(`ssh://${HOST}#pty-3`)).toBe(false);
+    keptRead(`ssh://${HOST}#pty-2`);
+    expect(truncatedFor(`ssh://${HOST}#pty-2`)).toBe(false);
+  });
+
+  it("says nothing of a terminal that fell behind its own output while connected", () => {
+    const id = `ssh://${HOST}#pty-5`;
+    sessions.all = [row("t", { kind: "terminal", ptyId: id })];
+    heardTruncated(id);
+    expect(truncatedFor(id)).toBe(false);
+    dropped();
+    heardTruncated(id);
+    expect(truncatedFor(id)).toBe(true);
+  });
+});
+
+describe("a window that starts while a machine is away", () => {
+  it("hears where it stands from the app before anything moves", async () => {
+    standing.push({ host: HOST, state: "disconnected" });
+    const stop = await followReconnect();
+    expect(offFor(PROJECT)).toBe("disconnected");
+    expect(reachOf(PROJECT)?.action).toBe("connect");
+    stop();
   });
 });
 

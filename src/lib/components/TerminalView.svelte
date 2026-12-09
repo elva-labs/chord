@@ -11,7 +11,7 @@
   import { references } from "$lib/refs";
   import { layout, overlayHoldsKeyboard, questionHoldsKeyboard, sliding } from "$lib/layout.svelte";
   import { typed } from "$lib/sessions.svelte";
-  import { keptLine, terminalOff } from "$lib/reconnect.svelte";
+  import { keptLine, keptRead, terminalOff } from "$lib/reconnect.svelte";
   import {
     GridFit,
     WriteQueue,
@@ -277,6 +277,7 @@
       // Its machine out of reach takes no typing until it is back.
       if (ptyId !== null && off === null) {
         typed(ptyId, data);
+        keptRead(ptyId);
         core().write(ptyId, data).catch(() => {});
       }
     });

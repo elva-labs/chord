@@ -290,6 +290,17 @@ export function create(owner: ShellOwner, typed: string | null = null): Shell {
   return shell;
 }
 
+/** Shells brought back whose pty runs on on another machine, by shell
+    key: their terminal shows that pty again rather than starting one. */
+const takingUp = new Map<string, string>();
+
+/** Brings back a shell whose pty still runs on another machine. */
+export function takeUp(owner: ShellOwner, ptyId: string): Shell {
+  const shell = create(owner);
+  takingUp.set(shell.key, ptyId);
+  return shell;
+}
+
 /** The shells whose typed command runs as it is typed, the user having
     asked for it themselves. */
 const runsTyped = new Set<string>();
@@ -402,6 +413,23 @@ export async function launch(
 ): Promise<boolean> {
   const shell = byKey(key);
   if (shell === null) return false;
+  const kept = takingUp.get(key);
+  if (kept !== undefined) {
+    takingUp.delete(key);
+    try {
+      await core().ptyReattach(kept, onOutput);
+    } catch (error) {
+      // A shell that ended on its machine meanwhile goes, as one that
+      // exits does; one that could not be asked says why.
+      if (String(error).includes("no such session")) close(key);
+      else failed(key, String(error));
+      return false;
+    }
+    core()
+      .resize(kept, cols, rows)
+      .catch(() => {});
+    return started(key, kept);
+  }
   // A command the agent asked to have typed goes in once the shell has
   // drawn something, its prompt: typed earlier, a slow shell may lose it.
   let primed = false;
@@ -706,6 +734,7 @@ export function statusMessage(shell: Shell): string {
 /** Test seam. */
 export function reset() {
   terminals.all = [];
+  takingUp.clear();
   terminals.active = null;
   terminals.asking = null;
   terminals.askRequests = 0;

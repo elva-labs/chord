@@ -30,6 +30,13 @@ import {
   restore,
   workspace,
 } from "$lib/workspace.svelte";
+import {
+  create as createShell,
+  launch as launchShell,
+  reset as resetShells,
+  started as shellStarted,
+  terminals,
+} from "$lib/terminals.svelte";
 import { adoptWorkflows, defaultWorkflow, reset as resetWorkflows } from "$lib/workflows.svelte";
 import { resetSwitches, switches } from "$lib/switches.svelte";
 
@@ -45,6 +52,9 @@ const snapshots = vi.hoisted(() => ({
 }));
 
 const spawned: SpawnOptions[] = [];
+/** The ptys on other machines taken up again, and the ones a machine no
+    longer runs. */
+const takenUp = vi.hoisted(() => ({ ids: [] as string[], gone: new Set<string>() }));
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -53,6 +63,11 @@ vi.mock("$lib/core", () => ({
       return { ptyId: `pty-${spawned.length + 10}`, sessionId: options.session ?? null };
     },
     kill: async () => {},
+    resize: async () => {},
+    ptyReattach: async (id: string) => {
+      if (takenUp.gone.has(id)) throw new Error("no such session");
+      takenUp.ids.push(id);
+    },
     setWindowTitle: async () => {},
     integratedSnapshot: () => snapshots.answer(),
     projectInfo: async (path: string) => {
@@ -275,6 +290,95 @@ describe("keeping the record", () => {
     expect(spawned.at(-1)).toMatchObject({ session: "one", model: "fable" });
     // A new session beside it starts alone.
     expect(create(A).workflow).toBeNull();
+  });
+});
+
+describe("terminals on another machine", () => {
+  const R = "ssh://ada@lab/srv/x";
+  const PTY = "ssh://ada@lab#pty-7";
+
+  beforeEach(() => {
+    takenUp.ids.length = 0;
+    takenUp.gone.clear();
+    localStorage.removeItem("chord.remoteShells");
+    workspace.open.push(repo(R));
+  });
+
+  it("keeps the pty of a terminal session there on record, and shows it again rather than resuming", async () => {
+    const session = create(R);
+    started(session.key, PTY, "conv-7");
+    stop = reopen();
+    flushSync();
+    expect(JSON.parse(localStorage.getItem(KEY)!).open[0].pty).toBe(PTY);
+    stop();
+    resetSessions();
+    stop = reopen();
+    const [back] = forProject(R);
+    expect(back.status).toBe("starting");
+    const runs = spawned.length;
+    expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+    expect(takenUp.ids).toEqual([PTY]);
+    expect(back.status).toBe("running");
+    expect(back.ptyId).toBe(PTY);
+    expect(spawned.length).toBe(runs);
+  });
+
+  it("waits to be resumed when the machine runs it no longer, and then starts a run", async () => {
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({ open: [{ project: R, id: "conv-7", agent: "claude-code", startIn: null, model: null, pty: PTY }], active: null }),
+    );
+    takenUp.gone.add(PTY);
+    stop = reopen();
+    const [back] = forProject(R);
+    expect(await launch(back.key, 80, 24, () => {})).toBe(false);
+    expect(back.status).toBe("dormant");
+    wake(back.key);
+    expect(await launch(back.key, 80, 24, () => {})).toBe(true);
+    expect(spawned.at(-1)?.session).toBe("conv-7");
+  });
+});
+
+describe("shells on another machine", () => {
+  const R = "ssh://ada@lab/srv/x";
+  const PTY = "ssh://ada@lab#pty-9";
+
+  beforeEach(() => {
+    takenUp.ids.length = 0;
+    takenUp.gone.clear();
+    localStorage.removeItem("chord.remoteShells");
+    resetShells();
+    workspace.open.push(repo(R));
+  });
+
+  it("are kept on record with their pty, beside their session, and shown again when the app opens", async () => {
+    const session = create(R);
+    started(session.key, "ssh://ada@lab#pty-8", "conv-8");
+    const shell = createShell({ project: R, session: session.key });
+    shellStarted(shell.key, PTY);
+    createShell({ project: A, session: null });
+    stop = reopen();
+    flushSync();
+    expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([{ project: R, owner: "conv-8", ptyId: PTY }]);
+    stop();
+    resetSessions();
+    resetShells();
+    stop = reopen();
+    const [back] = terminals.all;
+    expect(back.project).toBe(R);
+    expect(back.session).toBe(forProject(R)[0].key);
+    expect(await launchShell(back.key, 80, 24, () => {})).toBe(true);
+    expect(takenUp.ids).toContain(PTY);
+    expect(back.ptyId).toBe(PTY);
+  });
+
+  it("go where the machine runs them no longer", async () => {
+    localStorage.setItem("chord.remoteShells", JSON.stringify([{ project: R, owner: null, ptyId: PTY }]));
+    takenUp.gone.add(PTY);
+    stop = reopen();
+    const [back] = terminals.all;
+    expect(await launchShell(back.key, 80, 24, () => {})).toBe(false);
+    expect(terminals.all).toEqual([]);
   });
 });
 

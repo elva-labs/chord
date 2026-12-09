@@ -13,9 +13,13 @@ import {
   reopened,
   restoredOnScreen,
   sessions,
+  takeUpTerminal,
+  takingUpPty,
   unprompted,
   type Session,
 } from "$lib/sessions.svelte";
+import { takeUp as takeUpShell, terminals } from "$lib/terminals.svelte";
+import { hostOf } from "$lib/remote.svelte";
 import {
   isOpen,
   restoredInFront,
@@ -46,6 +50,19 @@ import {
  */
 
 const KEY = "chord.open";
+
+/** Where the shells on other machines are on record. */
+const SHELLS_KEY = "chord.remoteShells";
+
+/** A shell on another machine as it is remembered: its pty runs on there
+    after the app ends, and is shown again when the app opens. */
+interface KeptShell {
+  project: string;
+  /** The id of the session it was opened beside, or null for the
+      project's own. */
+  owner: string | null;
+  ptyId: string;
+}
 
 /** A row as it is remembered: enough to resume it where it ran. */
 interface Open {
@@ -100,6 +117,9 @@ interface Open {
       before says nothing, which reads the time from the conversation's
       stored record. */
   active?: number;
+  /** The pty of a terminal session on another machine, which runs on
+      there after the app ends and is shown again when it opens. */
+  pty?: string;
 }
 
 const isPluginStart = (start: unknown): start is PluginStart => {
@@ -124,6 +144,56 @@ function movesOf(session: Session): { moves?: SessionKind } {
 function pluginOf(session: Session): { plugin?: PluginStart } {
   const start = pluginStartOf(session.key);
   return start === null ? {} : { plugin: { ...start } };
+}
+
+/** The pty of a terminal session on another machine, which runs on there
+    when the app ends: a running one's, or one brought back and not yet
+    shown again. */
+function ptyOf(session: Session): { pty?: string } {
+  if (session.kind !== "terminal" || hostOf(session.project) === null) return {};
+  const pty = session.status === "running" ? session.ptyId : takingUpPty(session.key);
+  return pty === null ? {} : { pty };
+}
+
+/** The shells on other machines whose pty runs there, as the record keeps
+    them. */
+function keptShells(): KeptShell[] {
+  return terminals.all
+    .filter((shell) => shell.ptyId !== null && shell.status === "running" && hostOf(shell.project) !== null)
+    .map((shell) => ({
+      project: shell.project,
+      owner: shell.session === null ? null : (sessions.all.find((session) => session.key === shell.session)?.id ?? null),
+      ptyId: shell.ptyId!,
+    }));
+}
+
+function isKeptShell(entry: unknown): entry is KeptShell {
+  if (typeof entry !== "object" || entry === null) return false;
+  const { project, owner, ptyId } = entry as Record<string, unknown>;
+  return (
+    typeof project === "string" &&
+    hostOf(project) !== null &&
+    (owner === null || typeof owner === "string") &&
+    typeof ptyId === "string" &&
+    ptyId.startsWith("ssh://")
+  );
+}
+
+function readShells(): KeptShell[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(SHELLS_KEY) ?? "[]");
+    return Array.isArray(stored) ? stored.filter(isKeptShell) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeShells(shells: KeptShell[]) {
+  try {
+    localStorage.setItem(SHELLS_KEY, JSON.stringify(shells));
+  } catch {
+    // Non-fatal: the shells on other machines are not shown again.
+  }
 }
 
 /** When a row was last active, as the record keeps it, when that is
@@ -163,6 +233,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     over,
     plugin,
     active,
+    pty,
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
@@ -182,6 +253,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (made === undefined || typeof made === "boolean") &&
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
+    (pty === undefined || (typeof pty === "string" && pty.startsWith(`ssh://`))) &&
     (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))
   );
 }
@@ -290,6 +362,14 @@ export function reopen(
     // row waits to be resumed like any other.
     if (row.kind === "integrated" && entry.handle)
       void reattach(row.key, entry.handle, entry.spoken ?? true);
+    // A terminal on another machine ran on there: it is shown again.
+    if (row.kind === "terminal" && entry.pty !== undefined) takeUpTerminal(row.key, entry.pty);
+  };
+  // A shell on another machine ran on there too, beside the session it was
+  // opened by where that came back, else as its project's own.
+  const bringShell = (shell: KeptShell) => {
+    const owner = shell.owner === null ? null : (sessions.all.find((session) => session.id === shell.owner) ?? null);
+    takeUpShell({ project: shell.project, session: owner?.key ?? null }, shell.ptyId);
   };
   // The session on screen at the quit comes back once its project is in
   // front, while nothing else is on screen. No other session is opened in
@@ -311,6 +391,9 @@ export function reopen(
   );
   let held = $state(waiting);
   for (const entry of open) bring(entry);
+  const shells = readShells();
+  let heldShells = $state(shells.filter((shell) => !here(shell.project)));
+  for (const shell of shells) if (here(shell.project)) bringShell(shell);
   front(workspace.active);
   startup.settled = true;
 
@@ -334,6 +417,9 @@ export function reopen(
       const theirs = held.filter((entry) => entry.project === project);
       held = held.filter((entry) => entry.project !== project);
       for (const entry of theirs) bring(entry);
+      const shellsThere = heldShells.filter((shell) => shell.project === project);
+      heldShells = heldShells.filter((shell) => shell.project !== project);
+      for (const shell of shellsThere) if (here(shell.project)) bringShell(shell);
       if (workspace.active === project) front(project);
     };
     void arrived.then(settle, settle);
@@ -363,6 +449,7 @@ export function reopen(
             ...activeOf(session),
             ...movesOf(session),
             ...pluginOf(session),
+            ...ptyOf(session),
             ...(session.kind === "integrated"
               ? { handle: handleOf(session.key), spoken: session.engaged, token: session.token }
               : {}),
@@ -371,6 +458,7 @@ export function reopen(
         ],
         kept ? active : shown,
       );
+      writeShells([...keptShells(), ...heldShells]);
     });
   });
   return () => {

@@ -3596,6 +3596,11 @@ export interface Core {
     options: ShellOptions,
     onOutput: (bytes: Uint8Array) => void,
   ): Promise<string>;
+  /** Shows a terminal on another machine that this run of the app never
+      had, one kept from before the app ended or the window loaded: its
+      bytes go to `onOutput` from the start of what the machine keeps.
+      Fails where the machine runs no such terminal. */
+  ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<void>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   kill(id: string): Promise<void>;
@@ -4282,6 +4287,9 @@ export interface Core {
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
+  /** Where each host that is not connected stands, as `remote_state`
+      last said, for a window that starts while one is away. */
+  remoteStates(): Promise<RemoteState[]>;
   /** Where a host's connection stands, each time that moves. */
   onRemoteState(handler: (state: RemoteState) => void): Promise<() => void>;
   /** A session or a terminal on a machine was stopped for being idle. */
@@ -4398,6 +4406,11 @@ const tauriCore: Core = {
     const channel = new Channel<unknown>();
     channel.onmessage = (message) => onOutput(toBytes(message));
     return invoke<string>("pty_shell", { ...options, onOutput: channel });
+  },
+  async ptyReattach(id, onOutput) {
+    const channel = new Channel<unknown>();
+    channel.onmessage = (message) => onOutput(toBytes(message));
+    return invoke<void>("pty_reattach", { id, onOutput: channel });
   },
 
   integratedStart: (options) =>
@@ -4913,6 +4926,7 @@ const tauriCore: Core = {
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteStates: () => invoke<RemoteState[]>("remote_states"),
   async onRemoteState(handler) {
     return listen<RemoteState>("remote_state", (event) => handler(event.payload));
   },
@@ -4981,6 +4995,9 @@ const detachedCore: Core = {
     throw new Error("not connected to Chord's core");
   },
   async spawnShell() {
+    throw new Error("not connected to Chord's core");
+  },
+  async ptyReattach() {
     throw new Error("not connected to Chord's core");
   },
   async integratedStart() {
@@ -5621,6 +5638,9 @@ const detachedCore: Core = {
   async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
+  async remoteStates() {
+    return [];
+  },
   async onRemoteState() {
     return () => {};
   },

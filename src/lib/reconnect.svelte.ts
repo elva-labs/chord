@@ -349,9 +349,21 @@ export function heardIdleStopped(stopped: IdleStopped) {
   if (row !== undefined) reconnect.away[row.key] = { why: "idle", limit: stopped.limit };
 }
 
-/** A terminal's bytes jumped past what it had. */
+/** A terminal's bytes jumped past what it had. That is said where it
+    caught up after its machine was away, or as it is shown again after the
+    app or the window started; a terminal that fell behind a flood of its
+    own output while connected says nothing. */
 export function heardTruncated(id: string) {
+  const shown =
+    sessions.all.some((session) => session.ptyId === id) || terminals.all.some((shell) => shell.ptyId === id);
+  if (shown && offFor(id) === null) return;
   reconnect.truncated[id] = true;
+}
+
+/** The user typed into the terminal: the line about its earlier output has
+    been read. */
+export function keptRead(id: string) {
+  if (reconnect.truncated[id] === true) delete reconnect.truncated[id];
 }
 
 /** The countdowns move each second while one runs. */
@@ -374,6 +386,12 @@ export async function followReconnect(): Promise<() => void> {
     core().onIdleStopped(heardIdleStopped),
     core().onPtyTruncated(heardTruncated),
   ]);
+  // A window that starts while a machine is away hears where it stands
+  // from the app, not only from what moves from here on.
+  const standing = await core()
+    .remoteStates()
+    .catch(() => []);
+  for (const news of standing) if (reconnect.hosts[news.host] === undefined) heardState(news);
   return () => {
     for (const off of offs) off();
     if (ticker !== null) clearInterval(ticker);
