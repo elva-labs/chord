@@ -266,9 +266,10 @@ impl fmt::Debug for Current {
 pub trait TokenSource: Send + Sync {
     /// An access token good for at least a minute.
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error>;
-    /// Drops only the session that sent `token`. False means it has been
-    /// replaced, so the refusal says nothing about the current session.
-    fn refused_session(&self, _token: &str) -> Result<bool, signin::Error> {
+    /// Drops only the session that sent `token`, which the account refused
+    /// with `refusal`. False means it has been replaced, so the refusal
+    /// says nothing about the current session.
+    fn refused_session(&self, _token: &str, _refusal: &Error) -> Result<bool, signin::Error> {
         Ok(true)
     }
     /// A token in place of `stale`, which the API refused.
@@ -276,8 +277,8 @@ pub trait TokenSource: Send + Sync {
 }
 
 impl TokenSource for signin::Client {
-    fn refused_session(&self, token: &str) -> Result<bool, signin::Error> {
-        signin::Client::refused_session(self, token)
+    fn refused_session(&self, token: &str, refusal: &Error) -> Result<bool, signin::Error> {
+        signin::Client::refused_session(self, token, refusal)
     }
 
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
@@ -290,8 +291,8 @@ impl TokenSource for signin::Client {
 }
 
 impl<T: TokenSource + ?Sized> TokenSource for Arc<T> {
-    fn refused_session(&self, token: &str) -> Result<bool, signin::Error> {
-        (**self).refused_session(token)
+    fn refused_session(&self, token: &str, refusal: &Error) -> Result<bool, signin::Error> {
+        (**self).refused_session(token, refusal)
     }
 
     fn access_token(&self) -> Result<Zeroizing<String>, signin::Error> {
@@ -402,7 +403,7 @@ impl<'a> ApiClient<'a> {
                 continue;
             }
             if matches!(refusal, Error::DeviceRemoved | Error::SignedOutEverywhere)
-                && !self.tokens.refused_session(&token)?
+                && !self.tokens.refused_session(&token, &refusal)?
             {
                 return Err(Error::SessionChanged);
             }

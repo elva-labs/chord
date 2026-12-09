@@ -14,8 +14,17 @@ fn api_removal_and_everywhere_drop_only_the_session_without_renewal() {
         let w = World::new();
         let before = *w.record().key().unwrap().as_bytes();
         w.fake.answer(401, &json!({"error":code}));
-        assert_eq!(w.api().devices(), Err(expected));
+        assert_eq!(w.client.refused(), None);
+        assert_eq!(w.api().devices(), Err(expected.clone()));
         w.assert_session_dropped();
+        assert_eq!(w.client.refused(), Some(expected), "the refusal is kept");
+        w.store
+            .update(&id(1), |r| {
+                r.set_tokens(tokens(3));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(w.client.refused(), None, "nothing kept once signed in");
         assert_eq!(w.record().key().unwrap().as_bytes(), &before);
         assert_eq!(w.fake.sent().len(), 1);
     }

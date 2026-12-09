@@ -256,6 +256,9 @@ impl Moved {
     }
 
     /// [`Self::publish_here`] for the sessions `tokens`, all in the checkout.
+    /// Each is written as the window holds it from [`Self::row`], so a
+    /// later pass of the window finds nothing of its own to write, and no
+    /// write of it is left to meet `b`'s claim in a conflict.
     fn publish_sessions(
         &self,
         tokens: &[&str],
@@ -269,7 +272,7 @@ impl Moved {
                 project: self.project.clone(),
                 title: Some("Storage meter".into()),
                 harness: "test-carrier".into(),
-                conversation: Some("c0ffee".into()),
+                conversation: None,
                 harness_account: None,
                 started: Some(T0),
                 last_turn: Some(T0 + 10),
@@ -415,6 +418,8 @@ impl Moved {
 
     /// Ticks until a move `wanted` accepts is acted on. Laying runs git
     /// many times over, which on a loaded machine takes minutes.
+    /// The worker saves the move done before it lets the moves go, so it
+    /// also waits for no worker to hold them, read after the view.
     fn done_where(&self, wanted: impl Fn(&MovedAwayView) -> bool) -> MovedAwayView {
         let deadline = std::time::Instant::now() + Duration::from_secs(180);
         while std::time::Instant::now() < deadline {
@@ -422,7 +427,9 @@ impl Moved {
                 .view()
                 .filter(|view| view.stage == Stage::Done && wanted(view))
             {
-                return view;
+                if !self.here.inner().slot().moves.working {
+                    return view;
+                }
             }
             self.tick();
             std::thread::sleep(Duration::from_millis(5));
