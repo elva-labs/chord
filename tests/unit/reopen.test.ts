@@ -24,7 +24,6 @@ import {
   started,
   statusLabel,
   statusMessage,
-  waitingTerminalHosts,
   wake,
 } from "$lib/sessions.svelte";
 import {
@@ -35,7 +34,6 @@ import {
 import {
   create as createShell,
   launch as launchShell,
-  reconnectingShellHosts,
   reset as resetShells,
   retakeShells,
   started as shellStarted,
@@ -364,7 +362,6 @@ describe("terminals on another machine", () => {
     expect(back.status).toBe("dormant");
     flushSync();
     expect(JSON.parse(localStorage.getItem(KEY)!).open[0].pty).toBe(PTY);
-    expect(waitingTerminalHosts()).toEqual(["ada@lab"]);
     takenUp.away.clear();
     retakeTerminals("ada@lab");
     expect(back.status).toBe("starting");
@@ -440,7 +437,6 @@ describe("shells on another machine", () => {
     expect(await launchShell(back.key, 80, 24, () => {})).toBe(false);
     expect(back.status).toBe("reconnecting");
     expect(shellStatusMessage(back)).toBe("Reconnecting to lab. The shell keeps running there.");
-    expect(reconnectingShellHosts()).toEqual(["ada@lab"]);
     flushSync();
     expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([{ project: R, owner: null, ptyId: PTY }]);
     takenUp.away.clear();

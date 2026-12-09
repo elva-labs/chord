@@ -202,7 +202,15 @@ impl Connection {
     /// Starts the process and the threads that read it. `on_event` gets
     /// every event but a pty's bytes; those go to the attached output.
     pub fn open(command: &mut Command, on_event: OnEvent) -> Result<Arc<Self>, String> {
-        let connection = Arc::new(Self {
+        let connection = Self::unopened(on_event);
+        connection.reopen(command)?;
+        Ok(connection)
+    }
+
+    /// A connection with no process yet, not alive until [`Self::reopen`]
+    /// starts one. `on_event` is as for [`Self::open`].
+    pub fn unopened(on_event: OnEvent) -> Arc<Self> {
+        Arc::new(Self {
             link: Mutex::new(None),
             opening: AtomicU64::new(0),
             next: AtomicU64::new(1),
@@ -212,9 +220,7 @@ impl Connection {
             peer: Mutex::new(None),
             place: Mutex::new(Place::default()),
             on_event: Arc::new(on_event),
-        });
-        connection.reopen(command)?;
-        Ok(connection)
+        })
     }
 
     /// Opens the connection again with a new process, where the last one

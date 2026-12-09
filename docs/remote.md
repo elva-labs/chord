@@ -273,7 +273,8 @@ no typing, and the changes pane is dimmed. After the first try fails, a
 line under each of the machine's projects says it cannot be reached, when
 the next try is, and offers Try now. The project's menu holds Disconnect,
 which closes the connection, leaves everything running there and stops
-trying until the user connects again, and Stop sessions, which asks first
+trying until the user connects again, in later runs of the app too, and
+Stop sessions, which asks first
 and then ends every session and terminal on the machine. Quitting the app
 asks first when a session there is working or waiting on the user, or a
 shell there is busy, and offers to stop them there before quitting; idle
@@ -300,10 +301,11 @@ with its code.
 A machine out of reach as the app or the window opens keeps all of this:
 its conversations, terminal sessions and shells wait, saying they are
 reconnecting, and are taken up once it is back. Until then no new run
-starts for a conversation, so one still running there is never doubled. A
-machine the app is already trying is taken up from when its tries
-succeed; one that could not be reached at the app's start is tried again
-every 30 seconds while something waits on it.
+starts for a conversation, so one still running there is never doubled.
+A machine whose first connection of the app's run fails is Reconnecting
+from then on, with the same tries and the same line as one that was lost,
+and what waits on it is taken up when a try succeeds. A machine opening,
+or being tried, holds up no other machine's calls.
 
 ## What is not there yet
 

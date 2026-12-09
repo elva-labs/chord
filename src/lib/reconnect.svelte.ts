@@ -13,21 +13,9 @@
  */
 
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
-import {
-  activeSession,
-  ended as sessionEnded,
-  retakeTerminals,
-  sessions,
-  waitingTerminalHosts,
-} from "$lib/sessions.svelte";
-import { ended as shellEnded, reconnectingShellHosts, retakeShells, terminals } from "$lib/terminals.svelte";
-import {
-  endedAway,
-  handleOf,
-  keptConversationHosts,
-  readAgain,
-  retakeConversations,
-} from "$lib/integrated.svelte";
+import { activeSession, ended as sessionEnded, retakeTerminals, sessions } from "$lib/sessions.svelte";
+import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
+import { endedAway, handleOf, readAgain, retakeConversations } from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
@@ -359,17 +347,6 @@ function retake(host: string) {
   retakeShells(host);
 }
 
-/** How often what waits on a machine the app holds no connection to is
-    tried again: one that could not be reached as the app started is not
-    tried by the app itself, so nothing else says it is back. */
-export const RETAKE_EVERY = 30_000;
-
-/** Tries again what waits on each machine the app is not already trying. */
-function retakeWaiting() {
-  const hosts = new Set([...keptConversationHosts(), ...waitingTerminalHosts(), ...reconnectingShellHosts()]);
-  for (const host of hosts) if (reconnect.hosts[host] === undefined) retake(host);
-}
-
 /** A session or a terminal was stopped for being idle while nobody was
     attached, as the tail told it. */
 export function heardIdleStopped(stopped: IdleStopped) {
@@ -431,10 +408,8 @@ export async function followReconnect(): Promise<() => void> {
   const held = early;
   early = null;
   for (const news of held) heardState(news);
-  const retaking = setInterval(retakeWaiting, RETAKE_EVERY);
   return () => {
     for (const off of offs) off();
-    clearInterval(retaking);
     if (ticker !== null) clearInterval(ticker);
     ticker = null;
   };

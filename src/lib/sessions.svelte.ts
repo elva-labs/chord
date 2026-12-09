@@ -2775,17 +2775,6 @@ export function takeUpTerminal(key: string, ptyId: string) {
   session.status = "starting";
 }
 
-/** The machines with a terminal row waiting for them to be reached. */
-export function waitingTerminalHosts(): string[] {
-  const hosts = new Set<string>();
-  for (const key of takingUp.keys()) {
-    const session = byKey(key);
-    const host = session?.status === "dormant" ? hostOf(session.project) : null;
-    if (host !== null) hosts.add(host);
-  }
-  return [...hosts];
-}
-
 /** Shows again each terminal row on `host` that waited for it to be
     reached. */
 export function retakeTerminals(host: string) {

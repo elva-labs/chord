@@ -25,7 +25,6 @@ import {
   startMode,
   readAgain,
   endedAway,
-  keptConversationHosts,
   keptHandle,
   reattach,
   retakeConversations,
@@ -2923,7 +2922,6 @@ describe("a session on a machine out of reach as the window starts", () => {
     expect(await reattach(row.key, before.handle)).toBe("failed");
     expect(handleOf(row.key)).toBeNull();
     expect(keptHandle(row.key)).toBe(before.handle);
-    expect(keptConversationHosts()).toEqual(["lab"]);
     // Resumed while the machine is still away, it starts nothing.
     const startsBefore = fake.calls.filter((call) => call.method === "start").length;
     await resume(row.key);

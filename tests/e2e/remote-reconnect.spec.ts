@@ -355,6 +355,34 @@ test.describe("a window loaded while a machine is away, then back", () => {
     expect(await starts(page)).toBe(0);
   });
 
+  test("a machine out of reach as the app starts reads Reconnecting, with the composer off", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] }, keepIntegrated: true });
+    await page.goto("/");
+    await page.getByTestId("start-agent").click();
+    await startNew(page);
+    await page.getByTestId("composer-input").fill("Run the suite");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("${H}");`);
+    // The app starts again with the machine out of reach and unknown to it.
+    await page.evaluate((host) => localStorage.setItem("fake.unreachable", host), HOST);
+    await page.reload();
+    await page.getByTestId("session-row").click();
+    await expect(page.getByTestId("session-off")).toHaveText("Reconnecting");
+    await expect(page.getByTestId("composer-input")).toHaveAttribute("readonly", "");
+    await expect(page.getByTestId("composer-input")).toHaveAttribute(
+      "placeholder",
+      "Reconnecting to lab. You can write once it is back.",
+    );
+    await expect(page.getByText("Can't reach lab. Its sessions keep running there.").first()).toBeVisible();
+    expect(await starts(page)).toBe(0);
+    // Back, the conversation it ran all along is the row's.
+    await page.evaluate(() => localStorage.removeItem("fake.unreachable"));
+    await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+    await expect(page.getByTestId("session-off")).toHaveCount(0);
+    await expect(page.getByTestId("stop")).toBeVisible();
+    expect(await starts(page)).toBe(0);
+  });
+
   test("a shell waits, saying so, and is shown again once the machine is back", async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT] });
     await page.goto("/");

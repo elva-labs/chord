@@ -10,7 +10,6 @@ const listening: { state: ((news: never) => void) | null; seed: Promise<unknown[
   seed: null,
 };
 /** The machines with a conversation still to take up. */
-const keptHosts: string[] = [];
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -36,7 +35,6 @@ vi.mock("$lib/integrated.svelte", () => ({
     return "up";
   },
   endedAway: (key: string) => void calls.push(`ended ${key}`),
-  keptConversationHosts: () => keptHosts,
   retakeConversations: (host: string) => void calls.push(`retake ${host}`),
 }));
 
@@ -54,7 +52,6 @@ import {
   reachOf,
   reconnect,
   resetReconnect,
-  RETAKE_EVERY,
   stopLine,
   stopQuestion,
   stopSessions,
@@ -100,7 +97,6 @@ function dropped(extra: Record<string, unknown> = {}) {
 beforeEach(() => {
   calls.length = 0;
   standing.length = 0;
-  keptHosts.length = 0;
   listening.state = null;
   listening.seed = null;
   for (const key of Object.keys(handles)) delete handles[key];
@@ -285,23 +281,6 @@ describe("a window that starts while a machine is away", () => {
     const stop = await following;
     expect(offFor(PROJECT)).toBeNull();
     stop();
-  });
-
-  it("tries again what waits on a machine the app is not trying, and leaves one it is", async () => {
-    vi.useFakeTimers();
-    try {
-      keptHosts.push(HOST);
-      const stop = await followReconnect();
-      vi.advanceTimersByTime(RETAKE_EVERY);
-      expect(calls).toContain(`retake ${HOST}`);
-      calls.length = 0;
-      heardState({ host: HOST, state: "disconnected" });
-      vi.advanceTimersByTime(RETAKE_EVERY);
-      expect(calls).not.toContain(`retake ${HOST}`);
-      stop();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });
 

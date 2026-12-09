@@ -390,6 +390,8 @@ pub fn session_store_change_remote(host: &str, mut change: Value) -> Value {
 /// Where a host's connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Standing {
+    /// Being opened for the first time this run.
+    Opening,
     Connected,
     /// Lost, and being opened again.
     Reconnecting,
@@ -452,25 +454,20 @@ impl Nudge {
 /// What a connection does when it goes away, with the reason.
 type OnLost = Arc<dyn Fn(&Value) + Send + Sync>;
 
-/// A connection opened for the first time, with what to do when it goes
-/// away, or one opened again.
-#[derive(Clone)]
-enum Opening<'a> {
-    New(OnLost),
-    Again(&'a Arc<Connection>),
-}
-
 /// What the connections need from the app around them: opening a host,
 /// the switches a machine is told, telling the window, and whether there
 /// is a network to try on. Tests stand in for it.
 trait Reach: Send + Sync {
-    /// Opens a host for the first time, with what to do when the
-    /// connection goes away, and hands back the connection and the
+    /// A connection to a host with nothing opened yet, with what to do
+    /// when it goes away.
+    fn unopened(&self, host: &str, lost: OnLost) -> Arc<Connection>;
+    /// Opens a connection, for the first time or again, and hands back the
     /// daemon's answer to the hello.
-    fn open(&self, host: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String>;
-    /// Opens a lost connection again, and hands back the daemon's answer
-    /// to the hello.
     fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String>;
+    /// The hosts the user disconnected from, as kept across runs.
+    fn let_go(&self) -> Vec<String>;
+    /// Keeps whether the user disconnected from a host.
+    fn keep_let_go(&self, host: &str, let_go: bool);
     /// This machine's notes and agents switches, as a machine is told them.
     fn switches(&self) -> Option<Value>;
     /// Tells the window where a host's connection stands.
@@ -486,20 +483,34 @@ struct AppReach {
 }
 
 impl Reach for AppReach {
-    fn open(&self, host: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String> {
-        // A paired machine has the daemon, since the daemon made the token,
-        // and its key can run nothing else; a host from the ssh
-        // configuration gets the daemon put there when it is missing.
-        let files = files()?;
-        if std::env::var_os("CHORD_REMOTE_COMMAND").is_none() && !files.is_saved(host) {
-            let resources = self.app.path().resource_dir().ok();
-            ssh::ensure_daemon(host, resources.as_deref())?;
-        }
-        open(&self.app, host, &files, Opening::New(lost))
+    fn unopened(&self, host: &str, lost: OnLost) -> Arc<Connection> {
+        Connection::unopened(heard(self.app.clone(), host.to_string(), lost))
     }
 
     fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
-        open(&self.app, host, &files()?, Opening::Again(connection)).map(|(_, answer)| answer)
+        // A paired machine has the daemon, since the daemon made the token,
+        // and its key can run nothing else; a host from the ssh
+        // configuration gets the daemon put there when it is missing, until
+        // a daemon there has answered.
+        let files = files()?;
+        if connection.peer().is_none()
+            && std::env::var_os("CHORD_REMOTE_COMMAND").is_none()
+            && !files.is_saved(host)
+        {
+            let resources = self.app.path().resource_dir().ok();
+            ssh::ensure_daemon(host, resources.as_deref())?;
+        }
+        open(host, &files, connection)
+    }
+
+    fn let_go(&self) -> Vec<String> {
+        files().map(|files| files.let_go()).unwrap_or_default()
+    }
+
+    fn keep_let_go(&self, host: &str, let_go: bool) {
+        if let Ok(files) = files() {
+            let _ = files.keep_let_go(host, let_go);
+        }
     }
 
     fn switches(&self) -> Option<Value> {
@@ -552,11 +563,22 @@ impl Remotes {
         Self::with(Box::new(AppReach { app }))
     }
 
+    /// Hosts the user disconnected from in an earlier run start out
+    /// disconnected, and are not dialled until the user connects.
     fn with(reach: Box<dyn Reach>) -> Arc<Self> {
-        Arc::new_cyclic(|me| Self {
-            reach,
-            me: me.clone(),
-            hosts: Mutex::new(HashMap::new()),
+        Arc::new_cyclic(|me: &Weak<Self>| {
+            let mut hosts = HashMap::new();
+            for host in reach.let_go() {
+                let connection = reach.unopened(&host, on_lost(me.clone(), &host));
+                let mut known = Host::new(connection, Standing::Disconnected);
+                known.told = Some((json!({ "state": "disconnected" }), Instant::now()));
+                hosts.insert(host, known);
+            }
+            Self {
+                reach,
+                me: me.clone(),
+                hosts: Mutex::new(hosts),
+            }
         })
     }
 
@@ -576,52 +598,107 @@ impl Remotes {
 
     /// The connection to a host, opened the first time it is named. Opening
     /// puts the daemon on the machine first when it is missing or old. A
-    /// host whose connection was lost is not dialled from here: its retries
-    /// are, and what asks meanwhile is told it is not connected.
+    /// host that does not open then is lost, as a connection that goes away
+    /// is, and tried again from then on. A host whose connection was lost
+    /// is not dialled from here: its retries are, and what asks meanwhile
+    /// is told it is not connected.
     pub fn connection(&self, host: &str) -> Result<Arc<Connection>, String> {
         // The host came out of a path the window keeps, and a path is not
         // trusted to be a name rather than a flag for ssh.
         ssh::check_name(host, "host")?;
-        let mut hosts = self.hosts.lock().expect("hosts lock");
-        if let Some(known) = hosts.get(host) {
-            return match known.standing {
-                Standing::Connected if known.connection.is_alive() => {
-                    Ok(Arc::clone(&known.connection))
-                }
-                Standing::Disconnected => Err(format!("Disconnected from {host}.")),
-                _ => Err(format!("Reconnecting to {host}.")),
-            };
-        }
-        let (connection, _) = self.reach.open(host, self.on_lost(host))?;
-        self.told_switches(&connection);
-        // Going away before this point is never heard as lost, since there
-        // was no host to lose: it is this call's failure instead.
-        if !connection.is_alive() {
-            return Err(connection.explain("the connection closed"));
-        }
-        hosts.insert(
-            host.to_string(),
-            Host {
-                connection: Arc::clone(&connection),
-                standing: Standing::Connected,
-                nudge: Arc::new(Nudge::default()),
-                trying: Arc::new(Mutex::new(())),
-                round: 0,
-                told: None,
-            },
-        );
-        Ok(connection)
+        self.open_first(host, true)
     }
 
-    /// What a host's connection does when it goes away: the host is lost.
-    fn on_lost(&self, host: &str) -> OnLost {
-        let me = self.me.clone();
-        let host = host.to_string();
-        Arc::new(move |reason| {
-            if let Some(remotes) = me.upgrade() {
-                remotes.lost(&host, reason);
+    /// A host's connection, opened where it never has been this run. The
+    /// dial runs with the hosts let go of, so no other host's calls wait on
+    /// it, and only one runs for a host at once: a caller that comes
+    /// meanwhile waits for that one. Where `keep` and it does not open, the
+    /// host is lost and tried again from then on; otherwise it is
+    /// forgotten.
+    fn open_first(&self, host: &str, keep: bool) -> Result<Arc<Connection>, String> {
+        let fresh = Arc::new(Mutex::new(()));
+        // Held from before the host is entered, so a caller that finds it
+        // opening waits for this dial to end.
+        let dialling = fresh.lock().expect("trying lock");
+        let connection = {
+            let mut hosts = self.hosts.lock().expect("hosts lock");
+            match hosts.get(host) {
+                Some(known) if known.standing == Standing::Opening => {
+                    let trying = Arc::clone(&known.trying);
+                    drop(hosts);
+                    drop(dialling);
+                    let _waited = trying.lock().expect("trying lock");
+                    return self.standing_connection(host);
+                }
+                Some(_) => {
+                    drop(hosts);
+                    return self.standing_connection(host);
+                }
+                None => {
+                    let connection = self.reach.unopened(host, on_lost(self.me.clone(), host));
+                    let mut known = Host::new(Arc::clone(&connection), Standing::Opening);
+                    known.trying = Arc::clone(&fresh);
+                    hosts.insert(host.to_string(), known);
+                    connection
+                }
             }
-        })
+        };
+        let opened = self.reach.reopen(host, &connection).and_then(|_| {
+            self.told_switches(&connection);
+            // Going away before the host counts as connected is never
+            // heard as lost: it is this opening's failure instead.
+            if connection.is_alive() {
+                Ok(())
+            } else {
+                Err(connection.explain("the connection closed"))
+            }
+        });
+        let mut hosts = self.hosts.lock().expect("hosts lock");
+        let opening = hosts
+            .get(host)
+            .is_some_and(|known| known.standing == Standing::Opening);
+        match opened {
+            Ok(()) if opening => {
+                if let Some(known) = hosts.get_mut(host) {
+                    known.standing = Standing::Connected;
+                }
+                Ok(connection)
+            }
+            // Let go of or forgotten while it opened.
+            Ok(()) => {
+                connection.close();
+                Err(format!("Disconnected from {host}."))
+            }
+            Err(error) if opening && keep => {
+                if let Some(known) = hosts.get_mut(host) {
+                    known.standing = Standing::Reconnecting;
+                }
+                drop(hosts);
+                drop(dialling);
+                self.keep_trying(host, 1, Some(error.clone()));
+                Err(error)
+            }
+            Err(error) => {
+                if opening {
+                    hosts.remove(host);
+                }
+                connection.close();
+                Err(error)
+            }
+        }
+    }
+
+    /// The connection to a host already entered, where it is connected.
+    fn standing_connection(&self, host: &str) -> Result<Arc<Connection>, String> {
+        let hosts = self.hosts.lock().expect("hosts lock");
+        let Some(known) = hosts.get(host) else {
+            return Err(format!("{host} could not be reached."));
+        };
+        match known.standing {
+            Standing::Connected if known.connection.is_alive() => Ok(Arc::clone(&known.connection)),
+            Standing::Disconnected => Err(format!("Disconnected from {host}.")),
+            _ => Err(format!("Reconnecting to {host}.")),
+        }
     }
 
     /// The machine checks the notes and agents switches itself, so it is
@@ -670,7 +747,7 @@ impl Remotes {
                 }
             }
             Some(Standing::Reconnecting) => self.attempt(host)?,
-            _ => self.connection(host)?,
+            _ => self.open_first(host, false)?,
         };
         let version = match connection.peer() {
             Some(peer) => Value::from(peer.version),
@@ -723,6 +800,7 @@ impl Remotes {
             known.nudge.nudge();
             Arc::clone(&known.connection)
         };
+        self.reach.keep_let_go(host, true);
         connection.close();
         self.tell(host, json!({ "state": "disconnected" }));
     }
@@ -730,6 +808,7 @@ impl Remotes {
     /// Forgets a host altogether, its connection closed.
     pub fn forget(&self, host: &str) {
         let known = self.hosts.lock().expect("hosts lock").remove(host);
+        self.reach.keep_let_go(host, false);
         if let Some(known) = known {
             known.nudge.nudge();
             known.connection.close();
@@ -812,7 +891,7 @@ impl Remotes {
                     let opening = connection.opening();
                     asked.push((connection, opening));
                 }
-                Standing::Connected | Standing::Disconnected => {}
+                Standing::Opening | Standing::Connected | Standing::Disconnected => {}
             }
         }
         if asked.is_empty() {
@@ -864,7 +943,7 @@ impl Remotes {
                 return;
             }
             known.standing = Standing::Reconnecting;
-            known.connection.keeps_sessions()
+            keeps(&known.connection)
         };
         self.tell(
             host,
@@ -881,11 +960,12 @@ impl Remotes {
             match hosts.get_mut(host) {
                 Some(known) if known.standing == Standing::Disconnected => {
                     known.standing = Standing::Reconnecting;
-                    known.connection.keeps_sessions()
+                    keeps(&known.connection)
                 }
                 _ => return false,
             }
         };
+        self.reach.keep_let_go(host, false);
         self.tell(
             host,
             json!({ "state": "reconnecting", "kept": kept, "tries": 0, "trying": true, "nextIn": null, "offline": false }),
@@ -969,7 +1049,7 @@ impl Remotes {
         let hosts = self.hosts.lock().expect("hosts lock");
         let known = hosts.get(host)?;
         (known.standing == Standing::Reconnecting && known.round == round)
-            .then(|| (Arc::clone(&known.nudge), known.connection.keeps_sessions()))
+            .then(|| (Arc::clone(&known.nudge), keeps(&known.connection)))
     }
 
     /// One try at opening a lost host again, with the hello naming where
@@ -997,9 +1077,12 @@ impl Remotes {
             _ => return Err(format!("Disconnected from {host}.")),
         }
         let before = connection.instance();
+        // A connection never opened this run had nothing shown here, so
+        // nothing was missed.
+        let first = connection.peer().is_none();
         let answer = self.reach.reopen(host, &connection)?;
         self.told_switches(&connection);
-        let resumed = answer["resumed"] == true;
+        let resumed = first || answer["resumed"] == true;
         let same = before.is_some() && connection.instance() == before;
         let running: Vec<String> = if same {
             answer["sessions"]["ptys"]
@@ -1033,16 +1116,45 @@ impl Remotes {
                 }
             }
         }
-        self.tell(host, back(host, &answer, same, &ended));
+        self.tell(host, back(host, &answer, resumed, same, &ended));
         Ok(connection)
     }
+}
+
+impl Host {
+    fn new(connection: Arc<Connection>, standing: Standing) -> Self {
+        Self {
+            connection,
+            standing,
+            nudge: Arc::new(Nudge::default()),
+            trying: Arc::new(Mutex::new(())),
+            round: 0,
+            told: None,
+        }
+    }
+}
+
+/// What a host's connection does when it goes away: the host is lost.
+fn on_lost(me: Weak<Remotes>, host: &str) -> OnLost {
+    let host = host.to_string();
+    Arc::new(move |reason| {
+        if let Some(remotes) = me.upgrade() {
+            remotes.lost(&host, reason);
+        }
+    })
+}
+
+/// Whether the sessions on a host go on without its connection. A machine
+/// not reached yet this run is taken to keep them, as the daemon this app
+/// asks for does.
+fn keeps(connection: &Connection) -> bool {
+    connection.peer().is_none() || connection.keeps_sessions()
 }
 
 /// The window's news that a lost host is back: whether everything missed
 /// came, and where it did not, what runs there now. Sessions of another
 /// instance than the one before are none of the window's.
-fn back(host: &str, answer: &Value, same: bool, ended: &[String]) -> Value {
-    let resumed = answer["resumed"] == true;
+fn back(host: &str, answer: &Value, resumed: bool, same: bool, ended: &[String]) -> Value {
     let ended: Vec<String> = ended.iter().map(|id| with_host_id(host, id)).collect();
     if resumed {
         return json!({ "state": "connected", "resumed": true, "ended": ended });
@@ -1083,27 +1195,21 @@ fn tell(app: &AppHandle, host: &str, mut state: Value) {
     let _ = app.emit(REMOTE_STATE, state);
 }
 
-/// Opens the connection to a host, or, given one that was lost, opens it
-/// again. A paired machine is tried at each of its addresses in turn, the
-/// one that reached it last first, and the one that answers is
-/// remembered; a host from the ssh configuration is what ssh makes of it.
-/// Hands back the connection and the daemon's answer to the hello.
-fn open(
-    app: &AppHandle,
-    host: &str,
-    files: &ssh::Files,
-    opening: Opening,
-) -> Result<(Arc<Connection>, Value), String> {
+/// Opens a connection to a host. A paired machine is tried at each of
+/// its addresses in turn, the one that reached it last first, and the one
+/// that answers is remembered; a host from the ssh configuration is what
+/// ssh makes of it. Hands back the daemon's answer to the hello.
+fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>) -> Result<Value, String> {
     let Some(saved) = files.saved_target(host) else {
-        return open_at(app, host, files, None, opening);
+        return open_at(host, files, None, connection);
     };
     if std::env::var_os("CHORD_REMOTE_COMMAND").is_some() {
-        return open_at(app, host, files, None, opening);
+        return open_at(host, files, None, connection);
     }
     let addresses = saved.addresses();
     let mut failures = Vec::new();
     for address in &addresses {
-        match open_at(app, host, files, Some((&saved, address)), opening.clone()) {
+        match open_at(host, files, Some((&saved, address)), connection) {
             Ok(opened) => {
                 let _ = files.remember_address(host, address);
                 return Ok(opened);
@@ -1169,22 +1275,13 @@ fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEv
 }
 
 fn open_at(
-    app: &AppHandle,
     host: &str,
     files: &ssh::Files,
     at: Option<(&ssh::Saved, &str)>,
-    opening: Opening,
-) -> Result<(Arc<Connection>, Value), String> {
+    connection: &Arc<Connection>,
+) -> Result<Value, String> {
     let mut command = transport(host, files, at)?;
-    let connection = match opening {
-        Opening::Again(connection) => {
-            connection.reopen(&mut command)?;
-            Arc::clone(connection)
-        }
-        Opening::New(lost) => {
-            Connection::open(&mut command, heard(app.clone(), host.to_string(), lost))?
-        }
-    };
+    connection.reopen(&mut command)?;
     // The first exchange proves the daemon is there and agrees a protocol.
     // An ssh that could not get in has said why on stderr, and that is the
     // error.
@@ -1200,7 +1297,7 @@ fn open_at(
     match agreed {
         Ok(peer) => {
             connection.agree(peer);
-            Ok((connection, said))
+            Ok(said)
         }
         Err(error) => {
             connection.close();
@@ -1600,6 +1697,7 @@ mod tests {
             "lab",
             &json!({"resumed": true, "instance": "i", "seq": 9}),
             true,
+            true,
             &["pty-3".to_string()],
         );
         assert_eq!(
@@ -1619,7 +1717,7 @@ mod tests {
                 "stopped": [{"id": "int-4", "kind": "integrated", "limit": 43200}],
             },
         });
-        let told = back("lab", &answer, true, &[]);
+        let told = back("lab", &answer, false, true, &[]);
         assert_eq!(told["resumed"], false);
         assert_eq!(
             told["sessions"]["integrated"],
@@ -1627,7 +1725,7 @@ mod tests {
         );
         assert_eq!(told["sessions"]["stopped"][0]["id"], "ssh://lab#int-4");
         // Another daemon than the one before runs none of the window's.
-        let other = back("lab", &answer, false, &[]);
+        let other = back("lab", &answer, false, false, &[]);
         assert_eq!(other["sessions"]["integrated"], json!([]));
         assert_eq!(other["sessions"]["stopped"], json!([]));
     }
@@ -1967,16 +2065,24 @@ mod standing_tests {
 
     #[derive(Default)]
     struct Fake {
+        /// What each opening of "lab" does, in turn.
         plans: Mutex<VecDeque<Plan>>,
+        /// What each opening of another host does, in turn.
+        others: Mutex<HashMap<String, VecDeque<Plan>>>,
         told: Arc<Mutex<Vec<Value>>>,
         opens: Arc<AtomicUsize>,
         offline: Arc<AtomicBool>,
+        let_go: Arc<Mutex<Vec<String>>>,
     }
 
     impl Fake {
-        fn next(&self) -> Result<Command, String> {
+        fn next(&self, host: &str) -> Result<Command, String> {
             self.opens.fetch_add(1, Ordering::SeqCst);
-            let plan = self.plans.lock().unwrap().pop_front().expect("a plan");
+            let plan = match self.others.lock().unwrap().get_mut(host) {
+                Some(plans) => plans.pop_front(),
+                None => self.plans.lock().unwrap().pop_front(),
+            }
+            .expect("a plan");
             let script = match plan {
                 Plan::Answers => {
                     r#"while IFS= read -r line; do id=${line#*\"id\":}; id=${id%%[,\}]*}; printf '{"id":%s,"result":{"instance":"i-1"}}\n' "$id"; done"#
@@ -2018,28 +2124,38 @@ mod standing_tests {
     }
 
     impl Reach for Fake {
-        fn open(&self, _: &str, lost: OnLost) -> Result<(Arc<Connection>, Value), String> {
-            let mut command = self.next()?;
-            let exits = command.get_args().any(|arg| arg == "exit 0");
-            let connection = Connection::open(
-                &mut command,
-                Box::new(move |event, payload| {
-                    if event == CLOSED {
-                        lost(&payload);
-                    }
-                }),
-            )?;
-            Self::settled(&connection, exits);
-            let hello = Self::hello(&connection, exits)?;
-            Ok((connection, hello))
+        fn unopened(&self, _: &str, lost: OnLost) -> Arc<Connection> {
+            Connection::unopened(Box::new(move |event, payload| {
+                if event == CLOSED {
+                    lost(&payload);
+                }
+            }))
         }
 
-        fn reopen(&self, _: &str, connection: &Arc<Connection>) -> Result<Value, String> {
-            let mut command = self.next()?;
+        fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
+            let mut command = self.next(host)?;
             let exits = command.get_args().any(|arg| arg == "exit 0");
             connection.reopen(&mut command)?;
             Self::settled(connection, exits);
-            Self::hello(connection, exits)
+            let hello = Self::hello(connection, exits)?;
+            // As the app's own opening does once a daemon has answered.
+            connection.agree(Peer {
+                protocol: Some(PROTOCOL),
+                version: "fake".into(),
+            });
+            Ok(hello)
+        }
+
+        fn let_go(&self) -> Vec<String> {
+            self.let_go.lock().unwrap().clone()
+        }
+
+        fn keep_let_go(&self, host: &str, let_go: bool) {
+            let mut all = self.let_go.lock().unwrap();
+            all.retain(|known| known != host);
+            if let_go {
+                all.push(host.to_string());
+            }
         }
 
         fn switches(&self) -> Option<Value> {
@@ -2105,8 +2221,142 @@ mod standing_tests {
     fn a_first_opening_already_gone_is_that_call_s_failure() {
         let (remotes, _, _) = remotes(vec![Plan::GoneInTry, Plan::Answers]);
         assert!(remotes.connection("lab").is_err());
+        back(&remotes);
         assert!(remotes.connection("lab").is_ok());
         remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_host_out_of_reach_at_its_first_opening_is_reconnecting_until_it_opens() {
+        let (remotes, told, opens) = remotes(vec![
+            Plan::Fails("no route to host"),
+            Plan::Fails("no route to host"),
+            Plan::Answers,
+        ]);
+        assert_eq!(remotes.connection("lab").err().unwrap(), "no route to host");
+        // What asks meanwhile is told so, and dials nothing of its own.
+        until(|| told.lock().unwrap().iter().any(|state| state["tries"] == 1));
+        let before = opens.load(Ordering::SeqCst);
+        assert_eq!(
+            remotes.connection("lab").err().unwrap(),
+            "Reconnecting to lab."
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), before);
+        {
+            let told = told.lock().unwrap();
+            let first = &told[0];
+            assert_eq!(first["state"], "reconnecting", "{first}");
+            assert_eq!(first["kept"], true, "{first}");
+            assert_eq!(first["reason"], "no route to host", "{first}");
+        }
+        assert_eq!(remotes.states()[0]["state"], "reconnecting");
+        back(&remotes);
+        // Nothing was shown from it before, so nothing was missed.
+        assert_eq!(
+            *told.lock().unwrap().last().unwrap(),
+            json!({ "state": "connected", "resumed": true, "ended": [], "host": "lab" })
+        );
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_host_that_is_slow_to_open_holds_up_no_other_host() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Answers].into()),
+            ..Fake::default()
+        };
+        fake.others.lock().unwrap().insert(
+            "far".into(),
+            vec![
+                Plan::Slow(Duration::from_secs(3), "no route to host"),
+                Plan::Slow(Duration::from_secs(3), "no route to host"),
+                Plan::Slow(Duration::from_secs(3), "no route to host"),
+            ]
+            .into(),
+        );
+        let remotes = Remotes::with(Box::new(fake));
+        let dialling = std::thread::spawn({
+            let remotes = Arc::clone(&remotes);
+            move || remotes.connection("far")
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        remotes
+            .connection("lab")
+            .unwrap()
+            .call("ping", Value::Null)
+            .unwrap();
+        assert!(remotes.states().is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "lab waited {:?} on far",
+            started.elapsed()
+        );
+        assert!(dialling.join().unwrap().is_err());
+        // Its retries dial with nothing held either.
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        remotes
+            .connection("lab")
+            .unwrap()
+            .call("ping", Value::Null)
+            .unwrap();
+        remotes.states();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        remotes.forget("far");
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn callers_that_come_while_a_host_first_opens_wait_for_that_one_dial() {
+        let (remotes, _, opens) = remotes(vec![Plan::Answers]);
+        let callers: Vec<_> = (0..4)
+            .map(|_| {
+                let remotes = Arc::clone(&remotes);
+                std::thread::spawn(move || remotes.connection("lab").map(|_| ()))
+            })
+            .collect();
+        for caller in callers {
+            caller.join().unwrap().unwrap();
+        }
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_host_disconnected_from_in_an_earlier_run_is_not_dialled_until_connected() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Answers, Plan::Answers].into()),
+            ..Fake::default()
+        };
+        let (opens, let_go) = (Arc::clone(&fake.opens), Arc::clone(&fake.let_go));
+        let first = Remotes::with(Box::new(fake));
+        first.connection("lab").unwrap();
+        first.disconnect("lab");
+        assert_eq!(*let_go.lock().unwrap(), ["lab"]);
+
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Answers].into()),
+            let_go: Arc::clone(&let_go),
+            opens: Arc::clone(&opens),
+            ..Fake::default()
+        };
+        let again = Remotes::with(Box::new(fake));
+        let before = opens.load(Ordering::SeqCst);
+        assert_eq!(
+            again.connection("lab").err().unwrap(),
+            "Disconnected from lab."
+        );
+        assert_eq!(
+            again.states(),
+            [json!({ "state": "disconnected", "host": "lab" })]
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), before);
+        again.retry("lab");
+        back(&again);
+        assert!(let_go.lock().unwrap().is_empty());
+        again.forget("lab");
+        first.forget("lab");
     }
 
     #[test]

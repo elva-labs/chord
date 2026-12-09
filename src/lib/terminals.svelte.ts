@@ -313,16 +313,6 @@ export function takingUpShell(key: string): string | null {
   return takingUp.get(key) ?? null;
 }
 
-/** The machines with a shell waiting for them to be reached again. */
-export function reconnectingShellHosts(): string[] {
-  const hosts = new Set<string>();
-  for (const shell of terminals.all) {
-    const host = shell.status === "reconnecting" ? hostOf(shell.project) : null;
-    if (host !== null) hosts.add(host);
-  }
-  return [...hosts];
-}
-
 /** Shows again each shell on `host` that waited for it to be reached. */
 export function retakeShells(host: string) {
   for (const shell of terminals.all) {

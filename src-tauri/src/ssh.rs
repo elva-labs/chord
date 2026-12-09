@@ -154,6 +154,34 @@ impl Files {
         std::fs::write(self.remotes(), text).map_err(|e| e.to_string())
     }
 
+    fn let_go_file(&self) -> PathBuf {
+        self.dir.join("disconnected.json")
+    }
+
+    /// The hosts the user disconnected from and has not connected to
+    /// since, kept across runs so none is dialled before they ask.
+    pub fn let_go(&self) -> Vec<String> {
+        std::fs::read_to_string(self.let_go_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Counts a host as disconnected from, or no longer.
+    pub fn keep_let_go(&self, host: &str, let_go: bool) -> Result<(), String> {
+        let mut all: Vec<String> = self
+            .let_go()
+            .into_iter()
+            .filter(|known| known != host)
+            .collect();
+        if let_go {
+            all.push(host.to_string());
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
+        std::fs::write(self.let_go_file(), text).map_err(|e| e.to_string())
+    }
+
     /// Forgets a machine: its entry and its key here. The machine keeps
     /// the authorised key until the user removes it there.
     pub fn forget(&self, target: &str) -> Result<(), String> {

@@ -432,6 +432,22 @@ export async function installFakeCore(
         localStorage.setItem("fake.remoteStates", JSON.stringify(news.state === "connected" ? others : [...others, news]));
       };
       const awayHost = (): string | null => standings()[0]?.host ?? null;
+      // A machine in `fake.unreachable` is out of reach as the app starts,
+      // and the app knows nothing of it: the first call to it fails as ssh
+      // does, and the app tells the window it is reconnecting, as `Remotes`
+      // does once a first opening fails.
+      const unreachable = (): string | null => {
+        const host = localStorage.getItem("fake.unreachable");
+        if (host === null || awayHost() === host) return null;
+        const news = { host, state: "reconnecting", kept: true, tries: 1, trying: false, nextIn: 2000, offline: false, reason: `ssh: connect to host ${host} port 22: Operation timed out` };
+        const tell = () => {
+          const heard = remoteState();
+          if (heard === undefined) setTimeout(tell, 20);
+          else heard(news);
+        };
+        tell();
+        return news.reason;
+      };
 
       if (open.length > 0) {
         localStorage.setItem(
@@ -1478,6 +1494,8 @@ export async function installFakeCore(
           settings: Parameters<FakeIntegrated["configure"]>[1],
         ) => integrated().configure(id, settings),
         integratedSnapshot: async (id: string) => {
+          const ssh = unreachable();
+          if (ssh !== null) throw new Error(ssh);
           const away = awayHost();
           if (away !== null) throw new Error(`Reconnecting to ${away}.`);
           return integrated().snapshot(id);
@@ -1627,6 +1645,8 @@ export async function installFakeCore(
         ptyReattach: async (id: string, onOutput: (bytes: Uint8Array) => void) => {
           const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
           if (!kept.includes(id)) throw new Error(`no such session: ${id}`);
+          const ssh = unreachable();
+          if (ssh !== null) throw new Error(ssh);
           const away = awayHost();
           if (away !== null) throw new Error(`Reconnecting to ${away}.`);
           const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void>; __reattached?: string[] };

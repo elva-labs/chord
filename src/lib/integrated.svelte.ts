@@ -1661,18 +1661,6 @@ export function keptHandle(key: string): string | null {
   return kept.get(key)?.handle ?? null;
 }
 
-/** The machines with a session still to be taken up. */
-export function keptConversationHosts(): string[] {
-  const hosts = new Set<string>();
-  for (const key of kept.keys()) {
-    const session = byKey(key);
-    const host = session === null ? null : hostOf(session.project);
-    if (host === null) kept.delete(key);
-    else hosts.add(host);
-  }
-  return [...hosts];
-}
-
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
