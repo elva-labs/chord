@@ -97,6 +97,7 @@ session_store_update
 session_title
 sessions_list
 sessions_list_many
+sessions_stop_all
 set_selection
 settings_answer
 setup_checks

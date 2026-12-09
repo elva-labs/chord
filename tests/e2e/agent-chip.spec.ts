@@ -207,3 +207,55 @@ test("the palette's new session asks which agent it works as, starts as the one 
       await line.evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property),
     );
 });
+
+test("the More settings menu's entries fill its inner width, whatever it holds", async ({
+  page,
+}) => {
+  await open(page);
+  const geometry = () =>
+    page.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>(
+        "[data-testid='more-menu']",
+      )!;
+      const style = getComputedStyle(menu);
+      const box = menu.getBoundingClientRect();
+      const inner = {
+        left: box.left + parseFloat(style.paddingLeft),
+        right: box.right - parseFloat(style.paddingRight),
+      };
+      return {
+        width: box.width,
+        entries: [
+          ...menu.querySelectorAll<HTMLElement>("[role^='menuitem']"),
+        ].map((entry) => {
+          const at = entry.getBoundingClientRect();
+          return { left: at.left - inner.left, right: inner.right - at.right };
+        }),
+      };
+    });
+
+  await chip(page, "more").click();
+  await expect(page.getByTestId("more-option")).not.toHaveCount(1);
+  const several = await geometry();
+  expect(several.entries.length).toBeGreaterThan(1);
+  for (const entry of several.entries) {
+    expect(Math.abs(entry.left)).toBeLessThan(1);
+    expect(Math.abs(entry.right)).toBeLessThan(1);
+  }
+
+  // The mode is put on the bar and the goal set, which leaves the agent
+  // as the one entry: a menu no wider than its usual minimum, filled.
+  await page.getByTestId("more-option").filter({ hasText: "Mode" }).click();
+  await page.getByTestId("mode-option").nth(1).click();
+  await chip(page, "more").click();
+  await page.getByTestId("more-option").filter({ hasText: "Goal" }).click();
+  await page.keyboard.type("ship it");
+  await page.getByRole("button", { name: "Set goal" }).click();
+  await chip(page, "more").click();
+  await expect(page.getByTestId("more-option")).toHaveCount(1);
+  const one = await geometry();
+  expect(one.width).toBeLessThan(several.width);
+  expect(one.width).toBeLessThanOrEqual(222);
+  expect(Math.abs(one.entries[0].left)).toBeLessThan(1);
+  expect(Math.abs(one.entries[0].right)).toBeLessThan(1);
+});

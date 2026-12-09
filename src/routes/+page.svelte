@@ -19,6 +19,7 @@
   import AsksSaid from "$lib/components/AsksSaid.svelte";
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
+  import StopSessionsAsk from "$lib/components/StopSessionsAsk.svelte";
   import JoinAccount from "$lib/components/JoinAccount.svelte";
   import AccountSetUp from "$lib/components/AccountSetUp.svelte";
   import AccountDelete from "$lib/components/AccountDelete.svelte";
@@ -129,7 +130,6 @@
     activeSession,
     cycle as cycleSession,
     ended as sessionEnded,
-    sessionStoreDisconnected,
     exact,
     followCwd,
     followHistory,
@@ -153,6 +153,7 @@
   import { PANE_MOTION, reduced } from "$lib/motion";
   import { startup } from "$lib/reopen.svelte";
   import { hearRuns } from "$lib/runs.svelte";
+  import { followReconnect } from "$lib/reconnect.svelte";
   import {
     activeShell,
     closeAsking as closeShell,
@@ -381,25 +382,9 @@
     core()
       .onMenuAction((action) => menuAction(action))
       .then((unlisten) => offs.push(unlisten));
-    // A connection going away takes every pty on it: each ends the way a
-    // killed one does, and the pane says why.
-    core()
-      .onRemoteClosed((closed) => {
-        sessionStoreDisconnected(closed.host);
-        const prefix = `ssh://${closed.host}#`;
-        for (const session of sessions.all) {
-          if (session.ptyId?.startsWith(prefix)) {
-            sessionEnded({ id: session.ptyId, code: null, clean: false });
-          }
-        }
-        for (const shell of terminals.all) {
-          if (shell.ptyId?.startsWith(prefix)) {
-            shellEnded({ id: shell.ptyId, code: null, clean: false });
-          }
-        }
-        workspace.error = `${closed.host}: ${closed.reason}`;
-      })
-      .then((unlisten) => offs.push(unlisten));
+    // A machine's connection going away ends nothing there: its rows wait
+    // dimmed for it to come back.
+    void followReconnect().then((unlisten) => offs.push(unlisten));
     void loadOrchestratorFolder().then(settleFolder);
     void loadChats().then((dir) => {
       if (dir !== null) void loadHistory(dir);
@@ -1374,6 +1359,7 @@
 <SettingsAsk />
 <AsksSaid />
 <LeaveAsk />
+<StopSessionsAsk />
 <RefusalBanner />
 <ChatsNotice />
 <UserStyles />

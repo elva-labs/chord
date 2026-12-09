@@ -276,6 +276,8 @@ export type Entry =
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
   | { kind: "rewound"; key: string; at: number; undo: boolean }
+  /** Where the conversation was read again from its machine. */
+  | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
   | { kind: "team"; key: string; at: number; text: string };
 
@@ -1331,6 +1333,23 @@ export class Conversation {
     }
   }
 
+  /** Marks where the conversation was read again: after the `said`th
+      message the user sent, or at its end when it has fewer. */
+  readAgainAt(said: number, text: string) {
+    let seen = 0;
+    let at = this.entries.length;
+    for (const [index, entry] of this.entries.entries()) {
+      if (entry.kind !== "user") continue;
+      seen += 1;
+      if (seen === said) {
+        at = index + 1;
+        break;
+      }
+    }
+    const line: Entry = { kind: "reread", key: `e${++this.#entryCount}`, text };
+    this.entries = [...this.entries.slice(0, at), line, ...this.entries.slice(at)];
+  }
+
   #push(entry: Entry): Entry {
     entry.key = `e${++this.#entryCount}`;
     this.entries.push(entry);
@@ -1752,7 +1771,15 @@ export class Conversation {
     if (turn !== null) turn.retrying = null;
   }
 
-  #end(code: number | null, clean: boolean, now: number) {
+  /** The session ended on its machine while nobody here heard how: the
+      thread stops where it stood, with no turn said to have failed, since
+      the turn may as well have finished or been stopped. */
+  endedUnheard() {
+    this.#changed();
+    this.#end(null, false, this.#clock(), true);
+  }
+
+  #end(code: number | null, clean: boolean, now: number, unheard = false) {
     if (this.ended !== null) return;
     for (const block of this.#blocks.values())
       if (!block.done) {
@@ -1762,7 +1789,7 @@ export class Conversation {
     for (const call of this.#calls.values())
       if (!call.done) {
         call.done = true;
-        call.error = true;
+        call.error = !unheard;
         call.result = call.output;
         call.inputDone = true;
         call.until = now;
@@ -1775,7 +1802,7 @@ export class Conversation {
     for (const request of this.requests) if (request.state === "open") this.#withdraw(request.request, now);
     if (this.current !== null) {
       const turn = this.turn!;
-      if (turn.outcome === null) {
+      if (turn.outcome === null && !unheard) {
         turn.outcome = "failed";
         turn.error = "the agent ended during the turn";
       }

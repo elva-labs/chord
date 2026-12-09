@@ -42,6 +42,10 @@ pub enum Message {
     Event {
         event: String,
         payload: Value,
+        /// The event's number where a hub numbered it: a client resumes
+        /// from the last one it applied.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
     },
 }
 
@@ -66,6 +70,7 @@ impl Message {
         Message::Event {
             event: event.to_string(),
             payload,
+            seq: None,
         }
     }
 
@@ -90,6 +95,10 @@ pub fn output_bytes(event: &str, payload: &Value) -> Option<(String, Vec<u8>)> {
         .ok()?;
     Some((id, bytes))
 }
+
+/// How long a terminal hung up on by `sessions_stop_all` has to go before
+/// it is killed outright.
+const STOP_ALL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The protocol this build speaks best. It is its own number, not the
 /// app's version: it changes only when a method, an event or a field
@@ -1167,6 +1176,13 @@ pub fn dispatch(
             core.integrated_stop(&p.id)?;
             Ok(Value::Null)
         }
+        "sessions_stop_all" => {
+            // Every agent and terminal this core runs, for a desktop that
+            // asked to stop what runs on the machine.
+            core.integrated_stop_all();
+            core.pty_end_all(STOP_ALL_GRACE);
+            Ok(Value::Null)
+        }
         "pty_shell" => {
             let p: ShellParams = parse(params)?;
             value(core.shell(&p.project, p.cols, p.rows, make_output)?)
@@ -1867,7 +1883,7 @@ mod tests {
         let event = Message::event("git_changed", json!("/repo"));
         let line = serde_json::to_string(&event).unwrap();
         assert!(line.starts_with(r#"{"event":"git_changed""#));
-        let Message::Event { event, payload } = Message::output("pty-1", b"hi\n") else {
+        let Message::Event { event, payload, .. } = Message::output("pty-1", b"hi\n") else {
             panic!("output is an event");
         };
         assert_eq!(
@@ -2699,7 +2715,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .filter_map(|frame| match frame {
-                    Message::Event { event, payload } => output_bytes(event, payload),
+                    Message::Event { event, payload, .. } => output_bytes(event, payload),
                     _ => None,
                 })
                 .map(|(frame_id, bytes)| {

@@ -123,6 +123,7 @@
     type Session,
   } from "$lib/sessions.svelte";
   import { activeProject, followedWorktree, goTo, projectLabel, watchRoot, workspace } from "$lib/workspace.svelte";
+  import { offFor } from "$lib/reconnect.svelte";
   import { putAway } from "$lib/popover";
   import { isOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { isChatsFolder } from "$lib/chats.svelte";
@@ -1142,6 +1143,8 @@
        position, its open folders and its selection. -->
   <div
     class="split"
+    class:off={offFor(workspace.active) !== null}
+    data-off={offFor(workspace.active) ?? undefined}
     class:reviewing
     class:editing
     class:treeless={editing && !editTreeVisible()}
@@ -2751,5 +2754,11 @@
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--ink-3);
+  }
+
+  /* The project's machine is out of reach: what shows may be out of date
+     until it is back and read again. */
+  .split.off {
+    opacity: 0.5;
   }
 </style>

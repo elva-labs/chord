@@ -234,6 +234,9 @@
         one, opening the goal form with what to write in it, and clearing
         it. `+ → Goal` and `/goal` open the form; `/goal clear` clears. */
     goal?: { has: boolean; open: (draft: string) => void; clear: () => void } | null;
+    /** Its machine is out of reach: why it takes no message, in place of
+        its prompt. */
+    offLine?: string | null;
   }
 
   let {
@@ -260,6 +263,7 @@
     nowHint = null,
     backable = false,
     goal = null,
+    offLine = null,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -959,7 +963,7 @@
         e.preventDefault();
         e.stopPropagation();
         menu = null;
-      } else if (running) {
+      } else if (running && offLine === null) {
         e.preventDefault();
         e.stopPropagation();
         stop();
@@ -1761,7 +1765,10 @@
       }}
       onblur={() => (focused = false)}
       rows="1"
-      placeholder={answers
+      readonly={offLine !== null}
+      placeholder={offLine !== null
+        ? offLine
+        : answers
         ? "↑ to answer, or write a message"
         : leads
           ? "Reply to the lead"
@@ -2105,12 +2112,12 @@
       {:else}
         <span class="ctx" title={context?.title}>{context?.text ?? ""}</span>
       {/if}
-      {#if running}
+      {#if running && offLine === null}
         <button class="round stop" tabindex="0" onclick={stop} aria-label="Stop" title="Stop the turn (Esc)" data-testid="stop"
           ><Icon name="stop" size={12} /></button
         >
       {/if}
-      {#if !running || hasWords}
+      {#if !running || hasWords || offLine !== null}
         <button
           class="round send"
           tabindex="0"

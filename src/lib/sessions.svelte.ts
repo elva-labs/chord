@@ -1,8 +1,10 @@
+import { SvelteMap } from "svelte/reactivity";
 import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
   isHeld,
   type HarnessId,
+  type PtyEnd,
   type SessionEnded,
   type SessionEvent,
   type SessionStoreChange,
@@ -55,7 +57,7 @@ import {
 } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 import { closeOwner } from "$lib/browser.svelte";
 import { handOver, sessionClosed as closeShells } from "$lib/terminals.svelte";
 import { isReady } from "$lib/harness.svelte";
@@ -2758,11 +2760,94 @@ export function onWake(handler: (session: Session) => void) {
   waking = handler;
 }
 
+/** Rows brought back whose agent's terminal runs on on another machine,
+    by row key: that terminal is shown again rather than a run started.
+    `woken`: the user asked for the row to start, so a terminal the machine
+    no longer runs gives way to a run as any start does. */
+const takingUp = new SvelteMap<string, { ptyId: string; woken: boolean }>();
+
+/** A row brought back whose agent's terminal still runs on another
+    machine: it shows that terminal again rather than starting a run. */
+export function takeUpTerminal(key: string, ptyId: string) {
+  const session = byKey(key);
+  if (session?.status !== "dormant") return;
+  takingUp.set(key, { ptyId, woken: false });
+  session.status = "starting";
+}
+
+/** Shows again each terminal row on `host` that waited for it to be
+    reached. */
+export function retakeTerminals(host: string) {
+  for (const [key, { ptyId }] of [...takingUp]) {
+    const session = byKey(key);
+    if (session?.status === "dormant" && hostOf(session.project) === host) takeUpTerminal(key, ptyId);
+  }
+}
+
+/** Whether a row's terminal waits for its machine to be reached: it is
+    shown again once the machine is back, not when it is on screen. */
+export function waitingForMachine(key: string): boolean {
+  return byKey(key)?.status === "dormant" && takingUp.has(key);
+}
+
+/** The pty a row brought back takes up, while it has not yet. */
+export function takingUpPty(key: string): string | null {
+  return takingUp.get(key)?.ptyId ?? null;
+}
+
+/** Shows again the terminal a row brought back still runs on its machine.
+    True when it is shown; false when the row is to wait; null when the
+    machine no longer runs it and the row starts a run instead. */
+async function tookUp(
+  key: string,
+  ptyId: string,
+  woken: boolean,
+  cols: number,
+  rows: number,
+  onOutput: (bytes: Uint8Array) => void,
+): Promise<boolean | null> {
+  let end: PtyEnd | null;
+  try {
+    end = await core().ptyReattach(ptyId, (bytes) => {
+      output(key, bytes.length, Date.now(), false);
+      onOutput(bytes);
+    });
+  } catch (error) {
+    const session = byKey(key);
+    if (session === null) return false;
+    const gone = String(error).includes("no such session");
+    if (gone && woken) return null;
+    // A machine that could not be asked is asked again at the next start.
+    if (!gone) takingUp.set(key, { ptyId, woken: false });
+    session.status = "dormant";
+    return false;
+  }
+  if (end !== null) {
+    // It ended while nothing here heard it: it ends now, as it would have.
+    if (started(key, ptyId, null)) ended({ id: ptyId, ...end });
+    return false;
+  }
+  core()
+    .resize(ptyId, cols, rows)
+    .catch(() => {});
+  if (started(key, ptyId, null)) return true;
+  core()
+    .kill(ptyId)
+    .catch(() => {});
+  return false;
+}
+
 /** Starts the process behind a row that was open when the app last quit:
     from here it is a resumed session like any other. */
 export function wake(key: string) {
   const session = byKey(key);
   if (session?.status !== "dormant") return;
+  const kept = takingUp.get(key);
+  if (kept !== undefined) {
+    kept.woken = true;
+    session.status = "starting";
+    return;
+  }
   // It went on on another machine: it starts there, not here.
   if (heldHere(session) !== null) return;
   waking(session);
@@ -3017,6 +3102,12 @@ export async function launch(
   rows: number,
   onOutput: (bytes: Uint8Array) => void,
 ): Promise<boolean> {
+  const kept = takingUp.get(key);
+  if (kept !== undefined) {
+    takingUp.delete(key);
+    const shown = await tookUp(key, kept.ptyId, kept.woken, cols, rows, onOutput);
+    if (shown !== null) return shown;
+  }
   const told = await toldAtStart(key);
   const session = byKey(key);
   // A row refused before it started has no process to start.
@@ -3660,6 +3751,9 @@ export function closeProject(project: string) {
  * had, and a session that stopped stays stopped until you say otherwise.
  */
 export function statusMessage(session: Session): string {
+  const waitingOn = session.status === "dormant" && takingUp.has(session.key) ? hostOf(session.project) : null;
+  if (waitingOn !== null)
+    return `Reconnecting to ${machineName(waitingOn)}. The session keeps running there.`;
   switch (session.status) {
     case "dormant":
       return unprompted(session)
@@ -4597,6 +4691,7 @@ export function nextNeedingYou(): Session | null {
 /** Test seam: the counter is module state and rows outlive a component. */
 export function reset() {
   ambiguous.clear();
+  takingUp.clear();
   pendingActivity.clear();
   reopening.clear();
   quietly.clear();

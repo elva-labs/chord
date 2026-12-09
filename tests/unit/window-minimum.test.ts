@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { FRAME_PADDING, MIN, NEEDS_CHANGES, NEEDS_SESSIONS } from "$lib/layout.svelte";
+import { FRAME_PADDING, MIN, NEEDS_CHANGES, NEEDS_CHANGES_FOLDED } from "$lib/layout.svelte";
 
 /**
  * The window minimum and the pane minimums are one constraint expressed in two
@@ -18,7 +18,7 @@ describe("window minimum", () => {
   });
 
   it("holds the agent and the changes pane with the sessions pane folded", () => {
-    expect(minWidth).toBeGreaterThanOrEqual(NEEDS_CHANGES + FRAME_PADDING);
+    expect(minWidth).toBeGreaterThanOrEqual(NEEDS_CHANGES_FOLDED + FRAME_PADDING);
   });
 
   it("never squeezes the agent below its minimum", () => {
@@ -34,6 +34,6 @@ describe("window minimum", () => {
   });
 
   it("sits below the width that needs all three panes", () => {
-    expect(minWidth).toBeLessThan(NEEDS_SESSIONS + FRAME_PADDING);
+    expect(minWidth).toBeLessThan(NEEDS_CHANGES + FRAME_PADDING);
   });
 });

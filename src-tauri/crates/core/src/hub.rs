@@ -17,6 +17,15 @@
 //! is sent them from the ring once it has drained. A pty's bytes never take
 //! a queue past half its limit, so terminal output never cuts a client off
 //! and never waits for one.
+//!
+//! A ring starts at a clean point of the pty's output: between escape
+//! sequences and whole UTF-8 characters. A tracker reads every byte the ring
+//! drops, so it knows the terminal modes set before the ring's start: the
+//! alternate screen, mouse tracking, bracketed paste and the like. A client
+//! sent bytes from a point later than it asked for is told so with
+//! `truncated`, and with the escape sequences that put a reset terminal into
+//! those modes as `restore`, which is left out where all are at their
+//! defaults.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -29,6 +38,7 @@ use serde_json::{json, Value};
 
 use crate::events::{Output, Sink};
 use crate::protocol::{agreed, dispatch, Message, Request, PTY_OUTPUT};
+use crate::vt::Vt;
 use crate::Core;
 
 /// The request that attaches a client to a pty's output.
@@ -36,6 +46,10 @@ pub const PTY_ATTACH: &str = "pty_attach";
 
 /// The most of a pty's ring sent in one `pty_output` event.
 const REPLAY_PIECE: usize = 64 * 1024;
+
+/// The most bytes skipped past a cut to reach a clean point. An escape
+/// sequence that has not ended by then is taken to have.
+const CLEAN_REACH: usize = 4096;
 
 /// How much the hub keeps, and how much it lets wait for a client.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +59,8 @@ pub struct Limits {
     pub log_bytes: usize,
     /// How long an event stays in the log.
     pub log_age: Duration,
-    /// The most of a pty's latest output its ring holds.
+    /// The most of a pty's latest output its ring holds. A ring that holds
+    /// less than that starts at the first clean point after the cut.
     pub ring_bytes: usize,
     /// The most that may wait for one client before it is cut off. A pty's
     /// bytes are held back from a client while a quarter of this waits,
@@ -125,12 +140,15 @@ pub struct PtyAt {
     pub end: u64,
 }
 
-/// What `pty_attach` answers: where the bytes sent start, and whether that
-/// is later than the offset asked for because the ring no longer held it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What `pty_attach` answers: where the bytes sent start, whether that is
+/// later than the offset asked for because the ring no longer held it, and
+/// how the pty ended where it has: the payload of its end event, less the
+/// id, sent nowhere again since that event went out before this attach.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Attached {
     pub from: u64,
     pub truncated: bool,
+    pub ended: Option<Value>,
 }
 
 pub struct Hub {
@@ -380,7 +398,11 @@ impl Hub {
         let p: Params =
             serde_json::from_value(params).map_err(|e| format!("bad parameters: {e}"))?;
         let attached = self.attach(client, &p.id, p.from)?;
-        Ok(json!({ "from": attached.from, "truncated": attached.truncated }))
+        let mut answer = json!({ "from": attached.from, "truncated": attached.truncated });
+        if let Some(ended) = attached.ended {
+            answer["ended"] = ended;
+        }
+        Ok(answer)
     }
 
     /// Attaches `client` to a pty's output: what the ring holds from `from`
@@ -398,13 +420,22 @@ impl Hub {
         let start = if truncated { ring.start } else { from };
         ring.attached.insert(client, Some(start));
         let ended = ring.ended.is_some();
-        self.catch_up(pty, ring, client, queue, ended.then_some(usize::MAX));
+        let end = ring.end.clone();
+        self.catch_up(
+            pty,
+            ring,
+            client,
+            queue,
+            ended.then_some(usize::MAX),
+            truncated,
+        );
         if ended {
             ring.attached.remove(&client);
         }
         Ok(Attached {
             from: start,
             truncated,
+            ended: end,
         })
     }
 
@@ -415,7 +446,8 @@ impl Hub {
     /// the client is sent the pty's bytes live again; otherwise its writer
     /// asks for the rest once it has drained. The first piece says
     /// `truncated` where the ring had moved past where the client was, or
-    /// the oldest of the rest was skipped.
+    /// the oldest of the rest was skipped, or `jumped` says the client asked
+    /// for what the ring no longer held.
     fn catch_up(
         &self,
         pty: &str,
@@ -423,30 +455,41 @@ impl Hub {
         client: ClientId,
         queue: &Queue,
         all: Option<usize>,
+        mut jumped: bool,
     ) {
         let Some(Some(mut at)) = ring.attached.get(&client).copied() else {
             return;
         };
-        let mut truncated = false;
+        // The modes to restore, where the bytes sent start past where the
+        // client was.
+        let mut jump: Option<String> = None;
         if at < ring.start {
             at = ring.start;
-            truncated = true;
+            jumped = true;
+        }
+        if jumped {
+            jump = Some(ring.head.restore());
         }
         if let Some(most) = all {
             let fits = encoded_room(most.saturating_sub(queue.bytes()));
             let from = ring.end().saturating_sub(fits as u64);
             if from > at {
-                at = ring.whole_from(from);
-                truncated = true;
+                let (clean, restore) = ring.clean_from(from);
+                at = clean;
+                jump = Some(restore);
             }
         }
         while at < ring.end() {
             let waiting = queue.bytes();
             if all.is_none() && waiting > self.limits.pty_high() {
-                // Kept as it was, so a jump is still told when it resumes.
-                if !truncated {
-                    ring.attached.insert(client, Some(at));
-                }
+                // A jump not yet sent is kept as a place before the ring's
+                // start, so it is still told when the client resumes.
+                let kept = if jump.is_some() {
+                    at.min(ring.start).saturating_sub(1)
+                } else {
+                    at
+                };
+                ring.attached.insert(client, Some(kept));
                 queue.hold_back();
                 return;
             }
@@ -458,8 +501,7 @@ impl Hub {
                 }
             };
             let piece = ring.piece(at, most);
-            queue.put(line(pty, at, &piece, truncated), usize::MAX);
-            truncated = false;
+            queue.put(line(pty, at, &piece, jump.take().as_deref()), usize::MAX);
             at += piece.len() as u64;
         }
         ring.attached.insert(client, None);
@@ -474,7 +516,7 @@ impl Hub {
             return;
         };
         for (pty, ring) in rings.iter_mut() {
-            self.catch_up(pty, ring, client, queue, None);
+            self.catch_up(pty, ring, client, queue, None, false);
         }
     }
 
@@ -503,7 +545,7 @@ impl Hub {
         }
         let at = ring.end();
         ring.push(bytes, self.limits.ring_bytes);
-        let line: Arc<str> = output_line(pty, at, &data, false).into();
+        let line: Arc<str> = output_line(pty, at, &data, None).into();
         for (client, behind) in ring.attached.iter_mut() {
             if behind.is_some() {
                 continue;
@@ -543,7 +585,7 @@ impl Hub {
     /// the rest of its bytes ahead of the end, as much of the latest of them
     /// as leaves room for events, and the ring stays, with nobody attached,
     /// while the end is in the log.
-    fn end_ring(&self, state: &mut State, pty: &str, seq: u64) {
+    fn end_ring(&self, state: &mut State, pty: &str, seq: u64, mut end: Value) {
         let State { clients, rings, .. } = state;
         let Some(ring) = rings.get_mut(pty) else {
             return;
@@ -556,11 +598,15 @@ impl Hub {
             .collect();
         for client in behind {
             if let Some(queue) = clients.get(&client).map(|c| c.queue.as_ref()) {
-                self.catch_up(pty, ring, client, queue, Some(self.limits.pty_end()));
+                self.catch_up(pty, ring, client, queue, Some(self.limits.pty_end()), false);
             }
         }
         ring.attached.clear();
         ring.ended = Some(seq);
+        if let Some(fields) = end.as_object_mut() {
+            fields.remove("id");
+        }
+        ring.end = Some(end);
     }
 
     /// Drops what the log holds past its size or its age.
@@ -636,7 +682,8 @@ impl Sink for Hub {
         let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
-                self.end_ring(&mut state, id, seq);
+                let id = id.to_string();
+                self.end_ring(&mut state, &id, seq, payload.clone());
             }
         }
         if line.len() <= self.limits.log_bytes {
@@ -671,12 +718,17 @@ fn run(closers: Vec<Closer>) {
     }
 }
 
-/// A `pty_output` event; `truncated` where its offset is past the bytes the
-/// client was sent before, because the ring no longer held them.
-fn output_line(pty: &str, offset: u64, data: &str, truncated: bool) -> String {
+/// A `pty_output` event. With `jump`, its offset is past the bytes the
+/// client was sent before, because the ring no longer held them: it says
+/// `truncated`, and `restore` where `jump` holds the sequences that put a
+/// reset terminal into the modes set at its offset.
+fn output_line(pty: &str, offset: u64, data: &str, jump: Option<&str>) -> String {
     let mut payload = json!({ "id": pty, "data": data, "offset": offset });
-    if truncated {
+    if let Some(restore) = jump {
         payload["truncated"] = json!(true);
+        if !restore.is_empty() {
+            payload["restore"] = json!(restore);
+        }
     }
     json!({ "event": PTY_OUTPUT, "payload": payload }).to_string()
 }
@@ -686,22 +738,30 @@ fn encoded_room(room: usize) -> usize {
     room / 4 * 3
 }
 
-fn line(pty: &str, offset: u64, bytes: &[u8], truncated: bool) -> Arc<str> {
+fn line(pty: &str, offset: u64, bytes: &[u8], jump: Option<&str>) -> Arc<str> {
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    output_line(pty, offset, &data, truncated).into()
+    output_line(pty, offset, &data, jump).into()
 }
 
-/// A pty's latest output, and where in all of it that starts.
+/// A pty's latest output, and where in all of it that starts. What it holds
+/// starts at a clean point: not inside an escape sequence or a UTF-8
+/// character.
 #[derive(Default)]
 struct Ring {
     bytes: VecDeque<u8>,
     /// The offset of the first byte held, counted from the pty's first.
     start: u64,
+    /// The effect of every byte before `start`.
+    head: Vt,
+    /// The bytes dropped past the cut so far while reaching a clean point.
+    reach: usize,
     /// Who is sent its bytes, each with the offset it is held back at, if
     /// it is.
     attached: HashMap<ClientId, Option<u64>>,
     /// The sequence number of its end event, once it has ended.
     ended: Option<u64>,
+    /// That event's payload less the id: its code and whether it was clean.
+    end: Option<Value>,
 }
 
 impl Ring {
@@ -710,37 +770,51 @@ impl Ring {
         self.start + self.bytes.len() as u64
     }
 
-    /// Adds a pty's bytes, and drops the oldest past `cap`. A ring trimmed
-    /// starts at a whole UTF-8 character: the trailing bytes of one cut in
-    /// two go with it.
+    /// Adds a pty's bytes, and drops the oldest past `cap`, then on to the
+    /// first clean point, within a reach of `CLEAN_REACH` bytes. The bytes
+    /// dropped go through the tracker of the ring's start.
     fn push(&mut self, bytes: &[u8], cap: usize) {
         self.bytes.extend(bytes);
-        let mut over = self.bytes.len().saturating_sub(cap);
-        if over > 0 {
-            over += self
-                .bytes
-                .iter()
-                .skip(over)
-                .take(3)
-                .take_while(|byte| (0x80..=0xBF).contains(*byte))
-                .count();
-            self.bytes.drain(..over);
-            self.start += over as u64;
+        let over = self.bytes.len().saturating_sub(cap);
+        for byte in self.bytes.drain(..over) {
+            self.head.feed(byte);
         }
+        self.start += over as u64;
+        while !self.head.is_clean() {
+            if self.reach >= CLEAN_REACH {
+                self.head.force_clean();
+                break;
+            }
+            let Some(byte) = self.bytes.pop_front() else {
+                return;
+            };
+            self.head.feed(byte);
+            self.start += 1;
+            self.reach += 1;
+        }
+        self.reach = 0;
     }
 
-    /// The offset of the first whole UTF-8 character at or after `at`,
-    /// which the ring holds.
-    fn whole_from(&self, at: u64) -> u64 {
+    /// The offset of the first clean point at or after `at`, which the ring
+    /// holds, within a reach of `CLEAN_REACH` bytes, and the sequences that
+    /// put a reset terminal into the modes set up to there.
+    fn clean_from(&self, at: u64) -> (u64, String) {
         let skip = (at - self.start) as usize;
-        let partial = self
-            .bytes
-            .iter()
-            .skip(skip)
-            .take(3)
-            .take_while(|byte| (0x80..=0xBF).contains(*byte))
-            .count();
-        at + partial as u64
+        let mut vt = self.head.clone();
+        let mut bytes = self.bytes.iter().copied();
+        for byte in bytes.by_ref().take(skip) {
+            vt.feed(byte);
+        }
+        let mut reached = 0;
+        while !vt.is_clean() {
+            let Some(byte) = bytes.next().filter(|_| reached < CLEAN_REACH) else {
+                vt.force_clean();
+                break;
+            };
+            vt.feed(byte);
+            reached += 1;
+        }
+        (at + reached as u64, vt.restore())
     }
 
     /// Up to `most` bytes the ring holds from offset `at`, which it holds.
@@ -1271,7 +1345,8 @@ mod tests {
             hub.attach(b, "pty-x", 5).unwrap(),
             Attached {
                 from: 5,
-                truncated: false
+                truncated: false,
+                ended: None
             }
         );
         hub.output("pty-x", b"!");
@@ -1285,7 +1360,8 @@ mod tests {
             hub.attach(c, "pty-x", 0).unwrap(),
             Attached {
                 from: 4,
-                truncated: true
+                truncated: true,
+                ended: None
             }
         );
         let heard = truncated.until(|lines| !lines.is_empty());
@@ -1303,7 +1379,8 @@ mod tests {
             hub.attach(e, "pty-x", 12).unwrap(),
             Attached {
                 from: 12,
-                truncated: false
+                truncated: false,
+                ended: None
             }
         );
         hub.output("pty-x", b"?");
@@ -1331,12 +1408,14 @@ mod tests {
         assert_eq!(heard[0]["event"], PTY_OUTPUT);
         // Bytes the reader had in hand as the end was told go nowhere.
         hub.output("pty-y", b"late");
-        // One that was away hears the last of it while the end is logged.
+        // One that was away hears the last of it while the end is logged,
+        // and how it ended, since it missed the end itself.
         assert_eq!(
             hub.attach(b, "pty-y", 0).unwrap(),
             Attached {
                 from: 0,
-                truncated: false
+                truncated: false,
+                ended: Some(json!({ "code": 0, "clean": true }))
             }
         );
         let heard = other.until(|lines| !bytes_of(lines, "pty-y").1.is_empty());
@@ -1373,11 +1452,138 @@ mod tests {
             hub.attach(b, "pty-u", 0).unwrap(),
             Attached {
                 from: 4,
-                truncated: true
+                truncated: true,
+                ended: None
             }
         );
         let heard = late.until(|lines| !lines.is_empty());
         assert_eq!(bytes_of(&heard, "pty-u"), (Some(4), b"b".to_vec()));
+    }
+
+    /// A hub whose ring for `pty` holds `ring_bytes`, written `output`.
+    fn ring_of(pty: &str, ring_bytes: usize, output: &[u8]) -> Arc<Hub> {
+        let hub = Hub::new(Limits {
+            ring_bytes,
+            ..Limits::default()
+        });
+        let (a, _) = hub.connect(Lines::default().writer(), None, None);
+        hub.open_ring(pty, a);
+        hub.output(pty, output);
+        hub
+    }
+
+    /// Attaches a new client to `pty` from offset 0 and hands back what it
+    /// is answered and the first `pty_output` payload it is sent.
+    fn first_piece(hub: &Arc<Hub>, pty: &str) -> (Attached, Value) {
+        let late = Lines::default();
+        let (b, _) = hub.connect(late.writer(), None, None);
+        let attached = hub.attach(b, pty, 0).unwrap();
+        let heard = late.until(|lines| !lines.is_empty());
+        (attached, heard[0]["payload"].clone())
+    }
+
+    fn data_of(payload: &Value) -> Vec<u8> {
+        crate::protocol::output_bytes(PTY_OUTPUT, payload)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_ring_trimmed_inside_a_csi_sequence_starts_after_it() {
+        let output = b"abc\x1b[38;5;208mX";
+        // Cut after "abc\x1b[38;", inside the parameters.
+        let hub = ring_of("pty-c", output.len() - 8, output);
+        let (attached, payload) = first_piece(&hub, "pty-c");
+        assert_eq!(
+            attached,
+            Attached {
+                from: output.len() as u64 - 1,
+                truncated: true,
+                ended: None
+            }
+        );
+        assert_eq!(payload["offset"], output.len() as u64 - 1);
+        assert_eq!(data_of(&payload), b"X");
+        assert!(payload.get("restore").is_none());
+    }
+
+    #[test]
+    fn a_ring_trimmed_inside_a_hyperlink_starts_after_it() {
+        for end in [&b"\x1b\\"[..], b"\x07"] {
+            let mut output = b"ab\x1b]8;;http://example.com".to_vec();
+            output.extend_from_slice(end);
+            let link = output.len() as u64;
+            output.extend_from_slice(b"link\x1b]8;;");
+            output.extend_from_slice(end);
+            // Cut after "ab\x1b]8;;ht", inside the URL.
+            let hub = ring_of("pty-o", output.len() - 8, &output);
+            let (attached, payload) = first_piece(&hub, "pty-o");
+            assert_eq!(attached.from, link, "{end:?}");
+            assert!(attached.truncated);
+            assert_eq!(payload["offset"], link);
+            assert!(data_of(&payload).starts_with(b"link"), "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_ring_says_the_modes_set_before_its_start() {
+        let set = "\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1006h";
+        let hub = ring_of("pty-m", 2, format!("{set}ok").as_bytes());
+        let (attached, payload) = first_piece(&hub, "pty-m");
+        assert!(attached.truncated);
+        assert_eq!(data_of(&payload), b"ok");
+        let restore = payload["restore"].as_str().unwrap();
+        for mode in ["\x1b[?1049h", "\x1b[?2004h", "\x1b[?1000h", "\x1b[?1006h"] {
+            assert!(restore.contains(mode), "{restore:?}");
+        }
+        assert_eq!(restore.matches('h').count(), 4);
+
+        let reset = "\x1b[?1049l\x1b[?2004l\x1b[?1000l\x1b[?1006l";
+        let hub = ring_of("pty-m", 2, format!("{set}{reset}ok").as_bytes());
+        let (attached, payload) = first_piece(&hub, "pty-m");
+        assert!(attached.truncated);
+        assert!(payload.get("restore").is_none(), "{payload}");
+
+        let hub = ring_of("pty-m", 2, format!("{set}\x1bc\x1b[?2004hok").as_bytes());
+        let (_, payload) = first_piece(&hub, "pty-m");
+        assert_eq!(payload["restore"], "\x1b[?2004h");
+    }
+
+    #[test]
+    fn a_piece_that_is_not_truncated_has_no_restore() {
+        let hub = ring_of("pty-n", 1024, b"\x1b[?1049hok");
+        let (attached, payload) = first_piece(&hub, "pty-n");
+        assert!(!attached.truncated);
+        assert!(payload.get("truncated").is_none() && payload.get("restore").is_none());
+    }
+
+    #[test]
+    fn a_clean_point_comes_with_the_modes_set_up_to_it() {
+        let mut output = b"\x1b[?2004h\x1b[?1049h".to_vec();
+        output.extend(std::iter::repeat_n(b'x', 5000));
+        output.extend_from_slice(b"\x1b[?2004l");
+        output.extend(std::iter::repeat_n(b'y', 5000));
+        let hub = ring_of("pty-j", 1 << 20, &output);
+        let state = hub.lock();
+        let ring = state.rings.get("pty-j").unwrap();
+        assert_eq!(
+            ring.clean_from(5016),
+            (5016, "\x1b[?1049h\x1b[?2004h".to_string())
+        );
+        assert_eq!(ring.clean_from(5020), (5024, "\x1b[?1049h".to_string()));
+    }
+
+    #[test]
+    fn an_endless_sequence_is_trimmed_past_the_reach() {
+        let mut output = b"\x1b]0;".to_vec();
+        output.extend(std::iter::repeat_n(b'a', 3 * CLEAN_REACH));
+        let hub = ring_of("pty-e", 2 * CLEAN_REACH, &output);
+        let (attached, payload) = first_piece(&hub, "pty-e");
+        let from = (output.len() - CLEAN_REACH) as u64;
+        assert_eq!(attached.from, from);
+        assert!(attached.truncated);
+        assert_eq!(payload["offset"], from);
+        assert_eq!(data_of(&payload).len(), CLEAN_REACH);
     }
 
     /// The byte a flood writes at `offset`.

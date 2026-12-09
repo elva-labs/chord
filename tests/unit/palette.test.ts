@@ -299,6 +299,60 @@ describe("go to", () => {
   });
 });
 
+describe("past sessions in go to", () => {
+  const history = (id: string, title: string, modified: number) => ({
+    id,
+    modified,
+    size: 1,
+    title,
+    agent: "claude-code" as const,
+    account: null,
+  });
+
+  beforeEach(() => {
+    const own = create(A);
+    own.changedAt = 3000;
+    own.activeAt = own.changedAt;
+    own.title = "Open invoice work";
+    sessions.history[A] = [
+      history("a-old", "Invoice export formats", 10),
+      history("a-new", "Invoice reminders", 20),
+    ];
+    sessions.history[B] = [history("b-old", "Invoice import", 15)];
+  });
+
+  it("are listed after the open sessions, the latest first, by name and project", () => {
+    const items = goToItems("invoice");
+    expect(items.map((item) => `${item.kind}:${item.label}`)).toEqual([
+      "session:Open invoice work",
+      "past:Invoice reminders",
+      "past:Invoice import",
+      "past:Invoice export formats",
+    ]);
+    expect(items[1]).toMatchObject({ group: "Sessions", project: "one", path: A });
+    expect(goToItems("two").map((item) => item.label)).toContain("Invoice import");
+    expect(goToItems("nothing like it").filter((item) => item.kind === "past")).toEqual([]);
+  });
+
+  it("are not listed while nothing is typed", () => {
+    expect(goToItems("").filter((item) => item.kind === "past")).toEqual([]);
+  });
+
+  it("leave out one already open as a row", () => {
+    const row = create(A, "a-new");
+    row.title = "Reminders row";
+    expect(goToItems("reminders").map((item) => item.kind)).toEqual(["session"]);
+  });
+
+  it("resume in their own project when picked", () => {
+    const past = goToItems("import")[0];
+    const outcome = pickItem(past);
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") outcome.then();
+    expect(sessions.all.find((session) => session.resumedFrom === "b-old")).toMatchObject({ project: B });
+  });
+});
+
 describe("chats in go to", () => {
   const CHATS = "/home/ada/.chord/chats";
   const groups = (items: PaletteItem[]) => items.map((item) => `${item.kind}:${item.group}`);

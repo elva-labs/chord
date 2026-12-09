@@ -23,7 +23,11 @@ import {
   linkFor,
   listenIntegrated,
   startMode,
+  readAgain,
+  endedAway,
+  keptHandle,
   reattach,
+  retakeConversations,
   reply,
   resetIntegrated,
   resume,
@@ -2861,6 +2865,97 @@ describe("a session the core still runs after a reload", () => {
   });
 });
 
+describe("a session read again when its machine is back", () => {
+  it("keeps its handle and its thread when the read does not reach the machine, and reads again next time", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    const thread = conversationOf(key);
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    expect(await readAgain(key, handle, null)).toBe("failed");
+    expect(handleOf(key)).toBe(handle);
+    expect(conversationOf(key)).toBe(thread);
+    expect(byKey(key)!.status).toBe("running");
+    // Its events still reach it, and a message is not a second start.
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    expect(conversationOf(key).working).toBe(true);
+    seam.integratedSnapshot = snapshot;
+    expect(await readAgain(key, handle, null)).toBe("up");
+    expect(handleOf(key)).toBe(handle);
+  });
+
+  it("ends with the thread where it stood, no turn said to have failed", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    endedAway(key);
+    const thread = conversationOf(key);
+    expect(thread.turn?.outcome ?? null).toBeNull();
+    expect(thread.ended).not.toBeNull();
+  });
+
+  it("stops working where it ended while the window was away", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    expect(conversationOf(key).working).toBe(true);
+    endedAway(key);
+    expect(conversationOf(key).working).toBe(false);
+    expect(byKey(key)!.working).toBe(false);
+    expect(handleOf(key)).toBeNull();
+  });
+});
+
+describe("a session on a machine out of reach as the window starts", () => {
+  it("keeps its handle, starts no second run, and is taken up once the machine is back", async () => {
+    const before = await started();
+    resetSessions();
+    resetIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, before.handle)).toBe("failed");
+    expect(handleOf(row.key)).toBeNull();
+    expect(keptHandle(row.key)).toBe(before.handle);
+    // Resumed while the machine is still away, it starts nothing.
+    const startsBefore = fake.calls.filter((call) => call.method === "start").length;
+    await resume(row.key);
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore);
+    expect(byKey(row.key)!.status).toBe("dormant");
+    expect(keptHandle(row.key)).toBe(before.handle);
+    // The machine is back: the session it ran all along is the row's.
+    seam.integratedSnapshot = snapshot;
+    retakeConversations("lab");
+    await vi.waitFor(() => expect(handleOf(row.key)).toBe(before.handle));
+    expect(byKey(row.key)!.status).toBe("running");
+    expect(keptHandle(row.key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore);
+  });
+
+  it("starts a run on resume where the machine no longer runs the session", async () => {
+    resetSessions();
+    resetIntegrated();
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedSnapshot: (id: string) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const snapshot = seam.integratedSnapshot;
+    seam.integratedSnapshot = async () => {
+      throw "Reconnecting to lab.";
+    };
+    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    expect(await reattach(row.key, "int-9")).toBe("failed");
+    seam.integratedSnapshot = snapshot;
+    const startsBefore = fake.calls.filter((call) => call.method === "start").length;
+    await resume(row.key);
+    expect(keptHandle(row.key)).toBeNull();
+    expect(fake.calls.filter((call) => call.method === "start").length).toBe(startsBefore + 1);
+  });
+});
+
 describe("the last words of a run", () => {
   it("are the first line of the last text in the main thread", () => {
     expect(lastWords([])).toBeNull();
@@ -5593,6 +5688,10 @@ describe("a team's lead", () => {
     const { id } = byKey(key)!;
     const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
     core.runEnd = async () => true;
+    // The line is laid by its time among what was said, and one made in
+    // the same millisecond as the message before it would stand above it.
+    const said = Date.now();
+    await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(said));
     await leadFromHere(key, "Quick fix");
     send(key, "Plan it");
     fake.turn(handleOf(key)!, "Planned.");

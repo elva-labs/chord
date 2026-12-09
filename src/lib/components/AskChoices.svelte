@@ -12,6 +12,8 @@
     primary?: boolean;
     /** Drawn without a border: the way out. */
     quiet?: boolean;
+    /** Drawn in the colour of what ends something. */
+    danger?: boolean;
     /** Kept behind More until the user opens it. */
     more?: boolean;
     title?: string;
@@ -149,6 +151,7 @@
     class="choice"
     class:primary={choice.primary}
     class:quiet={choice.quiet}
+    class:danger={choice.danger}
     class:keyed={choice.key != null}
     tabindex={choice.id === stop ? 0 : -1}
     disabled={choice.disabled}
@@ -219,6 +222,10 @@
 
   .choice.primary:hover:not([aria-disabled="true"], :disabled) {
     background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  }
+
+  .choice.danger {
+    color: var(--del);
   }
 
   .choice.quiet {

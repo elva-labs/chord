@@ -36,6 +36,11 @@ export function isRemote(path: string): boolean {
   return path.startsWith(SCHEME);
 }
 
+/** The machine's name as the window shows it: the host without the user. */
+export function machineName(host: string): string {
+  return host.slice(host.indexOf("@") + 1);
+}
+
 /** The `user@host` a path is on, or null for a path here. */
 export function hostOf(path: string): string | null {
   if (!isRemote(path)) return null;
