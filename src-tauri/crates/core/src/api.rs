@@ -2927,6 +2927,24 @@ impl Core {
         .map(|_| ())
     }
 
+    /// Starts signing in to an MCP server the session's agent uses, for an
+    /// agent that signs in to its servers itself: the page the user signs
+    /// in on, for the window to open in the browser. How it ends comes as
+    /// the session's events.
+    pub fn integrated_sign_in(&self, id: &str, server: &str) -> Result<String, String> {
+        let reply = crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::SignIn {
+                server: server.to_string(),
+            },
+        )?;
+        reply["url"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "the agent gave no page to sign in on".to_string())
+    }
+
     /// Answers a permission request the session asked.
     pub fn integrated_answer(
         &self,

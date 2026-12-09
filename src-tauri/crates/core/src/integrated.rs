@@ -347,6 +347,8 @@ pub enum Event {
     /// reading only puts to the user, so that allowing it may let the
     /// session change something. `tool` is the name the window shows;
     /// `requested` the name as the agent made it, where that differs.
+    /// `page` is a web address an MCP server asks the user to open, the
+    /// server being `tool`: allowing opens it and lets the server go on.
     PermissionAsked {
         request: String,
         call: Option<String>,
@@ -360,6 +362,8 @@ pub enum Event {
         path: Option<String>,
         reads_only: bool,
         choices: Vec<Offer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
     /// The agent asks the user something, answered with `reply`: each
     /// question with options to pick from, and, where it says so, room for
@@ -494,6 +498,17 @@ pub enum Event {
     /// turn: that it fell back to another model, that its instructions are
     /// long, that something it uses is going away.
     Notice { level: NoticeLevel, message: String },
+    /// An MCP server the agent uses needs the user to sign in to it again,
+    /// which the window offers: `needed` until it is asked for with
+    /// [`Control::SignIn`], `signingIn` while its page is out in the
+    /// browser, then `done`, or `failed` with the agent's `error`. Each
+    /// tells where signing in to `server` stands now.
+    McpSignIn {
+        server: String,
+        state: SignInState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// A request to the agent's model failed and the agent will try again
     /// by itself: the turn goes on. `attempt` of `attempts`, where told.
     Retrying {
@@ -764,6 +779,16 @@ pub(crate) fn percent(value: f64) -> Option<f64> {
 pub enum NoticeLevel {
     Info,
     Warning,
+}
+
+/// Where signing in to an MCP server stands, as [`Event::McpSignIn`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    Needed,
+    SigningIn,
+    Done,
+    Failed,
 }
 
 /// What sort of tool a call is, whatever the agent calls it.
@@ -1219,6 +1244,13 @@ pub enum Control {
     Goal {
         ask: crate::goals::Ask,
         goal: Box<crate::goals::Goal>,
+    },
+    /// Starts signing in to the MCP server named, for an agent that signs
+    /// in to its servers itself. The reply holds the page the user signs
+    /// in on under `url`, for the window to open in the browser; how it
+    /// ends comes as [`Event::McpSignIn`].
+    SignIn {
+        server: String,
     },
 }
 
@@ -5226,6 +5258,7 @@ pub(crate) mod tests {
             path: None,
             reads_only: false,
             choices: vec![],
+            page: None,
         }
     }
 
@@ -5977,7 +6010,8 @@ pub(crate) mod tests {
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
                 | Control::SetReadsOnly(_)
-                | Control::Goal { .. } => return Err("not here".into()),
+                | Control::Goal { .. }
+                | Control::SignIn { .. } => return Err("not here".into()),
             };
             self.model = model.clone();
             Ok(Sending::Local {

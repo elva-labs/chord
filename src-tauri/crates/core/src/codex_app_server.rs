@@ -46,8 +46,8 @@ use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
-    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, TaskKind,
-    TaskStatus, ToolKind, Usage,
+    Prepared, Protocol, Question, QuestionOption, Reading, Sending, SignInState, StepStatus,
+    TaskKind, TaskStatus, ToolKind, Usage,
 };
 use crate::version::numbers;
 
@@ -497,6 +497,8 @@ enum Sent {
     RateLimits,
     /// The conversation taken back to before a turn.
     Revert,
+    /// Signing in to the MCP server named.
+    SignIn(String),
     /// A command of the user's, by the window's id.
     Shell(String),
     /// The interrupt of the turn a command of the user's runs in.
@@ -737,6 +739,9 @@ enum Asking {
     },
     /// A form an MCP server asks the user to fill in, drawn as questions.
     Form(crate::codex_elicitation::Form),
+    /// A page an MCP server asks the user to open: allowed once it is
+    /// open, or turned down.
+    Page,
 }
 
 /// Changes of settings settled here that go with the next turn.
@@ -779,6 +784,8 @@ impl Asked {
     fn remembers(&self, choice: Choice) -> Option<Option<String>> {
         match (&self.asking, choice) {
             (Asking::Question { .. } | Asking::Form(_), _) => None,
+            (Asking::Page, Choice::Allow | Choice::Deny) => Some(None),
+            (Asking::Page, _) => None,
             (_, Choice::Deny) => Some(None),
             (Asking::Permissions { .. }, Choice::Cancel) => None,
             (_, Choice::Cancel) => Some(None),
@@ -907,6 +914,10 @@ impl Asked {
                 Choice::Deny => json!({ "action": "decline", "content": null }),
                 Choice::Cancel => json!({ "action": "cancel", "content": null }),
             },
+            Asking::Page => json!({ "action": match choice {
+                Choice::Allow => "accept",
+                _ => "decline",
+            }, "content": null }),
             Asking::Question { .. } | Asking::Form(_) => {
                 return Err("a question is answered with a reply".into())
             }
@@ -917,7 +928,7 @@ impl Asked {
     /// or for a form, that it was put away unanswered.
     fn refusal(&self) -> Value {
         let method = match &self.asking {
-            Asking::Form(_) => return json!({ "action": "cancel", "content": null }),
+            Asking::Form(_) | Asking::Page => return json!({ "action": "cancel", "content": null }),
             Asking::Command { .. } => "item/commandExecution/requestApproval",
             Asking::File { .. } => "item/fileChange/requestApproval",
             Asking::Permissions { .. } => "item/permissions/requestApproval",
@@ -1253,6 +1264,9 @@ struct AppServer {
     started: Option<Value>,
     ready: bool,
     thread: Option<String>,
+    /// The MCP servers the user is signing in to from the window, whose
+    /// end Codex tells.
+    signing_in: HashSet<String>,
     /// Why the thread cannot be taken back, as its start or resume said:
     /// kept in the older format, or not kept at all.
     unrevertable: Option<&'static str>,
@@ -1949,6 +1963,7 @@ impl AppServer {
             models_known: false,
             started: None,
             ready: false,
+            signing_in: HashSet::new(),
             thread: None,
             unrevertable: None,
             model: None,
@@ -2598,6 +2613,28 @@ impl AppServer {
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
+            Sent::SignIn(server) => {
+                let page = reply.and_then(|result| {
+                    result["authorizationUrl"]
+                        .as_str()
+                        .and_then(crate::codex_elicitation::web_page)
+                        .ok_or_else(|| "Codex gave no web page to sign in on".to_string())
+                });
+                let (state, error) = match &page {
+                    Ok(_) => {
+                        self.signing_in.insert(server.clone());
+                        (SignInState::SigningIn, None)
+                    }
+                    Err(error) => (SignInState::Failed, Some(error.clone())),
+                };
+                out.events.push(Event::McpSignIn {
+                    server,
+                    state,
+                    error,
+                });
+                out.replies
+                    .push((id.to_string(), page.map(|url| json!({ "url": url }))));
+            }
             Sent::Goal {
                 key,
                 then,
@@ -3799,19 +3836,46 @@ impl AppServer {
             "mcpServer/startupStatus/updated" if params["status"] == "failed" => {
                 let name = params["name"].as_str();
                 let server = crate::codex_elicitation::server(name);
+                let reauth = params["failureReason"] == "reauthenticationRequired";
                 let message = match text(&params["error"]).filter(|e| !e.is_empty()) {
-                    _ if params["failureReason"] == "reauthenticationRequired" => match name {
-                        Some(name) if !name.trim().is_empty() => format!(
-                            "{server} needs you to sign in again: run codex mcp login {} \
-                             in a terminal",
-                            crate::codex_elicitation::shell_word(name)
-                        ),
-                        _ => format!("{server} needs you to sign in again"),
+                    _ if reauth => match name.filter(|name| !name.trim().is_empty()) {
+                        Some(name) => {
+                            out.events.push(Event::McpSignIn {
+                                server: name.to_string(),
+                                state: SignInState::Needed,
+                                error: None,
+                            });
+                            return;
+                        }
+                        None => format!("{server} needs you to sign in again"),
                     },
                     Some(error) => format!("{server} could not start: {error}"),
                     None => format!("{server} could not start"),
                 };
                 self.notice(NoticeLevel::Warning, Some(message), out);
+            }
+            "mcpServer/oauthLogin/completed" => {
+                if let Some(server) = params["name"]
+                    .as_str()
+                    .filter(|name| self.signing_in.remove(*name))
+                {
+                    let done = params["success"] == true;
+                    let error = (!done).then(|| {
+                        text(&params["error"])
+                            .map(|error| error.trim().to_string())
+                            .filter(|error| !error.is_empty())
+                            .unwrap_or_else(|| "Codex did not say why".to_string())
+                    });
+                    out.events.push(Event::McpSignIn {
+                        server: server.to_string(),
+                        state: if done {
+                            SignInState::Done
+                        } else {
+                            SignInState::Failed
+                        },
+                        error,
+                    });
+                }
             }
             "account/rateLimits/updated" => self.rate_limits_updated(&params["rateLimits"], out),
             "thread/goal/updated" => {
@@ -4047,6 +4111,7 @@ impl AppServer {
                     reads_only: self.reads_only
                         && !(attached && crate::show::CONTAINED_TOOLS.contains(&tool.as_str())),
                     choices: asked.offers(),
+                    page: None,
                 });
                 self.asked.insert(key, asked);
                 return;
@@ -4070,7 +4135,36 @@ impl AppServer {
                     );
                     return;
                 }
-                // A link to open, or a form the questions cannot draw.
+                if let Some((url, message)) = crate::codex_elicitation::page(params) {
+                    let asked = Asked {
+                        id: id.clone(),
+                        turn,
+                        child: by.clone(),
+                        asking: Asking::Page,
+                    };
+                    out.events.push(Event::PermissionAsked {
+                        request: key.clone(),
+                        call: None,
+                        parent: child.clone(),
+                        tool: params["serverName"]
+                            .as_str()
+                            .map(str::trim)
+                            .unwrap_or_default()
+                            .to_string(),
+                        requested: None,
+                        input: json!({ "url": url }),
+                        truncated: false,
+                        description: message,
+                        path: None,
+                        reads_only: false,
+                        choices: asked.offers(),
+                        page: Some(url),
+                    });
+                    self.asked.insert(key, asked);
+                    return;
+                }
+                // A page that is not on the web, or a form the questions
+                // cannot draw.
                 let server = crate::codex_elicitation::server(params["serverName"].as_str());
                 out.writes.push(
                     json!({ "id": id, "result": { "action": "decline", "content": null } })
@@ -4109,6 +4203,7 @@ impl AppServer {
             path,
             reads_only: self.reads_only && matches!(asked.asking, Asking::Permissions { .. }),
             choices: asked.offers(),
+            page: None,
         });
         self.asked.insert(key, asked);
     }
@@ -4534,6 +4629,22 @@ impl Driver for AppServer {
                     Sent::Revert,
                     "thread/revert",
                     json!({ "threadId": thread, "beforeTurnId": turn }),
+                );
+                Ok(Sending::Request {
+                    line,
+                    key: id.to_string(),
+                })
+            }
+            Control::SignIn { server } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                let (line, id) = self.request(
+                    Sent::SignIn(server.clone()),
+                    "mcpServer/oauth/login",
+                    json!({ "name": server, "threadId": thread }),
                 );
                 Ok(Sending::Request {
                     line,

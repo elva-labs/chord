@@ -224,25 +224,51 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
     Some((Form { fields }, questions))
 }
 
+/// The longest web address a page to open may have, in bytes.
+const PAGE_KEEP: usize = 8192;
+
+/// The page an MCP server asks the user to open, from an
+/// `mcpServer/elicitation/request` in `url` mode: its address as a browser
+/// reads it, and the server's words on why. None for a request of another
+/// mode, or an address that is not plain `http` or `https` or is longer
+/// than is kept, which the user is never asked to open.
+pub(crate) fn page(params: &Value) -> Option<(String, Option<String>)> {
+    if params["mode"] != "url" {
+        return None;
+    }
+    let url = web_page(params["url"].as_str()?)?;
+    let message = params["message"]
+        .as_str()
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(|message| {
+            let mut message = message.to_string();
+            cut(&mut message, WORDS_KEEP);
+            message
+        });
+    Some((url, message))
+}
+
+/// A web address as a browser reads it, where it is plain `http` or
+/// `https` with a host and no longer than is kept: one the user may be
+/// asked to open.
+pub(crate) fn web_page(given: &str) -> Option<String> {
+    if given.len() > PAGE_KEEP {
+        return None;
+    }
+    let url = url::Url::parse(given.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    Some(url.to_string())
+}
+
 /// An MCP server as a sentence starts with it: by its name, or as an MCP
 /// server where it has none.
 pub(crate) fn server(name: Option<&str>) -> String {
     match name.map(str::trim) {
         Some(name) if !name.is_empty() => format!("The {name} MCP server"),
         _ => "An MCP server".to_string(),
-    }
-}
-
-/// A server's name as one word of a command typed in a shell, quoted
-/// where it holds anything but letters, digits, `-`, `_` and `.`.
-pub(crate) fn shell_word(name: &str) -> String {
-    if name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-    {
-        name.to_string()
-    } else {
-        crate::hook::shell_quote(name)
     }
 }
 

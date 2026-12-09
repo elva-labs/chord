@@ -1456,7 +1456,7 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
             15,
             "mcpServer/elicitation/request",
             json!({"serverName": "forms", "mode": "url", "message": "Sign in",
-                   "url": "https://example.com/consent", "elicitationId": "e-1"}),
+                   "url": "ftp://example.com/consent", "elicitationId": "e-1"}),
         ),
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -1552,35 +1552,34 @@ fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
 }
 
 #[test]
-fn a_server_name_that_is_not_one_shell_word_is_quoted_in_the_login_command() {
+fn a_server_that_needs_signing_in_again_is_offered_a_sign_in() {
     let mut driver = ready();
     let out = events(
         &mut driver,
         &[notification(
             "mcpServer/startupStatus/updated",
-            json!({"name": "my docs", "status": "failed", "error": null,
+            json!({"name": "my docs", "status": "failed", "error": "token expired",
                    "failureReason": "reauthenticationRequired"}),
         )],
     );
     assert_eq!(
         out,
-        [Event::Notice {
-            level: NoticeLevel::Warning,
-            message: "The my docs MCP server needs you to sign in again: \
-                      run codex mcp login 'my docs' in a terminal"
-                .into(),
+        [Event::McpSignIn {
+            server: "my docs".into(),
+            state: SignInState::Needed,
+            error: None,
         }]
     );
 }
 
 #[test]
-fn a_server_that_needs_signing_in_again_says_how() {
+fn an_unnamed_server_that_needs_signing_in_again_is_only_said() {
     let mut driver = ready();
     let out = events(
         &mut driver,
         &[notification(
             "mcpServer/startupStatus/updated",
-            json!({"name": "linear", "status": "failed", "error": "token expired",
+            json!({"name": " ", "status": "failed", "error": null,
                    "failureReason": "reauthenticationRequired"}),
         )],
     );
@@ -1588,11 +1587,217 @@ fn a_server_that_needs_signing_in_again_says_how() {
         out,
         [Event::Notice {
             level: NoticeLevel::Warning,
-            message: "The linear MCP server needs you to sign in again: \
-                      run codex mcp login linear in a terminal"
-                .into(),
+            message: "An MCP server needs you to sign in again".into(),
         }]
     );
+}
+
+/// Asks to sign in to `server` and has Codex answer with `result`: the
+/// reply the window gets and the events.
+fn sign_in(
+    driver: &mut AppServer,
+    server: &str,
+    result: Value,
+) -> (Result<Value, String>, Vec<Event>) {
+    let Sending::Request { line, key } = driver
+        .control(&Control::SignIn {
+            server: server.into(),
+        })
+        .unwrap()
+    else {
+        panic!("a sign-in is a request to Codex");
+    };
+    let sent: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(sent["method"], "mcpServer/oauth/login");
+    assert_eq!(sent["params"], json!({"name": server, "threadId": THREAD}));
+    let reading = read(driver, json!({"id": sent["id"], "result": result}));
+    let reply = reading
+        .replies
+        .into_iter()
+        .find(|(id, _)| *id == key)
+        .expect("the window's reply")
+        .1;
+    (reply, reading.events)
+}
+
+#[test]
+fn signing_in_hands_the_window_the_page_and_tells_how_it_ended() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize?state=1", "loginId": "l1"}),
+    );
+    assert_eq!(
+        reply,
+        Ok(json!({"url": "https://linear.app/oauth/authorize?state=1"}))
+    );
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::SigningIn,
+            error: None,
+        }]
+    );
+    let done = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": true}),
+        )],
+    );
+    assert_eq!(
+        done,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+        }]
+    );
+    // One the window did not start is not its to tell.
+    let other = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": null, "success": true}),
+        )],
+    );
+    assert_eq!(other, []);
+}
+
+#[test]
+fn a_sign_in_that_fails_says_why() {
+    let mut driver = ready();
+    let (reply, _) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize"}),
+    );
+    assert!(reply.is_ok(), "{reply:?}");
+    let failed = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "success": false,
+                   "error": "the page was closed"}),
+        )],
+    );
+    assert_eq!(
+        failed,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("the page was closed".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_sign_in_page_not_on_the_web_is_never_handed_on() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "file:///etc/passwd"}),
+    );
+    assert!(reply.is_err(), "{reply:?}");
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("Codex gave no web page to sign in on".into()),
+        }]
+    );
+}
+
+fn page_request(id: i64, url: &str) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "linear",
+               "mode": "url", "_meta": null, "elicitationId": "e1",
+               "message": "Sign in to Linear", "url": url}),
+    )
+}
+
+#[test]
+fn a_page_to_open_is_asked_as_a_permission_and_answered_by_its_choice() {
+    for (choice, action) in [(Choice::Allow, "accept"), (Choice::Deny, "decline")] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let out = events(
+            &mut driver,
+            &[page_request(
+                31,
+                "https://linear.app/oauth/authorize?client_id=8f2c",
+            )],
+        );
+        let [Event::PermissionAsked {
+            request,
+            tool,
+            description,
+            page,
+            choices,
+            ..
+        }] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(tool, "linear");
+        assert_eq!(description.as_deref(), Some("Sign in to Linear"));
+        assert_eq!(
+            page.as_deref(),
+            Some("https://linear.app/oauth/authorize?client_id=8f2c")
+        );
+        assert_eq!(
+            choices.iter().map(|offer| offer.choice).collect::<Vec<_>>(),
+            [Choice::Allow, Choice::Deny]
+        );
+        let line: Value =
+            serde_json::from_str(&driver.answer(request, choice, None).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            json!({"id": 31, "result": {"action": action, "content": null}})
+        );
+    }
+}
+
+#[test]
+fn a_page_left_open_when_the_turn_ends_is_cancelled() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(&mut driver, &[page_request(32, "https://linear.app/a")]);
+    let reading = read(&mut driver, completed("interrupted"));
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 32, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_page_not_on_the_web_is_turned_down_unasked() {
+    for url in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "not a page",
+    ] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let reading = read(&mut driver, page_request(33, url));
+        assert!(
+            !reading
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::PermissionAsked { .. })),
+            "{url}"
+        );
+        let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+        assert_eq!(line["result"]["action"], "decline", "{url}");
+    }
 }
 
 #[test]
@@ -3017,6 +3222,7 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("server mcpServer/elicitation/request", "serverName", &[]),
     ("server mcpServer/elicitation/request", "message", &[]),
     ("server mcpServer/elicitation/request", "_meta", &[]),
+    ("server mcpServer/elicitation/request", "url", &[]),
     (
         "server mcpServer/elicitation/request",
         "mode",
@@ -3119,6 +3325,17 @@ const USES: &[(&str, &str, &[&str])] = &[
     ),
     ("answer mcpServer/elicitation/request", "content", &[]),
     ("answer mcpServer/elicitation/request", "_meta", &[]),
+    // What signing in to an MCP server is asked and told with.
+    ("request mcpServer/oauth/login", "name", &[]),
+    ("request mcpServer/oauth/login", "threadId", &[]),
+    ("response mcpServer/oauth/login", "authorizationUrl", &[]),
+    ("notification mcpServer/oauthLogin/completed", "name", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "success",
+        &[],
+    ),
+    ("notification mcpServer/oauthLogin/completed", "error", &[]),
     // What a history is read with.
     ("request thread/turns/list", "threadId", &[]),
     ("request thread/turns/list", "cursor", &[]),
