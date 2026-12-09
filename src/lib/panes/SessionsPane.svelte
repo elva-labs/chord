@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { waitsThere } from "$lib/computers.svelte";
+  import { othersNamed, waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -601,6 +601,13 @@
         run: () => askStopSessions(host),
       },
     ];
+  }
+
+  /** The other computers connected to a project's machine, as a sentence
+      names them: null for a project here, or with nobody else there. */
+  function alsoHereOn(path: string): string | null {
+    const host = hostOf(path);
+    return host === null ? null : othersNamed(host);
   }
 
   /** Whether the project's menu offers filing it under Inactive: only a
@@ -2684,6 +2691,12 @@
       role="menu"
       data-testid="project-menu"
     >
+      {#if alsoHereOn(path) !== null}
+        {@const alsoHere = alsoHereOn(path)}
+        <!-- The one place that says another computer is connected. -->
+        <p class="who-here" data-testid="project-menu-also"><span class="pc"></span>Also connected from {alsoHere}</p>
+        <div class="separator" role="separator"></div>
+      {/if}
       {#each projectItems as item, index (item.id)}
         {#if item.syncRow}
           {@const syncState = projectSyncMenuState(path)}
@@ -4004,6 +4017,25 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
+  }
+
+  /* Another computer on the project's machine, said quietly at the menu's
+     top, with the dot a connected computer wears. */
+  .project-menu .who-here {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    padding: 5px 12px 4px;
+    font-size: var(--label-size);
+    color: var(--ink-3);
+  }
+
+  .project-menu .who-here .pc {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--add);
   }
 
   .project-menu .detail {
