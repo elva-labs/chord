@@ -228,8 +228,8 @@ never be closed.
 
 | Content width         | Layout                                                    |
 | --------------------- | --------------------------------------------------------- |
-| 876 and up            | All three panes                                           |
-| 608 to 876            | Changes goes, sessions stays open beside the agent        |
+| 876 and up (936 on Windows and Linux) | All three panes                   |
+| 608 to 876 (936)      | Changes goes, sessions stays open beside the agent        |
 | Under 608             | Sessions folds too, agent beside the fold                 |
 
 The sessions pane keeps 240 pixels, or the narrower width it was dragged

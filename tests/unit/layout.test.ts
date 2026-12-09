@@ -201,6 +201,15 @@ describe("responsive collapse", () => {
     expect(layout.sessionsDrawn).toBe(200);
   });
 
+  it("folds a narrower dragged sessions pane at a narrower window", () => {
+    layout.sessions = 200;
+    const needs = 200 + SPLITTER + MIN.agent;
+    applyLayout(needs);
+    expect(sessionsVisible()).toBe(true);
+    applyLayout(needs - 1);
+    expect(sessionsVisible()).toBe(false);
+  });
+
   it("brings both back when the window grows again", () => {
     applyLayout(500);
     applyLayout(1600);

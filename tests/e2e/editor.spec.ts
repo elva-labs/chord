@@ -374,7 +374,7 @@ for (const linux of [false, true]) {
 
     test("keeps it clear when a narrow window squeezes the pane", async ({ page }) => {
       if (linux) await asLinux(page);
-      await open(page, 930);
+      await open(page, 960);
       await expect(page.locator(FILES)).toBeVisible();
       await switchWorks(page);
     });
