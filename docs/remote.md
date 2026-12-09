@@ -78,7 +78,10 @@ was last at work and the moment the last client left. At work means a turn
 runs or is coming, a command of the user's runs or waits, a subagent works
 or the conversation is being compacted; a session waiting on the user's
 answer is not at work. A terminal at its shell prompt closes after the same
-limit, and one running a command is never closed by it. A terminal is hung
+limit, and one running a command is never closed by it. An agent run in a
+terminal rather than integrated is at work whenever it writes output or is
+written to, and closes by the same rule once neither has happened for the
+limit. A terminal is hung
 up on first, and killed outright, with its process group, where it is still
 there a few seconds later. The limit is twelve
 hours; a client may ask for a longer one in its hello, and the daemon keeps

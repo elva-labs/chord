@@ -29,9 +29,11 @@
 //! With nobody attached, an integrated session that is not at work is
 //! stopped once the idle limit has passed for it, counted from the later of
 //! the moment it was last at work and the moment the last client left, and
-//! a terminal at its shell prompt is closed after the same. A session at
-//! work and a terminal running a command are never stopped by it. With no
-//! session, no terminal and nobody attached for a while, the daemon exits.
+//! a terminal at its shell prompt is closed after the same. An agent run in
+//! a terminal is at work whenever it writes output or is written to, and is
+//! closed by the same rule. A session at work and a shell running a command
+//! are never stopped by it. With no session, no terminal and nobody
+//! attached for a while, the daemon exits.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
@@ -54,8 +56,9 @@ use crate::hub::{ClientId, Closer, Hub, Replay};
 use crate::protocol::{agreed, dispatch, Message, Request, PROTOCOL, PROTOCOL_OLDEST};
 use crate::Core;
 
-/// How long an integrated session not at work, or a terminal at its prompt,
-/// lasts with nobody attached.
+/// How long an integrated session not at work, a terminal at its prompt, or
+/// an agent in a terminal with nothing going through it lasts with nobody
+/// attached.
 pub const IDLE_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// How long the daemon stays with nothing running and nobody attached.
@@ -724,12 +727,7 @@ impl Served {
     fn keep_idle_limit(&self, empty: Duration) {
         let period = (self.idle_limit().min(empty) / 20)
             .clamp(Duration::from_millis(50), Duration::from_secs(30));
-        // Each session and terminal with the last moment it was seen at
-        // work, or first seen at all.
-        let mut seen: HashMap<String, Instant> = HashMap::new();
-        // Those already stopped for it, which are not stopped again while
-        // they go.
-        let mut stopping: HashSet<String> = HashSet::new();
+        let mut watch = Watch::default();
         let mut last_work = Instant::now();
         while !self.ended_within(period) {
             let now = Instant::now();
@@ -738,40 +736,19 @@ impl Served {
             }
             let integrated = self.core.integrated_standings();
             let ptys = self.core.pty_standings();
-            let mut idle: Vec<(&'static str, String)> = Vec::new();
-            let here: HashSet<&str> = integrated
-                .iter()
-                .map(|s| s.id.as_str())
-                .chain(ptys.iter().map(|p| p.id.as_str()))
-                .collect();
-            seen.retain(|id, _| here.contains(id.as_str()));
-            stopping.retain(|id| here.contains(id.as_str()));
-            for (kind, id, at_work) in integrated
-                .iter()
-                .map(|s| ("integrated", &s.id, s.at_work))
-                .chain(ptys.iter().map(|p| ("pty", &p.id, !p.at_prompt)))
-            {
-                if at_work {
-                    seen.insert(id.clone(), now);
-                } else {
-                    seen.entry(id.clone()).or_insert(now);
-                    idle.push((kind, id.clone()));
-                }
-            }
-            if !here.is_empty() {
+            let here = !integrated.is_empty() || !ptys.is_empty();
+            if here {
                 last_work = now;
             }
-            let Some(empty_since) = self.hub.empty_since() else {
+            let empty_since = self.hub.empty_since();
+            let limit = self.idle_limit();
+            for (kind, id) in watch.read(now, &integrated, &ptys, empty_since, limit) {
+                self.idle_stop(kind, &id, limit);
+            }
+            let Some(empty_since) = empty_since else {
                 continue;
             };
-            let limit = self.idle_limit();
-            for (kind, id) in idle {
-                let from = seen[&id].max(empty_since);
-                if now.saturating_duration_since(from) >= limit && stopping.insert(id.clone()) {
-                    self.idle_stop(kind, &id, limit);
-                }
-            }
-            if here.is_empty()
+            if !here
                 && now.saturating_duration_since(last_work.max(empty_since)) >= empty
                 && self.end_if_empty()
             {
@@ -801,6 +778,71 @@ impl Served {
         } else if let Err(error) = self.core.integrated_stop(id) {
             eprintln!("stopping {id} after the idle limit: {error}");
         }
+    }
+}
+
+/// What the idle limit has seen of each session and terminal over its
+/// readings.
+#[derive(Default)]
+struct Watch {
+    /// Each session and terminal with the last moment it was seen at work,
+    /// or first seen at all.
+    seen: HashMap<String, Instant>,
+    /// Those already stopped for it, which are not stopped again while
+    /// they go.
+    stopping: HashSet<String>,
+}
+
+impl Watch {
+    /// Takes in one reading, made at `now` with nobody attached since
+    /// `empty_since`, and hands back each session and terminal past
+    /// `limit`, counted from the later of the moment it was last at work
+    /// and `empty_since`. An integrated session is at work as it says, and
+    /// a shell while it runs a command. Any other pty, an agent run in a
+    /// terminal, was last at work when it last wrote output or was written
+    /// to.
+    fn read(
+        &mut self,
+        now: Instant,
+        integrated: &[crate::integrated::Standing],
+        ptys: &[crate::pty::Standing],
+        empty_since: Option<Instant>,
+        limit: Duration,
+    ) -> Vec<(&'static str, String)> {
+        let here: HashSet<&str> = integrated
+            .iter()
+            .map(|s| s.id.as_str())
+            .chain(ptys.iter().map(|p| p.id.as_str()))
+            .collect();
+        self.seen.retain(|id, _| here.contains(id.as_str()));
+        self.stopping.retain(|id| here.contains(id.as_str()));
+        let mut past = Vec::new();
+        for (kind, id, at_work) in integrated
+            .iter()
+            .map(|s| ("integrated", &s.id, s.at_work.then_some(now)))
+            .chain(ptys.iter().map(|p| {
+                let at_work = if p.shell {
+                    (!p.at_prompt).then_some(now)
+                } else {
+                    Some(p.active)
+                };
+                ("pty", &p.id, at_work)
+            }))
+        {
+            let seen = self.seen.entry(id.clone()).or_insert(now);
+            if let Some(at) = at_work {
+                *seen = (*seen).max(at);
+            }
+            let Some(empty_since) = empty_since else {
+                continue;
+            };
+            if now.saturating_duration_since((*seen).max(empty_since)) >= limit
+                && self.stopping.insert(id.clone())
+            {
+                past.push((kind, id.clone()));
+            }
+        }
+        past
     }
 }
 
@@ -1470,6 +1512,120 @@ mod tests {
             );
         }
         assert_eq!(served.idle_limit(), Duration::from_secs(20 * 3600));
+    }
+
+    /// An agent run in a terminal, last active at `active`.
+    fn agent_pty(active: Instant) -> crate::pty::Standing {
+        crate::pty::Standing {
+            id: "pty-agent".into(),
+            shell: false,
+            at_prompt: false,
+            active,
+        }
+    }
+
+    /// The ids `watch` stops on readings at each of `at`, with nobody
+    /// attached since `empty_since`.
+    fn stopped_at(
+        watch: &mut Watch,
+        at: &[Instant],
+        active: Instant,
+        empty_since: Option<Instant>,
+    ) -> Vec<Vec<String>> {
+        at.iter()
+            .map(|now| {
+                watch
+                    .read(*now, &[], &[agent_pty(active)], empty_since, IDLE_LIMIT)
+                    .into_iter()
+                    .map(|(kind, id)| {
+                        assert_eq!(kind, "pty");
+                        id
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_idle_agent_terminal_with_nobody_attached_is_stopped_after_the_limit() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut watch = Watch::default();
+        let stopped = stopped_at(
+            &mut watch,
+            &[
+                start,
+                start + 11 * hour,
+                start + 12 * hour,
+                start + 13 * hour,
+            ],
+            start,
+            Some(start),
+        );
+        assert_eq!(
+            stopped,
+            [vec![], vec![], vec!["pty-agent".to_string()], vec![]]
+        );
+    }
+
+    #[test]
+    fn an_agent_terminal_with_output_inside_the_limit_is_kept() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut watch = Watch::default();
+        // Nobody attached from the start; the agent wrote at hour 6.
+        let stopped = stopped_at(
+            &mut watch,
+            &[start, start + 12 * hour, start + 17 * hour],
+            start + 6 * hour,
+            Some(start),
+        );
+        assert_eq!(stopped, [Vec::<String>::new(), vec![], vec![]]);
+        // Twelve hours after it last wrote, it goes.
+        let stopped = stopped_at(
+            &mut watch,
+            &[start + 18 * hour],
+            start + 6 * hour,
+            Some(start),
+        );
+        assert_eq!(stopped, [vec!["pty-agent".to_string()]]);
+    }
+
+    #[test]
+    fn an_agent_terminal_with_a_client_attached_is_kept() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut watch = Watch::default();
+        let stopped = stopped_at(
+            &mut watch,
+            &[start, start + 13 * hour, start + 100 * hour],
+            start,
+            None,
+        );
+        assert_eq!(stopped, [Vec::<String>::new(), vec![], vec![]]);
+    }
+
+    #[test]
+    fn a_shell_running_a_command_is_kept_however_long_it_is_quiet() {
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        let mut watch = Watch::default();
+        let busy = crate::pty::Standing {
+            id: "pty-shell".into(),
+            shell: true,
+            at_prompt: false,
+            active: start,
+        };
+        for now in [start, start + 13 * hour, start + 100 * hour] {
+            let stopped = watch.read(
+                now,
+                &[],
+                std::slice::from_ref(&busy),
+                Some(start),
+                IDLE_LIMIT,
+            );
+            assert!(stopped.is_empty(), "{stopped:?}");
+        }
     }
 
     #[test]
