@@ -1771,7 +1771,15 @@ export class Conversation {
     if (turn !== null) turn.retrying = null;
   }
 
-  #end(code: number | null, clean: boolean, now: number) {
+  /** The session ended on its machine while nobody here heard how: the
+      thread stops where it stood, with no turn said to have failed, since
+      the turn may as well have finished or been stopped. */
+  endedUnheard() {
+    this.#changed();
+    this.#end(null, false, this.#clock(), true);
+  }
+
+  #end(code: number | null, clean: boolean, now: number, unheard = false) {
     if (this.ended !== null) return;
     for (const block of this.#blocks.values())
       if (!block.done) {
@@ -1781,7 +1789,7 @@ export class Conversation {
     for (const call of this.#calls.values())
       if (!call.done) {
         call.done = true;
-        call.error = true;
+        call.error = !unheard;
         call.result = call.output;
         call.inputDone = true;
         call.until = now;
@@ -1794,7 +1802,7 @@ export class Conversation {
     for (const request of this.requests) if (request.state === "open") this.#withdraw(request.request, now);
     if (this.current !== null) {
       const turn = this.turn!;
-      if (turn.outcome === null) {
+      if (turn.outcome === null && !unheard) {
         turn.outcome = "failed";
         turn.error = "the agent ended during the turn";
       }

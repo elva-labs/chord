@@ -2885,6 +2885,15 @@ describe("a session read again when its machine is back", () => {
     expect(handleOf(key)).toBe(handle);
   });
 
+  it("ends with the thread where it stood, no turn said to have failed", async () => {
+    const { key, handle } = await started({ prompt: "Count the files" });
+    fake.emit(handle, { type: "turnStarted", messages: [] });
+    endedAway(key);
+    const thread = conversationOf(key);
+    expect(thread.turn?.outcome ?? null).toBeNull();
+    expect(thread.ended).not.toBeNull();
+  });
+
   it("stops working where it ended while the window was away", async () => {
     const { key, handle } = await started({ prompt: "Count the files" });
     fake.emit(handle, { type: "turnStarted", messages: [] });

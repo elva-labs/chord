@@ -1777,10 +1777,11 @@ export function endedAway(key: string) {
 }
 
 /** The row and its thread end as the agent's own end would end them: the
-    turn that was cut off stops working. */
+    turn that was cut off stops working, and the thread stops where it
+    stood, as nothing here heard how the turn went. */
 function endedThere(session: Session, link: Link) {
   link.conversation.apply({ type: "state", state: "idle" });
-  link.conversation.apply({ type: "ended", code: null, clean: false });
+  link.conversation.endedUnheard();
   ended(session, link, null, false);
 }
 
