@@ -282,6 +282,41 @@ test("resumes a past session in the worktree the app made for it as its own", as
   await expect.poll(async () => (await spawned()).at(-1)).toEqual({ session: "visit-1", cwd: tree, madeWorktree: false });
 });
 
+test("go to finds a past session by a word only its name has, and choosing it resumes it", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000);
+  await installFakeCore(page, {
+    open: [PROJECT],
+    transcripts: [
+      { id: "old-1", modified: now - 10 * DAY, size: 100, title: "Zanzibar invoice export" },
+      { id: "other-1", modified: now - DAY, size: 100, title: "Something else" },
+    ],
+  });
+  await page.addInitScript(
+    ({ project }) => localStorage.setItem("chord.mine", JSON.stringify({ [project]: ["other-1"] })),
+    { project: PROJECT },
+  );
+  await page.goto("/");
+  await expect(page.locator(AGENT)).toBeVisible();
+
+  await page.keyboard.press(`${MOD}+P`);
+  await expect(page.getByTestId("palette")).toBeVisible();
+  await expect(page.locator("[data-testid='palette-row'][data-kind='past']")).toHaveCount(0);
+  await page.getByTestId("palette-field").fill("zanzibar");
+  const row = page.locator("[data-testid='palette-row'][data-kind='past']");
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText("Zanzibar invoice export");
+
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("palette")).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => ((window as unknown as { __spawns?: { session?: string }[] }).__spawns ?? []).map(({ session }) => session),
+      ),
+    )
+    .toContain("old-1");
+});
+
 // A row left from the last quit whose conversation went on from its notes
 // comes back under the new conversation's id, and is still called by the
 // name it had; one nothing names reads New session, never shown by its id.

@@ -146,7 +146,12 @@ cursor starts on the first session that is not the one on screen, so Enter
 goes to the previous one. Every open project is listed, with how many of the
 sessions the sessions pane draws under it are live, or the time since it was
 last used, the most recently used
-first. <kbd>Enter</kbd> on a session shows it and puts the keyboard in its
+first. Once something is typed, the past sessions of the open projects that
+match on their name or their project follow the open sessions, the latest
+first, up to fifty. They are the ones the sessions pane shows under a
+project's Earlier fold and behind its older ones, and none is listed while
+nothing is typed. <kbd>Enter</kbd> on one resumes it where it ran, as picking
+it in the pane does. <kbd>Enter</kbd> on a session shows it and puts the keyboard in its
 agent, as a click on its row does. On a project it brings the project forward
 and counts it as used, as [sessions](reference/sessions.md#active-and-inactive) orders
 them, opening no session, as a click on its header does, with the keyboard in
