@@ -1067,7 +1067,16 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question is
+where it takes them; a secret answer is typed hidden. A form an MCP
+server asks a Codex session to fill in docks as a question with one part
+per field, the first saying which server asks and what for: text and
+numbers are typed, yes or no and a list of values are picked. An answer
+the form does not take, such as a word where it wants a number, shows
+why under the question, which stays open. Skip declines the form. A form
+of a kind the dock cannot show, and a request to open a page, are
+declined with a note in the conversation that says so. A Codex MCP server
+that needs signing in again says so in a note with the command to run in
+a terminal. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the

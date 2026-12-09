@@ -735,6 +735,8 @@ enum Asking {
         tool: String,
         persist: Vec<String>,
     },
+    /// A form an MCP server asks the user to fill in, drawn as questions.
+    Form(crate::codex_elicitation::Form),
 }
 
 /// Changes of settings settled here that go with the next turn.
@@ -776,7 +778,7 @@ impl Asked {
     /// is offered.
     fn remembers(&self, choice: Choice) -> Option<Option<String>> {
         match (&self.asking, choice) {
-            (Asking::Question { .. }, _) => None,
+            (Asking::Question { .. } | Asking::Form(_), _) => None,
             (_, Choice::Deny) => Some(None),
             (Asking::Permissions { .. }, Choice::Cancel) => None,
             (_, Choice::Cancel) => Some(None),
@@ -905,13 +907,17 @@ impl Asked {
                 Choice::Deny => json!({ "action": "decline", "content": null }),
                 Choice::Cancel => json!({ "action": "cancel", "content": null }),
             },
-            Asking::Question { .. } => return Err("a question is answered with a reply".into()),
+            Asking::Question { .. } | Asking::Form(_) => {
+                return Err("a question is answered with a reply".into())
+            }
         })
     }
 
-    /// The answer that lets the server go on when nobody will answer: no.
+    /// The answer that lets the server go on when nobody will answer: no,
+    /// or for a form, that it was put away unanswered.
     fn refusal(&self) -> Value {
         let method = match &self.asking {
+            Asking::Form(_) => return json!({ "action": "cancel", "content": null }),
             Asking::Command { .. } => "item/commandExecution/requestApproval",
             Asking::File { .. } => "item/fileChange/requestApproval",
             Asking::Permissions { .. } => "item/permissions/requestApproval",
@@ -3793,6 +3799,10 @@ impl AppServer {
             "mcpServer/startupStatus/updated" if params["status"] == "failed" => {
                 let name = params["name"].as_str().unwrap_or("an");
                 let message = match text(&params["error"]).filter(|e| !e.is_empty()) {
+                    _ if params["failureReason"] == "reauthenticationRequired" => format!(
+                        "The {name} MCP server needs you to sign in again: \
+                         run codex mcp login {name} in a terminal"
+                    ),
                     Some(error) => format!("The {name} MCP server could not start: {error}"),
                     None => format!("The {name} MCP server could not start"),
                 };
@@ -3827,12 +3837,14 @@ impl AppServer {
     /// A request of this session's thread, or with `child` the call that
     /// started the subagent whose thread asks, which the request names as
     /// its parent and no call in it, since its calls are not this thread's.
+    /// `line` is the request as it came, for the order of a form's fields.
     fn asked_of(
         &mut self,
         id: &Value,
         method: &str,
         params: &Value,
         child: Option<String>,
+        line: &str,
         out: &mut Reading,
     ) {
         let key = request_key(id);
@@ -4035,7 +4047,25 @@ impl AppServer {
                 return;
             }
             "mcpServer/elicitation/request" => {
-                // A form from an MCP server, which no window draws.
+                if let Some((form, questions)) = crate::codex_elicitation::form(params, line) {
+                    out.events.push(Event::QuestionAsked {
+                        request: key.clone(),
+                        call: None,
+                        parent: child.clone(),
+                        questions,
+                    });
+                    self.asked.insert(
+                        key,
+                        Asked {
+                            id: id.clone(),
+                            turn,
+                            child: by.clone(),
+                            asking: Asking::Form(form),
+                        },
+                    );
+                    return;
+                }
+                // A link to open, or a form the questions cannot draw.
                 let server = params["serverName"].as_str().unwrap_or("an");
                 out.writes.push(
                     json!({ "id": id, "result": { "action": "decline", "content": null } })
@@ -4155,10 +4185,14 @@ impl Driver for AppServer {
             // call that started it. Any other thread's request is not this
             // session's to ask; it is told no rather than left waiting.
             (Some(id), Some(method)) if elsewhere => match self.child_of(&value["params"]) {
-                Some(call) => self.asked_of(id, method, &value["params"], Some(call), &mut out),
+                Some(call) => {
+                    self.asked_of(id, method, &value["params"], Some(call), line, &mut out)
+                }
                 None => out.writes.push(turned_down(id, method)),
             },
-            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], None, &mut out),
+            (Some(id), Some(method)) => {
+                self.asked_of(id, method, &value["params"], None, line, &mut out)
+            }
             (Some(id), None) => {
                 if let Some(id) = id.as_i64() {
                     self.answered(id, &value, &mut out);
@@ -4310,6 +4344,15 @@ impl Driver for AppServer {
             .asked
             .get(request)
             .ok_or("the agent is not waiting on that question")?;
+        if let Asking::Form(form) = &asked.asking {
+            let result = match answers {
+                Some(answers) => json!({ "action": "accept", "content": form.content(answers)? }),
+                None => json!({ "action": "decline", "content": null }),
+            };
+            let line = json!({ "id": asked.id, "result": result }).to_string();
+            self.asked.remove(request);
+            return Ok(line);
+        }
         let Asking::Question { ids, options } = &asked.asking else {
             return Err("that request is a permission, answered with a choice".into());
         };
@@ -4347,17 +4390,22 @@ impl Driver for AppServer {
     }
 
     /// Declines the question with no answers, which Codex takes as the
-    /// user not answering; the message steered into the turn just before
-    /// is read at the turn's next step.
+    /// user not answering, and puts a form away unanswered; the message
+    /// steered into the turn just before is read at the turn's next step.
     fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
         let asked = self
             .asked
             .get(request)
             .ok_or("the agent is not waiting on that question")?;
-        if !matches!(asked.asking, Asking::Question { .. }) {
-            return Err("that request is a permission, answered with a choice".into());
+        match asked.asking {
+            Asking::Question { .. } => self.reply(request, None),
+            Asking::Form(_) => {
+                let line = json!({ "id": asked.id, "result": asked.refusal() }).to_string();
+                self.asked.remove(request);
+                Ok(line)
+            }
+            _ => Err("that request is a permission, answered with a choice".into()),
         }
-        self.reply(request, None)
     }
 
     /// A message steered into a turn waiting on a question is the user's

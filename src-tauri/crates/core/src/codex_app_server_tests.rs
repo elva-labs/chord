@@ -1455,8 +1455,8 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
         server_request(
             15,
             "mcpServer/elicitation/request",
-            json!({"serverName": "forms", "mode": "form", "message": "Fill this in",
-                   "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}),
+            json!({"serverName": "forms", "mode": "url", "message": "Sign in",
+                   "url": "https://example.com/consent", "elicitationId": "e-1"}),
         ),
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -1464,6 +1464,111 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
     assert!(
         matches!(&reading.events[0], Event::Notice { level: NoticeLevel::Warning, message }
         if message.contains("forms"))
+    );
+}
+
+fn form_request(id: i64, schema: Value) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "tickets", "mode": "form",
+               "message": "Name the ticket", "requestedSchema": schema}),
+    )
+}
+
+#[test]
+fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "urgent": {"type": "boolean"}
+    }});
+    let out = events(&mut driver, &[form_request(20, schema.clone())]);
+    let Event::QuestionAsked {
+        request, questions, ..
+    } = &out[..].first().unwrap()
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(request, "20");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0].question,
+        "The tickets MCP server asks: Name the ticket"
+    );
+    assert!(driver.answer("20", Choice::Allow, None).is_err());
+    let error = driver
+        .reply("20", Some(&[vec!["Crash".into()], vec!["Maybe".into()]]))
+        .unwrap_err();
+    assert!(error.contains("not one of the options"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("20", Some(&[vec!["Crash".into()], vec!["Yes".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 20, "result": {"action": "accept", "content": {"title": "Crash", "urgent": true}}})
+    );
+    assert!(driver.reply("20", None).is_err(), "settled once");
+
+    events(&mut driver, &[form_request(21, schema)]);
+    let line: Value = serde_json::from_str(&driver.reply("21", None).unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 21, "result": {"action": "decline", "content": null}})
+    );
+}
+
+#[test]
+fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {}});
+    events(&mut driver, &[form_request(22, schema.clone())]);
+    let line: Value = serde_json::from_str(&driver.reply_in_chat("22").unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 22, "result": {"action": "cancel", "content": null}})
+    );
+    assert!(driver.reply_in_chat("22").is_err(), "settled once");
+
+    events(&mut driver, &[form_request(23, schema)]);
+    let reading = read(&mut driver, completed("interrupted"));
+    assert_eq!(
+        reading.events[0],
+        Event::Withdrawn {
+            request: "23".into()
+        }
+    );
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 23, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_server_that_needs_signing_in_again_says_how() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": "linear", "status": "failed", "error": "token expired",
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "The linear MCP server needs you to sign in again: \
+                      run codex mcp login linear in a terminal"
+                .into(),
+        }]
     );
 }
 
@@ -2646,6 +2751,11 @@ const USES: &[(&str, &str, &[&str])] = &[
         &["failed"],
     ),
     ("notification mcpServer/startupStatus/updated", "error", &[]),
+    (
+        "notification mcpServer/startupStatus/updated",
+        "failureReason",
+        &["reauthenticationRequired"],
+    ),
     ("item agentMessage", "id", &[]),
     ("item agentMessage", "text", &[]),
     ("item reasoning", "summary", &[]),
@@ -2884,6 +2994,101 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("server mcpServer/elicitation/request", "serverName", &[]),
     ("server mcpServer/elicitation/request", "message", &[]),
     ("server mcpServer/elicitation/request", "_meta", &[]),
+    (
+        "server mcpServer/elicitation/request",
+        "mode",
+        &["form", "url", "openai/form", "openaiForm"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.type",
+        &["object"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.type",
+        &["string", "number", "integer", "boolean", "array"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.description",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minimum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maximum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enumNames",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.type",
+        &["string"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].title",
+        &[],
+    ),
     (
         "answer mcpServer/elicitation/request",
         "action",

@@ -1486,8 +1486,8 @@ in a turn's start or as dropped, is dropped, and the next one goes.
 
 A Codex permission request or question still waiting when its turn ends is
 answered no, so Codex is not left holding it, and withdrawn with no
-answered event before it. A form an MCP server asks Codex to show is
-declined, with a notice that says so. A request on a line too long to read
+answered event before it; a form from an MCP server is answered as put
+away unanswered instead. A request on a line too long to read
 is answered no from what the start of the line says. What Codex says of a
 thread other than the session's own is left out, except what its
 subagents' threads say of their runs and requests, as [Codex's
@@ -1578,11 +1578,21 @@ is never taken for the thread a session just started.
 
 ## What has no event
 
-Two things another harness offers have no event: the words and calls of
-Codex's own subagents, which it keeps as threads of their own and which the
-window reads from Codex's records, and forms an MCP server asks the user
-to fill in from a schema. A question the harness
-asks covers options and words of the user's own, not such a form.
+The words and calls of Codex's own subagents, which it keeps as threads of
+their own and which the window reads from Codex's records, have no event.
+
+A form an MCP server asks a Codex session to show is a question event,
+one question per field, in the order the server lists them. A field of
+text or a number takes the user's own words, a yes or no field offers Yes
+and No, and a field with a list of values offers their titles, one or
+more picked. A form with no fields offers only Continue. Answers the form
+does not take, a word where it wants a number or text too long, are turned
+back with why, and the question stays open. Declining the question
+declines the form, and a message sent while it waits, or the turn ending,
+puts it away unanswered. A form with a field of another kind, more than
+16 fields or 64 choices, or choices that read alike, and a request to open
+a page, are declined with a notice that says so. An MCP server that needs
+signing in again says so, with the command that does it.
 
 ## History
 
