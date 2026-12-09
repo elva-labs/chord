@@ -4488,6 +4488,72 @@ fn a_spent_budget_raised_goes_on_with_what_codex_spent_kept() {
     h.stop();
 }
 
+/// A goal Chord's judge runs for a Codex thread whose budget was spent
+/// goes on under a larger one as a resumed goal does: its work starts on
+/// the idle session with Chord's line, and nothing is asked of Codex's own
+/// goals.
+#[test]
+fn a_judged_goal_whose_budget_is_raised_starts_its_work_on_the_idle_session() {
+    use crate::goals::{Ask, Goal, GoalEngine, GoalStatus};
+    // A thread of its own, so the judge's record of what it was asked is
+    // this test's alone.
+    const RAISED: &str = "019a0000-0000-7000-8000-0000000000b5";
+    let scenario = [
+        ready_scenario().replace(THREAD, RAISED),
+        r#"expect "method":"turn/start""#.into(),
+        r#"reply {"id":@ID@,"result":{"turn":{"id":"turn-1","status":"inProgress","items":[]}}}"#
+            .into(),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-judged-raised");
+    let spent = Goal {
+        tokens_used: 1000,
+        status: GoalStatus::BudgetSpent,
+        ..Goal::new("ship it", Some(1000), GoalEngine::Chord, 1000).unwrap()
+    };
+    core.session_store()
+        .unwrap()
+        .edit_goal(RAISED, |_| Ok(Some(spent.clone())))
+        .unwrap();
+    let h = goal_session(&core, "goal-judged-raised", &scenario, |_| {});
+    h.until_type("ready");
+    let raised = core
+        .goal_budget(RAISED, "codex", Some(&h.id), &spent.generation, Some(2000))
+        .unwrap();
+    assert_eq!(
+        (raised.status, raised.budget, raised.tokens_used),
+        (GoalStatus::Active, Some(2000), 1000)
+    );
+    let starts = || {
+        h.stdin()
+            .into_iter()
+            .filter(|line| line["method"] == "turn/start")
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while starts().is_empty() {
+        assert!(Instant::now() < deadline, "the goal's work never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(starts()[0].contains("Work towards this goal until it is met"));
+    let asked: Vec<Ask> = crate::goals::JUDGE
+        .asked(RAISED)
+        .iter()
+        .map(|recorded| recorded.ask)
+        .collect();
+    assert_eq!(asked, [Ask::Budget]);
+    assert!(goal_requests(&h).is_empty());
+    // A budget raised again, on a goal already going on, starts nothing
+    // more.
+    core.goal_budget(RAISED, "codex", Some(&h.id), &spent.generation, Some(3000))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(starts().len(), 1);
+    h.stop();
+}
+
 #[test]
 fn a_goal_set_in_codex_s_own_terminal_shows_once_the_thread_is_resumed() {
     use crate::goals::{Goal, GoalEngine, GoalOrigin, GoalStatus, Kept};

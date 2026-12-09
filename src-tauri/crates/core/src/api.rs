@@ -959,7 +959,8 @@ impl Core {
     /// keeps a budget. The goal is not set again: what was spent on it,
     /// its tries and its setting are kept, and a budget at or below what
     /// was spent is refused. One whose budget was spent goes on under the
-    /// larger one. Answers with the goal kept.
+    /// larger one, and where Chord's judge runs it, its work starts as a
+    /// resumed goal's does. Answers with the goal kept.
     pub fn goal_budget(
         &self,
         conversation: &str,
@@ -975,19 +976,24 @@ impl Core {
                 adapter.describe().product
             ));
         }
-        self.goal_turn(
+        let before = self.goal_store()?.goal(conversation)?;
+        let kept = self.goal_turn(
             conversation,
             harness,
             session,
             generation,
             crate::goals::Ask::Budget,
             |goal, now| goal.budgeted(budget, now),
-        )
+        )?;
+        if !before.is_some_and(|before| before.goes_on()) && kept.goes_on() {
+            self.goal_started(session, conversation, &kept);
+        }
+        Ok(kept)
     }
 
-    /// Starts the work of a goal Chord's judge runs, just set or resumed,
-    /// on the integrated session running its conversation, where that
-    /// session is idle and waits on nothing.
+    /// Starts the work of a goal Chord's judge runs, just set, resumed or
+    /// given a budget to go on under, on the integrated session running
+    /// its conversation, where that session is idle and waits on nothing.
     fn goal_started(&self, session: Option<&str>, conversation: &str, goal: &crate::goals::Goal) {
         if let Some(session) = session {
             self.goal_loop.start(session, conversation, goal);

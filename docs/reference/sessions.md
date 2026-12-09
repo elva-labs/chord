@@ -2210,11 +2210,12 @@ A `/goal` typed in `agy`'s own terminal goes to `agy`, which runs a goal
 of its own on it for as long as its model finds it not done. Chord does
 not keep, show, pause or clear that goal, and judges nothing for it.
 
-A goal Chord's judge runs that is set, or resumed, while its session is
-idle and waits on nothing is started with a line of Chord's giving the
-objective, sent in one step with the goal as a continue line is, while
-the session's count is still what it was when the goal was set or
-resumed. It counts no try. A goal request that names a session is refused where that
+A goal Chord's judge runs that is set, resumed, or given a larger budget
+after its budget was spent, while its session is idle and waits on
+nothing, is started with a line of Chord's giving the objective, sent in
+one step with the goal as a continue line is, while the session's count
+is still what it was when the goal was set, resumed or given the budget.
+It counts no try. A goal request that names a session is refused where that
 session does not run the named conversation on the named harness. Chord tells its own lines apart from the
 user's: a message of the user's counts the tries afresh, a line of
 Chord's does not.
