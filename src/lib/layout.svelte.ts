@@ -152,12 +152,21 @@ export function folded(): number {
   return isMac() ? FOLDED_WIDE[theme.look] : FOLDED;
 }
 
-/** Content width below which the sessions pane cannot open alongside the rest. */
-export const NEEDS_SESSIONS =
-  MIN.sessions + SPLITTER + MIN.changes + SPLITTER + MIN.agent;
-/** Content width below which even the changes pane has to go, beside the
-    folded sessions pane. */
+/** The width the sessions pane keeps while the other panes give way: the
+    changes pane narrows and then goes before the sessions pane draws
+    narrower, and the sessions pane folds only when it cannot hold this
+    beside the agent. A width chosen below it is its own floor. */
+export const SESSIONS_HOLD = 240;
+/** Content width below which the sessions pane folds, since it cannot hold
+    its width beside the agent. */
+export const NEEDS_SESSIONS = SESSIONS_HOLD + SPLITTER + MIN.agent;
+/** Content width below which the changes pane goes, beside the sessions pane
+    at the width it holds. */
 export const NEEDS_CHANGES =
+  SESSIONS_HOLD + SPLITTER + MIN.changes + SPLITTER + MIN.agent;
+/** Content width below which the changes pane goes, beside the folded
+    sessions pane. */
+export const NEEDS_CHANGES_FOLDED =
   FOLDED + SPLITTER + MIN.changes + SPLITTER + MIN.agent;
 
 /** What stands before the panes in compact mode, where the sessions pane is
@@ -173,14 +182,24 @@ export function foldedColumn(): number {
   return compact.on ? COMPACT_EDGE[theme.look] : folded() + SPLITTER;
 }
 
-/** `NEEDS_SESSIONS` and `NEEDS_CHANGES` on this platform, where the
-    changes pane's least width and the folded column are its own. */
-function needsSessions(): number {
-  return NEEDS_SESSIONS - MIN.changes + minChanges();
+/** The least the sessions pane is drawn at while it is open. */
+function sessionsFloor(): number {
+  return Math.max(MIN.sessions, Math.min(layout.sessions, SESSIONS_HOLD));
 }
 
+/** Content width below which the sessions pane folds on this platform. */
+function needsSessions(): number {
+  return sessionsFloor() + SPLITTER + MIN.agent;
+}
+
+/** Content width below which the changes pane goes, beside the sessions
+    pane as it stands: open at its floor, or folded, on this platform. */
 function needsChanges(): number {
-  return foldedColumn() + minChanges() + SPLITTER + MIN.agent;
+  const beside =
+    !compact.on && layout.sessionsChosen && layout.width >= needsSessions()
+      ? sessionsFloor() + SPLITTER
+      : foldedColumn();
+  return beside + minChanges() + SPLITTER + MIN.agent;
 }
 
 /** `NEEDS_AGENT_WHILE_REVIEWING` beside this platform's folded column, or
@@ -612,7 +631,7 @@ function resolveLayout(width: number, height: number) {
     overflow -= give;
   }
   if (overflow > 0 && showSessions) {
-    sessions -= Math.min(overflow, sessions - MIN.sessions);
+    sessions -= Math.min(overflow, sessions - sessionsFloor());
   }
 
   layout.sessionsDrawn = sessions;

@@ -9,9 +9,11 @@ import {
   MIN,
   NEEDS_AGENT_WHILE_REVIEWING,
   NEEDS_CHANGES,
+  NEEDS_CHANGES_FOLDED,
   MIN_REVIEW,
   REVIEW_SHARE,
   NEEDS_SESSIONS,
+  SESSIONS_HOLD,
   NEEDS_TERMINAL,
   SPLITTER,
   INNER,
@@ -162,24 +164,50 @@ describe("working layout", () => {
 });
 
 describe("responsive collapse", () => {
-  it("keeps all three panes above the sessions threshold", () => {
-    applyLayout(NEEDS_SESSIONS);
+  it("keeps all three panes at the width they need", () => {
+    applyLayout(NEEDS_CHANGES);
     expect(sessionsVisible()).toBe(true);
     expect(changesVisible()).toBe(true);
     expect(agentVisible()).toBe(true);
+    expect(layout.sessionsDrawn).toBe(SESSIONS_HOLD);
   });
 
-  it("folds the sessions pane away just below it", () => {
-    applyLayout(NEEDS_SESSIONS - 1);
-    expect(sessionsVisible()).toBe(false);
-    expect(changesVisible()).toBe(true);
-  });
-
-  it("folds the changes pane away too when even that will not fit", () => {
+  it("lets the changes pane go before the sessions pane draws narrower", () => {
     applyLayout(NEEDS_CHANGES - 1);
+    expect(changesVisible()).toBe(false);
+    expect(sessionsVisible()).toBe(true);
+    expect(layout.sessionsDrawn).toBe(layout.sessions);
+  });
+
+  it("keeps the sessions pane at 240 in an 800-wide window", () => {
+    applyLayout(800 - FRAME_PADDING);
+    expect(sessionsVisible()).toBe(true);
+    expect(layout.sessionsDrawn).toBeGreaterThanOrEqual(SESSIONS_HOLD);
+    expect(agentVisible()).toBe(true);
+  });
+
+  it("folds the sessions pane only when it cannot hold its width beside the agent", () => {
+    applyLayout(NEEDS_SESSIONS);
+    expect(sessionsVisible()).toBe(true);
+    applyLayout(NEEDS_SESSIONS - 1);
     expect(sessionsVisible()).toBe(false);
     expect(changesVisible()).toBe(false);
     expect(agentVisible()).toBe(true);
+  });
+
+  it("keeps a narrower width the user chose as its own floor", () => {
+    layout.sessions = 200;
+    applyLayout(NEEDS_CHANGES - 40);
+    expect(layout.sessionsDrawn).toBe(200);
+  });
+
+  it("folds a narrower dragged sessions pane at a narrower window", () => {
+    layout.sessions = 200;
+    const needs = 200 + SPLITTER + MIN.agent;
+    applyLayout(needs);
+    expect(sessionsVisible()).toBe(true);
+    applyLayout(needs - 1);
+    expect(sessionsVisible()).toBe(false);
   });
 
   it("brings both back when the window grows again", () => {
@@ -1202,9 +1230,10 @@ describe("the folded sessions column", () => {
     asPlatform("MacIntel", () => {
       theme.look = "modern";
       const wider = FOLDED_WIDE.modern - FOLDED;
-      applyLayout(NEEDS_CHANGES + wider);
+      layout.sessionsChosen = false;
+      applyLayout(NEEDS_CHANGES_FOLDED + wider);
       expect(changesVisible()).toBe(true);
-      applyLayout(NEEDS_CHANGES + wider - 1);
+      applyLayout(NEEDS_CHANGES_FOLDED + wider - 1);
       expect(changesVisible()).toBe(false);
       layout.mode = "reviewing";
       applyLayout(NEEDS_AGENT_WHILE_REVIEWING + wider);
@@ -1234,12 +1263,9 @@ describe("the changes pane's least width", () => {
         layout.changes = MIN.changes;
         applyLayout(1200);
         expect(layout.changesDrawn).toBe(MIN.changes + CONTROLS_STEP);
-        // Below what it needs beside the folded sessions pane, it goes.
+        // Below what it needs beside the sessions pane, it goes.
         applyLayout(NEEDS_CHANGES + CONTROLS_STEP - 1);
         expect(changesVisible()).toBe(false);
-        applyLayout(NEEDS_SESSIONS + CONTROLS_STEP - 1);
-        expect(sessionsVisible()).toBe(false);
-        applyLayout(NEEDS_SESSIONS + CONTROLS_STEP);
         expect(sessionsVisible()).toBe(true);
       });
     }

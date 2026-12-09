@@ -674,7 +674,7 @@ test("Delete on a shell's row closes the shell under the keyboard, and keeps the
 
 for (const platform of PLATFORMS)
   test(`takes no Tab into a pane narrowed away or under a dialog, on ${platform.name}`, async ({ page }) => {
-    await open(page, 660, platform);
+    await open(page, 600, platform);
     await expect(page.locator("section[data-pane='changes']")).toHaveCount(0);
     await expect(page.getByTestId("unfold-sessions")).toBeDisabled();
     await page.getByTestId("start-chat").focus();
