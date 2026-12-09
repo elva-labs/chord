@@ -2536,6 +2536,7 @@ impl AppServer {
                             total_cost_usd: None,
                             duration_ms: None,
                             usage: None,
+                            activity: None,
                         });
                     } else {
                         out.events.push(Event::Notice {
@@ -2739,6 +2740,7 @@ impl AppServer {
                         total_cost_usd: None,
                         duration_ms: None,
                         usage: None,
+                        activity: None,
                     });
                 }
             }
@@ -2921,6 +2923,7 @@ impl AppServer {
             total_cost_usd: None,
             duration_ms: turn["durationMs"].as_u64(),
             usage,
+            activity: None,
         };
         let answers = std::mem::take(&mut self.answers);
         let went_on = std::mem::take(&mut self.going_on);

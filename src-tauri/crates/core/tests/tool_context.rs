@@ -87,6 +87,7 @@ fn begin_run(home: &Path, folder: &Path) {
         "lead",
         &team,
         folder,
+        false,
     )
     .unwrap();
     for (token, agent, reads_only) in [

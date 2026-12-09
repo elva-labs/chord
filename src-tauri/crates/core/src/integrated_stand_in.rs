@@ -2618,8 +2618,8 @@ const NOT_MET: &str = r#"say {"type":"user","message":{"role":"user","content":[
 const GOES_ON: &str = r#"say {"type":"assistant","message":{"id":"w1","content":[{"type":"text","text":"working on it"}]},"parent_tool_use_id":null}"#;
 
 /// A core keeping goals in a store of its own, and a session of the
-/// stand-in started on it whose goal it watches, as the core's own start
-/// does.
+/// stand-in started on it under the core's goal taps, as the core's own
+/// start puts them: the watch of its goal and Chord's goal loop.
 fn goal_session(name: &str, scenario: &str) -> (Scratch, Arc<crate::api::Core>, Harness) {
     let home = Scratch::new(&format!("goal-core-{name}"));
     let core = Arc::new(crate::api::Core::at_home_with_registry(
@@ -2635,7 +2635,7 @@ fn goal_session(name: &str, scenario: &str) -> (Scratch, Arc<crate::api::Core>, 
         scenario,
         core.integrated_sessions(),
         true,
-        |sink| core.goal_tap(sink, crate::claude_harness::ID, Some(conversation)),
+        |sink| core.goals_tap(sink, crate::claude_harness::ID, Some(conversation)),
         |_| {},
     );
     (home, core, h)
@@ -2805,6 +2805,176 @@ fn a_goal_claude_code_refuses_goes_to_chord_s_judge_from_the_window_or_the_compo
     h.stop();
 }
 
+/// A turn of the stand-in that ends done, having spent 3 fresh input
+/// tokens, 4 output tokens and two seconds.
+const SPENT: &str = r#"say {"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":2000,"usage":{"input_tokens":3,"output_tokens":4}}"#;
+
+/// A goal Claude Code refused goes to Chord's judge, and from then on the
+/// goal loop alone counts its tries and what its turns spent: the watch
+/// of Claude Code's goal takes the judge's lines for no message of the
+/// user's and counts none of the turns, so the goal stops after its
+/// tries, each turn counted once.
+#[test]
+fn a_goal_handed_to_the_judge_stops_after_its_tries_and_counts_each_turn_once() {
+    use crate::goals::{GoalEngine, GoalStatus, MOST_TRIES};
+    use crate::judge::{Answer, Verdict};
+    let refusal = "/goal can't run while hooks are restricted (disableAllHooks or allowManagedHooksOnly is set in settings or by policy).";
+    let turn = [r#"expect "type":"user""#, TAKE, INIT, GOES_ON, SPENT].join("\n");
+    let mut steps = vec![
+        READY_WITH_GOALS.to_string(),
+        r#"expect "/goal ship""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer(refusal),
+        // Not done, so the loop judges nothing before the user writes.
+        r#"say {"type":"result","subtype":"error_during_execution","is_error":true,"result":""}"#
+            .to_string(),
+    ];
+    // The user's turn, then one turn for each try.
+    for _ in 0..=MOST_TRIES {
+        steps.push(turn.clone());
+    }
+    steps.push("drain".to_string());
+    let (_home, core, h) = goal_session("goal-judged-cap", &steps.join("\n"));
+    let judged = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    {
+        let judged = Arc::clone(&judged);
+        core.judge_with(move |_| {
+            judged.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Answer {
+                verdict: Verdict::NotMet,
+                reason: "not yet".into(),
+            })
+        });
+    }
+    h.until_type("ready");
+    let set = core
+        .goal_set(
+            &h.session,
+            crate::claude_harness::ID,
+            Some(&h.id),
+            "ship",
+            None,
+        )
+        .unwrap();
+    goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.engine.known() == Some(GoalEngine::Chord))
+    });
+    h.send("go on with it");
+    let stopped = goal_until(&core, &h.session, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Stopped)
+    })
+    .unwrap();
+    // Anything the watch would add has had time to.
+    std::thread::sleep(Duration::from_millis(300));
+    let kept = core
+        .session_store()
+        .unwrap()
+        .goal(&h.session)
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept, stopped);
+    let turns = u64::from(MOST_TRIES) + 1;
+    assert_eq!(
+        (
+            kept.generation.as_str(),
+            kept.tries,
+            kept.tokens_used,
+            kept.seconds_used
+        ),
+        (set.generation.as_str(), MOST_TRIES, turns * 7, turns * 2)
+    );
+    assert_eq!(
+        sent_holding(&h, "Keep working towards the goal"),
+        MOST_TRIES as usize
+    );
+    assert_eq!(
+        judged.load(std::sync::atomic::Ordering::SeqCst),
+        MOST_TRIES + 1
+    );
+    h.stop();
+}
+
+/// A clear whose goal another Chord set again meanwhile is reconciled by
+/// setting the goal the store keeps again in Claude Code, while the store
+/// is held. The `/goal` line that sends goes out through the session's
+/// goal taps, and the reconcile ends with the session going on with the
+/// goal kept.
+#[test]
+fn a_clear_reconciled_while_the_store_is_held_sets_the_goal_kept_and_ends() {
+    use crate::goals::{Ask, Goal, GoalEngine};
+    let scenario = [
+        READY_WITH_GOALS.to_string(),
+        r#"expect "/goal ship""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer("Goal set: ship"),
+        goal_record(r#""met":false,"sentinel":true,"condition":"ship""#),
+        DONE.to_string(),
+        r#"expect "/goal other""#.to_string(),
+        TAKE.to_string(),
+        INIT.to_string(),
+        goal_answer("Goal set: other"),
+        goal_record(r#""met":false,"sentinel":true,"condition":"other""#),
+        DONE.to_string(),
+        "drain".to_string(),
+    ]
+    .join("\n");
+    let (home, core, h) = goal_session("goal-reconciled-claude", &scenario);
+    let harness = crate::claude_harness::ID;
+    h.until_type("ready");
+    let ship = core
+        .goal_set(&h.session, harness, Some(&h.id), "ship", None)
+        .unwrap();
+    h.until(|event| event["type"] == "goal" && event["said"]["kind"] == "set");
+    h.until_type("turnEnded");
+    // Another Chord on the store sets the goal again, as the clear's
+    // write then finds.
+    let other = crate::session_store::SessionStore::new(&home, Arc::new(Recorder::default()));
+    let again = Goal::new("other", None, GoalEngine::Native, 1).unwrap();
+    other
+        .edit_goal(&h.session, |_| Ok(Some(again.clone())))
+        .unwrap();
+
+    let (answered, answer) = std::sync::mpsc::channel();
+    {
+        let (core, session, id) = (Arc::clone(&core), h.session.clone(), h.id.clone());
+        std::thread::spawn(move || {
+            let _ = answered.send(core.goal_reconcile(
+                &session,
+                harness,
+                Some(&id),
+                Ask::Clear,
+                &ship,
+                "the goal was set again while it was being cleared",
+            ));
+        });
+    }
+    let reconciled = answer
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the reconcile never ended")
+        .unwrap();
+    assert!(!reconciled.contains("not left"), "{reconciled}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sent_holding(&h, "/goal other") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the goal kept was never set again"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The session went on: its answer reached the store's watch.
+    let kept = goal_until(&core, &h.session, |goal| {
+        goal.and_then(|goal| goal.native.as_ref())
+            .is_some_and(|native| native.setting == Some(2))
+    })
+    .unwrap();
+    assert_eq!(kept.objective, "other");
+    // And the store is free: a read answers at once.
+    assert!(core.session_store().unwrap().goal(&h.session).is_ok());
+    h.stop();
+}
+
 #[test]
 fn a_clear_claude_code_dropped_is_not_sent_again_over_the_goal_set_since() {
     let set = |objective: &str| {
@@ -2917,5 +3087,65 @@ fn a_claude_code_without_the_goal_command_has_chord_s_judge_run_the_goal() {
     h.send("say hello");
     h.until_type("turnEnded");
     assert_eq!(sent_holding(&h, "/goal"), 0);
+    h.stop();
+}
+
+/// What a session says goes to the recorder and to a hub, in that order
+/// of being told, so the recorder hears nothing the hub has not let go of.
+struct Both(Arc<crate::hub::Hub>, Arc<dyn crate::events::Sink>);
+
+impl crate::events::Sink for Both {
+    fn emit(&self, event: &str, payload: Value) {
+        self.0.emit(event, payload.clone());
+        self.1.emit(event, payload);
+    }
+}
+
+#[test]
+fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
+    use crate::hub::{testing::Stuck, Hub, Limits};
+    // More pieces than the outbox lets wait before it stops reading the
+    // agent, so a hub that waited on its client would hold the turn up.
+    let pieces: Vec<String> = (0..OUTBOX_FULL * 3)
+        .map(|n| format!(r#"say {{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"piece {n} "}}}},"parent_tool_use_id":null}}"#))
+        .collect();
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null}"#,
+        r#"say {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null}"#,
+        &pieces.join("\n"),
+        r#"say {"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":null}"#,
+        r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null}"#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let hub = Hub::new(Limits {
+        queue_bytes: 4096,
+        ..Limits::default()
+    });
+    let stuck = Stuck::default();
+    let (never_reads, _) = hub.connect(Box::new(stuck.clone()), stuck.closer(), None);
+    let h = start_tapped(
+        "hub-stuck",
+        &scenario,
+        Arc::new(Sessions::default()),
+        false,
+        |sink| Arc::new(Both(Arc::clone(&hub), sink)),
+        |_| {},
+    );
+    h.until_type("ready");
+    h.send("go");
+    let ended = h.until_type("turnEnded");
+    assert_eq!(ended.last().unwrap()["outcome"], "done");
+    assert!(
+        stuck.let_gone(),
+        "the client that never reads was never cut off"
+    );
+    assert_eq!(hub.attached(), 0);
+    assert!(!hub.flush(never_reads, Duration::ZERO));
     h.stop();
 }

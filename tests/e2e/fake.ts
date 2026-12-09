@@ -921,6 +921,7 @@ export async function installFakeCore(
             ask,
             objective: asked.objective,
             generation: asked.generation,
+            ...(ask === "set" && asked.budget !== undefined ? { budget: asked.budget } : {}),
           });
         }
         if (next === null) delete goals[target.conversation];
@@ -936,6 +937,28 @@ export async function installFakeCore(
         };
         if (next === null) w.__goalCleared?.(told);
         else w.__goalChanged?.({ ...told, goal: next });
+        return next;
+      };
+      // What an engine does to a goal as it works, which no engine of the
+      // fake does by itself: a test changes the kept goal of a conversation
+      // with `patch`, and the window is told as the core tells it.
+      (window as unknown as Record<string, unknown>).__goalEngine = (
+        project: string,
+        conversation: string,
+        patch: Record<string, unknown>,
+      ) => {
+        const res = readSessionStore(project);
+        const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
+        const kept = data.goals?.[conversation];
+        if (kept === undefined) throw new Error("this session has no goal");
+        const next = { ...kept, ...patch, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        data.goals = { ...data.goals, [conversation]: next };
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
+        emitSessionStore(project, data);
+        const host = hostFromProject(project);
+        const w = window as unknown as { __goalChanged?: (event: unknown) => void };
+        w.__goalChanged?.({ ...(host === null ? {} : { host }), conversation, goal: next });
         return next;
       };
       const emitSessionStore = (project: string, data: ReturnType<typeof emptySessions>) => {

@@ -25,8 +25,20 @@
 //! The set is written for each folder an install is for, which Chord
 //! notes; a removal takes the folder off the note, and the set and the
 //! entry go once no folder is left, as they do when a status finds no
-//! noted folder still there. Nothing is written where `agy` is not found.
-//! A lock file beside the note is held across each change, so that two
+//! noted folder still there.
+//!
+//! An account of the user's is a home of its own, as [`crate::account`]
+//! says, where `agy` reads the same two files under that home. So the set
+//! and the entry are written there too, as they are under the user's home,
+//! for each account whose home has a folder of `agy`'s, which a sign-in
+//! there makes, and for an account's home a session is started under, as
+//! [`bring_home`] says, so one signed in later has them too. Chord notes
+//! each such home, and takes them out of every noted home when they go.
+//! The commands are the same in every home: they name the user's home,
+//! where the session log and the daemon are, and the daemon finds the
+//! user's files by the variable a session under an account's home is
+//! given, as [`crate::account_home`] says. Nothing is written where `agy`
+//! is not found. A lock file beside the note is held across each change, so that two
 //! Chords on one machine do not write over each other's.
 //!
 //! Nothing is written on Windows, where Antigravity CLI is not set up: the
@@ -158,6 +170,82 @@ fn own_dir(home: &Path) -> PathBuf {
 /// The note of the folders the set is installed for.
 fn folders_path(home: &Path) -> PathBuf {
     own_dir(home).join("folders.json")
+}
+
+/// The note of the accounts' homes the set and the entry are written in,
+/// beside the user's own.
+fn homes_path(home: &Path) -> PathBuf {
+    own_dir(home).join("homes.json")
+}
+
+/// The accounts' homes noted, those still there.
+fn noted_homes(home: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(homes_path(home)).unwrap_or_default();
+    let listed: Vec<PathBuf> = serde_json::from_str(&text).unwrap_or_default();
+    listed.into_iter().filter(|other| other.is_dir()).collect()
+}
+
+/// Adds the homes given to the note, under the hold the caller keeps.
+fn note_homes(home: &Path, homes: &[PathBuf]) -> Result<(), String> {
+    let mut noted = noted_homes(home);
+    let before = noted.len();
+    for other in homes {
+        if !noted.contains(other) {
+            noted.push(other.clone());
+        }
+    }
+    if noted.len() == before && homes_path(home).exists() {
+        return Ok(());
+    }
+    let mut text = serde_json::to_string_pretty(&noted).map_err(|e| e.to_string())?;
+    text.push('\n');
+    write_whole(&homes_path(home), &text)
+}
+
+/// The homes of the accounts given that `agy` runs under, other than the
+/// user's, where it has a folder: those a sign-in has been made in.
+fn account_homes(ctx: &InstallCtx) -> Vec<PathBuf> {
+    crate::account::run_homes(&ANTIGRAVITY_HARNESS, ctx.home, ctx.accounts)
+        .into_iter()
+        .skip(1)
+        .filter(|other| other.join(ANTIGRAVITY_DIR).is_dir())
+        .collect()
+}
+
+/// Brings the hooks file and the servers file under the account's home
+/// `at` in line with the user's home `home`: Chord's set where the user's
+/// home holds it, and its server entry where that holds it, with `at`
+/// noted, under the hold. A start under an account's home asks for this,
+/// so a home signed in after the install last ran has them before `agy`
+/// runs there. Nothing for the user's own home, where `agy` is not found,
+/// or where the user's home holds neither.
+pub(crate) fn bring_home(
+    home: &Path,
+    at: &Path,
+    env: &HashMap<String, String>,
+) -> Result<(), String> {
+    if at == home || !installable(env) {
+        return Ok(());
+    }
+    let with_set = set_in_place(home);
+    let with_server = server_in_place_at(home, home);
+    if (!with_set || set_in_place_at(home, at)) && (!with_server || server_in_place_at(home, at)) {
+        return Ok(());
+    }
+    let _held = hold(home)?;
+    if with_set {
+        let set = hook_set(home);
+        edit(&hooks_path(at), &[SET], |text| {
+            json_text::set(text, &[], SET, &set).map(Some)
+        })?;
+    }
+    if with_server {
+        let server = server_entry(home);
+        edit(&servers_path(at), &["mcpServers", SET], |text| {
+            json_text::set(text, &["mcpServers"], SET, &server).map(Some)
+        })?;
+    }
+    note_homes(home, &[at.to_path_buf()])
 }
 
 /// Where the `SessionStart` hook writes the id of a new conversation, a
@@ -356,13 +444,20 @@ fn listed(home: &Path, folder: &Path) -> bool {
 
 /// Whether the hooks file holds Chord's set as this home writes it.
 fn set_in_place(home: &Path) -> bool {
-    let text = read(&hooks_path(home)).unwrap_or_default();
+    set_in_place_at(home, home)
+}
+
+/// Whether the hooks file under the home `at` holds Chord's set as the
+/// user's home `home` writes it.
+fn set_in_place_at(home: &Path, at: &Path) -> bool {
+    let text = read(&hooks_path(at)).unwrap_or_default();
     json_text::get(&text, &[], SET).as_ref() == Some(&hook_set(home))
 }
 
-/// Whether the servers file holds Chord's entry as this home writes it.
-fn server_in_place(home: &Path) -> bool {
-    let text = read(&servers_path(home)).unwrap_or_default();
+/// Whether the servers file under the home `at` holds Chord's entry as the
+/// user's home `home` writes it.
+fn server_in_place_at(home: &Path, at: &Path) -> bool {
+    let text = read(&servers_path(at)).unwrap_or_default();
     json_text::get(&text, &["mcpServers"], SET).as_ref() == Some(&server_entry(home))
 }
 
@@ -471,7 +566,8 @@ impl Installer for AntigravityInstaller {
         folder.join(".agents").join("hooks.json")
     }
 
-    /// The set, written once for every folder, and the folder noted, under
+    /// The set, written once for every folder under the user's home and
+    /// each account's, and the folder and the accounts' homes noted, under
     /// one hold. Nothing where `agy` is not found, nor on Windows.
     fn add_hooks(&self, ctx: &InstallCtx, folder: &Path, _leave: &[&str]) -> Result<(), String> {
         if !installable(ctx.env) {
@@ -479,9 +575,13 @@ impl Installer for AntigravityInstaller {
         }
         let _held = hold(ctx.home)?;
         let set = hook_set(ctx.home);
-        edit(&hooks_path(ctx.home), &[SET], |text| {
-            json_text::set(text, &[], SET, &set).map(Some)
-        })?;
+        let accounts = account_homes(ctx);
+        note_homes(ctx.home, &accounts)?;
+        for at in std::iter::once(ctx.home).chain(accounts.iter().map(PathBuf::as_path)) {
+            edit(&hooks_path(at), &[SET], |text| {
+                json_text::set(text, &[], SET, &set).map(Some)
+            })?;
+        }
         let mut noted = folders(ctx.home);
         let folder = canonical(folder);
         if !noted.contains(&folder) {
@@ -498,7 +598,8 @@ impl Installer for AntigravityInstaller {
     }
 
     /// Installed where the folder is noted and the set is in place, and,
-    /// with a daemon here, the server entry too. Where `agy` is not found
+    /// with a daemon here, the server entry too, under the user's home and
+    /// each account's that has a folder of `agy`'s. Where `agy` is not found
     /// there is nothing to install, and its part is in place; on Windows,
     /// where nothing is installed, it is not. A note left with no folder
     /// still there has the set and the entry taken out first.
@@ -517,9 +618,14 @@ impl Installer for AntigravityInstaller {
                 })
                 .collect();
         }
+        let daemon_here = daemon_path(ctx.home).is_file();
         let global = found
-            && set_in_place(ctx.home)
-            && (!daemon_path(ctx.home).is_file() || server_in_place(ctx.home));
+            && std::iter::once(ctx.home.to_path_buf())
+                .chain(account_homes(ctx))
+                .all(|at| {
+                    set_in_place_at(ctx.home, &at)
+                        && (!daemon_here || server_in_place_at(ctx.home, &at))
+                });
         projects
             .iter()
             .map(|project| Part {
@@ -534,8 +640,8 @@ impl Installer for AntigravityInstaller {
         !cfg!(windows) && listed(home, folder) && set_in_place(home)
     }
 
-    /// The one entry serves every folder and every account, since no
-    /// account moves `agy`'s files: it is written where a folder is added,
+    /// The one entry under each home serves every folder: it is written
+    /// under the user's home and each account's where a folder is added,
     /// and goes only with the set. Nothing on Windows.
     fn point_accounts(
         &self,
@@ -548,22 +654,28 @@ impl Installer for AntigravityInstaller {
         }
         let _held = hold(ctx.home)?;
         let server = server_entry(ctx.home);
-        edit(&servers_path(ctx.home), &["mcpServers", SET], |text| {
-            json_text::set(text, &["mcpServers"], SET, &server).map(Some)
-        })
+        let accounts = account_homes(ctx);
+        note_homes(ctx.home, &accounts)?;
+        for at in std::iter::once(ctx.home).chain(accounts.iter().map(PathBuf::as_path)) {
+            edit(&servers_path(at), &["mcpServers", SET], |text| {
+                json_text::set(text, &["mcpServers"], SET, &server).map(Some)
+            })?;
+        }
+        Ok(())
     }
 
-    /// Read from the servers file under the home, whatever the folder or
-    /// the account.
+    /// Read from the servers file under the home the account runs under,
+    /// whatever the folder.
     fn points_at(
         &self,
         home: &Path,
         _env: &HashMap<String, String>,
         _dir: &Path,
-        _config_dir: Option<&str>,
+        config_dir: Option<&str>,
         command: &str,
     ) -> bool {
-        let text = read(&servers_path(home)).unwrap_or_default();
+        let at = crate::account::run_home(&ANTIGRAVITY_HARNESS, home, config_dir);
+        let text = read(&servers_path(&at)).unwrap_or_default();
         json_text::get(&text, &["mcpServers"], SET)
             .and_then(|entry| {
                 entry
@@ -579,7 +691,12 @@ impl Installer for AntigravityInstaller {
     /// none is left, the set and the server entry go, as [`remove_set`]
     /// says. All under one hold.
     fn remove_hooks(&self, home: &Path, folder: &Path, _leave: &[&str]) -> Result<(), String> {
-        let files = [folders_path(home), hooks_path(home), servers_path(home)];
+        let files = [
+            folders_path(home),
+            hooks_path(home),
+            servers_path(home),
+            homes_path(home),
+        ];
         if !files.iter().any(|file| file.exists()) {
             return Ok(());
         }
@@ -630,10 +747,26 @@ impl Installer for AntigravityInstaller {
     }
 }
 
-/// Takes the set and the server entry out, under the hold the caller
-/// keeps. A servers file left with nothing but an empty list of servers is
-/// left empty, as `agy` makes it, and a hooks file left with nothing goes.
+/// Takes the set and the server entry out under the user's home and every
+/// account's home noted, and the note with them, under the hold the caller
+/// keeps.
 fn remove_set(home: &Path) -> Result<(), String> {
+    for at in std::iter::once(home.to_path_buf()).chain(noted_homes(home)) {
+        remove_set_at(&at)?;
+    }
+    let note = homes_path(home);
+    if note.exists() {
+        std::fs::remove_file(&note)
+            .map_err(|e| format!("could not remove {}: {e}", note.display()))?;
+    }
+    Ok(())
+}
+
+/// Takes the set and the server entry out of the files under the home
+/// `home`. A servers file left with nothing but an empty list of servers
+/// is left empty, as `agy` makes it, and a hooks file left with nothing
+/// goes.
+fn remove_set_at(home: &Path) -> Result<(), String> {
     let hooks = hooks_path(home);
     if hooks.exists() {
         edit(&hooks, &[SET], |text| {

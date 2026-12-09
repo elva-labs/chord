@@ -496,8 +496,10 @@ mod tests {
         efforts: Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: Cow::Borrowed(""),
+        judge_models: Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
 
     /// The same, with no sign-in command.
@@ -908,8 +910,10 @@ mod windows_tests {
         efforts: Cow::Borrowed(&[]),
         model_list_complete: false,
         model_prefix: Cow::Borrowed(""),
+        judge_models: Cow::Borrowed(&[]),
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
+        goal_check: Cow::Borrowed(""),
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status

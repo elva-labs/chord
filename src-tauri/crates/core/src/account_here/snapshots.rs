@@ -252,6 +252,27 @@ impl Drop for WorkerGuard<'_> {
     }
 }
 
+/// Ends a snapshot pass's hold on the scheduler when the pass returns
+/// before it hands the hold to a worker, while the slot is of the
+/// generation the pass began in.
+struct PlanningGuard<'a> {
+    inner: &'a Inner,
+    generation: u64,
+    handed_on: bool,
+}
+
+impl Drop for PlanningGuard<'_> {
+    fn drop(&mut self) {
+        if self.handed_on {
+            return;
+        }
+        let mut slot = self.inner.slot();
+        if slot.generation == self.generation {
+            slot.snapshots.working = false;
+        }
+    }
+}
+
 /// The checkouts a worker was handed and has not begun uploading. A panic
 /// frees their upload flags, while the slot is of the generation the worker
 /// began in; each one begun is freed by its own [`UploadLockGuard`].
@@ -571,17 +592,27 @@ impl Inner {
     /// Runs any due snapshot work (stamping `since`, deleting forgotten and
     /// pending-delete snapshot streams, and taking due snapshots) on a
     /// background thread.
+    ///
+    /// The pass holds the scheduler from its first look at the slot, so
+    /// the stripes it probes while planning are probed by no other pass,
+    /// and whoever holds the scheduler holds every probe off.
     pub(super) fn run_snapshots_if_due(self: &Arc<Self>) {
         let now = self.time.now();
-        let (engine, fed) = {
-            let slot = self.slot();
+        let (engine, fed, mut planning) = {
+            let mut slot = self.slot();
             if slot.snapshots.working {
                 return;
             }
             let Some(engine) = slot.engine.clone() else {
                 return;
             };
-            (engine, super::afterwards::moves_taken_in(&slot))
+            slot.snapshots.working = true;
+            let planning = PlanningGuard {
+                inner: self,
+                generation: slot.generation,
+                handed_on: false,
+            };
+            (engine, super::afterwards::moves_taken_in(&slot), planning)
         };
         let Ok(mut tasks) = engine.stream_tasks(now, fed) else {
             return;
@@ -592,7 +623,7 @@ impl Inner {
         let moving = self.checkouts_moving();
         let (generation, runner, limits, since_jobs, snap_jobs) = {
             let mut slot = self.slot();
-            if slot.snapshots.working
+            if slot.generation != planning.generation
                 || !slot
                     .engine
                     .as_ref()
@@ -632,7 +663,6 @@ impl Inner {
             if since_jobs.is_empty() && tasks.pending_deletes.is_empty() && snap_jobs.is_empty() {
                 return;
             }
-            slot.snapshots.working = true;
             slot.snapshots.deleting = !tasks.pending_deletes.is_empty();
             (
                 slot.generation,
@@ -642,6 +672,8 @@ impl Inner {
                 snap_jobs,
             )
         };
+        // The worker's own guard, or the failed spawn below, ends the hold.
+        planning.handed_on = true;
 
         let reserved: Vec<PathBuf> = snap_jobs.iter().map(|job| job.checkout.clone()).collect();
         let inner = Arc::clone(self);

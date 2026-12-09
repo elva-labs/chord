@@ -97,8 +97,10 @@ pub const CLAUDE_CODE_HARNESS: Description = Description {
     ]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed("claude-"),
+    judge_models: Cow::Borrowed(&[Cow::Borrowed("haiku")]),
     profiles: ProfileWords::NONE,
     agent_alias: true,
+    goal_check: Cow::Borrowed("{product} checks at each stop"),
     caps: Caps {
         resumable: true,
         titles: true,

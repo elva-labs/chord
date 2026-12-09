@@ -36,6 +36,23 @@ use crate::env::find_on_path;
 /// Antigravity app. No variable moves it; only the home does.
 pub const ANTIGRAVITY_DIR: &str = ".gemini";
 
+/// The file under its folder where Antigravity CLI keeps a Google login
+/// it cannot keep in the keychain, as under a home that is not the user's,
+/// where the login keychain is not found.
+pub const ANTIGRAVITY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
+
+/// Its directory variable: `HOME` on macOS, where an account is a home of
+/// its own, as [`ANTIGRAVITY_HARNESS`] says, and none elsewhere.
+const ANTIGRAVITY_DIR_VAR: &str = if cfg!(target_os = "macos") {
+    crate::adapter::HOME_VAR
+} else {
+    ""
+};
+
+/// Why a conversation under an account's home is not started where that
+/// home has no login: `agy acp` would ask for one with no terminal to ask in.
+pub const ANTIGRAVITY_SIGNED_OUT: &str = "Antigravity CLI is not signed in under this account's home. Run HOME={home} agy in a terminal to sign in, then start the session again.";
+
 /// Why a session that follows a workflow does not start on Antigravity CLI
 /// where its configuration does not name Chord's tool server: `agy` takes
 /// a server only from its configuration, never from its command line. On
@@ -156,8 +173,13 @@ pub struct AntigravityStart {
     /// A start in the chats folder is given it there too, though only a
     /// terminal's launch reads it.
     pub trusted: bool,
-    /// The user's `toolPermission`.
+    /// The `toolPermission` of the settings the session runs on: the
+    /// account's, under its home, where it runs under one.
     pub permission: ToolPermission,
+    /// The user's home, which a session under an account's home names to
+    /// Chord's daemon and gives back to the commands its agent runs, as
+    /// [`crate::account_home`] says. None where the start had no home.
+    pub home: Option<PathBuf>,
     /// How long `agy --version` has to answer where a start asks it the
     /// version. A version not given in time is taken as unknown.
     pub version_within: std::time::Duration,
@@ -169,6 +191,7 @@ impl Default for AntigravityStart {
             start_file: None,
             trusted: false,
             permission: ToolPermission::default(),
+            home: None,
             version_within: VERSION_WITHIN,
         }
     }
@@ -178,6 +201,7 @@ static NO_ANTIGRAVITY_START: AntigravityStart = AntigravityStart {
     start_file: None,
     trusted: false,
     permission: ToolPermission::RequestReview,
+    home: None,
     version_within: VERSION_WITHIN,
 };
 
@@ -263,13 +287,17 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 
 /// What Antigravity CLI is and what Chord can do with it.
 ///
-/// No variable moves its folder, so its directory variable is empty, and
-/// an account names no directory for it: a session runs on the user's own
-/// login whatever account the project is on. Only `HOME` moves the folder,
-/// and a moved home would also move the git identity, SSH keys, `gh` login
-/// and caches of every command the agent runs. Its sign-in is one keychain
-/// item with a fixed name, which a second sign-in may overwrite, and under a
-/// moved home the login keychain is not found at all.
+/// No variable of its own moves its folder; only `HOME` does. Its login is
+/// one keychain item with a fixed name under the user's home. Under another
+/// home the login keychain is not found, and a sign-in there keeps its
+/// token in a file under that home's folder, [`ANTIGRAVITY_TOKEN`], leaving
+/// the user's own login as it was. So on macOS its directory variable is
+/// `HOME`: an account's directory for it is a home of its own, signed in
+/// once with `HOME=<dir> agy` in a terminal, and a session under the account
+/// runs under that home, with the user's home given back to the commands
+/// its agent runs as [`crate::account_home`] says. Elsewhere, where no run
+/// has shown where a second login goes, its directory variable is empty and
+/// a session runs on the user's own login whatever the account.
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
 /// `titles`, `turn_models`, `commands`, `compacts_when_asked`,
@@ -333,7 +361,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     product: Cow::Borrowed("Antigravity CLI"),
     name: Cow::Borrowed("Antigravity"),
     binary: Cow::Borrowed("agy"),
-    dir_var: Cow::Borrowed(""),
+    dir_var: Cow::Borrowed(ANTIGRAVITY_DIR_VAR),
     default_dir: Cow::Borrowed(ANTIGRAVITY_DIR),
     setup: crate::adapter::Setup {
         command: if cfg!(target_os = "macos") {
@@ -361,8 +389,10 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     efforts: Cow::Borrowed(&[]),
     model_list_complete: false,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[]),
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
+    goal_check: Cow::Borrowed(""),
     caps: Caps {
         mints_own_id: true,
         resumable: true,
@@ -601,8 +631,22 @@ impl Antigravity {
         let mut command = program(binary, &args, ctx.env);
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
-        if let Some(file) = &AntigravityStart::of(ctx.start).start_file {
+        let own = AntigravityStart::of(ctx.start);
+        if let Some(file) = &own.start_file {
             command.env(START_VAR, file);
+        }
+        // An account whose home is the user's own runs as the user's.
+        let account = ctx.config_dir.filter(|account| {
+            ANTIGRAVITY_HARNESS.moves_home() && own.home.as_deref() != Some(*account)
+        });
+        if let Some(account) = account {
+            let home = own
+                .home
+                .as_deref()
+                .ok_or("there is no home folder to run an account's session from")?;
+            for (key, value) in crate::account_home::vars(home, account, ctx.env)? {
+                command.env(key, value);
+            }
         }
         Ok(Surface::Pty(command))
     }
@@ -642,11 +686,24 @@ impl Harness for Antigravity {
     }
 
     /// Whether the session's folder has the user's trust, as
-    /// [`user_trusts`] says.
+    /// [`user_trusts`] says, and the tool permission of the settings under
+    /// the home it runs under: the account's, where it names one.
     fn start(&self, ctx: &StartCtx) -> Result<Start, String> {
+        let runs_under = ctx
+            .home
+            .map(|home| crate::account::run_home(self.describe(), home, ctx.config_dir));
+        if let Some((home, at)) = ctx.home.zip(runs_under.as_deref()) {
+            if let Err(error) = crate::antigravity_install::bring_home(home, at, ctx.vars) {
+                eprintln!("Antigravity CLI's hooks under {}: {error}", at.display());
+            }
+        }
         Ok(Start::new(AntigravityStart {
             trusted: ctx.home.is_some_and(|home| user_trusts(home, ctx.project)),
-            permission: ctx.home.map(user_tool_permission).unwrap_or_default(),
+            permission: runs_under
+                .as_deref()
+                .map(user_tool_permission)
+                .unwrap_or_default(),
+            home: ctx.home.map(Path::to_path_buf),
             ..AntigravityStart::default()
         }))
     }
@@ -814,6 +871,34 @@ fn antigravity_signed_in(
         }
     }
     cfg!(target_os = "macos").then(|| keychain(ANTIGRAVITY_KEYCHAIN))
+}
+
+/// Whether Antigravity CLI has a login under the account's home `account`
+/// with the environment `vars`: the machine's Google Cloud credentials or a
+/// Gemini API key, as [`antigravity_signed_in`] reads them, or the token
+/// file a sign-in under that home writes. The keychain is not looked in,
+/// since it is not found under that home.
+pub(crate) fn signed_in_under(account: &Path, vars: &HashMap<String, String>) -> bool {
+    antigravity_signed_in(account, vars, &|_| false) == Some(true)
+        || account
+            .join(ANTIGRAVITY_DIR)
+            .join(ANTIGRAVITY_TOKEN)
+            .is_file()
+}
+
+/// Refuses a conversation under the account's home `account` where that
+/// home has no login, as [`ANTIGRAVITY_SIGNED_OUT`] says.
+pub(crate) fn conversation_signed_in(
+    account: &Path,
+    vars: &HashMap<String, String>,
+) -> Result<(), String> {
+    if signed_in_under(account, vars) {
+        return Ok(());
+    }
+    Err(ANTIGRAVITY_SIGNED_OUT.replace(
+        "{home}",
+        &crate::hook::shell_quote(&account.to_string_lossy()),
+    ))
 }
 
 #[cfg(test)]

@@ -117,12 +117,14 @@ pub const CODEX_HARNESS: Description = Description {
     ]),
     model_list_complete: true,
     model_prefix: Cow::Borrowed(""),
+    judge_models: Cow::Borrowed(&[Cow::Borrowed("gpt-6-luna"), Cow::Borrowed("gpt-5.6-luna")]),
     profiles: ProfileWords {
         noun: Cow::Borrowed("Codex profile"),
         file: Cow::Borrowed("{name}.config.toml"),
         base: Cow::Borrowed("config.toml"),
     },
     agent_alias: true,
+    goal_check: Cow::Borrowed("{product} checks its own work"),
     caps: Caps {
         resumable: true,
         titles: true,

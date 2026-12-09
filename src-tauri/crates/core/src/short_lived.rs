@@ -126,6 +126,30 @@ impl ShortLived {
             .map_err(|e| e.to_string())
     }
 
+    /// Writes `text` to the process's input and closes it, for a process
+    /// that reads its input to the end before it answers. The write is
+    /// held to the deadline too: one the process does not take in time is
+    /// left to a thread of its own, which ends once the process is ended
+    /// when this is dropped.
+    pub(crate) fn send_input(&mut self, text: &str) -> Result<(), Gone> {
+        let Some(mut stdin) = self.stdin.take() else {
+            return Err(Gone::Ended);
+        };
+        let text = text.as_bytes().to_vec();
+        let (wrote, written) = mpsc::channel();
+        std::thread::spawn(move || {
+            let done = stdin.write_all(&text).and_then(|_| stdin.flush());
+            drop(stdin);
+            let _ = wrote.send(done.is_ok());
+        });
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match written.recv_timeout(left) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(RecvTimeoutError::Disconnected) => Err(Gone::Ended),
+            Err(RecvTimeoutError::Timeout) => Err(Gone::Late),
+        }
+    }
+
     /// Closes the process's input, for a process that reads it to its end
     /// before it answers.
     pub(crate) fn close_input(&mut self) {

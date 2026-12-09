@@ -281,6 +281,21 @@ impl World {
         until("running", || self.here.overview().sync == SyncView::Running);
     }
 
+    /// Claims the ask for the keys at `epoch` as the watch does, once no
+    /// ask is under way, so that no ask of the watch's ends after the
+    /// test's own and lays its answer over it. The test then asks with
+    /// `fetch_keys` itself.
+    fn ask_for_keys(&self, epoch: u32) {
+        until("no ask for the keys under way", || {
+            let mut slot = self.here.inner().slot();
+            let free = slot.asked.is_none();
+            if free {
+                slot.asked = Some(epoch);
+            }
+            free
+        });
+    }
+
     fn engine(&self) -> Engine {
         Engine::new(
             &self.home,
@@ -729,8 +744,12 @@ fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
         .push_raw(json!({"type": "keys", "feed": 1, "epoch": 2}));
     world.clock.advance(60_000);
     world.here.focused();
-    until("the new keys asked for", || {
-        world.here.overview().new_keys_wanted == Some(2)
+    // The ask ends without the keys and is let go in one hold of the slot,
+    // and the watch may make it again after the runner's next pass, so
+    // both are looked at together.
+    until("the new keys asked for and the ask let go", || {
+        let slot = world.here.inner().slot();
+        slot.keys_wanted == Some(2) && slot.asked.is_none()
     });
     assert!(matches!(
         world.here.overview().sync,
@@ -750,14 +769,10 @@ fn new_keys_are_asked_for_and_wake_the_runner_once_held() {
     };
     let asked = asks();
     assert!(asked > 0);
-    assert_eq!(
-        world.here.inner().slot().asked,
-        None,
-        "an ask that did not end with the keys is made again"
-    );
     world.clock.advance(60_000);
     world.here.focused();
     until("the new keys asked for again", || asks() > asked);
+    world.ask_for_keys(2);
     let next = world.keys.next();
     world
         .store
@@ -1866,4 +1881,101 @@ fn a_cancelled_export_leaves_no_file() {
 
     assert_eq!(exported, None);
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+/// The version the account holds for device 2.
+fn held_version(world: &World) -> String {
+    world.server.state().devices[&id(2)].chord_version.clone()
+}
+
+fn updates_sent(world: &World) -> usize {
+    world
+        .server
+        .state()
+        .calls
+        .iter()
+        .filter(|(method, path)| {
+            *method == crate::account_signin::http::Method::Patch && path == "devices/me"
+        })
+        .count()
+}
+
+#[test]
+fn the_running_version_is_sent_once_the_account_is_ready() {
+    let world = World::new(true);
+    world.serve_keys();
+    world.register(2);
+    assert_ne!(held_version(&world), account_api::CHORD_VERSION);
+    world.here.inner().watch();
+    world.running();
+    until("the version sent", || {
+        held_version(&world) == account_api::CHORD_VERSION
+    });
+    until("the check done", || world.here.inner().slot().version.done);
+    assert_eq!(updates_sent(&world), 1);
+}
+
+#[test]
+fn a_version_that_could_not_be_sent_waits_for_a_later_pass() {
+    let world = World::new(true);
+    world.serve_keys();
+    world.register(2);
+    world.offline(true);
+    world.here.inner().watch();
+    world.here.inner().resume().unwrap();
+    until("the check failed", || {
+        let slot = world.here.inner().slot();
+        slot.version.failed_at.is_some() && !slot.version.checking
+    });
+    assert_ne!(held_version(&world), account_api::CHORD_VERSION);
+    assert!(!world.here.inner().slot().version.done);
+    world.offline(false);
+    until("the version sent", || {
+        world.clock.advance(FIRST_BACKOFF_MS);
+        world.here.inner().poke();
+        held_version(&world) == account_api::CHORD_VERSION
+    });
+    assert_eq!(updates_sent(&world), 1);
+}
+
+/// Lets the watch's own call to the account meet the refusal and drop the
+/// session before the runner's next pass, which then finds no tokens.
+fn refused_first_by_the_watch(world: &World) {
+    world.here.inner().watch();
+    until("the session dropped", || {
+        world.store.load().unwrap().unwrap().tokens().is_none()
+    });
+    world.clock.advance(60_000);
+    world.here.focused();
+    until("stopped", || world.here.inner().runner().is_none());
+}
+
+#[test]
+fn a_sign_out_everywhere_another_call_heard_first_is_said_as_such() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().signed_out = true;
+    refused_first_by_the_watch(&world);
+    let overview = world.here.overview();
+    assert_eq!(
+        overview.signed_out_everywhere,
+        Some(EverywhereBy::AnotherMachine)
+    );
+    assert!(overview.sign_in_ran_out);
+}
+
+#[test]
+fn a_removal_another_call_heard_first_is_said_as_such() {
+    let world = World::new(true);
+    world.running();
+    world.server.state().removed.insert(id(2));
+    refused_first_by_the_watch(&world);
+    assert_eq!(
+        world.here.overview().sync,
+        SyncView::Stopped {
+            reason: Some(Reason::Removed),
+            error: Some("this machine was removed from the account".into()),
+        }
+    );
 }

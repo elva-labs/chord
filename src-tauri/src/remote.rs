@@ -8,11 +8,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use chord_core::client::{Connection, CLOSED};
+use chord_core::client::{Connection, Peer, CLOSED};
 use chord_core::env;
+use chord_core::protocol::{self, PROTOCOL, PROTOCOL_OLDEST};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -481,8 +482,11 @@ impl Remotes {
     /// there calls itself.
     pub fn connect(&self, host: &str) -> Result<Value, String> {
         let connection = self.connection(host)?;
-        let hello = connection.call_within("ping", Value::Null, HELLO)?;
-        Ok(json!({ "host": host, "version": hello["version"] }))
+        let version = match connection.peer() {
+            Some(peer) => Value::from(peer.version.clone()),
+            None => connection.call_within("ping", Value::Null, HELLO)?["version"].take(),
+        };
+        Ok(json!({ "host": host, "version": version }))
     }
 
     pub fn disconnect(&self, host: &str) {
@@ -611,26 +615,98 @@ fn open_at(
             }
         }),
     )?;
-    // The first exchange proves the daemon is there and speaks the
-    // protocol. An ssh that could not get in has said why on stderr, and
-    // that is the error.
-    match connection.call_within("ping", Value::Null, HELLO) {
+    // The first exchange proves the daemon is there and agrees a protocol.
+    // An ssh that could not get in has said why on stderr, and that is the
+    // error.
+    let agreed = match greeting(host, connection.call_within("hello", introduction(), HELLO)) {
+        Greeting::Speaks(peer) => Ok(peer),
+        Greeting::Refused(error) => Err(error),
+        Greeting::Older => connection
+            .call_within("ping", Value::Null, HELLO)
+            .and_then(|answer| same_version(host, &answer)),
+    };
+    match agreed {
+        Ok(peer) => {
+            connection.agree(peer);
+            Ok(connection)
+        }
         Err(error) => {
             connection.close();
             Err(error)
         }
-        Ok(hello) => {
-            let theirs = hello["version"].as_str().unwrap_or("?");
-            if theirs != env!("CARGO_PKG_VERSION") {
-                connection.close();
-                return Err(format!(
-                    "{host} runs daemon {theirs} and this app is {}; update chord-remote there",
-                    env!("CARGO_PKG_VERSION")
-                ));
-            }
-            Ok(connection)
-        }
     }
+}
+
+/// The hello this app opens every connection with: who it is, an id kept
+/// for the app's run and this machine's name, and the protocols it speaks.
+fn introduction() -> Value {
+    static CLIENT: OnceLock<String> = OnceLock::new();
+    let client = CLIENT.get_or_init(|| uuid::Uuid::new_v4().to_string());
+    json!({
+        "client": client,
+        "label": chord_core::account_here::host_name(),
+        "protocol": [PROTOCOL_OLDEST, PROTOCOL],
+    })
+}
+
+/// What a daemon's answer to the hello makes of the connection.
+#[derive(Debug, PartialEq, Eq)]
+enum Greeting {
+    /// The daemon picked a protocol this app speaks.
+    Speaks(Peer),
+    /// The daemon has no hello: a build from before protocol numbers,
+    /// which connects only at this app's own version.
+    Older,
+    /// The daemon refused, or answered what this app cannot speak.
+    Refused(String),
+}
+
+fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
+    let answer = match answer {
+        Err(error) if protocol::unknown_method(&error) => return Greeting::Older,
+        // The daemon's refusal names no machine; ssh's own errors do.
+        Err(error) if error.starts_with("chord-remote ") => {
+            return Greeting::Refused(format!("{host}: {error}"))
+        }
+        Err(error) => return Greeting::Refused(error),
+        Ok(answer) => answer,
+    };
+    let version = answer["version"].as_str().unwrap_or("?");
+    let Some(picked) = answer["protocol"]
+        .as_u64()
+        .and_then(|picked| u32::try_from(picked).ok())
+    else {
+        return Greeting::Refused(format!(
+            "{host}: chord-remote {version} there answered the hello with no protocol"
+        ));
+    };
+    let ours = [PROTOCOL_OLDEST, PROTOCOL];
+    match protocol::pick([picked, picked], ours) {
+        Ok(_) => Greeting::Speaks(Peer {
+            protocol: Some(picked),
+            version: version.to_string(),
+        }),
+        Err(behind) => Greeting::Refused(format!(
+            "{host}: {}",
+            protocol::refusal(version, [picked, picked], ours, behind)
+        )),
+    }
+}
+
+/// A daemon from before protocol numbers connects only at exactly this
+/// app's version, and is always the older side.
+fn same_version(host: &str, ping: &Value) -> Result<Peer, String> {
+    let theirs = ping["version"].as_str().unwrap_or("?");
+    if theirs == env!("CARGO_PKG_VERSION") {
+        return Ok(Peer {
+            protocol: None,
+            version: theirs.to_string(),
+        });
+    }
+    Err(format!(
+        "{host} runs daemon {theirs} and this app is {}; update chord-remote there",
+        env!("CARGO_PKG_VERSION")
+    ))
 }
 
 /// `transport`, for a test outside this crate.
@@ -696,6 +772,70 @@ fn transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_daemon_that_picks_a_protocol_this_app_speaks_is_connected() {
+        let answer = json!({"protocol": PROTOCOL, "version": "9.9.9", "resumed": false});
+        assert_eq!(
+            greeting("lab", Ok(answer)),
+            Greeting::Speaks(Peer {
+                protocol: Some(PROTOCOL),
+                version: "9.9.9".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_daemon_without_a_hello_is_asked_for_its_version_and_must_match() {
+        let old = Err("no such method: hello".to_string());
+        assert_eq!(greeting("lab", old), Greeting::Older);
+        let ours = json!({"version": env!("CARGO_PKG_VERSION")});
+        assert_eq!(
+            same_version("lab", &ours),
+            Ok(Peer {
+                protocol: None,
+                version: env!("CARGO_PKG_VERSION").into()
+            })
+        );
+        let error = same_version("lab", &json!({"version": "0.9.0"})).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "lab runs daemon 0.9.0 and this app is {}; update chord-remote there",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
+
+    #[test]
+    fn a_refusal_says_which_side_to_update() {
+        // The daemon's own refusal is shown with the machine it came from;
+        // ssh's errors, which name it already, as they are.
+        let refused = protocol::refusal("2.0.0", [5, 6], [1, 1], protocol::Behind::App);
+        assert_eq!(
+            greeting("lab", Err(refused.clone())),
+            Greeting::Refused(format!("lab: {refused}"))
+        );
+        let ssh = "ssh: Could not resolve hostname lab".to_string();
+        assert_eq!(greeting("lab", Err(ssh.clone())), Greeting::Refused(ssh));
+        // A protocol this app does not speak, picked anyway.
+        let ahead = json!({"protocol": PROTOCOL + 1, "version": "2.0.0"});
+        let Greeting::Refused(error) = greeting("lab", Ok(ahead)) else {
+            panic!("a protocol past this app's range is refused");
+        };
+        assert!(
+            error.starts_with("lab: chord-remote 2.0.0 there"),
+            "{error}"
+        );
+        assert!(error.ends_with("update this app"), "{error}");
+        let behind = json!({"protocol": 0, "version": "0.1.0"});
+        let Greeting::Refused(error) = greeting("lab", Ok(behind)) else {
+            panic!("a protocol before this app's range is refused");
+        };
+        assert!(error.ends_with("update chord-remote there"), "{error}");
+        let empty = greeting("lab", Ok(json!({"version": "2.0.0"})));
+        assert!(matches!(empty, Greeting::Refused(error) if error.contains("no protocol")));
+    }
 
     #[test]
     fn a_plain_path_is_local() {

@@ -2509,7 +2509,7 @@ impl Engine {
                 save |= locked.state.removed_streams.remove(&id);
             }
             if page.next_since > locked.state.feed {
-                locked.state.feed = page.next_since;
+                locked.state.read_feed_to(page.next_since);
                 save = true;
             }
             if save {
@@ -2683,7 +2683,7 @@ impl Engine {
         self.merge_listing(&listing, now, pulled)?;
         if move_feed {
             let mut locked = self.folder.lock()?;
-            locked.state.feed = listing.feed;
+            locked.state.listed_to(listing.feed);
             locked.save()?;
         }
         Ok(())
@@ -2740,19 +2740,23 @@ impl Engine {
     /// Takes in what an older build left alone, once the records are set
     /// up: lays each mirror over this machine again, so a value an older
     /// build did not take is taken once this one does, and lists again
-    /// each kind passed over for a schema this build reads. The feed
-    /// position stays where it is.
+    /// each kind passed over for a schema this build reads and each kind
+    /// the feed was not read for, every kind when a build that does not
+    /// say what it read moved the feed: see [`State::kinds_unread`]. Each
+    /// kind is listed and merged on its own, and is noted read once it
+    /// listed to the end or its part is off, which lists it on switching
+    /// on. The feed position stays where it is.
     pub fn catch_up(&self, now: u64) -> Result<Pulled, Error> {
         let mut pulled = Pulled::default();
-        let readable: Vec<&'static Kind> = {
-            let mut locked = self.folder.lock()?;
-            if locked.state.setup != Setup::Done {
-                return Ok(pulled);
-            }
-            if !locked.state.deletions_checked {
-                self.keep_gone_copies(&mut locked, now)?;
-            }
-            let readable: Vec<&'static Kind> =
+        let readable: Vec<&'static Kind> =
+            {
+                let mut locked = self.folder.lock()?;
+                if locked.state.setup != Setup::Done {
+                    return Ok(pulled);
+                }
+                if !locked.state.deletions_checked {
+                    self.keep_gone_copies(&mut locked, now)?;
+                }
                 KINDS
                     .iter()
                     .filter(|kind| {
@@ -2760,21 +2764,8 @@ impl Engine {
                             mirrors.values().any(Mirror::passed_and_readable)
                         })
                     })
-                    .collect();
-            for kind in &readable {
-                if let Some(mirrors) = locked.state.records.get_mut(kind.kind) {
-                    for mirror in mirrors.values_mut() {
-                        if mirror.passed_and_readable() {
-                            mirror.passed_schema = 0;
-                        }
-                    }
-                }
-            }
-            if !readable.is_empty() {
-                locked.save()?;
-            }
-            readable
-        };
+                    .collect()
+            };
         let state = self.folder.peek()?;
         for kind in KINDS.iter() {
             let record_ids: Vec<String> = state
@@ -2791,13 +2782,30 @@ impl Engine {
             }
         }
         let state = self.folder.peek()?;
-        let readable: Vec<&'static Kind> = readable
-            .into_iter()
-            .filter(|kind| switched_on(&state, kind.part))
-            .collect();
-        if !readable.is_empty() {
-            let listing = self.list_kinds(&readable, &mut pulled.skipped)?;
-            self.merge_listing(&listing, now, &mut pulled)?;
+        let unread = state.kinds_unread();
+        let due = KINDS
+            .iter()
+            .filter(|kind| readable.contains(kind) || unread.contains(kind));
+        for kind in due {
+            if switched_on(&state, kind.part) {
+                let listing = self.list_kinds(&[kind], &mut pulled.skipped)?;
+                self.merge_listing(&listing, now, &mut pulled)?;
+                if !listing.whole.contains(&kind) {
+                    continue;
+                }
+            }
+            let mut locked = self.folder.lock()?;
+            if let Some(mirrors) = locked.state.records.get_mut(kind.kind) {
+                for mirror in mirrors.values_mut() {
+                    if mirror.passed_and_readable() {
+                        mirror.passed_schema = 0;
+                    }
+                }
+            }
+            if locked.state.feed == state.feed {
+                locked.state.read_kinds(&[kind]);
+            }
+            locked.save()?;
         }
         Ok(pulled)
     }

@@ -376,14 +376,21 @@ mod tests {
         }
     }
 
-    /// Antigravity CLI's records are read under its folder in the home,
-    /// whatever account directory the call names, since nothing moves it.
+    /// Antigravity CLI's records are read under its folder in the home the
+    /// account runs under: the account's directory on macOS, where it is a
+    /// home of its own, and the user's home elsewhere, where nothing moves
+    /// it.
     #[test]
     fn antigravity_records_list_title_and_read_a_conversation_under_its_folder() {
         use crate::antigravity::ANTIGRAVITY_HARNESS;
         let home = Scratch::new("records-antigravity");
         let project = home.join("project");
-        let cli = home.join(".gemini/antigravity-cli");
+        let runs_under = if cfg!(target_os = "macos") {
+            home.join("elsewhere")
+        } else {
+            home.to_path_buf()
+        };
+        let cli = runs_under.join(".gemini/antigravity-cli");
         std::fs::create_dir_all(&cli).unwrap();
         let db = rusqlite::Connection::open(cli.join("conversation_summaries.db")).unwrap();
         db.execute_batch(
@@ -436,12 +443,14 @@ mod tests {
         let missing = ANTIGRAVITY_RECORDS
             .history(&ctx, &project, None, "c2")
             .unwrap_err();
+        let shown = if cfg!(target_os = "macos") {
+            format!("~{0}elsewhere{0}.gemini", std::path::MAIN_SEPARATOR)
+        } else {
+            format!("~{}.gemini", std::path::MAIN_SEPARATOR)
+        };
         assert_eq!(
             missing,
-            format!(
-                "Antigravity CLI has no record of it in ~{}.gemini",
-                std::path::MAIN_SEPARATOR
-            )
+            format!("Antigravity CLI has no record of it in {shown}")
         );
         assert!(ANTIGRAVITY_RECORDS
             .history(&ctx, &project, None, "../c1")

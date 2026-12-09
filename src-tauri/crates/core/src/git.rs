@@ -625,6 +625,33 @@ fn printed(command: &mut std::process::Command) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// How the files of the folder stand against its last commit, as
+/// `git diff --stat` puts it, with the files git does not track yet named
+/// after it, at most [`DIFF_STAT_UNTRACKED`] of them. None where git
+/// cannot say, as in a folder with no commit.
+pub fn diff_stat(dir: &Path) -> Option<String> {
+    let stat = run(dir, &["diff", "--stat", "HEAD"]).ok()?;
+    let untracked = run(dir, &["ls-files", "--others", "--exclude-standard"]).ok()?;
+    let untracked: Vec<&str> = untracked.lines().collect();
+    let mut said = stat;
+    if !untracked.is_empty() {
+        if !said.is_empty() {
+            said.push('\n');
+        }
+        said.push_str(&format!("{} untracked:", untracked.len()));
+        for name in untracked.iter().take(DIFF_STAT_UNTRACKED) {
+            said.push_str(&format!(" {name}"));
+        }
+        if untracked.len() > DIFF_STAT_UNTRACKED {
+            said.push_str(" …");
+        }
+    }
+    Some(said)
+}
+
+/// The most untracked files [`diff_stat`] names.
+pub const DIFF_STAT_UNTRACKED: usize = 20;
+
 /// The commit the folder's branch is on, none before its first commit.
 pub fn head(dir: &Path) -> Option<String> {
     run(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
@@ -1634,6 +1661,20 @@ mod tests {
                 .output()
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn the_diff_stat_names_changed_and_untracked_files() {
+        let dir = repo("diff-stat");
+        assert_eq!(diff_stat(&dir), None, "no commit to stand against");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        assert_eq!(diff_stat(&dir).as_deref(), Some(""));
+        write(&dir, "a.txt", "one\ntwo\n");
+        write(&dir, "new.txt", "fresh\n");
+        let stat = diff_stat(&dir).unwrap();
+        assert!(stat.contains("a.txt | 1 +"), "{stat}");
+        assert!(stat.ends_with("1 untracked: new.txt"), "{stat}");
     }
 
     #[test]
