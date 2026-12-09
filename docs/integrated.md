@@ -1595,9 +1595,21 @@ not in the format asked for, are turned back with why, and the question
 stays open. Declining the question
 declines the form, and a message sent while it waits, or the turn ending,
 puts it away unanswered. A form with a field of another kind, more than
-16 fields or 64 choices, or choices that read alike, and a request to open
-a page, are declined with a notice that says so. An MCP server that needs
-signing in again says so, with the command that does it.
+16 fields or 64 choices, or choices that read alike, is declined with a
+notice that says so.
+
+A request to open a page is a `permissionAsked` event with the page's
+address under `page` and the server's name as `tool`, offering allow and
+deny. The window opens the page in the browser and then allows it, which
+accepts; deny declines, and the turn ending cancels. A page that is not
+plain `http` or `https` with a host is declined unasked, with a notice.
+
+An MCP server that needs signing in again is an `mcpSignIn` event in state
+`needed`. The window asks for the sign-in with `integrated_sign_in`, whose
+answer is the page to open in the browser, and the events go on to
+`signingIn`, then `done`, or `failed` with Codex's words why. Codex
+refreshes the MCP servers of its loaded threads once a sign-in succeeds,
+so the server's tools are there from the next message without a reload.
 
 ## History
 

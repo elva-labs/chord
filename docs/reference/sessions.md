@@ -1077,10 +1077,16 @@ address. A field's chip shows its title cut to 28 characters, and the
 question reads it whole. An answer the form does not take, such as a word
 where it wants a number, or text that is plainly not the date asked for,
 shows why under the question, which stays open. Skip declines the form. A form
-of a kind the dock cannot show, and a request to open a page, are
-declined with a note in the conversation that says so. A Codex MCP server
-that needs signing in again says so in a note with the command to run in
-a terminal. A question is
+of a kind the dock cannot show is declined with a note in the conversation
+that says so. An MCP server that asks a Codex session's user to open a page
+docks with its words, the address whole and the host it goes to: Open page
+opens it in the browser and lets the server go on, and Skip turns it down.
+A Codex MCP server that needs signing in again says so in a note with a
+Sign in button, which opens the server's sign-in page in the browser; the
+note then says it is signing in, and once that ends, that it is done or
+why it failed, with Try again. A session on another machine has no button,
+since the sign-in page would answer there: the note says to sign in from
+a terminal on that machine. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the
