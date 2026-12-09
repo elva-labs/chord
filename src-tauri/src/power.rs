@@ -1,4 +1,6 @@
-//! The system going to sleep and waking, as the account hears it.
+//! The system going to sleep and waking, as the account hears it, and the
+//! wake as the connections to other machines hear it: one that was lost
+//! tries again at once.
 //!
 //! The account's refresh tokens are spent once, so a refresh whose answer
 //! is lost to sleep signs the machine out at the next. The account is told
@@ -22,7 +24,7 @@
 //! sleep for a refresh there.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chord_core::Core;
@@ -48,11 +50,23 @@ fn going_to_sleep(core: &Core) {
     }
 }
 
+/// What else hears the system wake fully, besides the account.
+static ON_WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs `heard` each time the system wakes fully. The first one given is
+/// the one kept.
+pub fn on_wake(heard: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_WAKE.set(Box::new(heard));
+}
+
 /// The system woke fully, with a user at it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn woke(core: &Core) {
     if let Ok(account) = core.account() {
         account.woke();
+    }
+    if let Some(heard) = ON_WAKE.get() {
+        heard();
     }
 }
 
