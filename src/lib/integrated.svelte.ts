@@ -3283,14 +3283,21 @@ export function signInToServer(key: string, server: string) {
 }
 
 /** The questions the user's own message would answer, by request: those
-    the agent waits on in its own thread with no answer on its way. Where
-    the agent takes one so, each is settled with no answer and the agent
-    reads the message in that turn. The message goes to the main thread, so
-    a subagent's question stays open, as a permission request does, and the
-    message waits behind it. */
+    the agent waits on in its own thread with no answer on its way, and the
+    pages an MCP server offers to open there, which the message leaves
+    unopened. Where the agent takes one so, each is settled with no answer
+    and the agent reads the message in that turn. The message goes to the
+    main thread, so a subagent's question stays open, as any other
+    permission request does, and the message waits behind it. */
 export function questionsAMessageAnswers(link: Link): string[] {
   return link.conversation.open
-    .filter((request) => request.asked.type === "questionAsked" && request.asked.parent === null && !request.answering)
+    .filter(
+      (request) =>
+        (request.asked.type === "questionAsked" ||
+          (request.asked.type === "permissionAsked" && request.asked.page !== undefined)) &&
+        request.asked.parent === null &&
+        !request.answering,
+    )
     .map((request) => request.request);
 }
 

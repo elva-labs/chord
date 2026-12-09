@@ -155,8 +155,8 @@ export interface FakeIntegrated {
   /** Ends the sign-in running under `id` the way given, by default signed
       in. False when none runs. */
   signedIn(id?: string, outcome?: SignInOutcome): boolean;
-  /** With `answering`, each question named that is open in a session
-      whose harness takes a message in place of an answer and interrupts to
+  /** With `answering`, each question or page offered to open that is
+      named and open in a session whose harness takes a message in place of an answer and interrupts to
       send now, and that is not holding, is settled by the message right
       after it is sent, as the core does for Claude Code. In one whose
       harness steers instead, with a running turn that waits on those
@@ -1044,9 +1044,16 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      // A message settles a question at once, or once it is steered into a
-      // turn that waits on nothing else.
-      const settles = (request: string) => session.asked.get(request)?.kind === "question";
+      // A message settles a question, or leaves a page offered to open
+      // unopened, at once, or once it is steered into a turn that waits on
+      // nothing else.
+      const settles = (request: string) => {
+        const asked = session.asked.get(request);
+        return (
+          asked?.kind === "question" ||
+          (asked?.kind === "permission" && asked.event.type === "permissionAsked" && asked.event.page !== undefined)
+        );
+      };
       const steers =
         session.caps.messageClosesQuestions &&
         session.caps.sendNow === "steers" &&
@@ -1062,7 +1069,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             fake.emit(id, {
               type: "answered",
               request,
-              choice: "allow",
+              choice: session.asked.get(request)?.kind === "question" ? "allow" : "deny",
               answers: null,
               message: null,
               inChat: message,

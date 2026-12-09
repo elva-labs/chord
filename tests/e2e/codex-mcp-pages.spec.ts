@@ -75,6 +75,19 @@ test.describe("A page an MCP server asks Codex's user to open", () => {
     expect(await answers(page)).toEqual([{ method: "answer", id: "int-1", request: "page-1", choice: "deny", message: null }]);
   });
 
+  test("is left unopened by a message the user sends instead", async ({ page }) => {
+    await working(page);
+    await askPage(page);
+    await expect(dock(page)).toBeVisible();
+    await input(page).fill("Skip Linear, use the bugs in the repo");
+    await input(page).press("Enter");
+    await expect(dock(page)).toHaveCount(0);
+    expect(await opened(page)).toEqual([]);
+    const sent = await agent(page, `return f.calls.filter((call) => call.method === "send").at(-1);`);
+    expect(sent).toMatchObject({ text: "Skip Linear, use the bugs in the repo", answering: ["page-1"] });
+    expect(await answers(page)).toEqual([]);
+  });
+
   test("warns of an address whose host could mislead", async ({ page }) => {
     await working(page);
     await askPage(page, "linear", "https://linear.app@evil.example/oauth");

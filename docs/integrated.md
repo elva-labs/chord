@@ -1601,7 +1601,9 @@ notice that says so.
 A request to open a page is a `permissionAsked` event with the page's
 address under `page` and the server's name as `tool`, offering allow and
 deny. The window opens the page in the browser and then allows it, which
-accepts; deny declines, and the turn ending cancels. A page that is not
+accepts; deny declines, and a message sent while it waits, or the turn
+ending, cancels. The message settles it as it does a question, told as
+`answered` with `deny` and the message under `inChat`. A page that is not
 plain `http` or `https` with a host is declined unasked, with a notice.
 
 An MCP server that needs signing in again is an `mcpSignIn` event in state

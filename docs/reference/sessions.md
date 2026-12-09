@@ -1081,6 +1081,8 @@ of a kind the dock cannot show is declined with a note in the conversation
 that says so. An MCP server that asks a Codex session's user to open a page
 docks with its words, the address whole and the host it goes to: Open page
 opens it in the browser and lets the server go on, and Skip turns it down.
+A message the user sends meanwhile leaves the page unopened and goes into
+the turn.
 A Codex MCP server that needs signing in again says so in a note with a
 Sign in button, which opens the server's sign-in page in the browser; the
 note then says it is signing in, and once that ends, that it is done or

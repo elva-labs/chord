@@ -4519,7 +4519,7 @@ impl Driver for AppServer {
             .ok_or("the agent is not waiting on that question")?;
         match asked.asking {
             Asking::Question { .. } => self.reply(request, None),
-            Asking::Form(_) => {
+            Asking::Form(_) | Asking::Page => {
                 let line = json!({ "id": asked.id, "result": asked.refusal() }).to_string();
                 self.asked.remove(request);
                 Ok(line)
