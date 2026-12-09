@@ -484,6 +484,9 @@ impl Engine for Goals {
             Ask::Clear | Ask::Pause => {
                 self.send(target, "clear", ask, goal, None, false)?;
             }
+            Ask::Budget => {
+                return Err("Claude Code keeps no budget for a goal".to_string().into());
+            }
         }
         Ok(goal.clone())
     }
