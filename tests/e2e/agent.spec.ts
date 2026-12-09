@@ -2341,7 +2341,7 @@ test.describe("the palettes", () => {
       await page.keyboard.press(`${MOD}+b`);
       await expect(page.getByTestId("unfold-sessions")).toBeVisible();
       await expect.poll(() => savedSessionsChosen(page)).toBe(false);
-      await page.setViewportSize({ width: 800, height: 800 });
+      await page.setViewportSize({ width: 600, height: 800 });
       // Too narrow for the pane, its unfold button gives way.
       await expect(page.getByTestId("unfold-sessions")).toBeDisabled();
       await page.keyboard.press(GOTO);
@@ -2361,7 +2361,7 @@ test.describe("the palettes", () => {
     });
 
     test("Escape from go to leaves the keyboard on New session in a project with no session", async ({ page }) => {
-      await page.setViewportSize({ width: 800, height: 800 });
+      await page.setViewportSize({ width: 600, height: 800 });
       await page.keyboard.press(GOTO);
       await page.keyboard.type("two");
       await page.keyboard.press("Enter");
@@ -2380,7 +2380,7 @@ test.describe("the palettes", () => {
       await page.keyboard.type("two");
       await page.keyboard.press("Enter");
       await expect.poll(() => inSessions(page)).toBe(true);
-      await page.setViewportSize({ width: 800, height: 800 });
+      await page.setViewportSize({ width: 600, height: 800 });
       await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "agent");
       await page.keyboard.press(GOTO);
       await expect(field(page)).toBeFocused();
@@ -2401,7 +2401,7 @@ test.describe("the palettes", () => {
         await expect.poll(() => inSessions(page)).toBe(true);
         await page.keyboard.press(GOTO);
         await expect(field(page)).toBeFocused();
-        await page.setViewportSize({ width: 800, height: 800 });
+        await page.setViewportSize({ width: 600, height: 800 });
         await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "agent");
         await page.waitForTimeout(200);
         await expect(field(page)).toBeFocused();
@@ -2418,7 +2418,7 @@ test.describe("the palettes", () => {
       await expect.poll(() => inSessions(page)).toBe(true);
       await page.keyboard.press(`${MOD}+,`);
       await expect(page.getByTestId("settings")).toBeFocused();
-      await page.setViewportSize({ width: 800, height: 800 });
+      await page.setViewportSize({ width: 600, height: 800 });
       await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "agent");
       await page.waitForTimeout(200);
       await expect(page.getByTestId("settings")).toBeFocused();

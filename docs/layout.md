@@ -17,7 +17,7 @@ The window has three panes: projects and sessions on the left, the agent in the 
 | <kbd>Cmd</kbd><kbd>J</kbd> | Hide or show the terminal panel |
 | <kbd>Cmd</kbd><kbd>1</kbd> to <kbd>4</kbd> | Focus sessions, agent, changes or terminal |
 
-A folded sessions pane keeps a narrow column with each project's session dots. When the window gets too narrow for three panes, the sessions pane folds first and the changes pane next, and they come back when there is room. See [what gives way](reference/layout.md#what-gives-way-in-order).
+A folded sessions pane keeps a narrow column with each project's session dots. When the window gets too narrow for three panes, the changes pane goes first, and the sessions pane folds only when it cannot keep 240 pixels beside the agent. They come back when there is room. See [what gives way](reference/layout.md#what-gives-way-in-order).
 
 ## Dividers
 

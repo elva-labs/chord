@@ -325,9 +325,8 @@ test.describe("responsive collapse", () => {
   test("folds the sessions pane rather than squeezing the agent", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 800, height: 800 });
+    await page.setViewportSize({ width: 560, height: 800 });
     await sessionsFolded(page);
-    await expect(page.locator(CHANGES)).toBeVisible();
     expect(await widthOf(page, AGENT)).toBeGreaterThanOrEqual(360);
   });
 
@@ -1441,7 +1440,7 @@ test.describe("the file viewer", () => {
         { id: "refresh", label: "Refresh", input: null },
       ],
     });
-    await page.setViewportSize({ width: 760, height: 720 });
+    await page.setViewportSize({ width: 1000, height: 720 });
 
     const fold = page.getByTestId("plugin-fold");
     await fold.click();
