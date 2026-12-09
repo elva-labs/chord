@@ -271,7 +271,7 @@ test.describe("quitting with sessions running on a machine", () => {
     await page.evaluate(() => ((window as unknown as { __stopFails: boolean }).__stopFails = true));
     await quit(page);
     await page.getByTestId("close-window-stop-remote").click();
-    await expect(page.getByTestId("close-window")).toContainText("They could not be stopped on lab.");
+    await expect(page.getByTestId("close-window")).toContainText("It could not be stopped on lab.");
     expect(await controls(page)).toEqual([]);
     await page.getByTestId("close-window-confirm").click();
     await expect.poll(() => controls(page)).toEqual(["quit"]);

@@ -120,13 +120,14 @@
             core()
               .remoteStopSessions(one.host)
               .then(() => null)
-              .catch(() => machineOf(one.host)),
+              .catch(() => one),
           ),
       )
-    ).filter((name) => name !== null);
+    ).filter((one) => one !== null);
     stopping = false;
     if (failed.length > 0) {
-      stopFailed = `They could not be stopped on ${failed.join(" and ")}.`;
+      const one = failed.reduce((sum, away) => sum + away.count + away.shells, 0) === 1;
+      stopFailed = `${one ? "It" : "They"} could not be stopped on ${failed.map((away) => machineOf(away.host)).join(" and ")}.`;
       return;
     }
     leaveWithoutSaving();
