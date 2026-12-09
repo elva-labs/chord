@@ -19,7 +19,7 @@ import { endedAway, handleOf, readAgain, retakeConversations } from "$lib/integr
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -59,10 +59,7 @@ export const reconnect = $state({
 let clock: () => number = Date.now;
 let ticker: ReturnType<typeof setInterval> | null = null;
 
-/** The machine's name as the window shows it: the host without the user. */
-export function machineName(host: string): string {
-  return host.slice(host.indexOf("@") + 1);
-}
+export { machineName };
 
 /** How the connection of the machine a path is on stands; null for a path
     here or a machine that is connected. */

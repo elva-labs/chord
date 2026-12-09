@@ -57,7 +57,7 @@ import {
 } from "$lib/harness.svelte";
 import { attention } from "$lib/attention.svelte";
 import { isChat } from "$lib/chats.svelte";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 import { closeOwner } from "$lib/browser.svelte";
 import { handOver, sessionClosed as closeShells } from "$lib/terminals.svelte";
 import { isReady } from "$lib/harness.svelte";
@@ -3753,7 +3753,7 @@ export function closeProject(project: string) {
 export function statusMessage(session: Session): string {
   const waitingOn = session.status === "dormant" && takingUp.has(session.key) ? hostOf(session.project) : null;
   if (waitingOn !== null)
-    return `Reconnecting to ${waitingOn.slice(waitingOn.indexOf("@") + 1)}. The session keeps running there.`;
+    return `Reconnecting to ${machineName(waitingOn)}. The session keeps running there.`;
   switch (session.status) {
     case "dormant":
       return unprompted(session)

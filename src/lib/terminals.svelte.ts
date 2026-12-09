@@ -1,6 +1,6 @@
 import { untrack } from "svelte";
 import { core, type Process, type PtyEnd, type SessionEnded } from "$lib/core";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 import { claim } from "$lib/exits";
 import { hideTerminal } from "$lib/layout.svelte";
 import { activeSession, byKey as sessionByKey, shownName } from "$lib/sessions.svelte";
@@ -764,8 +764,7 @@ export function statusMessage(shell: Shell): string {
     case "failed":
       return shell.error ?? "The shell could not be started.";
     case "reconnecting": {
-      const host = hostOf(shell.project) ?? "";
-      return `Reconnecting to ${host.slice(host.indexOf("@") + 1)}. The shell keeps running there.`;
+      return `Reconnecting to ${machineName(hostOf(shell.project) ?? "")}. The shell keeps running there.`;
     }
   }
 }
