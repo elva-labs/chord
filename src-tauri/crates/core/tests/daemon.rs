@@ -637,3 +637,93 @@ fn stop_and_status_with_no_daemon_say_so() {
         "no daemon runs"
     );
 }
+
+/// The desktop's own near end through a dropped connection: its hello
+/// names where it was, the daemon sends what it missed, and a terminal
+/// asked for again carries on from the first byte it had not had, with
+/// nothing twice.
+#[test]
+fn a_connection_opened_again_resumes_and_its_terminal_carries_on() {
+    use chord_core::Connection;
+    let home = Home::new("daemon-reconnect");
+    let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let connection = Connection::open(
+        &mut home.command(&["serve"]),
+        Box::new({
+            let events = Arc::clone(&events);
+            move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
+        }),
+    )
+    .unwrap();
+    let hello = json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL], "daemon": true });
+    let first = connection
+        .hello(hello.clone(), Duration::from_secs(30))
+        .unwrap();
+    assert!(first["instance"].is_string(), "{first}");
+    assert!(connection.keeps_sessions());
+    let id = connection
+        .call(
+            "pty_shell",
+            json!({ "project": home.dir.path(), "cols": 80, "rows": 24 }),
+        )
+        .unwrap();
+    let id = id.as_str().unwrap().to_string();
+    let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let output: chord_core::Output = Box::new({
+        let seen = Arc::clone(&seen);
+        move |bytes| {
+            seen.lock().unwrap().extend_from_slice(bytes);
+            true
+        }
+    });
+    connection.attach_terminal(&id, output, None);
+    let text =
+        |seen: &Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&seen.lock().unwrap()).to_string();
+    let until = |want: &str| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !text(&seen).contains(want) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {want} in {}",
+                text(&seen)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    connection
+        .call(
+            "pty_write",
+            json!({ "id": id, "data": "echo one-$((1+1))\n" }),
+        )
+        .unwrap();
+    until("one-2");
+
+    // The connection goes; the shell writes while nobody is there.
+    connection.close();
+    let mut other = home.front();
+    other.hello(None);
+    other.call(
+        "pty_write",
+        json!({ "id": id, "data": "echo two-$((1+2))\n" }),
+    );
+    other.close();
+
+    connection.reopen(&mut home.command(&["serve"])).unwrap();
+    let again = connection.hello(hello, Duration::from_secs(30)).unwrap();
+    assert_eq!(again["resumed"], true, "{again}");
+    assert_eq!(again["instance"], first["instance"]);
+    assert!(connection.reattach_terminals(None).is_empty());
+    until("two-3");
+    connection
+        .call(
+            "pty_write",
+            json!({ "id": id, "data": "echo three-$((1+3))\n" }),
+        )
+        .unwrap();
+    until("three-4");
+    let all = text(&seen);
+    assert_eq!(all.matches("one-2").count(), 1, "{all}");
+    assert_eq!(all.matches("two-3").count(), 1, "{all}");
+    connection.close();
+    home.stop();
+}

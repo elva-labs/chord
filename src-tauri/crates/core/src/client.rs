@@ -6,15 +6,24 @@
 //! the desktop app's blocking pool likes them. Events go to one callback,
 //! and a pty's bytes to the [`Output`] attached for that pty; bytes that
 //! arrive before anyone has attached wait for them.
+//!
+//! A connection whose process has gone can be opened again with a new one.
+//! It keeps what it needs to pick up where it was: the far end's instance
+//! and the number of the last event it heard, which its next hello names,
+//! and for each pty the offset of the next byte it has not had, from which
+//! [`Connection::reattach_terminals`] asks for the rest. Where the far end
+//! no longer holds a pty's bytes from there, its next bytes come marked
+//! truncated, and the pty's reset is run before them with the terminal
+//! modes they start in.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::events::Output;
 use crate::protocol::{output_bytes, Message, Request};
@@ -57,6 +66,11 @@ impl Stderr {
 
 pub type OnEvent = Box<dyn Fn(&str, Value) + Send + Sync>;
 
+/// Run when a pty's bytes jump past the ones sent before: the terminal is
+/// to be reset and put in the modes given, as escape sequences, before the
+/// bytes that follow.
+pub type OnReset = Box<dyn FnMut(&str) + Send>;
+
 /// What the first exchange on a connection settled about the far end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -67,49 +81,120 @@ pub struct Peer {
     pub version: String,
 }
 
+/// A call waiting for its answer: the opening it went out on, and where
+/// the answer goes.
+type Waiting = (u64, mpsc::Sender<Result<Value, String>>);
+
+/// The process of one opening.
+struct Link {
+    child: Child,
+    stdin: ChildStdin,
+    stderr: Arc<Stderr>,
+}
+
+/// Where this end is in the far end's events: the instance that numbered
+/// them and the number of the last one heard. No instance for a far end
+/// whose sessions end with the connection.
+#[derive(Default)]
+struct Place {
+    instance: Option<String>,
+    seq: u64,
+    /// The request that is the hello of the current opening, whose answer
+    /// sets the place before any event after it is heard.
+    hello: Option<u64>,
+}
+
 pub struct Connection {
-    child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    link: Mutex<Option<Link>>,
+    /// Counts the openings; a reader hears only its own.
+    opening: AtomicU64,
     next: AtomicU64,
-    pending: Mutex<HashMap<u64, mpsc::Sender<Result<Value, String>>>>,
+    pending: Mutex<HashMap<u64, Waiting>>,
     outputs: Mutex<Outputs>,
     alive: AtomicBool,
-    stderr: Arc<Stderr>,
-    peer: OnceLock<Peer>,
+    peer: Mutex<Option<Peer>>,
+    place: Mutex<Place>,
+    on_event: Arc<OnEvent>,
+}
+
+/// A pty's bytes on their way to whoever shows them.
+struct Terminal {
+    output: Output,
+    reset: Option<OnReset>,
 }
 
 #[derive(Default)]
 struct Outputs {
-    attached: HashMap<String, Output>,
+    attached: HashMap<String, Terminal>,
     /// Bytes for a pty nobody has attached to yet: the answer naming the
     /// pty and its first output race, and the bytes must not lose.
     early: HashMap<String, Vec<u8>>,
+    /// The modes a pty's early bytes start in, where they came truncated.
+    early_reset: HashMap<String, String>,
+    /// For each pty, the offset of the next byte not yet had, where the
+    /// far end numbers them.
+    next: HashMap<String, u64>,
 }
 
 impl Outputs {
-    fn deliver(&mut self, id: &str, bytes: &[u8]) {
+    /// A pty's bytes, from `offset` where the far end numbers them, and
+    /// with the modes to restore where they jump past what came before.
+    /// Bytes had already, as a reattach that overlaps sends again, go no
+    /// further.
+    fn deliver(&mut self, id: &str, bytes: &[u8], offset: Option<u64>, reset: Option<&str>) {
+        let mut bytes = bytes;
+        if let Some(offset) = offset {
+            let end = offset + bytes.len() as u64;
+            if reset.is_none() {
+                if let Some(&had) = self.next.get(id) {
+                    if end <= had && !bytes.is_empty() {
+                        return;
+                    }
+                    let seen = had.saturating_sub(offset) as usize;
+                    bytes = &bytes[seen.min(bytes.len())..];
+                }
+            }
+            self.next.insert(id.to_string(), end);
+        }
         match self.attached.get_mut(id) {
-            Some(output) => {
-                if !output(bytes) {
+            Some(terminal) => {
+                if let (Some(modes), Some(on_reset)) = (reset, terminal.reset.as_mut()) {
+                    on_reset(modes);
+                }
+                if !bytes.is_empty() && !(terminal.output)(bytes) {
                     self.attached.remove(id);
                 }
             }
-            None => self.early.entry(id.to_string()).or_default().extend(bytes),
+            None => {
+                if let Some(modes) = reset {
+                    self.early.remove(id);
+                    self.early_reset.insert(id.to_string(), modes.to_string());
+                }
+                self.early.entry(id.to_string()).or_default().extend(bytes)
+            }
         }
     }
 
-    fn attach(&mut self, id: &str, mut output: Output) {
+    fn attach(&mut self, id: &str, mut output: Output, mut reset: Option<OnReset>) {
+        if let Some(modes) = self.early_reset.remove(id) {
+            if let Some(on_reset) = reset.as_mut() {
+                on_reset(&modes);
+            }
+        }
         if let Some(early) = self.early.remove(id) {
             if !output(&early) {
                 return;
             }
         }
-        self.attached.insert(id.to_string(), output);
+        self.attached
+            .insert(id.to_string(), Terminal { output, reset });
     }
 
     fn detach(&mut self, id: &str) {
         self.attached.remove(id);
         self.early.remove(id);
+        self.early_reset.remove(id);
+        self.next.remove(id);
     }
 }
 
@@ -117,6 +202,25 @@ impl Connection {
     /// Starts the process and the threads that read it. `on_event` gets
     /// every event but a pty's bytes; those go to the attached output.
     pub fn open(command: &mut Command, on_event: OnEvent) -> Result<Arc<Self>, String> {
+        let connection = Arc::new(Self {
+            link: Mutex::new(None),
+            opening: AtomicU64::new(0),
+            next: AtomicU64::new(1),
+            pending: Mutex::new(HashMap::new()),
+            outputs: Mutex::new(Outputs::default()),
+            alive: AtomicBool::new(false),
+            peer: Mutex::new(None),
+            place: Mutex::new(Place::default()),
+            on_event: Arc::new(on_event),
+        });
+        connection.reopen(command)?;
+        Ok(connection)
+    }
+
+    /// Opens the connection again with a new process, where the last one
+    /// has gone. Calls made from here go to it; nothing is said to the far
+    /// end until the caller's hello.
+    pub fn reopen(self: &Arc<Self>, command: &mut Command) -> Result<(), String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -126,30 +230,32 @@ impl Connection {
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
-
-        let connection = Arc::new(Self {
-            child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
-            next: AtomicU64::new(1),
-            pending: Mutex::new(HashMap::new()),
-            outputs: Mutex::new(Outputs::default()),
-            alive: AtomicBool::new(true),
-            peer: OnceLock::new(),
-            stderr: Arc::new(Stderr::default()),
-        });
-
+        let kept = Arc::new(Stderr::default());
+        let opening = {
+            let mut link = self.link.lock().expect("link lock");
+            if let Some(mut old) = link.take() {
+                let _ = old.child.kill();
+                let _ = old.child.wait();
+            }
+            *link = Some(Link {
+                child,
+                stdin,
+                stderr: Arc::clone(&kept),
+            });
+            let opening = self.opening.fetch_add(1, Ordering::SeqCst) + 1;
+            self.place.lock().expect("place lock").hello = None;
+            self.alive.store(true, Ordering::SeqCst);
+            opening
+        };
+        std::thread::spawn(move || keep_tail(stderr, kept));
         std::thread::spawn({
-            let kept = Arc::clone(&connection.stderr);
-            move || keep_tail(stderr, kept)
+            let connection = Arc::clone(self);
+            move || connection.read(stdout, opening)
         });
-        std::thread::spawn({
-            let connection = Arc::clone(&connection);
-            move || connection.read(stdout, on_event)
-        });
-        Ok(connection)
+        Ok(())
     }
 
-    fn read(&self, stdout: impl Read, on_event: OnEvent) {
+    fn read(&self, stdout: impl Read, opening: u64) {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             let Ok(message) = serde_json::from_str::<Message>(&line) else {
@@ -157,46 +263,82 @@ impl Connection {
             };
             match message {
                 Message::Response { id, result, error } => {
+                    {
+                        let mut place = self.place.lock().expect("place lock");
+                        if place.hello == Some(id) {
+                            place.hello = None;
+                            if let Some(answer) = result.as_ref().filter(|_| error.is_none()) {
+                                place.settle(answer);
+                            }
+                        }
+                    }
                     let sender = self.pending.lock().expect("pending lock").remove(&id);
-                    if let Some(sender) = sender {
+                    if let Some((_, sender)) = sender {
                         let _ = sender.send(match error {
                             Some(error) => Err(error),
                             None => Ok(result.unwrap_or(Value::Null)),
                         });
                     }
                 }
-                Message::Event { event, payload } => {
+                Message::Event {
+                    event,
+                    payload,
+                    seq,
+                } => {
+                    if let Some(seq) = seq {
+                        let mut place = self.place.lock().expect("place lock");
+                        place.seq = place.seq.max(seq);
+                    }
                     if let Some((id, bytes)) = output_bytes(&event, &payload) {
+                        let offset = payload.get("offset").and_then(Value::as_u64);
+                        let reset = (payload["truncated"] == true)
+                            .then(|| payload["restore"].as_str().unwrap_or(""));
                         self.outputs
                             .lock()
                             .expect("outputs lock")
-                            .deliver(&id, &bytes);
+                            .deliver(&id, &bytes, offset, reset);
                     } else {
                         if event == crate::pty::SESSION_ENDED {
                             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                                 self.outputs.lock().expect("outputs lock").detach(id);
                             }
                         }
-                        on_event(&event, payload);
+                        (self.on_event)(&event, payload);
                     }
                 }
             }
         }
-        // The far end is gone: everyone waiting hears so, and so does the
+        // The far end of this opening is gone: everyone waiting on it hears
+        // so, and, where no later opening has taken its place, so does the
         // owner.
-        self.alive.store(false, Ordering::SeqCst);
-        let waiting: Vec<_> = self
-            .pending
-            .lock()
-            .expect("pending lock")
-            .drain()
-            .map(|(_, sender)| sender)
-            .collect();
+        let current = {
+            let _link = self.link.lock().expect("link lock");
+            let current = self.opening.load(Ordering::SeqCst) == opening;
+            if current {
+                self.alive.store(false, Ordering::SeqCst);
+            }
+            current
+        };
+        let waiting: Vec<_> = {
+            let mut pending = self.pending.lock().expect("pending lock");
+            let theirs: Vec<u64> = pending
+                .iter()
+                .filter(|(_, (of, _))| *of == opening)
+                .map(|(id, _)| *id)
+                .collect();
+            theirs
+                .into_iter()
+                .filter_map(|id| pending.remove(&id))
+                .map(|(_, sender)| sender)
+                .collect()
+        };
         let why = self.explain("the connection closed");
         for sender in waiting {
             let _ = sender.send(Err(why.clone()));
         }
-        on_event(CLOSED, Value::String(why));
+        if current {
+            (self.on_event)(CLOSED, Value::String(why));
+        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -206,7 +348,15 @@ impl Connection {
     /// What the process said on stderr, appended to a reason. Once the
     /// process is gone this has all of it.
     pub fn explain(&self, reason: &str) -> String {
-        let said = self.stderr.said(!self.is_alive());
+        let stderr = self
+            .link
+            .lock()
+            .expect("link lock")
+            .as_ref()
+            .map(|link| Arc::clone(&link.stderr));
+        let said = stderr
+            .map(|stderr| stderr.said(!self.is_alive()))
+            .unwrap_or_default();
         if said.is_empty() {
             reason.to_string()
         } else {
@@ -227,30 +377,65 @@ impl Connection {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.send(method, params, timeout, false)
+    }
+
+    /// The hello that opens every opening, naming where this end was in
+    /// the far end's events when it has been somewhere: a far end that
+    /// still has what came after sends it, and says it resumed.
+    pub fn hello(&self, mut params: Value, timeout: Duration) -> Result<Value, String> {
+        if let Some(resume) = self.place.lock().expect("place lock").resume() {
+            params["resume"] = resume;
+        }
+        self.send("hello", params, timeout, true)
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        hello: bool,
+    ) -> Result<Value, String> {
         if !self.is_alive() {
             return Err(self.explain("not connected"));
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::channel();
-        self.pending
-            .lock()
-            .expect("pending lock")
-            .insert(id, sender);
-        let request = Request {
+        let line = serde_json::to_string(&Request {
             id,
             method: method.to_string(),
             params,
+        })
+        .map_err(|e| e.to_string())?;
+        let written = {
+            let mut link = self.link.lock().expect("link lock");
+            match link.as_mut().filter(|_| self.is_alive()) {
+                None => None,
+                Some(link) => {
+                    let opening = self.opening.load(Ordering::SeqCst);
+                    self.pending
+                        .lock()
+                        .expect("pending lock")
+                        .insert(id, (opening, sender));
+                    if hello {
+                        self.place.lock().expect("place lock").hello = Some(id);
+                    }
+                    Some(
+                        writeln!(link.stdin, "{line}")
+                            .and_then(|_| link.stdin.flush())
+                            .is_ok(),
+                    )
+                }
+            }
         };
-        let line = serde_json::to_string(&request).map_err(|e| e.to_string())?;
-        {
-            let mut stdin = self.stdin.lock().expect("stdin lock");
-            if writeln!(stdin, "{line}")
-                .and_then(|_| stdin.flush())
-                .is_err()
-            {
+        match written {
+            None => return Err(self.explain("not connected")),
+            Some(false) => {
                 self.pending.lock().expect("pending lock").remove(&id);
                 return Err(self.explain("the connection is closed"));
             }
+            Some(true) => {}
         }
         match receiver.recv_timeout(timeout) {
             Ok(answer) => answer,
@@ -261,38 +446,135 @@ impl Connection {
         }
     }
 
-    /// Keeps what the first exchange settled. The first one kept stands.
+    /// Keeps what the first exchange of an opening settled.
     pub fn agree(&self, peer: Peer) {
-        let _ = self.peer.set(peer);
+        *self.peer.lock().expect("peer lock") = Some(peer);
     }
 
-    /// What the first exchange settled, once it has.
-    pub fn peer(&self) -> Option<&Peer> {
-        self.peer.get()
+    /// What the first exchange of the latest opening settled, once it has.
+    pub fn peer(&self) -> Option<Peer> {
+        self.peer.lock().expect("peer lock").clone()
+    }
+
+    /// Whether the far end keeps its sessions when the connection goes: it
+    /// named an instance in its hello.
+    pub fn keeps_sessions(&self) -> bool {
+        self.place.lock().expect("place lock").instance.is_some()
+    }
+
+    /// The far end's instance, as its last hello named it.
+    pub fn instance(&self) -> Option<String> {
+        self.place.lock().expect("place lock").instance.clone()
     }
 
     /// Where a pty's bytes go from now on, including any that came first.
     pub fn attach_output(&self, id: &str, output: Output) {
+        self.attach_terminal(id, output, None);
+    }
+
+    /// The same, with what resets the terminal where its bytes jump past
+    /// what it was sent before.
+    pub fn attach_terminal(&self, id: &str, output: Output, reset: Option<OnReset>) {
         self.outputs
             .lock()
             .expect("outputs lock")
-            .attach(id, output);
+            .attach(id, output, reset);
     }
 
-    /// Ends the process, and with it every session it was running.
+    /// The ptys with an output attached here.
+    pub fn terminals(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .outputs
+            .lock()
+            .expect("outputs lock")
+            .attached
+            .keys()
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Asks the far end, after a new opening, for the bytes of each pty
+    /// attached here from the first this end has not had. A pty `running`
+    /// does not name, where it is given, or that the far end no longer
+    /// has, has ended: it is let go of here, and handed back.
+    pub fn reattach_terminals(&self, running: Option<&[String]>) -> Vec<String> {
+        let mut gone = Vec::new();
+        for id in self.terminals() {
+            if running.is_some_and(|running| !running.contains(&id)) {
+                gone.push(id);
+                continue;
+            }
+            let from = self
+                .outputs
+                .lock()
+                .expect("outputs lock")
+                .next
+                .get(&id)
+                .copied()
+                .unwrap_or(0);
+            if let Err(error) = self.call("pty_attach", json!({ "id": id, "from": from })) {
+                if error.contains("no such session") {
+                    gone.push(id);
+                }
+            }
+        }
+        let mut outputs = self.outputs.lock().expect("outputs lock");
+        for id in &gone {
+            outputs.detach(id);
+        }
+        gone
+    }
+
+    /// Lets go of a pty here: its bytes go nowhere from now on.
+    pub fn detach_terminal(&self, id: &str) {
+        self.outputs.lock().expect("outputs lock").detach(id);
+    }
+
+    /// Ends the process. A far end that keeps its sessions keeps them; one
+    /// that does not ends every session it was running.
     pub fn close(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        let mut child = self.child.lock().expect("child lock");
-        let _ = child.kill();
-        let _ = child.wait();
+        let mut link = self.link.lock().expect("link lock");
+        if let Some(link) = link.as_mut() {
+            let _ = link.child.kill();
+            let _ = link.child.wait();
+        }
+    }
+}
+
+impl Place {
+    /// What a hello names to pick up from here, once a far end that keeps
+    /// its sessions has been heard.
+    fn resume(&self) -> Option<Value> {
+        let instance = self.instance.as_ref()?;
+        Some(json!({ "instance": instance, "seq": self.seq }))
+    }
+
+    /// Takes in a hello's answer: the instance it names, and the number the
+    /// events after it follow on from.
+    fn settle(&mut self, answer: &Value) {
+        match answer["instance"].as_str() {
+            Some(instance) => {
+                self.instance = Some(instance.to_string());
+                self.seq = answer["seq"].as_u64().unwrap_or(0);
+            }
+            None => {
+                self.instance = None;
+                self.seq = 0;
+            }
+        }
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Ok(mut link) = self.link.lock() {
+            if let Some(link) = link.as_mut() {
+                let _ = link.child.kill();
+                let _ = link.child.wait();
+            }
         }
     }
 }
@@ -329,32 +611,101 @@ fn keep_tail(mut stderr: impl Read, kept: Arc<Stderr>) {
 mod tests {
     use super::*;
 
+    fn kept(seen: &Arc<Mutex<Vec<u8>>>) -> Output {
+        let seen = Arc::clone(seen);
+        Box::new(move |bytes| {
+            seen.lock().unwrap().extend_from_slice(bytes);
+            true
+        })
+    }
+
     #[test]
     fn bytes_that_come_first_wait_for_the_output() {
         let mut outputs = Outputs::default();
-        outputs.deliver("pty-1", b"hel");
-        outputs.deliver("pty-1", b"lo");
+        outputs.deliver("pty-1", b"hel", None, None);
+        outputs.deliver("pty-1", b"lo", None, None);
         let seen = Arc::new(Mutex::new(Vec::new()));
-        outputs.attach("pty-1", {
-            let seen = Arc::clone(&seen);
-            Box::new(move |bytes| {
-                seen.lock().unwrap().extend_from_slice(bytes);
-                true
-            })
-        });
-        outputs.deliver("pty-1", b"!");
+        outputs.attach("pty-1", kept(&seen), None);
+        outputs.deliver("pty-1", b"!", None, None);
         assert_eq!(seen.lock().unwrap().as_slice(), b"hello!");
     }
 
     #[test]
     fn an_output_that_declines_is_dropped() {
         let mut outputs = Outputs::default();
-        outputs.attach("pty-1", Box::new(|_| false));
-        outputs.deliver("pty-1", b"x");
+        outputs.attach("pty-1", Box::new(|_| false), None);
+        outputs.deliver("pty-1", b"x", None, None);
         assert!(outputs.attached.is_empty());
         // From here the bytes wait again rather than vanish.
-        outputs.deliver("pty-1", b"y");
+        outputs.deliver("pty-1", b"y", None, None);
         assert_eq!(outputs.early["pty-1"], b"y");
+    }
+
+    #[test]
+    fn bytes_sent_again_from_an_earlier_offset_are_had_once() {
+        let mut outputs = Outputs::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        outputs.attach("pty-1", kept(&seen), None);
+        outputs.deliver("pty-1", b"hello", Some(0), None);
+        // A reattach that starts inside what was had sends the rest only.
+        outputs.deliver("pty-1", b"llo world", Some(2), None);
+        outputs.deliver("pty-1", b"world", Some(6), None);
+        outputs.deliver("pty-1", b"!", Some(11), None);
+        assert_eq!(seen.lock().unwrap().as_slice(), b"hello world!");
+        assert_eq!(outputs.next["pty-1"], 12);
+    }
+
+    #[test]
+    fn bytes_that_jump_reset_the_terminal_with_their_modes_first() {
+        let mut outputs = Outputs::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let resets = Arc::new(Mutex::new(Vec::<String>::new()));
+        let reset: OnReset = Box::new({
+            let resets = Arc::clone(&resets);
+            let seen = Arc::clone(&seen);
+            move |modes| {
+                resets.lock().unwrap().push(modes.to_string());
+                seen.lock().unwrap().clear();
+            }
+        });
+        outputs.attach("pty-1", kept(&seen), Some(reset));
+        outputs.deliver("pty-1", b"old", Some(0), None);
+        outputs.deliver("pty-1", b"new", Some(500), Some("\x1b[?2004h"));
+        assert_eq!(*resets.lock().unwrap(), ["\x1b[?2004h"]);
+        assert_eq!(seen.lock().unwrap().as_slice(), b"new");
+        assert_eq!(outputs.next["pty-1"], 503);
+    }
+
+    #[test]
+    fn a_jump_before_anyone_attached_resets_once_they_do() {
+        let mut outputs = Outputs::default();
+        outputs.deliver("pty-1", b"lost", Some(0), None);
+        outputs.deliver("pty-1", b"kept", Some(90), Some(""));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let resets = Arc::new(Mutex::new(0));
+        outputs.attach(
+            "pty-1",
+            kept(&seen),
+            Some(Box::new({
+                let resets = Arc::clone(&resets);
+                move |_| *resets.lock().unwrap() += 1
+            })),
+        );
+        assert_eq!(*resets.lock().unwrap(), 1);
+        assert_eq!(seen.lock().unwrap().as_slice(), b"kept");
+    }
+
+    #[test]
+    fn a_hello_answer_sets_where_the_next_resumes_from() {
+        let mut place = Place::default();
+        assert_eq!(place.resume(), None);
+        place.settle(&json!({ "instance": "abc", "seq": 7, "resumed": false }));
+        place.seq = place.seq.max(9);
+        assert_eq!(place.resume(), Some(json!({ "instance": "abc", "seq": 9 })));
+        // A far end that names no instance ends its sessions with the
+        // connection, and nothing is resumed from it.
+        place.settle(&json!({ "protocol": 1, "version": "x" }));
+        assert_eq!(place.resume(), None);
     }
 
     #[test]
@@ -368,6 +719,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn gone(connection: &Connection) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while connection.is_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!connection.is_alive());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_process_that_never_speaks_is_not_connected_for_long() {
         let connection = Connection::open(
@@ -375,12 +735,67 @@ mod tests {
             Box::new(|_, _| {}),
         )
         .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while connection.is_alive() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!connection.is_alive());
+        gone(&connection);
         let error = connection.call("ping", Value::Null).unwrap_err();
         assert!(error.contains("nope"), "{error}");
+    }
+
+    /// A far end that answers one line with what `answer` prints, then
+    /// ends.
+    #[cfg(unix)]
+    fn once(answer: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("read -r line; {answer}")]);
+        command
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opens_again_after_its_process_goes_and_tells_the_owner_once_each_time() {
+        let closed = Arc::new(Mutex::new(0));
+        let connection = Connection::open(
+            &mut once(r#"echo '{"id":1,"result":{"pong":1}}'"#),
+            Box::new({
+                let closed = Arc::clone(&closed);
+                move |event, _| {
+                    if event == CLOSED {
+                        *closed.lock().unwrap() += 1;
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(connection.call("ping", Value::Null).unwrap()["pong"], 1);
+        gone(&connection);
+        connection
+            .reopen(&mut once(r#"echo '{"id":2,"result":{"pong":2}}'"#))
+            .unwrap();
+        assert_eq!(connection.call("ping", Value::Null).unwrap()["pong"], 2);
+        gone(&connection);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*closed.lock().unwrap(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_hello_names_where_it_was_and_events_after_the_answer_count_from_it() {
+        let connection = Connection::open(
+            &mut once(
+                r#"echo '{"id":1,"result":{"protocol":1,"instance":"i1","seq":4,"resumed":false}}'; echo '{"event":"tick","payload":{},"seq":5}'; sleep 5"#,
+            ),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        connection.hello(json!({}), Duration::from_secs(5)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while connection.place.lock().unwrap().seq < 5 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(connection.keeps_sessions());
+        assert_eq!(
+            connection.place.lock().unwrap().resume(),
+            Some(json!({ "instance": "i1", "seq": 5 }))
+        );
+        connection.close();
     }
 }
