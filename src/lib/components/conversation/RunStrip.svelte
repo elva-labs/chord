@@ -544,7 +544,7 @@
       >
     </span>
     {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
-    {#if gate.kept !== null}<span class="gsub" title={gate.kept.reason} data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
+    {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
     {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>
     {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
     {#if gate.folders.length > 1}
@@ -696,7 +696,7 @@
           <span class="k">{STEP_NAMES.hand}{@render stateSaid(step === "done" ? "done" : mark("handOver"))}</span>
           <span class="w">{#if run.handedOver}<b>Lead</b><span>{at(run.handedOver.at)}</span>{/if}</span>
           <span class="e"></span>
-          {#if run.handedOver}<span class="gsub wraps" title={run.handedOver.line} data-testid="run-hand-over-line">Handed over: {run.handedOver.line}</span>{/if}
+          {#if run.handedOver}<span class="gsub wraps" data-testid="run-hand-over-line">Handed over: {run.handedOver.line}</span>{/if}
         </li>
       </ol>
     {/if}
@@ -1018,11 +1018,14 @@
     background: var(--rule-strong);
   }
 
+  /* The closed strip is one line high: a long line is cut here, and is
+     whole on hover and in the opened steps. */
   .now {
     flex: 1 1 auto;
     min-width: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--ink);
   }
 
@@ -1261,13 +1264,9 @@
     color: var(--ink-3);
   }
 
-  /* The hand-over's line is the record's whole content, so it wraps to
-     two lines before it is cut. */
+  /* A line of the lead's own words, the hand-over or why an approval was
+     kept, is shown whole in the opened steps: the closed strip cuts it. */
   .gsub.wraps {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
     white-space: normal;
     overflow-wrap: anywhere;
   }

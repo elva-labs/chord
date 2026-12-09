@@ -223,7 +223,9 @@ test("a narrow column keeps the sentence whole, and Hand over when done", async 
     await page.setViewportSize({ width, height: 760 });
     await tell(page, own, { plan: true, changed: true, gates });
     await expect(why).toHaveText("Reviewer asked for changes 3 times");
-    expect(await whole()).toBe(true);
+    // The closed strip cuts a line it has no room for, so this short one is
+    // measured once the strip has been laid out at the new width.
+    await expect.poll(whole).toBe(true);
   }
 
   await tell(page, own, { plan: true, changed: true, merged: true, gates: [gates[0], { ...change, standing: "approved" }] });
@@ -280,11 +282,12 @@ test("a lead that is not running leaves the steps without a state", async ({ pag
   );
   await expect(strip).toHaveAttribute("data-step", "done");
   await expect(page.getByTestId("session-step")).toHaveText("Done · handed over");
-  // In a narrow column the line wraps to a second line before it is cut.
+  // In a narrow column the line wraps, whole, in the opened steps.
   const said = strip.getByTestId("run-hand-over-line");
   await expect(said).toHaveText(`Handed over: ${line}`);
   const lines = await said.evaluate((node) => node.clientHeight / parseFloat(getComputedStyle(node).lineHeight));
-  expect(Math.round(lines)).toBe(2);
+  expect(Math.round(lines)).toBeGreaterThanOrEqual(2);
+  expect(await said.evaluate((node) => node.scrollHeight <= node.clientHeight)).toBe(true);
 });
 
 for (const look of ["modern", "terminal"]) {
