@@ -2767,6 +2767,11 @@ impl Core {
         self.sign_ins.cancel(id)
     }
 
+    /// Whether a sign-in's command runs.
+    pub fn sign_in_running(&self) -> bool {
+        self.sign_ins.running()
+    }
+
     /// Cancels every sign-in and waits a moment for their commands to be
     /// gone: for the end of the app or the daemon.
     pub fn sign_in_cancel_all(&self) {
@@ -3458,6 +3463,12 @@ impl Core {
         !self.integrated.ids().is_empty()
     }
 
+    /// Every integrated session not being stopped, each with its
+    /// conversation and whether it is at work.
+    pub fn integrated_standings(&self) -> Vec<crate::integrated::Standing> {
+        crate::integrated::standings(&self.integrated)
+    }
+
     /// Stops every integrated session, and waits a few seconds for them to
     /// be gone: for the end of the app or the daemon.
     pub fn integrated_stop_all(&self) {
@@ -3481,14 +3492,32 @@ impl Core {
     ) -> Result<String, String> {
         let environment = env::environment();
         let command = shell::command(project, &environment.vars);
-        pty::spawn(
+        let id = pty::spawn(
             Arc::clone(&self.sink),
             Arc::clone(&self.sessions),
             command,
             size(cols, rows),
             output,
             (),
-        )
+        )?;
+        self.sessions.mark_shell(&id);
+        Ok(id)
+    }
+
+    /// Every pty, each with whether it is a shell at its prompt.
+    pub fn pty_standings(&self) -> Vec<pty::Standing> {
+        self.sessions.standings()
+    }
+
+    /// Ends every pty, killing outright those still there after `grace`:
+    /// for a daemon asked to stop.
+    pub fn pty_end_all(&self, grace: std::time::Duration) {
+        pty::end(&self.sessions, &self.sessions.ids(), grace);
+    }
+
+    /// Ends one pty as [`Core::pty_end_all`] does.
+    pub fn pty_end(&self, id: &str, grace: std::time::Duration) {
+        pty::end(&self.sessions, &[id.to_string()], grace);
     }
 
     /// Describes a folder the user picked. The dialog itself is the window's
