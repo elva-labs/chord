@@ -547,6 +547,14 @@ test("shows an approval the lead kept apart from one given on the change, with w
   }, own);
   await expect(page.getByTestId("run-approvals-change")).toHaveAttribute("data-state", "done");
   await expect(page.getByTestId("gate-line-why")).toContainText("The lead kept Reviewer's approval");
+  // The closed strip is one line high in a narrow column: the line is cut
+  // there, and is whole on hover and in the opened steps.
+  const why = page.getByTestId("gate-line-why");
+  await page.getByTestId("gate-line").evaluate((node) => ((node as HTMLElement).style.maxWidth = "420px"));
+  expect(await why.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  expect(Math.round(await why.evaluate((node) => node.clientHeight / parseFloat(getComputedStyle(node).lineHeight)))).toBe(1);
+  await expect(why).toHaveAttribute("title", /renamed a local, as the review asked/);
+  await page.getByTestId("gate-line").evaluate((node) => ((node as HTMLElement).style.maxWidth = ""));
 
   await page.getByTestId("gate-line-toggle").click();
   const row = page.getByTestId("gate-row").nth(1);

@@ -447,7 +447,8 @@ and the lead kept an approval, that it did and why. A gate that waits for the
 user is named on the line, with Waive beside it. The step is read from the
 plan, the gates, what changed in the run's folders and which of its
 sessions are at work, so it goes back to Build while the builder fixes
-what a review found.
+what a review found. Closed, the line is one line high: a sentence it has
+no room for is cut, and shown whole on hover and in the opened flow.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,
