@@ -77,23 +77,28 @@ impl Format {
                     && (1..=31).contains(&day.parse::<u8>().unwrap_or(0)))
         };
         match self {
-            Format::Email => text
-                .split_once('@')
-                .is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
-                && !text.contains(char::is_whitespace),
-            Format::Uri => text.split_once(':').is_some_and(|(scheme, rest)| {
-                scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-                    && scheme
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
-                    && !rest.is_empty()
-            }) && !text.contains(char::is_whitespace),
+            Format::Email => {
+                text.split_once('@')
+                    .is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
+                    && !text.contains(char::is_whitespace)
+            }
+            Format::Uri => {
+                text.split_once(':').is_some_and(|(scheme, rest)| {
+                    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && scheme
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+                        && !rest.is_empty()
+                }) && !text.contains(char::is_whitespace)
+            }
             Format::Date => date(text),
             Format::DateTime => text.split_once(['T', 't']).is_some_and(|(day, time)| {
                 date(day)
                     && time.len() >= 5
                     && time.is_char_boundary(5)
-                    && time[..5].split_once(':').is_some_and(|(h, m)| digits(h, 2) && digits(m, 2))
+                    && time[..5]
+                        .split_once(':')
+                        .is_some_and(|(h, m)| digits(h, 2) && digits(m, 2))
             }),
         }
     }
@@ -278,7 +283,9 @@ fn takes(property: &Value) -> Option<(Takes, Vec<QuestionOption>)> {
             let values = strings(&property["enum"])?;
             let labels = match property.get("enumNames") {
                 Some(Value::Null) | None => labels(&values)?,
-                Some(names) => labels(&strings(names).filter(|names| names.len() == values.len())?)?,
+                Some(names) => {
+                    labels(&strings(names).filter(|names| names.len() == values.len())?)?
+                }
             };
             picks(values, labels, false)
         }
@@ -365,7 +372,11 @@ fn hint(takes: &Takes) -> Option<String> {
             }
         }
         Takes::Number { integer, min, max } => {
-            let kind = if *integer { "A whole number" } else { "A number" };
+            let kind = if *integer {
+                "A whole number"
+            } else {
+                "A number"
+            };
             Some(match range(*min, *max) {
                 Some(range) if min.is_some() && max.is_some() => format!("{kind} {range}"),
                 Some(range) => format!("{kind} of {range}"),
@@ -466,10 +477,7 @@ impl Form {
                 Takes::Text { min, max, format } => {
                     let text = one()?;
                     if let Some(format) = format.filter(|format| !format.fits(text)) {
-                        return Err(format!(
-                            "{label} takes {}",
-                            format.words().to_lowercase()
-                        ));
+                        return Err(format!("{label} takes {}", format.words().to_lowercase()));
                     }
                     let length = text.chars().count() as u64;
                     if min.is_some_and(|min| length < min) {
@@ -813,20 +821,36 @@ mod tests {
             "d": {"type": "string", "format": "uri", "maxLength": 80}
         }}))
         .unwrap();
-        assert!(questions[0].question.ends_with(": Fill in the ticket. An email address"));
-        assert!(questions[1].question.ends_with(": When. A date, such as 2026-12-31"));
+        assert!(questions[0]
+            .question
+            .ends_with(": Fill in the ticket. An email address"));
+        assert!(questions[1]
+            .question
+            .ends_with(": When. A date, such as 2026-12-31"));
         assert!(questions[3]
             .question
             .ends_with(": A web address, such as https://example.com, at most 80 characters"));
-        let fine = ["me@example.com", "2026-12-31", "2026-12-31T09:30:00Z", "https://x.org"];
+        let fine = [
+            "me@example.com",
+            "2026-12-31",
+            "2026-12-31T09:30:00Z",
+            "https://x.org",
+        ];
         let given = |at: usize, text: &str| {
             let mut all: Vec<Vec<String>> = fine.iter().map(|f| vec![f.to_string()]).collect();
             all[at] = vec![text.to_string()];
             form.content(&all)
         };
         assert!(given(0, fine[0]).is_ok());
-        for (at, wrong) in [(0, "me"), (0, "me@here"), (1, "31/12/2026"), (1, "2026-13-01"),
-                            (2, "2026-12-31"), (2, "2026-12-31T9"), (3, "example.com")] {
+        for (at, wrong) in [
+            (0, "me"),
+            (0, "me@here"),
+            (1, "31/12/2026"),
+            (1, "2026-13-01"),
+            (2, "2026-12-31"),
+            (2, "2026-12-31T9"),
+            (3, "example.com"),
+        ] {
             let error = given(at, wrong).unwrap_err();
             assert!(error.contains(" takes a"), "{wrong}: {error}");
         }
@@ -859,7 +883,10 @@ mod tests {
         );
         let params = serde_json::from_str::<Value>(&line).unwrap()["params"].clone();
         let (_, questions) = form(&params, &line).unwrap();
-        let headers: Vec<_> = questions.iter().map(|q| q.header.clone().unwrap()).collect();
+        let headers: Vec<_> = questions
+            .iter()
+            .map(|q| q.header.clone().unwrap())
+            .collect();
         assert_eq!(headers, ["b", "a"]);
     }
 
