@@ -15,8 +15,8 @@ function agent(page: Page, script: string) {
 }
 
 /** An integrated session in the remote project, on screen. */
-async function conversation(page: Page) {
-  await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+async function conversation(page: Page, open: string[] = [PROJECT]) {
+  await installFakeCore(page, { open, settings: { integrated: ["claude-code"] } });
   await page.goto("/");
   await page.getByTestId("start-agent").click();
   await startNew(page);
@@ -82,6 +82,42 @@ test.describe("a conversation on a machine out of reach", () => {
     await expect(page.getByTestId("composer-input")).not.toHaveAttribute("readonly", "");
   });
 
+  test("stops saying it works and takes no stop while the machine is away", async ({ page }) => {
+    await conversation(page);
+    await page.getByTestId("composer-input").fill("Run the suite");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("${H}"); f.think("${H}", "Running the suite");`);
+    await expect(page.getByTestId("stop")).toBeVisible();
+    await expect(page.getByTestId("now")).toBeVisible();
+    await tellRemote(page, dropped(HOST));
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+    await expect(page.getByTestId("send")).toBeDisabled();
+    await expect(page.getByTestId("now")).toHaveCount(0);
+    await page.getByTestId("composer-input").press("Escape");
+    expect(
+      await page.evaluate(() =>
+        (window as unknown as { __integrated: { calls: { method: string }[] } }).__integrated.calls.filter(
+          (call) => call.method === "interrupt",
+        ),
+      ),
+    ).toEqual([]);
+    await tellRemote(page, { host: HOST, state: "connected", resumed: true, ended: [] });
+    await expect(page.getByTestId("stop")).toBeVisible();
+    await expect(page.getByTestId("now")).toBeVisible();
+  });
+
+  test("that ended mid-turn while away no longer says it works", async ({ page }) => {
+    await conversation(page);
+    await page.getByTestId("composer-input").fill("Run the suite");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("${H}"); f.think("${H}", "Running the suite");`);
+    await tellRemote(page, dropped(HOST));
+    await tellRemote(page, { host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+    await expect(page.getByTestId("session-ended")).toContainText("Ended on lab while Chord was away.");
+    await expect(page.getByTestId("now")).toHaveCount(0);
+    await expect(page.getByTestId("stop")).toHaveCount(0);
+  });
+
   test("that ended while away says so on its row and its foot, with Resume", async ({ page }) => {
     await conversation(page);
     await tellRemote(page, dropped(HOST));
@@ -129,18 +165,34 @@ test.describe("a terminal on a machine out of reach", () => {
     await expect(strip).toHaveCount(0);
   });
 
-  test("whose earlier output the machine no longer keeps says so atop it", async ({ page }) => {
+  test("whose earlier output the machine no longer keeps gets what it still keeps, says so atop it, and lets go once typed in", async ({ page }) => {
     await terminal(page);
     const id = await page.evaluate(
       () => ((window as unknown as { __spawns: { ptyId: string }[] }).__spawns.at(-1) as { ptyId: string }).ptyId,
     );
     expect(id).toBe(`ssh://${HOST}#pty-1`);
-    await page.evaluate((pty) => (window as unknown as { __ptyTruncated: (id: string) => void }).__ptyTruncated(pty), id);
+    const truncated = (pty: string) =>
+      page.evaluate((one) => (window as unknown as { __ptyTruncated: (id: string) => void }).__ptyTruncated(one), pty);
+    const say = (text: string) =>
+      page.evaluate(([one, words]) => (window as unknown as { __say: (id: string, text: string) => void }).__say(one, words), [id, text]);
     const kept = page.getByTestId("terminal-kept");
+    // Falling behind a flood of its own output while connected says
+    // nothing.
+    await truncated(id);
+    await expect(kept).toHaveCount(0);
+    // Caught up after a resync: the terminal was reset and given the ring.
+    await tellRemote(page, dropped(HOST));
+    await truncated(id);
+    await say("what the ring still holds\r\n");
+    await tellRemote(page, { host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
     await expect(kept).toHaveText("Earlier output is no longer kept on lab");
+    await expect(page.locator(".xterm-rows").first()).toContainText("what the ring still holds");
     const box = await kept.boundingBox();
     const term = await page.getByTestId("terminal").first().boundingBox();
     expect(Math.abs(box!.y - term!.y)).toBeLessThan(2);
+    await page.locator(".xterm").first().click();
+    await page.keyboard.type("l");
+    await expect(kept).toHaveCount(0);
   });
 
   test("that ended while away ends, saying so", async ({ page }) => {
@@ -190,18 +242,117 @@ test.describe("letting go of a machine", () => {
 });
 
 test.describe("quitting with sessions running on a machine", () => {
-  test("says they keep running there, and offers to stop them first", async ({ page }) => {
-    await conversation(page);
+  const controls = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __windowControls?: string[] }).__windowControls ?? []);
+  const quit = (page: Page) => page.evaluate(() => (window as unknown as { __quit: () => void }).__quit());
+
+  async function working(page: Page, open: string[] = [PROJECT]) {
+    await conversation(page, open);
     await page.getByTestId("composer-input").fill("Run the suite");
     await page.keyboard.press("Enter");
     await agent(page, `f.startTurn("${H}");`);
-    await page.evaluate(() => (window as unknown as { __quit: () => void }).__quit());
+  }
+
+  test("says they keep running there, offers to stop them first, and quits once they stop", async ({ page }) => {
+    await working(page);
+    await quit(page);
     const sheet = page.getByTestId("close-window");
-    await expect(sheet).toContainText("Quit with 1 session running on lab?");
+    await expect(sheet).toContainText("Quit with 1 session running on lab?");
     await expect(sheet).toContainText("It keeps running on lab, and Chord picks it up when it opens again.");
     await expect(page.getByTestId("close-window-confirm")).toHaveText("Quit");
     await expect(page.getByTestId("close-window-stop-remote")).toHaveText("Stop them and quit");
     await page.getByTestId("close-window-stop-remote").click();
     expect(await remoteCalls(page)).toContain(`stop ${HOST}`);
+    await expect.poll(() => controls(page)).toEqual(["quit"]);
+  });
+
+  test("stays and says so where the machine does not stop them", async ({ page }) => {
+    await working(page);
+    await page.evaluate(() => ((window as unknown as { __stopFails: boolean }).__stopFails = true));
+    await quit(page);
+    await page.getByTestId("close-window-stop-remote").click();
+    await expect(page.getByTestId("close-window")).toContainText("They could not be stopped on lab.");
+    expect(await controls(page)).toEqual([]);
+    await page.getByTestId("close-window-confirm").click();
+    await expect.poll(() => controls(page)).toEqual(["quit"]);
+  });
+
+  test("offers no stop for a machine out of reach, and says why", async ({ page }) => {
+    await working(page);
+    await tellRemote(page, dropped(HOST));
+    await quit(page);
+    const sheet = page.getByTestId("close-window");
+    await expect(sheet).toContainText("lab is out of reach, so nothing there can be stopped from here.");
+    await expect(page.getByTestId("close-window-stop-remote")).toHaveCount(0);
+  });
+
+  test("says which stop here and which go on there, and offers to stop all", async ({ page }) => {
+    const here = "/home/ada/dev/here";
+    await working(page, [PROJECT, here]);
+    await page.locator(`[data-row="project:${here}"]`).hover();
+    await page.locator(`[data-row="project:${here}"]`).getByTestId("project-new-session").click();
+    await startNew(page);
+    await page.getByTestId("composer-input").filter({ visible: true }).fill("Build it");
+    await page.keyboard.press("Enter");
+    await agent(page, `f.startTurn("int-2");`);
+    await quit(page);
+    const sheet = page.getByTestId("close-window");
+    await expect(sheet).toContainText("Quit with 2 sessions running?");
+    await expect(sheet).toContainText("1 here is working and stops with the app. 1 on lab keeps running there");
+    await expect(page.getByTestId("close-window-stop-remote")).toHaveText("Stop all and quit");
+  });
+
+  test("asks nothing when what runs there is idle", async ({ page }) => {
+    await conversation(page);
+    await quit(page);
+    await expect.poll(() => controls(page)).toEqual(["quit"]);
+    await expect(page.getByTestId("close-window")).toHaveCount(0);
+  });
+});
+
+test.describe("a window that starts while a machine is away", () => {
+  test("shows it out of reach from the first moment, with Connect", async ({ page }) => {
+    await conversation(page);
+    await page.evaluate((host) => localStorage.setItem("fake.remoteStates", JSON.stringify([{ host, state: "disconnected" }])), HOST);
+    await page.reload();
+    await expect(page.getByTestId("reach-line")).toContainText("Disconnected from lab. Its sessions keep running there.");
+    await expect(page.getByTestId("reach-action")).toHaveText("Connect");
+    await expect(page.getByTestId("session-off")).toHaveText("Disconnected");
+    await expect(page.getByTestId("composer-input")).toHaveAttribute("readonly", "");
+  });
+});
+
+test.describe("terminals on a machine across a restart", () => {
+  const spawns = (page: Page) =>
+    page.evaluate(() => ((window as unknown as { __spawns?: unknown[] }).__spawns ?? []).length);
+  const reattached = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __reattached?: string[] }).__reattached ?? []);
+
+  test("a terminal session is shown again with what the machine still keeps, not started again", async ({ page }) => {
+    await terminal(page);
+    expect(await spawns(page)).toBe(1);
+    await page.reload();
+    await expect(page.getByTestId("session-row")).toHaveCount(1);
+    await expect.poll(() => reattached(page)).toEqual([`ssh://${HOST}#pty-1`]);
+    await expect(page.locator(".xterm-rows").first()).toContainText(`kept on the machine: ssh://${HOST}#pty-1`);
+    expect(await spawns(page)).toBe(0);
+  });
+
+  test("a shell is shown again in its panel", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT] });
+    await page.goto("/");
+    const pane = page.locator("section[data-pane='agent']");
+    await expect(pane).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+j");
+    const rows = page.locator("[data-testid='terminal-row']");
+    await expect(rows).toHaveCount(1);
+    await page.reload();
+    await expect(pane).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+j");
+    await expect(rows).toHaveCount(1);
+    await expect.poll(() => reattached(page)).toEqual([`ssh://${HOST}#pty-1`]);
+    await expect(page.locator("section[data-pane='terminal'] .xterm-rows").first()).toContainText(
+      `kept on the machine: ssh://${HOST}#pty-1`,
+    );
   });
 });

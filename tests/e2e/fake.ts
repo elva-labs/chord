@@ -412,6 +412,12 @@ export async function installFakeCore(
         const host = project?.startsWith("ssh://") ? project.slice(6).split(/[/#]/)[0] : null;
         return host === null ? id : `ssh://${host}#${id}`;
       };
+      // A pty on another machine is kept there, past a reload.
+      const keepRemote = (id: string) => {
+        if (!id.startsWith("ssh://")) return;
+        const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
+        localStorage.setItem("fake.remotePtys", JSON.stringify([...kept, id]));
+      };
       const remoteCalls = () =>
         ((window as unknown as { __remoteCalls?: string[] }).__remoteCalls ??= []);
       const remoteState = () =>
@@ -456,7 +462,12 @@ export async function installFakeCore(
         );
       }
 
-      let ptyCount = 0;
+      // Past a reload, numbering goes on after the ptys still kept on
+      // other machines, so none is named twice.
+      let ptyCount = Math.max(
+        0,
+        ...(JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]") as string[]).map((id) => Number(id.split("pty-")[1]) || 0),
+      );
       // The agents spawned in a pty, which a kill ends as the core says it
       // does: once the process has gone, through onSessionEnded.
       const agentPtys = new Set<string>();
@@ -1575,6 +1586,7 @@ export async function installFakeCore(
             integrated().terminalResume(spawnOptions.session, spawnOptions.bringBack === true);
           const ptyId = ptyOn(spawnOptions.project, `pty-${++ptyCount}`);
           agentPtys.add(ptyId);
+          keepRemote(ptyId);
           // Antigravity CLI mints its own id, which the core hands the row
           // only once the agent has told it, through `__identify`.
           const minted = spawnOptions.agent === "antigravity" && spawnOptions.session === undefined;
@@ -1593,6 +1605,17 @@ export async function installFakeCore(
             w.__outputs?.[id]?.(new TextEncoder().encode(text));
           return { ptyId, sessionId: minted ? null : sessionId };
         },
+        // A pty on another machine runs on there across a reload, in
+        // `fake.remotePtys`, and is taken up again with what its ring
+        // still holds; one not there is gone.
+        ptyReattach: async (id: string, onOutput: (bytes: Uint8Array) => void) => {
+          const kept: string[] = JSON.parse(localStorage.getItem("fake.remotePtys") ?? "[]");
+          if (!kept.includes(id)) throw new Error(`no such session: ${id}`);
+          const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void>; __reattached?: string[] };
+          (w.__outputs ??= {})[id] = onOutput;
+          (w.__reattached ??= []).push(id);
+          setTimeout(() => onOutput(new TextEncoder().encode(`kept on the machine: ${id}\r\n$ `)), 20);
+        },
         // A shell draws its prompt a moment after it is up.
         spawnShell: async (
           options: { project?: string },
@@ -1600,6 +1623,7 @@ export async function installFakeCore(
         ) => {
           setTimeout(() => onOutput(new TextEncoder().encode("$ ")), 20);
           const ptyId = ptyOn(options.project, `pty-${++ptyCount}`);
+          keepRemote(ptyId);
           const w = window as unknown as { __outputs?: Record<string, (bytes: Uint8Array) => void> };
           (w.__outputs ??= {})[ptyId] = onOutput;
           return ptyId;
@@ -2490,7 +2514,13 @@ export async function installFakeCore(
         },
         remoteStopSessions: async (host: string) => {
           remoteCalls().push(`stop ${host}`);
+          if ((window as unknown as { __stopFails?: boolean }).__stopFails === true)
+            throw new Error(`Reconnecting to ${host}.`);
         },
+        // Where each machine stands as the window starts, for a window
+        // loaded while one is away: a test puts it in `fake.remoteStates`
+        // before it loads.
+        remoteStates: async () => JSON.parse(localStorage.getItem("fake.remoteStates") ?? "[]"),
         onRemoteState: async (handler: (state: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__remoteState =
             handler;
