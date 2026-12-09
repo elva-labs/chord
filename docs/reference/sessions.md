@@ -1069,10 +1069,14 @@ does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
 where it takes them; a secret answer is typed hidden. A form an MCP
 server asks a Codex session to fill in docks as a question with one part
-per field, the first saying which server asks and what for: text and
-numbers are typed, yes or no and a list of values are picked. An answer
-the form does not take, such as a word where it wants a number, shows
-why under the question, which stays open. Skip declines the form. A form
+per field, each saying which server asks, and the first what for: text and
+numbers are typed, yes or no and a list of values are picked. A part says
+what its field takes where the form sets it: a number's range, how long
+text may be, how many picks, or a format such as a date or an email
+address. A field's chip shows its title cut to 28 characters, and the
+question reads it whole. An answer the form does not take, such as a word
+where it wants a number, or text that is plainly not the date asked for,
+shows why under the question, which stays open. Skip declines the form. A form
 of a kind the dock cannot show, and a request to open a page, are
 declined with a note in the conversation that says so. A Codex MCP server
 that needs signing in again says so in a note with the command to run in

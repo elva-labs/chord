@@ -1585,9 +1585,14 @@ A form an MCP server asks a Codex session to show is a question event,
 one question per field, in the order the server lists them. A field of
 text or a number takes the user's own words, a yes or no field offers Yes
 and No, and a field with a list of values offers their titles, one or
-more picked. A form with no fields offers only Continue. Answers the form
-does not take, a word where it wants a number or text too long, are turned
-back with why, and the question stays open. Declining the question
+more picked. Every question opens with the MCP server that asks, and says
+what its field takes where the form sets it: a number's range, the length
+of text, how many picks, or the format of a date, a date and time, an
+email address or a web address. A form with no fields offers only
+Continue. Answers the form does not take, a word where it wants a number,
+text too long, a whole number too large to send exactly, or text plainly
+not in the format asked for, are turned back with why, and the question
+stays open. Declining the question
 declines the form, and a message sent while it waits, or the turn ending,
 puts it away unanswered. A form with a field of another kind, more than
 16 fields or 64 choices, or choices that read alike, and a request to open
