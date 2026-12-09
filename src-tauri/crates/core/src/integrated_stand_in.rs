@@ -3104,8 +3104,13 @@ impl crate::events::Sink for Both {
 #[test]
 fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
     use crate::hub::{testing::Stuck, Hub, Limits};
+    let limit = 4096;
     // More pieces than the outbox lets wait before it stops reading the
     // agent, so a hub that waited on its client would hold the turn up.
+    // How many of them reach the hub depends on how far the sink lags, so
+    // the whole message after them is what is sure to fill the client's
+    // queue: whole events are never left out.
+    let whole = "word ".repeat(limit);
     let pieces: Vec<String> = (0..OUTBOX_FULL * 3)
         .map(|n| format!(r#"say {{"type":"stream_event","event":{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"piece {n} "}}}},"parent_tool_use_id":null}}"#))
         .collect();
@@ -3118,13 +3123,13 @@ fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
         r#"say {"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null}"#,
         &pieces.join("\n"),
         r#"say {"type":"stream_event","event":{"type":"content_block_stop","index":0},"parent_tool_use_id":null}"#,
-        r#"say {"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"done"}]},"parent_tool_use_id":null}"#,
+        &format!(r#"say {{"type":"assistant","message":{{"id":"m1","content":[{{"type":"text","text":"{whole}"}}]}},"parent_tool_use_id":null}}"#),
         DONE,
         "drain",
     ]
     .join("\n");
     let hub = Hub::new(Limits {
-        queue_bytes: 4096,
+        queue_bytes: limit,
         ..Limits::default()
     });
     let stuck = Stuck::default();
