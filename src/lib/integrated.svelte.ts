@@ -477,6 +477,7 @@ function isWork(body: IntegratedEventBody): boolean {
     case "limitReached":
     case "context":
     case "notice":
+    case "mcpSignIn":
     case "retrying":
     case "skipped":
     case "turnEnded":
@@ -3244,6 +3245,41 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined)
     .catch((error) => link.conversation.answering(request, false, message(error)));
+}
+
+/** Opens the page an MCP server asked the user to open, in the browser,
+    and once it is open lets the server go on. A page that does not open
+    leaves the request waiting, with why. */
+export function openPage(key: string, request: string, page: string) {
+  const link = links.get(key);
+  if (link === undefined || link.handle === null) return;
+  link.conversation.answering(request, true);
+  core()
+    .openUrl(page)
+    .then(
+      () => answer(key, request, "allow"),
+      (error) => link.conversation.answering(request, false, `The page did not open: ${message(error)}`),
+    );
+}
+
+/** The sign-ins asked for and not yet answered, by session and server. */
+const signingIn = new Set<string>();
+
+/** Signs in again to the MCP server named, in the browser: the agent gives
+    the page, which opens here, and its note tells how it ends. One that
+    cannot begin says why on the same note. */
+export function signInToServer(key: string, server: string) {
+  const link = links.get(key);
+  const handle = link?.handle ?? null;
+  const asked = `${key}\n${server}`;
+  if (link === undefined || handle === null || signingIn.has(asked)) return;
+  signingIn.add(asked);
+  const failed = (error: unknown) =>
+    link.conversation.apply({ type: "mcpSignIn", server, state: "failed", error: message(error) });
+  core()
+    .integratedSignIn(handle, server)
+    .then((page) => core().openUrl(page).catch(failed), failed)
+    .finally(() => signingIn.delete(asked));
 }
 
 /** The questions the user's own message would answer, by request: those

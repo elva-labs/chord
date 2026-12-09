@@ -55,6 +55,7 @@ describe("the seam's integrated sessions", () => {
     await seam.integratedStopCommand("int-1", M3);
     await seam.integratedCompact("int-1");
     await seam.integratedCompact("int-1", "keep the API notes");
+    await seam.integratedSignIn("int-1", "linear");
     await seam.integratedAnswer("int-1", "r-1", "deny", "not that");
     await seam.integratedAnswer("int-1", "r-2", "allowSession");
     await seam.integratedReply("int-1", "q-1", [["Red"], ["my own words"]]);
@@ -108,6 +109,7 @@ describe("the seam's integrated sessions", () => {
       ["integrated_stop_command", { id: "int-1", command: M3 }],
       ["integrated_compact", { id: "int-1", instructions: null }],
       ["integrated_compact", { id: "int-1", instructions: "keep the API notes" }],
+      ["integrated_sign_in", { id: "int-1", server: "linear" }],
       [
         "integrated_answer",
         { id: "int-1", request: "r-1", choice: "deny", message: "not that" },

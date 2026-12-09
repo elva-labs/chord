@@ -37,6 +37,7 @@ export type IntegratedCall =
   | { method: "trust"; options: IntegratedTrustOptions }
   | { method: "signIn"; options: SignInOptions }
   | { method: "signInCancel"; id: string }
+  | { method: "serverSignIn"; id: string; server: string }
   | {
       method: "send";
       id: string;
@@ -140,6 +141,10 @@ export interface FakeIntegrated {
   holdReady: boolean;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
+  /** The page a sign-in to an MCP server hands the window, and the refusal
+      it fails with instead, while that is set. */
+  serverSignInPage: string;
+  serverSignInRefusal: string | null;
 
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
@@ -170,6 +175,9 @@ export interface FakeIntegrated {
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
       that names no message. Codex takes no instructions for it. */
   compact(id: string, instructions?: string): void;
+  /** Starts signing in again to an MCP server, as Codex does: the page to
+      open, with the note turned to signing in. */
+  serverSignIn(id: string, server: string): string;
   /** Sends the waiting messages now, refused as the core refuses it: a
       holding agent, or one shaped as Codex, has them steered into its
       turn and taken, in order, saying it delivers them; another has its
@@ -964,6 +972,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     handed: [],
     holdReady: false,
     compactRefusal: null,
+    serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
+    serverSignInRefusal: null,
     holdSteers: false,
     withdrawAnswer: null,
 
@@ -1200,6 +1210,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       later(() => {
         if (!session.turn) compactNow(id);
       });
+    },
+
+    serverSignIn(id, server) {
+      live(id);
+      fake.calls.push({ method: "serverSignIn", id, server });
+      if (fake.serverSignInRefusal !== null) {
+        fake.emit(id, { type: "mcpSignIn", server, state: "failed", error: fake.serverSignInRefusal });
+        throw new Error(fake.serverSignInRefusal);
+      }
+      fake.emit(id, { type: "mcpSignIn", server, state: "signingIn" });
+      return fake.serverSignInPage;
     },
 
     answer(id, request, choice, message) {
