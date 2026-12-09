@@ -212,6 +212,10 @@ pub struct Attached {
 pub struct Hub {
     limits: Limits,
     state: Mutex<State>,
+    /// Held from working out the files to watch or a pty's size under the
+    /// state lock until the core has them, so what is applied last is what
+    /// was worked out last. Taken before the state lock, never under it.
+    applying: Mutex<()>,
     /// What each start said of what it started, once the core is made.
     starts: std::sync::OnceLock<Arc<crate::running::Running>>,
     /// The core the hub serves, for what it does once a client has gone.
@@ -340,6 +344,7 @@ impl Hub {
                 watched: HashMap::new(),
                 sizes: HashMap::new(),
             }),
+            applying: Mutex::new(()),
             starts: std::sync::OnceLock::new(),
             core: std::sync::OnceLock::new(),
             me: me.clone(),
@@ -348,6 +353,12 @@ impl Hub {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("hub lock")
+    }
+
+    fn apply(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.applying
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Gives the hub the core it serves: what each start said of what it
@@ -361,6 +372,7 @@ impl Hub {
     /// Keeps the files `client`'s viewer shows and watches every client's.
     fn watch_shown(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
         let shown: ShownParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let _applying = self.apply();
         let union = {
             let mut state = self.lock();
             let Some(key) = state.clients.get(&client).map(key_of) else {
@@ -380,6 +392,7 @@ impl Hub {
     /// it is drawn at another's.
     fn pty_resize(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
         let asked: ResizeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let _applying = self.apply();
         let (applied, runs) = {
             let mut state = self.lock();
             let Some((key, who)) = state
@@ -426,6 +439,7 @@ impl Hub {
     /// watched, and their sizes of each pty, where a pty that ran at one
     /// goes to the size of the window that set one latest.
     fn forget_gone(&self) {
+        let _applying = self.apply();
         let (union, resized) = {
             let mut state = self.lock();
             let mut there: Vec<String> = state.clients.values().map(key_of).collect();
