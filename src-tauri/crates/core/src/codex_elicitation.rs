@@ -22,6 +22,9 @@ const CHOICES_KEEP: usize = 64;
 /// How long the words of a question or a choice may be, in bytes.
 const WORDS_KEEP: usize = 1000;
 
+/// How many characters of a field's title its chip shows.
+const CHIP_KEEP: usize = 28;
+
 /// The one answer to a form with no fields.
 const GO_ON: &str = "Continue";
 const YES: &str = "Yes";
@@ -117,14 +120,20 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
         let (takes, options) = takes(property)?;
         // Every question says who asks, since a server's words can read
         // as anyone's.
-        let body = description.unwrap_or_else(|| label.clone());
+        let (chip, short) = chip(&label);
+        let body = match description {
+            // A title the chip cuts short is read whole in the question.
+            Some(description) if short => sentences(&label, &description),
+            Some(description) => description,
+            None => label.clone(),
+        };
         let question = match (at, &message) {
             (0, Some(_)) => sentences(&lead, &body),
             _ => format!("{asker}: {body}"),
         };
         let multiple = matches!(takes, Takes::Pick { multiple: true, .. });
         questions.push(Question {
-            header: Some(label.clone()),
+            header: Some(chip),
             question,
             other: options.is_empty(),
             options,
@@ -238,6 +247,15 @@ fn strings(list: &Value) -> Option<Vec<String>> {
         .iter()
         .map(|each| each.as_str().map(str::to_string))
         .collect()
+}
+
+/// A title short enough for a chip, and whether it was cut to be.
+fn chip(title: &str) -> (String, bool) {
+    if title.chars().count() <= CHIP_KEEP {
+        return (title.to_string(), false);
+    }
+    let kept: String = title.chars().take(CHIP_KEEP - 1).collect();
+    (format!("{}\u{2026}", kept.trim_end()), true)
 }
 
 /// Two pieces of text as sentences, the first ended where it is not.
@@ -600,6 +618,21 @@ mod tests {
             form.content(&answers(&[&["main"]])).unwrap(),
             json!({"branch": " main"})
         );
+    }
+
+    #[test]
+    fn a_long_title_is_cut_in_its_chip_and_read_whole_in_the_question() {
+        let title = "The name of the release branch to tag";
+        let (_, questions) = drawn(json!({"type": "object", "properties": {
+            "branch": {"type": "string", "title": title, "description": "Where to tag"}
+        }}))
+        .unwrap();
+        let chip = questions[0].header.clone().unwrap();
+        assert_eq!(chip, "The name of the release bra\u{2026}");
+        assert_eq!(chip.chars().count(), CHIP_KEEP);
+        assert!(questions[0]
+            .question
+            .ends_with("The name of the release branch to tag. Where to tag"));
     }
 
     #[test]
