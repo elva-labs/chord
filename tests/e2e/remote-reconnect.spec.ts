@@ -518,6 +518,7 @@ test.describe("another computer connected to the machine", () => {
     await sized(STUDIO, 60, 12);
     const strip = page.getByTestId("terminal-sized");
     await expect(strip).toHaveText("Sized for the window on studio.Fit here");
+    await expect(strip).toHaveAccessibleName("Sized for the window on studio. Fit here");
     await expect.poll(grid).toEqual([60, 12]);
     // Fit here tells the machine this window's size, as used here.
     await strip.getByText("Fit here").click();
@@ -534,6 +535,52 @@ test.describe("another computer connected to the machine", () => {
     await expect.poll(async () => (await here()).length).toBe(2);
     await page.keyboard.type("l");
     await expect.poll(async () => (await here()).length).toBe(3);
+  });
+
+  test("taller on studio than this pane, keeps the cursor's row in sight above the strip", async ({ page }) => {
+    await terminal(page);
+    await studioJoins(page);
+    const id = `ssh://${HOST}#pty-1`;
+    const rows = await page.evaluate(
+      () =>
+        Object.values(
+          (window as unknown as { __CHORD_TERMINALS__: Record<string, { rows: number }> }).__CHORD_TERMINALS__,
+        )[0].rows,
+    );
+    await page.evaluate(
+      ({ id, rows }) =>
+        (window as unknown as { __ptySized: (sized: unknown) => void }).__ptySized({
+          id,
+          cols: 80,
+          rows: rows + 30,
+          by: { client: "c-studio", label: "studio" },
+        }),
+      { id, rows },
+    );
+    await expect(page.getByTestId("terminal-sized")).toBeVisible();
+    await expect(page.getByTestId("terminal-sized")).toHaveAccessibleName("Sized for the window on studio. Fit here");
+    const lines = Array.from({ length: rows + 28 }, (_, at) => `line ${at + 1}`).join("\r\n");
+    await page.evaluate(
+      ({ id, text }) => (window as unknown as { __say: (id: string, text: string) => void }).__say(id, text),
+      { id, text: `${lines}\r\n$ ` },
+    );
+    const inSight = () =>
+      page.evaluate(() => {
+        const t = Object.values(
+          (
+            window as unknown as {
+              __CHORD_TERMINALS__: Record<string, { rows: number; buffer: { active: { cursorY: number } } }>;
+            }
+          ).__CHORD_TERMINALS__,
+        )[0];
+        const screen = document.querySelector(".xterm-screen")!.getBoundingClientRect();
+        const row = screen.height / t.rows;
+        const bottom = screen.top + (t.buffer.active.cursorY + 1) * row;
+        const strip = document.querySelector("[data-testid='terminal-sized']")!.getBoundingClientRect();
+        const pane = document.querySelector("[data-testid='terminal']")!.getBoundingClientRect();
+        return t.buffer.active.cursorY > 20 && bottom <= strip.top + 1 && bottom - row >= pane.top;
+      });
+    await expect.poll(inSight).toBe(true);
   });
 
   test("a window that only measured learns from the machine it is sized for another", async ({ page }) => {

@@ -285,6 +285,8 @@
       }
     });
 
+    terminal.onCursorMove(keepCursorInSight);
+    terminal.onResize(keepCursorInSight);
     terminal.onTitleChange((title) => onTitle?.(title));
     // BEL is how Claude Code asks for attention; OSC 9 and OSC 777 are the
     // terminal notifications Codex sends. All three mean the same here.
@@ -351,6 +353,37 @@
     }
   }
 
+  /** The rows a grid drawn at a taller window's size is moved up by, so
+      the cursor's row stays in sight above the strip, as tmux scrolls a
+      smaller client's view with the cursor. */
+  let shift = $state(0);
+  /** The height of one row as drawn, in pixels. */
+  let rowHeight = $state(0);
+
+  /** Moves a grid taller than this pane only as far as keeps the cursor
+      in sight, and puts a grid that fits back where it was. */
+  function keepCursorInSight() {
+    const own = terminal !== null && elsewhereSize !== null ? ownGrid() : null;
+    if (terminal === null || own === null) {
+      shift = 0;
+      return;
+    }
+    // The strip along the foot covers a row.
+    const room = Math.max(1, own.rows - 1);
+    const over = terminal.rows - room;
+    if (over <= 0) {
+      shift = 0;
+      return;
+    }
+    const cursor = terminal.buffer.active.cursorY;
+    let next = shift;
+    if (cursor < next) next = cursor;
+    if (cursor >= next + room) next = cursor - room + 1;
+    shift = Math.min(over, Math.max(0, next));
+    const screen = host.querySelector(".xterm-screen");
+    if (screen instanceof HTMLElement && terminal.rows > 0) rowHeight = screen.clientHeight / terminal.rows;
+  }
+
   function measure() {
     if (!fit || !terminal || !active || sliding()) return;
     const own = ownGrid();
@@ -361,6 +394,7 @@
     } else {
       fit.fit();
     }
+    keepCursorInSight();
     if (own.cols === sent.cols && own.rows === sent.rows) return;
     sent = own;
     tell(own, false);
@@ -510,7 +544,13 @@
 {#if off !== null && active}
   <p class="strip" data-testid="terminal-off">{off}</p>
 {:else if elsewhereSize !== null && active}
-  <button type="button" class="strip sized" data-testid="terminal-sized" onclick={fitHere}>
+  <button
+    type="button"
+    class="strip sized"
+    data-testid="terminal-sized"
+    aria-label="Sized for the window on {elsewhereSize.label}. Fit here"
+    onclick={fitHere}
+  >
     Sized for the window on {elsewhereSize.label}.<span class="fit">Fit here</span>
   </button>
 {/if}
@@ -523,6 +563,7 @@
   }}
   class:off={off !== null}
   class:elsewhere={elsewhereSize !== null}
+  style:--shift={shift > 0 ? `${shift * rowHeight}px` : null}
   class:with-kept={kept !== null}
   class:hidden={!active}
   class:target={drops.over === id}
@@ -607,6 +648,10 @@
     margin-left: 6px;
     color: var(--accent);
     font-weight: 500;
+  }
+
+  .term.elsewhere :global(.xterm) {
+    transform: translateY(calc(-1 * var(--shift, 0px)));
   }
 
   .term.elsewhere :global(.xterm-screen) {
