@@ -330,7 +330,8 @@ machine keeps them. They ask by the same rule, and the question says they
 keep running there and that Chord picks them up when it opens again,
 beside what here stops with the app. Its answers are Quit, Stop them and
 quit, which ends them on that machine first, or Stop all and quit when
-some run here too, and Cancel. See [remote](remote.md#when-the-connection-goes-away).
+some run here too, and Cancel. A machine out of reach is offered no stop,
+and the question says so. See [remote](remote.md#when-the-connection-goes-away).
 
 On Windows and Linux the shortcut is <kbd>Ctrl</kbd><kbd>W</kbd> outside a
 terminal, which keeps it, since it deletes a word there;

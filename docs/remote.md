@@ -224,6 +224,19 @@ every 30 seconds after that. It tries again at once when the computer
 wakes, when its network changes, and when the user presses Try now. While
 the computer has no network at all it waits for one rather than trying.
 
+A connection that dropped while the computer slept often still looks open
+when it wakes, since ssh notices a dead connection only after a minute or
+more. So on waking the desktop asks every connected machine to answer
+within 3 seconds, and takes one that does not for lost, which starts its
+tries at once. macOS says when it wakes. Linux and Windows say nothing an
+app can hear without more privileges, so there the desktop looks at the
+clocks every 5 seconds and counts a look that comes 10 seconds or more late
+as a wake. That hears a wake up to 5 seconds after it, also takes the clock
+being set forward for one, and cannot tell a wake the system made for
+upkeep from one with a user at it; an extra check of the connections is
+all either costs. Connect in the remote picker on a machine that was let
+go of tries it as Try now does, and keeps trying if that first try fails.
+
 Each try opens a new process and sends a `hello` naming the daemon's run
 it was connected to and the last event it heard. When the daemon is the
 same run and still keeps every event after that one, it sends them, and
@@ -243,7 +256,12 @@ terminal is then reset, put back into the modes the program had set
 before the kept bytes start, such as the alternate screen, mouse reporting
 and bracketed paste, and given the bytes from the oldest kept, starting at
 a point between two escape sequences. A line atop it says the earlier
-output is no longer kept.
+output is no longer kept, until the user types in the terminal. A terminal
+that falls behind its own output while connected, such as one printing a
+large file, is reset the same way but says nothing. The modes put back are
+those named; the scroll region, origin mode and a line-drawing character
+set are not, so a program that set them draws plain letters for its lines
+until it next redraws.
 
 While a machine is out of reach its rows are dimmed and say Reconnecting,
 the conversation stays readable but takes no message, its terminals take
@@ -255,7 +273,24 @@ trying until the user connects again, and Stop sessions, which asks first
 and then ends every session and terminal on the machine. Quitting the app
 asks first when a session there is working or waiting on the user, or a
 shell there is busy, and offers to stop them there before quitting; idle
-ones are left to the daemon's idle limit.
+ones are left to the daemon's idle limit. The stop is offered only for a
+machine in reach, and the question says when one is not. Where a machine
+does not say it stopped them within 10 seconds, the question stays and says
+so rather than quitting.
+
+A window that opens or loads while a machine is out of reach asks the
+desktop where it stands, so it shows the machine as Reconnecting or
+Disconnected from the start.
+
+## When the app opens again
+
+Conversations on another machine are taken up again by their handle, as
+after a reload. Terminal sessions and shells there are kept on record with
+their pty, and when the app or the window opens they are shown again with
+what the machine still keeps of their output, rather than resumed or
+started anew, so a dev server left running in a shell is in reach again. A
+terminal the machine no longer runs leaves its row to be resumed, and its
+shell goes.
 
 ## What is not there yet
 
