@@ -1258,6 +1258,9 @@ struct AppServer {
     project: PathBuf,
     /// The thread to resume, or None for a fresh one.
     resume: Option<String>,
+    /// The thread a fresh one forks from, and the last of its turns the
+    /// fork keeps; all of them when None.
+    fork: Option<(String, Option<String>)>,
     start_model: Option<String>,
     start_mode: Option<String>,
     start_effort: Option<String>,
@@ -2003,6 +2006,9 @@ impl AppServer {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
+            fork: launch
+                .fork
+                .map(|from| (from.to_string(), launch.resume_at.map(str::to_string))),
             // Codex's own default model, the one model it names, is no
             // model to the app server, which reads it as one of that name.
             start_model: launch
@@ -2186,6 +2192,13 @@ impl AppServer {
             // The window reads past turns from the transcript.
             params["excludeTurns"] = json!(true);
         }
+        if let Some((from, last)) = &self.fork {
+            params["threadId"] = json!(from);
+            params["excludeTurns"] = json!(true);
+            if let Some(turn) = last {
+                params["lastTurnId"] = json!(turn);
+            }
+        }
         if let Some(model) = &self.start_model {
             params["model"] = json!(model);
         }
@@ -2257,7 +2270,9 @@ impl AppServer {
         if !config.is_empty() {
             params["config"] = Value::Object(config);
         }
-        let method = if self.resume.is_some() {
+        let method = if self.fork.is_some() {
+            "thread/fork"
+        } else if self.resume.is_some() {
             "thread/resume"
         } else {
             "thread/start"
@@ -2595,9 +2610,12 @@ impl AppServer {
                     self.introduce(out);
                 }
                 Err(error) => {
-                    let what = match &self.resume {
-                        Some(thread) => format!("Codex could not resume the thread {thread}"),
-                        None => "Codex could not start a thread".to_string(),
+                    let what = match (&self.fork, &self.resume) {
+                        (Some((from, _)), _) => format!("Codex could not fork the thread {from}"),
+                        (None, Some(thread)) => {
+                            format!("Codex could not resume the thread {thread}")
+                        }
+                        (None, None) => "Codex could not start a thread".to_string(),
                     };
                     out.fatal = Some((ErrorKind::Agent, format!("{what}: {error}")));
                 }

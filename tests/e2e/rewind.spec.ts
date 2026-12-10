@@ -116,16 +116,20 @@ test.describe("going back to an earlier message", () => {
     await field.press("Enter");
     const choices = page.getByTestId("back-choices");
     await expect(choices).toBeVisible();
-    await expect(choices.getByTestId("back-choices-head")).toContainText("Go back to before");
+    // Claude Code forks there too, so a new session is the second way.
+    await expect(choices.getByTestId("back-choices-head")).toContainText("Go back or fork, before");
     await expect(choices.getByTestId("back-choices-head")).toContainText("Add a retry with backoff for 503 and 429.");
     const rows = choices.getByTestId("back-choices-row");
-    await expect(rows).toHaveCount(3);
+    await expect(rows).toHaveCount(4);
     await expect(rows.nth(0)).toContainText("The conversation");
     await expect(rows.nth(0)).toHaveAttribute("aria-selected", "true");
-    await expect(rows.nth(1)).toContainText("The conversation and the files");
-    await expect(rows.nth(1)).toContainText("Also puts upload.ts back as it was, +8 −36.");
-    await expect(rows.nth(2)).toContainText("Only the files");
-    await expect(page.getByTestId("back-cost")).toHaveText("Claude Code starts again for this.");
+    await expect(rows.nth(1)).toContainText("A new session from here");
+    await expect(rows.nth(2)).toContainText("The conversation and the files");
+    await expect(rows.nth(2)).toContainText("Also puts upload.ts back as it was, +8 −36.");
+    await expect(rows.nth(3)).toContainText("Only the files");
+    await expect(page.getByTestId("back-cost")).toHaveText(
+      "Claude Code starts again for 1. 2 starts a second Claude Code session.",
+    );
     // Esc goes back to the list, and Enter forward again.
     await field.press("Escape");
     await expect(page.getByTestId("back-menu")).toBeVisible();
@@ -469,15 +473,16 @@ test.describe("going back to an earlier message", () => {
     await field.press("ArrowUp");
     await field.press("Enter");
     const rows = page.getByTestId("back-choices-row");
-    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText("The conversation");
+    await expect(rows.nth(1)).toContainText("A new session from here");
     await expect(page.getByTestId("back-cost")).toHaveText(
-      "Codex cannot put files back: they stay as they are now. Going back cannot be undone.",
+      "Codex cannot put files back: they stay as they are now. Going back cannot be undone. 2 starts a second Codex session.",
     );
     // Codex's going back cannot be undone: a digit marks it, Enter takes it.
     await field.press("1");
     await expect(page.getByTestId("back-choices")).toBeVisible();
-    await expect(page.getByTestId("back-choices").locator(".keys")).toContainText("↑ ↓ or 1 choose ↵ go back");
+    await expect(page.getByTestId("back-choices").locator(".keys")).toContainText("↑ ↓ or 1 2 choose ↵ go back");
     await field.press("Enter");
     await expect(page.getByTestId("user-message")).toHaveCount(1);
     await expect(field).toHaveValue("Add a retry with backoff for 503 and 429.");

@@ -358,6 +358,9 @@ export class Conversation {
   /** What the agent said of itself and what it offers, once ready, with
       its commands as they now are. */
   ready = $state<Ready | null>(null);
+  /** The models a fork's original offered, which name the models in the
+      thread it takes up until the fork is ready and offers its own. */
+  inheritedModels = $state<Ready["models"]>([]);
   settings = $state<IntegratedSettings>({ model: null, mode: null, effort: null });
   /** Whether the session reads only, as the core last said: the agent's
       own tools that change files are refused. */
@@ -455,6 +458,9 @@ export class Conversation {
   #laying = false;
   /** The conversation the item being laid was read from, where known. */
   #layingIn: string | null = null;
+  /** The conversation a fork's thread was copied from, until something is
+      said in the fork: its messages are the fork's own from then. */
+  #inherited: string | null = null;
   /** What the thread held before it went back, while that can be undone. */
   #before: {
     entries: Entry[];
@@ -863,6 +869,55 @@ export class Conversation {
   teamLine(text: string, at: number) {
     this.#changed();
     this.#push({ kind: "team", key: "", at, text });
+  }
+
+  /**
+   * Takes up what `from` holds as far as the message of the user's
+   * `before` names, or all of it, as a fork of it goes on from there: the
+   * messages, commands, turns and lines in its thread, copied, each
+   * message as one of `from`'s conversation until something is said in
+   * the fork, which keeps nothing of them before. Until the fork is ready,
+   * it shows the original's settings and names its models as the original
+   * did. Lines that only mark where
+   * `from` went back or was read again stay behind. Answers the key of the
+   * last entry taken, or null where none was.
+   */
+  inherit(from: Conversation, before: string | null): string | null {
+    const cut =
+      before === null ? -1 : from.entries.findIndex((entry) => entry.kind === "user" && entry.message === before);
+    const taken = (cut < 0 ? from.entries : from.entries.slice(0, cut)).filter(
+      (entry) => entry.kind !== "rewound" && entry.kind !== "reread",
+    );
+    const copy = <T>(value: T): T => structuredClone($state.snapshot(value)) as T;
+    const said = new Set(taken.flatMap((entry) => (entry.kind === "user" ? [entry.message] : [])));
+    const ran = new Set(taken.flatMap((entry) => (entry.kind === "command" ? [entry.command] : [])));
+    const ended = new Set(taken.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
+    this.#changed();
+    if (this.ready === null) {
+      this.inheritedModels = copy(from.ready?.models ?? from.inheritedModels);
+      this.settings = copy(from.settings);
+    }
+    this.entries = [...copy(taken), ...this.entries];
+    for (const id of said) {
+      const message = from.messages[id];
+      if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
+    }
+    for (const id of ran) {
+      const command = from.commands[id];
+      if (command !== undefined) this.commands[id] = copy(command);
+    }
+    for (const id of ended) {
+      const turn = from.turns[id];
+      if (turn !== undefined) this.turns[id] = copy(turn);
+    }
+    this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
+    this.#inherited = from.sessionId;
+    this.#turnCount = Math.max(this.#turnCount, ...ended);
+    for (const entry of this.entries) {
+      const n = Number(entry.key.slice(1));
+      if (Number.isFinite(n)) this.#entryCount = Math.max(this.#entryCount, n);
+    }
+    return taken.at(-1)?.key ?? null;
   }
 
   /** Going back can be undone from the line that marks it, or no longer. */
@@ -1556,6 +1611,19 @@ export class Conversation {
     if (message.goal === true) return;
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
+    if (!this.#laying) this.#adopt();
+  }
+
+  /** Something is said in a fork: the messages copied from the
+      conversation it was forked from stand in the fork's own conversation,
+      which the harness keeps from now, so they can be gone back to and
+      forked from there. */
+  #adopt() {
+    const from = this.#inherited;
+    if (from === null || this.sessionId === null) return;
+    this.#inherited = null;
+    for (const message of Object.values(this.messages))
+      if (message.conversationId === from) message.conversationId = this.sessionId;
   }
 
   /** Where a command stands. One that has begun stands in the thread once
@@ -1611,6 +1679,7 @@ export class Conversation {
     if (command.placed) return;
     command.placed = true;
     this.#push({ kind: "command", key: "", command: command.id });
+    if (!this.#laying) this.#adopt();
   }
 
   /** The commands that began while a turn ran take their place in the

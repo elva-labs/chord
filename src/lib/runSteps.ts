@@ -88,6 +88,37 @@ export function approvals(run: RunState, when: "plan" | "change"): { passed: num
 const times = (count: number) => (count === 1 ? "once" : count === 2 ? "twice" : `${count} times`);
 const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1);
 
+/** A number as a place in a series: 1st, 2nd, 3rd, 4th, 11th, 21st. */
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
+}
+
+/** The round of a gate the user allowed last, counted from its first: its
+    rounds and the rounds allowed past them. Null where none was allowed. */
+export function allowedRound(gate: RunGateState): number | null {
+  const allowed = gate.allowed ?? 0;
+  return allowed > 0 ? gate.gate.rounds + allowed : null;
+}
+
+/** Whether the round a gate's approver is at is one the user allowed: one
+    was, and the gate asked for changes as many times as its rounds. */
+export const inAllowedRound = (gate: RunGateState) =>
+  allowedRound(gate) !== null && !gate.atLimit && gate.asks >= gate.gate.rounds;
+
+/** The core's words on a gate, which name the user, as the user reads
+    them. */
+export function forYou(reason: string | null): string {
+  return (reason ?? "")
+    .replace("the gate waits for the user, who may allow another round or waive it", "the gate waits for you: allow another round or waive it")
+    .replace(/ in (a round|rounds) the user allowed;/, " in $1 you allowed;")
+    .replace(/^the user allowed /, "you allowed ");
+}
+
+/** The line the lead is sent as from the user once they allowed a round. */
+export const roundLine = (gate: RunGateState) => `I allowed ${gate.gate.who} another round on the ${gate.gate.when}.`;
+
 /** What the strip says is happening: who, and what they do. `who` is empty
     where the words are the core's own, and both are where nothing is left
     to say. `step` is null while the lead is not running. */
@@ -98,7 +129,7 @@ export function saying(run: RunState, step: Step | null, working: Working): { wh
   if (broken !== null) return { who: "", what: sentence(broken) };
   if (step === null) {
     const held = run.gates.find(holds);
-    return held === undefined ? { who: "Lead", what: "is not running" } : { who: "", what: sentence(held.reason) };
+    return held === undefined ? { who: "Lead", what: "is not running" } : { who: "", what: sentence(forYou(held.reason)) };
   }
   const plans = planner(run);
   const builds = builder(run);
@@ -111,10 +142,14 @@ export function saying(run: RunState, step: Step | null, working: Working): { wh
     const when = step === "planGates" ? "plan" : "change";
     const gates = gatesOn(run, when).filter(holds);
     const reading = gates.find((gate) => working.member(gate.gate.who));
-    if (reading !== undefined) return { who: reading.gate.who, what: `is reading the ${when}` };
+    if (reading !== undefined) {
+      const round = allowedRound(reading);
+      const what = `is reading the ${when}`;
+      return { who: reading.gate.who, what: round !== null && inAllowedRound(reading) ? `${what} in a ${ordinal(round)} round you allowed` : what };
+    }
     if (when === "plan" && writes && gates.some((gate) => gate.verdict?.approved === false))
       return { who: plans ?? "Lead", what: "is revising the plan" };
-    return { who: "", what: sentence(gates[0]?.reason ?? "") };
+    return { who: "", what: sentence(forYou(gates[0]?.reason ?? "")) };
   }
   if (step === "build") {
     const busy = builds === null ? working.lead : working.member(builds);

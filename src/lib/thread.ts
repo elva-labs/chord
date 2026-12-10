@@ -705,7 +705,7 @@ export function offeredModel(
 ): NonNullable<Conversation["ready"]>["models"][number] | null {
   if (model === null) return null;
   const words = model.toLowerCase().split(/[-_.\s]/);
-  const models = conversation.ready?.models ?? [];
+  const models = conversation.ready?.models ?? conversation.inheritedModels;
   return (
     models.find((option) => option.value === model) ??
     models.find((option) => option.value !== "default" && words.includes(option.value.toLowerCase())) ??
