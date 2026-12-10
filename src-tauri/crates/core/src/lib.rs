@@ -142,6 +142,7 @@ mod stream_bytes;
 pub mod styles;
 pub mod team;
 pub mod transcripts;
+pub mod tree_read;
 pub mod usage;
 pub mod user_command;
 pub mod version;

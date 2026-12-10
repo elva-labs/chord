@@ -14,6 +14,7 @@ git_diff
 git_files
 git_grep
 git_status
+git_tree
 git_unwatch
 git_watch
 goal_budget

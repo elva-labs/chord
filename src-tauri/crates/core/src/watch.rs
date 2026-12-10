@@ -343,7 +343,8 @@ fn debounce(
         let tree = |event: &notify::Result<Event>| {
             interesting(event) && !ignored.covers(event) && !shown.only_outside(event)
         };
-        let Some((worth_it, hits)) = gather(&first, &receiver, tree, &shown) else {
+        let every = |event: &notify::Result<Event>| ignored.heed(event);
+        let Some((worth_it, hits)) = gather(&first, &receiver, tree, every, &shown) else {
             return;
         };
 
@@ -372,19 +373,23 @@ fn debounce(
 /// Waits out the burst `first` opened: whether any event in it is worth a
 /// refresh, by `tree`, and the shown files it touched. `tree` is asked only
 /// until one event is worth it, since a build in a nested repository sends
-/// thousands. None when the watcher is gone.
+/// thousands; `every` sees each event before it. None when the watcher is
+/// gone.
 fn gather(
     first: &notify::Result<Event>,
     receiver: &Receiver<notify::Result<Event>>,
     tree: impl Fn(&notify::Result<Event>) -> bool,
+    every: impl Fn(&notify::Result<Event>),
     shown: &Shown,
 ) -> Option<(bool, Vec<PathBuf>)> {
     let started = std::time::Instant::now();
+    every(first);
     let mut worth_it = tree(first);
     let mut hits: Vec<PathBuf> = shown.hits(first);
     while started.elapsed() < MAX_WAIT {
         match receiver.recv_timeout(DEBOUNCE) {
             Ok(event) => {
+                every(&event);
                 worth_it = worth_it || tree(&event);
                 for hit in shown.hits(&event) {
                     if !hits.contains(&hit) {
@@ -403,16 +408,39 @@ fn gather(
 /// not refresh a pane that would show nothing new. Opening the repository
 /// once per watch rather than per event, because the answer for a path does
 /// not change often and the events come in bursts.
+///
+/// The ignored folders found so far are kept, so the thousands of events a
+/// build writes into one are dismissed by their path without asking git
+/// again. A change to a `.gitignore` forgets them.
 struct Ignored {
     root: PathBuf,
     repo: Option<Repository>,
+    folders: std::cell::RefCell<HashSet<PathBuf>>,
 }
 
 impl Ignored {
     fn for_root(root: &Path) -> Self {
+        Self::with(root, Repository::open(root).ok())
+    }
+
+    fn with(root: &Path, repo: Option<Repository>) -> Self {
         Self {
             root: root.to_path_buf(),
-            repo: Repository::open(root).ok(),
+            repo,
+            folders: std::cell::RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// Forgets the ignored folders when the event touches a `.gitignore`,
+    /// which can change which folders are.
+    fn heed(&self, event: &notify::Result<Event>) {
+        let Ok(event) = event else { return };
+        if event
+            .paths
+            .iter()
+            .any(|path| path.file_name().is_some_and(|name| name == ".gitignore"))
+        {
+            self.folders.borrow_mut().clear();
         }
     }
 
@@ -445,8 +473,42 @@ impl Ignored {
         if inside_git(relative) {
             return relative.starts_with(".git/worktrees");
         }
-        self.nested_repository(repo, relative)
-            || repo.status_should_ignore(relative).unwrap_or(false)
+        if self.in_ignored_folder(relative) {
+            return true;
+        }
+        if self.nested_repository(repo, relative) {
+            return true;
+        }
+        if !repo.status_should_ignore(relative).unwrap_or(false) {
+            return false;
+        }
+        self.keep_ignored_folder(repo, relative);
+        true
+    }
+
+    fn in_ignored_folder(&self, relative: &Path) -> bool {
+        let folders = self.folders.borrow();
+        !folders.is_empty()
+            && relative
+                .ancestors()
+                .skip(1)
+                .any(|dir| folders.contains(dir))
+    }
+
+    /// Keeps the outermost ignored folder an ignored path is in, if any.
+    fn keep_ignored_folder(&self, repo: &Repository, relative: &Path) {
+        let mut outer: Vec<&Path> = relative
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| !dir.as_os_str().is_empty())
+            .collect();
+        outer.reverse();
+        if let Some(folder) = outer
+            .into_iter()
+            .find(|dir| repo.status_should_ignore(dir).unwrap_or(false))
+        {
+            self.folders.borrow_mut().insert(folder.to_path_buf());
+        }
     }
 
     fn nested_repository(&self, repo: &Repository, relative: &Path) -> bool {
@@ -583,6 +645,26 @@ mod tests {
         assert!(!ignored.covers(&event(&[dir.join("target/x"), dir.join("src/main.rs")])));
     }
 
+    // A build writes thousands of files into one ignored folder: once the
+    // folder is known, git is not asked about the rest, and a change to a
+    // .gitignore forgets what was known.
+    #[test]
+    fn an_ignored_folder_is_known_by_its_path_until_a_gitignore_changes() {
+        let dir = repo_with_ignore("ignored-folder");
+        std::fs::create_dir_all(dir.join("target/debug/deps")).unwrap();
+        let ignored = Ignored::for_root(&dir);
+        assert!(ignored.covers(&event(&[dir.join("target/debug/deps/one.o")])));
+        assert!(ignored.folders.borrow().contains(Path::new("target")));
+        assert!(ignored.in_ignored_folder(Path::new("target/release/two.o")));
+        assert!(!ignored.in_ignored_folder(Path::new("src/main.rs")));
+
+        // The folder is no longer ignored once the rule goes, and is seen.
+        std::fs::write(dir.join(".gitignore"), "").unwrap();
+        ignored.heed(&event(&[dir.join(".gitignore")]));
+        assert!(ignored.folders.borrow().is_empty());
+        assert!(!ignored.covers(&event(&[dir.join("target/debug/deps/one.o")])));
+    }
+
     // A commit in a plain repository writes only under .git, which git itself
     // reports as ignored.
     #[test]
@@ -597,10 +679,7 @@ mod tests {
     #[test]
     fn without_a_repository_nothing_is_covered() {
         let dir = Scratch::new("watch-norepo");
-        let ignored = Ignored {
-            root: dir.to_path_buf(),
-            repo: None,
-        };
+        let ignored = Ignored::with(&dir, None);
         assert!(!ignored.covers(&event(&[dir.join("target/debug/app")])));
         assert!(!ignored.covers(&event(&[])));
     }
@@ -718,6 +797,7 @@ mod tests {
             &event(&[PathBuf::from("/repo/first")]),
             &receiver,
             tree,
+            |_| {},
             &shown,
         )
         .expect("the watcher is still there");

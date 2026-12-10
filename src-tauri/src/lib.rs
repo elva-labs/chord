@@ -1421,6 +1421,52 @@ async fn git_files(
     .await
 }
 
+/// The file tree's read of a tree, as what changed since the versions the
+/// window holds. A machine whose core has no such read answers the whole
+/// status and listing, at version 0, which no read is ever at.
+#[tauri::command]
+async fn git_tree(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    status_since: Option<u64>,
+    files_since: Option<u64>,
+    all: bool,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    let remotes = Arc::clone(&remotes);
+    blocking(move || match route(&root) {
+        Route::Local(rest) => core
+            .git_tree(Path::new(&rest), status_since, files_since, all)
+            .and_then(value),
+        Route::Remote { host, rest } => {
+            let connection = remotes.connection(&host)?;
+            let params = json!({
+                "root": rest,
+                "statusSince": status_since,
+                "filesSince": files_since,
+                "all": all,
+            });
+            match connection.call("git_tree", params) {
+                Err(error) if chord_core::protocol::unknown_method(&error) => {
+                    let whole = |entries: Value| {
+                        json!({ "version": 0, "full": entries, "added": [], "removed": [] })
+                    };
+                    let status = connection.call("git_status", json!({ "root": rest }))?;
+                    let files = if all {
+                        whole(connection.call("git_files", json!({ "root": rest }))?)
+                    } else {
+                        Value::Null
+                    };
+                    Ok(json!({ "status": whole(status), "files": files }))
+                }
+                answer => answer,
+            }
+        }
+    })
+    .await
+}
+
 #[tauri::command]
 async fn git_grep(
     core: State<'_, Arc<Core>>,
@@ -3997,6 +4043,7 @@ pub fn run() {
             hook_uninstall,
             git_status,
             git_files,
+            git_tree,
             git_grep,
             git_diff,
             git_content,

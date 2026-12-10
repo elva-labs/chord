@@ -2560,7 +2560,16 @@ the agent, your editor, a script, a rebase. A write the pane would show
 nothing new for does not refresh it: one in an ignored folder, or one inside
 another repository kept in the tree, such as a worktree, which status does
 not look into. A submodule is the exception, since its changes are the
-project's.
+project's. Once a folder is known to be ignored, the writes into it, a
+build's thousands among them, are passed over by their path alone, until a
+`.gitignore` changes.
+
+Each refresh brings the pane only what changed since the last: the core
+keeps the status and the file listing it last sent, and sends the entries
+added, changed and removed, which is nothing at all when the tree did not
+move. The lines of a new file are counted again only once its size or
+modification time changes, and a refresh that a newer one overtakes stops
+counting.
 
 **Harness hooks**, on for a fresh install: hooks written into the project's own harness
 configuration, which report each edit the moment a tool finishes and give

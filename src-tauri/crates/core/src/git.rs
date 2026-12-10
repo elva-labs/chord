@@ -19,7 +19,7 @@ use serde::Serialize;
 const MAX_DIFF_LINES: usize = 4000;
 const MAX_CONTENT_LINES: usize = 8000;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangedFile {
     pub path: String,
@@ -89,6 +89,19 @@ fn is_directory(path: &str) -> bool {
 }
 
 pub fn status(root: &Path) -> Result<Vec<ChangedFile>, String> {
+    status_until(root, &|| false)
+}
+
+/// What `status_until` answers when `stop` said to stop.
+pub const SUPERSEDED: &str = "superseded by a newer read";
+
+/// The status, as `status` reads it, given up with `SUPERSEDED` once `stop`
+/// says so: the untracked files are counted one by one, and a newer read of
+/// the same tree makes the rest of the count worthless.
+pub fn status_until(
+    root: &Path,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<ChangedFile>, String> {
     let repo = open(root)?;
 
     let mut options = StatusOptions::new();
@@ -131,7 +144,7 @@ pub fn status(root: &Path) -> Result<Vec<ChangedFile>, String> {
     let untracked: HashMap<String, (u32, u32, bool)> = untracked
         .iter()
         .map(|path| path.to_string())
-        .zip(untracked_counts_all(&repo, &untracked))
+        .zip(untracked_counts_all(&repo, &untracked, stop).ok_or(SUPERSEDED)?)
         .collect();
 
     let mut files: Vec<ChangedFile> = changed
@@ -223,20 +236,27 @@ const MAX_TEXT: u64 = 512 * 1024 * 1024;
 /// Fewer untracked files than this are counted on the calling thread.
 const COUNT_ALONE: usize = 64;
 
-/// The counts of `untracked_counts` for each of `paths`, in order. A folder
-/// of thousands of new files is counted across threads, each with its own
-/// handle on the repository, since every file is opened and read.
-fn untracked_counts_all(repo: &Repository, paths: &[&str]) -> Vec<(u32, u32, bool)> {
+/// The counts of `untracked_counts` for each of `paths`, in order, or None
+/// once `stop` says so. A folder of thousands of new files is counted across
+/// threads, each with its own handle on the repository, since every file is
+/// opened and read.
+fn untracked_counts_all(
+    repo: &Repository,
+    paths: &[&str],
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<(u32, u32, bool)>> {
+    let count = |repo: &Repository, part: &[&str]| -> Option<Vec<(u32, u32, bool)>> {
+        part.iter()
+            .map(|path| (!stop()).then(|| untracked_counts(repo, path)))
+            .collect()
+    };
     let workdir = repo.workdir().map(Path::to_path_buf);
     let threads = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .min(8);
     let Some(workdir) = workdir.filter(|_| paths.len() > COUNT_ALONE && threads > 1) else {
-        return paths
-            .iter()
-            .map(|path| untracked_counts(repo, path))
-            .collect();
+        return count(repo, paths);
     };
     let share = paths.len().div_ceil(threads);
     std::thread::scope(|scope| {
@@ -245,19 +265,46 @@ fn untracked_counts_all(repo: &Repository, paths: &[&str]) -> Vec<(u32, u32, boo
             .map(|part| {
                 let workdir = &workdir;
                 scope.spawn(move || match Repository::open(workdir) {
-                    Ok(own) => part
-                        .iter()
-                        .map(|path| untracked_counts(&own, path))
-                        .collect::<Vec<_>>(),
-                    Err(_) => vec![(0, 0, false); part.len()],
+                    Ok(own) => count(&own, part),
+                    Err(_) => Some(vec![(0, 0, false); part.len()]),
                 })
             })
             .collect();
-        parts
-            .into_iter()
-            .flat_map(|part| part.join().expect("counting thread"))
-            .collect()
+        let mut all = Vec::with_capacity(paths.len());
+        for part in parts {
+            all.extend(part.join().expect("counting thread")?);
+        }
+        Some(all)
     })
+}
+
+/// The counts of the untracked files read before, by where the file is,
+/// what it was probed for, and its modification time and size when read.
+/// A status read runs whenever the tree moves, and a folder of thousands of
+/// new files does not change between most of them.
+type Counted = HashMap<(PathBuf, bool), (std::time::SystemTime, u64, (u32, u32, bool))>;
+static COUNTED: std::sync::Mutex<Option<Counted>> = std::sync::Mutex::new(None);
+
+/// The most counts kept; past it the cache starts again empty.
+const COUNTED_KEPT: usize = 100_000;
+
+fn counted(full: &Path, probe: bool, meta: &std::fs::Metadata) -> Option<(u32, u32, bool)> {
+    let modified = meta.modified().ok()?;
+    let kept = COUNTED.lock().ok()?;
+    let (when, size, counts) = kept.as_ref()?.get(&(full.to_path_buf(), probe))?;
+    (*when == modified && *size == meta.len()).then_some(*counts)
+}
+
+fn keep_count(full: &Path, probe: bool, meta: &std::fs::Metadata, counts: (u32, u32, bool)) {
+    let Ok(modified) = meta.modified() else {
+        return;
+    };
+    let Ok(mut kept) = COUNTED.lock() else { return };
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if kept.len() >= COUNTED_KEPT {
+        kept.clear();
+    }
+    kept.insert((full.to_path_buf(), probe), (modified, meta.len(), counts));
 }
 
 /// Lines and binary-ness of a file git does not track, all of which is added
@@ -288,11 +335,16 @@ fn untracked_counts(repo: &Repository, path: &str) -> (u32, u32, bool) {
     if probe && meta.len() > MAX_TEXT {
         return (0, 0, true);
     }
-    match std::fs::File::open(&full).map(|file| added_lines(file, probe)) {
+    if let Some(counts) = counted(&full, probe, &meta) {
+        return counts;
+    }
+    let counts = match std::fs::File::open(&full).map(|file| added_lines(file, probe)) {
         Ok(Some(lines)) => (lines, 0, false),
         Ok(None) => (0, 0, true),
-        Err(_) => (0, 0, false),
-    }
+        Err(_) => return (0, 0, false),
+    };
+    keep_count(&full, probe, &meta, counts);
+    counts
 }
 
 /// The lines in what `reader` holds, or None when `probe` asks and it is
@@ -1795,6 +1847,21 @@ mod tests {
                 file.path
             );
         }
+    }
+
+    #[test]
+    fn counts_a_new_file_again_once_it_changes() {
+        let dir = repo("untracked-recount");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        write(&dir, "new.txt", "one\ntwo\n");
+        let first = status(&dir).unwrap();
+        assert_eq!(first[0].add, 2);
+        // Read from what was kept, the file unchanged.
+        assert_eq!(status(&dir).unwrap()[0].add, 2);
+
+        write(&dir, "new.txt", "one\ntwo\nthree\nfour\n");
+        assert_eq!(status(&dir).unwrap()[0].add, 4);
     }
 
     #[test]
