@@ -147,8 +147,8 @@ export interface Figure {
   resetsAt: number | null;
 }
 
-/** From this share used a window is near its end, where the agent gives
-    no reading of its own. */
+/** From this share used a window is near its end, whatever the agent
+    reads. */
 export const WARN_FROM = 80;
 /** Figures older than this say how old they are. An account in use is
     read about every five minutes while a session of it works and the
@@ -178,13 +178,14 @@ export function shownPercent(percent: number): number {
   return Math.max(0, Math.min(99, Math.round(percent)));
 }
 
-/** How near its end a window is: what the agent reads, where it gives a
-    reading, and otherwise from its share used. At 100% it is at its end
-    whatever the agent reads. */
+/** How near its end a window is, by its share used first: at 100% or
+    where the agent says reached it is at its end, from `WARN_FROM` it is
+    near it whatever the agent reads, and below that it is near it only
+    where the agent says warning. The agent's reading never lowers what the
+    share says, since reads of one window differ in whether they carry one. */
 export function toneOf(window: IntegratedLimitWindow): Tone {
   if (window.severity === "reached" || window.percent >= 100) return "error";
-  if (window.severity === "warning") return "warn";
-  if (window.severity === null && window.percent >= WARN_FROM) return "warn";
+  if (window.percent >= WARN_FROM || window.severity === "warning") return "warn";
   return "normal";
 }
 
