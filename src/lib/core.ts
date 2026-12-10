@@ -178,6 +178,10 @@ export interface HarnessDescriptor {
       runs, with `{product}` for its name. Empty for a harness that runs no
       goals of its own. */
   goalCheck: string;
+  /** A goal it runs itself is found met by a check at the end of a turn,
+      which the thread draws as a check. False where it says only that the
+      goal is met, and for a harness that runs no goals of its own. */
+  goalMetChecked: boolean;
 }
 
 /** A permission mode of a harness, as the core describes it. */
@@ -959,6 +963,9 @@ export type IntegratedEventBody =
           session change files. */
       readsOnly: boolean;
       choices: PermissionOffer[];
+      /** A web page an MCP server asks the user to open, the server being
+          `tool`: allowing it opens the page in the browser. */
+      page?: string;
     }
   /** Answered with `integratedReply`. */
   | {
@@ -1083,6 +1090,18 @@ export type IntegratedEventBody =
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
+  /** Where signing in again to an MCP server the agent uses stands:
+      `needed` until the user signs in with `integratedSignIn`, then
+      `signingIn` while the page is out in the browser, and `done` or
+      `failed`, with the agent's words why. `login` is the command that
+      signs in from a terminal on the machine the agent runs on. */
+  | {
+      type: "mcpSignIn";
+      server: string;
+      state: "needed" | "signingIn" | "done" | "failed";
+      error?: string;
+      login?: string;
+    }
   /** Streamed pieces left out because the window or its connection fell
       behind; the whole that follows each holds all of it. */
   | { type: "skipped"; pieces: number }
@@ -2839,6 +2858,7 @@ export type ContinueCheck =
   | { kind: "noProject" }
   | { kind: "noHarness"; harness: string | null }
   | { kind: "cannotCarry"; harness: string }
+  | { kind: "notReadyHere"; harness: string }
   | { kind: "noAccount"; account: string }
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }
@@ -3363,6 +3383,9 @@ export interface SessionStoreData {
   /** Each conversation's goal, by conversation id. The core alone writes
       them, through the goal requests. */
   goals?: Record<string, SessionGoal>;
+  /** The checks of each conversation's goals, by conversation. Absent from
+      a core that keeps none. */
+  goalChecks?: Record<string, SessionGoalCheck[]>;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which
@@ -3397,11 +3420,35 @@ export interface SessionGoal {
   /** The tries in a row since the user last wrote, each a time it was
       found not met and work went on. It stops after five. */
   tries: number;
+  /** What ran Chord's judge for its latest check, where it ran one: the
+      model, as its harness names it, and the harness. */
+  judge?: { model: string; harness: string };
   /** Paused by the user: the running turn finishes and no more goal turns
       start until Resume. */
   paused: boolean;
   setAt: number;
   updatedAt: number;
+}
+
+/** A check of a goal as the core keeps it: the setting it checked and
+    which check of it it was; when, in seconds and, where known,
+    milliseconds since the epoch; whether it found the goal met, or why
+    not; who ran the goal then; its tries in a row once work went on after
+    it; the text the turn it judged ended with, or the agent's message
+    holding it; and the line Chord sent after it, by its id, with the line
+    itself kept for the latest checks. */
+export interface SessionGoalCheck {
+  generation: string;
+  n?: number;
+  at: number;
+  ms?: number;
+  met: boolean;
+  reason?: string;
+  engine: GoalEngine;
+  tries: number;
+  after?: string;
+  line?: string;
+  sent?: string;
 }
 
 /** The conversation a goal request is about: the project it runs in, which
@@ -3654,6 +3701,10 @@ export interface Core {
       summary should keep where the agent takes that. Resolves once asked;
       `compacting` and `compacted` follow. */
   integratedCompact(id: string, instructions?: string): Promise<void>;
+  /** Starts signing in again to the MCP server named, for an agent that
+      signs in to its servers itself: resolves with the page the user signs
+      in on, for the window to open; `mcpSignIn` tells how it ends. */
+  integratedSignIn(id: string, server: string): Promise<string>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(
@@ -4613,6 +4664,7 @@ const tauriCore: Core = {
   integratedStopCommand: (id, command) => invoke<void>("integrated_stop_command", { id, command }),
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
+  integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
       id,
@@ -5241,6 +5293,9 @@ const detachedCore: Core = {
   },
   async integratedStopCommand() {},
   async integratedCompact() {},
+  async integratedSignIn() {
+    throw new Error("not connected to Chord's core");
+  },
   async integratedAnswer() {},
   async integratedReply() {},
   async integratedConfigure() {

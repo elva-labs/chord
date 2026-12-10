@@ -48,6 +48,7 @@ impl AgySeat {
         self.answers.lock().unwrap().push_back(Answer {
             verdict,
             reason: reason.into(),
+            judge: None,
         });
     }
 
