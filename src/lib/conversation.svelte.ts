@@ -853,6 +853,48 @@ export class Conversation {
     this.#push({ kind: "team", key: "", at, text });
   }
 
+  /**
+   * Takes up what `from` holds as far as the message of the user's
+   * `before` names, or all of it, as a fork of it goes on from there: the
+   * messages, commands, turns and lines in its thread, copied, each
+   * message as one of `from`'s conversation, which this run of the fork
+   * cannot go back to. Lines that only mark where
+   * `from` went back or was read again stay behind. Answers the key of the
+   * last entry taken, or null where none was.
+   */
+  inherit(from: Conversation, before: string | null): string | null {
+    const cut =
+      before === null ? -1 : from.entries.findIndex((entry) => entry.kind === "user" && entry.message === before);
+    const taken = (cut < 0 ? from.entries : from.entries.slice(0, cut)).filter(
+      (entry) => entry.kind !== "rewound" && entry.kind !== "reread",
+    );
+    const copy = <T>(value: T): T => structuredClone($state.snapshot(value)) as T;
+    const said = new Set(taken.flatMap((entry) => (entry.kind === "user" ? [entry.message] : [])));
+    const ran = new Set(taken.flatMap((entry) => (entry.kind === "command" ? [entry.command] : [])));
+    const ended = new Set(taken.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
+    this.#changed();
+    this.entries = [...copy(taken), ...this.entries];
+    for (const id of said) {
+      const message = from.messages[id];
+      if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
+    }
+    for (const id of ran) {
+      const command = from.commands[id];
+      if (command !== undefined) this.commands[id] = copy(command);
+    }
+    for (const id of ended) {
+      const turn = from.turns[id];
+      if (turn !== undefined) this.turns[id] = copy(turn);
+    }
+    this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
+    this.#turnCount = Math.max(this.#turnCount, ...ended);
+    for (const entry of this.entries) {
+      const n = Number(entry.key.slice(1));
+      if (Number.isFinite(n)) this.#entryCount = Math.max(this.#entryCount, n);
+    }
+    return taken.at(-1)?.key ?? null;
+  }
+
   /** Going back can be undone from the line that marks it, or no longer. */
   undoable(on: boolean) {
     const line = this.entries.findLast((entry) => entry.kind === "rewound");

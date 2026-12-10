@@ -83,6 +83,7 @@ import { unfoldSessions } from "$lib/viewers.svelte";
 import { reduced } from "$lib/motion";
 import { chatRows, chats, isChat, isChatsFolder, pastChats } from "$lib/chats.svelte";
 import { canGoBack, openBack } from "$lib/rewind.svelte";
+import { canFork, fork } from "$lib/forks.svelte";
 import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
@@ -145,6 +146,7 @@ export type CommandId =
   | "open"
   | "remote"
   | "goBack"
+  | "fork"
   | "preview"
   | "source"
   | "wrap"
@@ -449,6 +451,7 @@ function standing(path: string): string {
 const COMMAND_LABELS = {
   new: "New session",
   goBack: "Go back to an earlier message",
+  fork: "Fork this conversation",
   preview: "Preview file",
   source: "Show source",
   wrapOn: "Turn word wrap on",
@@ -690,6 +693,10 @@ export function commandItems(query: string): PaletteItem[] {
     // Going back is the session on screen's, while it is at rest.
     ...(sessions.active !== null && canGoBack(sessions.active)
       ? [command("goBack", COMMAND_LABELS.goBack)]
+      : []),
+    // So is forking it, from its end.
+    ...(sessions.active !== null && canFork(sessions.active)
+      ? [command("fork", COMMAND_LABELS.fork)]
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
@@ -1593,6 +1600,16 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: openSetup };
         case "welcome":
           return { type: "close", then: () => void core().welcomeShow() };
+        case "fork": {
+          const key = sessions.active;
+          if (key === null || !canFork(key)) return { type: "stay" };
+          return {
+            type: "close",
+            then: () => {
+              if (fork(key) !== null) focusPane("agent");
+            },
+          };
+        }
         case "goBack": {
           const key = sessions.active;
           if (key === null) return { type: "stay" };

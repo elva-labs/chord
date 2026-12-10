@@ -1615,6 +1615,21 @@ export async function installFakeCore(
           );
           const id = started.sessionId ?? (ready?.type === "ready" ? ready.sessionId : null);
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
+          // The core keeps where a fork came from in the session store.
+          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          if (id !== null && forked !== undefined) {
+            const res = readSessionStore(options.project);
+            if (res.found && !res.unreadable) {
+              const data = res.data as ReturnType<typeof emptySessions> & { forks?: Record<string, unknown> };
+              data.forks = {
+                ...data.forks,
+                [id]: { from: forked.from, at: Date.now(), ...(forked.message === null ? {} : { message: forked.message }) },
+              };
+              data.revision = (data.revision ?? 0) + 1;
+              localStorage.setItem(sessionKeyFor(options.project), JSON.stringify(data));
+              emitSessionStore(options.project, data);
+            }
+          }
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>

@@ -1,0 +1,265 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  conversationOf,
+  handleOf,
+  launch,
+  linkOf,
+  listenIntegrated,
+  resetIntegrated,
+  send,
+} from "$lib/integrated.svelte";
+import { Conversation } from "$lib/conversation.svelte";
+import { byKey, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import {
+  canFork,
+  canForkAt,
+  dismissForkFailure,
+  fork,
+  forkAgain,
+  forkFailureOf,
+  forkFailureText,
+  forkGlyphTitle,
+  forkLinesOf,
+  forkOffer,
+  isFork,
+  isForking,
+  resetForks,
+} from "$lib/forks.svelte";
+import { takeStoredForks } from "$lib/forkStore.svelte";
+import { choicesOf, openBack, pickBack, resetBack } from "$lib/rewind.svelte";
+import { resetGoingOn } from "$lib/goingOn.svelte";
+import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
+import type { HarnessId } from "$lib/core";
+
+const PROJECT = "/home/ada/dev/demo";
+let fake: FakeIntegrated;
+let stopListening = () => {};
+
+async function install(options: FakeIntegratedOptions = {}) {
+  fake = fakeIntegrated(options);
+  (window as unknown as { __CHORD_CORE__: unknown }).__CHORD_CORE__ = {
+    integratedStart: async (start: Parameters<FakeIntegrated["start"]>[0]) => fake.start(start),
+    integratedSend: async (id: string, message: string, text: string, images?: never[]) =>
+      fake.send(id, message, text, images),
+    integratedSnapshot: async (id: string) => fake.snapshot(id),
+    integratedHistory: async (options: Parameters<FakeIntegrated["history"]>[0]) => fake.history(options),
+    integratedStop: async (id: string) => fake.stop(id),
+    integratedRewindPoints: async (id: string) => fake.rewindPoints(id),
+    integratedRewindPreview: async (id: string, message: string) => fake.rewindPreview(id, message),
+    onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    projectInfo: async (path: string) => ({ path, name: "demo", repository: path, isGit: true }),
+    transcriptsMany: async (projects: string[]) => projects.map(() => []),
+  };
+  stopListening = await listenIntegrated();
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function started(agent: HarnessId = "claude-code") {
+  const session = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
+  await launch(session.key);
+  return session.key;
+}
+
+async function said(key: string, words: string): Promise<string> {
+  const id = send(key, words)!;
+  await settled();
+  fake.turn(handleOf(key)!, "Done.");
+  return id;
+}
+
+const kinds = (key: string) =>
+  conversationOf(key).entries.map((entry) => (entry.kind === "user" ? `you:${conversationOf(key).messages[entry.message]?.text}` : entry.kind));
+
+beforeEach(async () => {
+  resetGoingOn();
+  resetSessions();
+  resetIntegrated();
+  resetBack();
+  resetForks();
+  await install();
+});
+
+afterEach(() => {
+  stopListening();
+  delete (window as unknown as { __CHORD_CORE__?: unknown }).__CHORD_CORE__;
+});
+
+describe("the conversation store taking up a fork", () => {
+  it("copies the thread as far as a message, or whole, and keeps the original as it was", () => {
+    const from = new Conversation(() => 1_000);
+    from.sessionId = "parent";
+    for (const [id, words] of [
+      ["m-1", "one"],
+      ["m-2", "two"],
+    ]) {
+      from.apply({ type: "message", message: id, state: "sent", error: null, text: words, images: [] });
+      from.apply({ type: "turnStarted", messages: [id] });
+      from.apply({ type: "text", block: `b-${id}`, parent: null, text: `answer to ${words}`, done: true });
+      from.apply({ type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 1, usage: null });
+    }
+    const whole = new Conversation(() => 2_000);
+    expect(whole.inherit(from, null)).toBe(from.entries.at(-1)!.key);
+    expect(whole.entries.map((entry) => entry.kind)).toEqual(["user", "agent", "user", "agent"]);
+    expect(whole.messages["m-2"].conversationId).toBe("parent");
+    const cut = new Conversation(() => 2_000);
+    expect(cut.inherit(from, "m-2")).toBe(from.entries[1].key);
+    expect(cut.entries.map((entry) => entry.kind)).toEqual(["user", "agent"]);
+    expect(cut.messages["m-2"]).toBeUndefined();
+    expect(cut.order).toEqual(["m-1"]);
+    // A turn of its own does not take an inherited turn's place.
+    cut.apply({ type: "turnStarted", messages: [] });
+    expect(Object.keys(cut.turns)).toHaveLength(2);
+    expect(from.entries).toHaveLength(4);
+  });
+});
+
+describe("forking from the window", () => {
+  it("forks at the end into a new row on top, named as the original, and marks both threads", async () => {
+    const key = await started();
+    await said(key, "One.");
+    await said(key, "Two.");
+    expect(canFork(key)).toBe(true);
+    const row = fork(key)!;
+    expect(sessions.active).toBe(row.key);
+    expect(isForking(row.key)).toBe(true);
+    expect(isFork(row)).toBe(true);
+    expect(kinds(row.key)).toEqual(["you:One.", "agent", "you:Two.", "agent"]);
+    expect(forkLinesOf(row.key, () => {}).map((line) => line.text)).toEqual([
+      expect.stringMatching(/^Forking from the end of “.+”$/),
+    ]);
+    await launch(row.key);
+    expect(isForking(row.key)).toBe(false);
+    const start = fake.calls.findLast((call) => call.method === "start");
+    expect(start).toMatchObject({ options: { fork: { run: handleOf(key) } } });
+    expect(handleOf(row.key)).not.toBeNull();
+    expect(byKey(row.key)!.id).not.toBe(byKey(key)!.id);
+    const lines = forkLinesOf(row.key, () => {});
+    expect(lines).toHaveLength(1);
+    expect(lines[0].text).toMatch(/^Forked from “.+”, .+\.$/);
+    expect(lines[0].go?.label).toBe("Go to the original");
+    expect(lines[0].after).toBe(conversationOf(row.key).entries.at(-1)!.key);
+    const here = forkLinesOf(key, () => {});
+    expect(here.map((line) => line.go?.label)).toEqual(["Go to the fork"]);
+    expect(here[0].text).toMatch(/^Forked here, .+\.$/);
+    let went: string | null = null;
+    here[0].go!.to();
+    lines[0].go!.to();
+    forkLinesOf(key, (to) => (went = to))[0].go!.to();
+    expect(went).toBe(row.key);
+    expect(forkGlyphTitle(byKey(row.key)!)).toMatch(/^Forked from /);
+    // The original is as it was.
+    expect(kinds(key)).toEqual(["you:One.", "agent", "you:Two.", "agent"]);
+  });
+
+  it("forks from before a message, with that message in the new composer", async () => {
+    const key = await started();
+    const first = await said(key, "One.");
+    const second = await said(key, "Two.");
+    const said1 = conversationOf(key).messages[first];
+    const said2 = conversationOf(key).messages[second];
+    // Not before the first message, which would be a new conversation.
+    expect(canForkAt(key, said1)).toBe(false);
+    expect(canForkAt(key, said2)).toBe(true);
+    const row = fork(key, second)!;
+    expect(kinds(row.key)).toEqual(["you:One.", "agent"]);
+    await launch(row.key);
+    expect(fake.calls.findLast((call) => call.method === "start")).toMatchObject({
+      options: { fork: { run: handleOf(key), message: second } },
+    });
+    expect(linkOf(row.key)!.draft).toBe("Two.");
+    expect(forkLinesOf(row.key, () => {})[0].text).toMatch(/^Forked before “Two\.”, /);
+    // The original's line stands before the message it was forked at.
+    const here = forkLinesOf(key, () => {})[0];
+    expect(here.after).toBe(conversationOf(key).entries[1].key);
+  });
+
+  it("offers a new session from here among the ways to go back", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(await openBack(key, second, true)).toBe(true);
+    const ways = choicesOf(key).map((choice) => choice.way);
+    expect(ways).toEqual(["conversation", "fork"]);
+    expect(await pickBack(key, 1)).toBeNull();
+    expect(sessions.active).not.toBe(key);
+    expect(isForking(sessions.active!)).toBe(true);
+  });
+
+  it("leaves no row where the harness refuses, says why on the original, and tries again", async () => {
+    const key = await started();
+    await said(key, "One.");
+    fake.forkRefusal = "No message found with message.uuid of: x";
+    const row = fork(key)!;
+    const rows = sessions.all.length;
+    await launch(row.key);
+    expect(byKey(row.key)).toBeNull();
+    expect(sessions.all.length).toBe(rows - 1);
+    expect(sessions.active).toBe(key);
+    expect(forkFailureOf(key)).toEqual({ why: "No message found with message.uuid of: x", message: null });
+    expect(forkFailureText(key)).toBe(
+      "Claude Code said: “No message found with message.uuid of: x.” This conversation is as it was.",
+    );
+    fake.forkRefusal = null;
+    const again = forkAgain(key)!;
+    expect(forkFailureOf(key)).toBeNull();
+    await launch(again.key);
+    expect(byKey(again.key)!.status).toBe("running");
+    fake.forkRefusal = "nope";
+    const third = fork(key)!;
+    await launch(third.key);
+    dismissForkFailure(key);
+    expect(forkFailureOf(key)).toBeNull();
+  });
+
+  it("is offered at rest only, and greyed with the way to fork in a terminal", async () => {
+    const key = await started();
+    await said(key, "One.");
+    send(key, "Two.");
+    await settled();
+    expect(forkOffer(key)).toMatchObject({ can: false, why: "Once the turn ends" });
+    expect(fork(key)).toBeNull();
+    fake.turn(handleOf(key)!, "Done.");
+    expect(forkOffer(key)?.can).toBe(true);
+    const terminal = create(PROJECT, null, "antigravity", null, null, null, null, undefined, "terminal");
+    expect(forkOffer(terminal.key)).toMatchObject({ can: false, why: "Type /fork in its terminal" });
+    const claude = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "terminal");
+    expect(forkOffer(claude.key)).toMatchObject({ can: false, why: "Type /branch in its terminal" });
+  });
+
+  it("forks Antigravity only from the end", async () => {
+    const agy = await started("antigravity");
+    await said(agy, "One.");
+    const second = await said(agy, "Two.");
+    expect(canFork(agy)).toBe(true);
+    expect(canForkAt(agy, conversationOf(agy).messages[second])).toBe(false);
+    expect(fork(agy, second)).toBeNull();
+  });
+
+  it("forks Codex from a message, the fork's id its own", async () => {
+    stopListening();
+    await install({ mints: true });
+    const codex = await started("codex");
+    await said(codex, "One.");
+    const two = await said(codex, "Two.");
+    const row = fork(codex, two)!;
+    await launch(row.key);
+    expect(byKey(row.key)!.id).toMatch(/^agent-thread-/);
+    expect(linkOf(row.key)!.draft).toBe("Two.");
+  });
+
+  it("draws the lines from the session store after a restart, by when the fork was made", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const parent = byKey(key)!.id!;
+    const late = Date.now() + 60_000;
+    takeStoredForks(null, { "the-fork": { from: parent, at: late } });
+    const lines = forkLinesOf(key, () => {});
+    expect(lines.map((line) => line.text)).toEqual([expect.stringMatching(/^Forked here, /)]);
+    expect(lines[0].after).toBe(conversationOf(key).entries.at(-1)!.key);
+    // The fork is not open nor among the past sessions: there is nowhere to go.
+    expect(lines[0].go).toBeNull();
+    takeStoredForks(null, {});
+    expect(forkLinesOf(key, () => {})).toEqual([]);
+  });
+});

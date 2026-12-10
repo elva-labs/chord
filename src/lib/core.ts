@@ -50,6 +50,16 @@ export interface HarnessCaps {
   goesBack: boolean;
   /** Going back in a conversation can put its files back as they were. */
   filesBack: boolean;
+  /** A conversation at rest can be forked from its end: a new session goes
+      on from everything said so far, and the original stays as it was. */
+  forks: boolean;
+  /** A conversation can also be forked from before a message of the
+      user's, where it can go back to. */
+  forksAtMessage: boolean;
+  /** What the user types in a terminal session of the harness to fork it
+      there, where it has such a command. Chord forks only the
+      conversations it runs. */
+  forkCommand: string | null;
   /** A conversation goes back, and goes on after a limit, by starting its
       run again from its record, and is held at the point until it does. */
   restartsOnGoingBack: boolean;
@@ -591,6 +601,19 @@ export interface IntegratedStartOptions {
       starter is in a team's run, the session joins it, and an agent the
       team lacks is not started. */
   joining?: Joining;
+  /** The new session forks the conversation of a running session at rest:
+      from before the message of the user's `message` names, or from its
+      end. The start answers once the fork is ready, and fails with the
+      harness's words where it refuses. */
+  fork?: ForkFrom;
+}
+
+/** What a fork goes on from: the running session, by the id its start
+    answered, and the message of the user's it forks before, or none for
+    the end of its conversation. */
+export interface ForkFrom {
+  run: string;
+  message?: string;
 }
 
 /** What a session started as an agent tells the core of who asked for it. */
@@ -3377,6 +3400,18 @@ export interface SessionStoreData {
   /** The checks of each conversation's goals, by conversation. Absent from
       a core that keeps none. */
   goalChecks?: Record<string, SessionGoalCheck[]>;
+  /** Where each conversation forked in Chord was forked from, by its id.
+      The core alone writes them, as a fork starts. */
+  forks?: Record<string, SessionFork>;
+}
+
+/** Where a conversation was forked from: the conversation it goes on
+    from, when, in milliseconds since the epoch, and the message of the
+    user's it was forked before, absent for the end. */
+export interface SessionFork {
+  from: string;
+  at: number;
+  message?: string;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which
