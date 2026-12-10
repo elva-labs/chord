@@ -1554,7 +1554,8 @@ export function enterEditor(then?: () => void) {
       : null;
   agentScope = files.scope;
   setEditing(true);
-  if (files.scope !== editingScope) void setScope(editingScope);
+  // Editing is of the working tree, so a range listed gives way to it.
+  if (files.scope !== editingScope || files.range !== null) void setScope(editingScope);
   if (carried !== null) {
     void openFile(carried.path, {
       line: carried.line !== undefined && carried.line > 0 ? carried.line : undefined,

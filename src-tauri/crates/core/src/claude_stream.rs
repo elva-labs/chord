@@ -3472,6 +3472,9 @@ impl Driver for Stream {
             Control::Goal { .. } => {
                 return Err("Claude Code takes no goal request in its stream".into());
             }
+            Control::Review { .. } => {
+                return Err("Claude Code reviews through its own commands".into());
+            }
             Control::SignIn { .. } => {
                 return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }
