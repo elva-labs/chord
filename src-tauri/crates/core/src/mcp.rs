@@ -22,8 +22,9 @@ use serde_json::{json, Value};
 use crate::plugins::{self, PublishedTool};
 use crate::show::{
     self, resolve, Answer, BrowserRequest, ConductCancel, ConductRequest, DiffRequest, NameRequest,
-    NotifyRequest, PresentRequest, Request, SettingsRequest, ShowRequest, TerminalRequest,
-    ToolRequest, BROWSER_TOOLS, CONDUCT_TOOLS, MEDIA_EXTENSIONS, SETTINGS_TOOLS,
+    NotifyRequest, PresentRequest, Request, SecretCancel as SecretCancelRequest, SecretRequest,
+    SettingsRequest, ShowRequest, TerminalRequest, ToolRequest, BROWSER_TOOLS, CONDUCT_TOOLS,
+    MEDIA_EXTENSIONS, SETTINGS_TOOLS,
 };
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -268,6 +269,7 @@ pub fn tools(registry: &crate::adapter::Registry) -> Vec<Value> {
     }
     listed.extend(browser_tools());
     listed.extend(settings_tools(registry));
+    listed.extend(secret_tools());
     listed
 }
 
@@ -317,6 +319,9 @@ pub const RUN_UNASKED: &[&str] = &[
     "theme_save",
     "styles_write",
     "harness_save",
+    // Asks the user for a secret by name with a card of its own, which the
+    // user answers or declines; the value never reaches the agent.
+    "secret_ask",
     // Write and read the team's run the caller is in: its plan, its gates,
     // the verdicts on them, the lead's keeps of those and its hand-over,
     // in the workbench's store, listed only to the run's lead and members.
@@ -361,6 +366,9 @@ pub const ASK_AS_POLICY_SAYS: &[&str] = &[
     // Type into or stop the caller's own sessions.
     "send",
     "stop",
+    // Runs a shell command with the caller's secrets, as a shell command
+    // of the agent's own is run.
+    "secret_run",
     // The tools of the workbench's own plugins. A plugin's tool reaches the
     // agent as the plugin's name and the tool's, which any plugin enabled
     // under that name could publish, so none is approved by name.
@@ -1506,6 +1514,8 @@ fn call(
         _ if SETTINGS_TOOLS.contains(&name) => {
             settings_call(home, cwd, session, name, &arguments, waits)
         }
+        "secret_ask" => secret_ask_call(home, cwd, session, &arguments, waits, cancelled),
+        "secret_run" => secret_run_call(home, cwd, session, &arguments, cancelled),
         _ => plugin_call(home, cwd, session, name, &arguments, waits.answer),
     }
 }
@@ -1796,6 +1806,159 @@ fn settings_call(
         return Err(error);
     }
     Ok(json!({ "content": [{ "type": "text", "text": answer.content.unwrap_or_default() }] }))
+}
+
+/// The secret tools, as the agent sees them.
+pub fn secret_tools() -> Vec<Value> {
+    vec![secret_ask_tool(), secret_run_tool()]
+}
+
+pub fn secret_ask_tool() -> Value {
+    json!({
+        "name": "secret_ask",
+        "description": "Use when you need a password, token or key; never ask the user to type one into the conversation. Asks the user for it by an environment variable name. Returns the name only, to use with secret_run; a name already held is reused.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "Capitals, digits and underscores, such as DB_PASSWORD." },
+                "why": { "type": "string", "description": "One line on what it is for, shown to the user." }
+            },
+            "required": ["name", "why"]
+        }
+    })
+}
+
+pub fn secret_run_tool() -> Value {
+    json!({
+        "name": "secret_run",
+        "description": "Runs a shell command in this session's folder with secrets it holds: as environment variables, on stdin, or as the password ssh, sudo -A or git asks for. Answers the output with every value hidden, and the exit code. A {{secret:NAME}} in a user's message stands for a secret this session holds.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": { "type": "string" },
+                "env": { "type": "array", "items": { "type": "string" }, "description": "Names set as variables of the same name." },
+                "stdin": { "type": "string", "description": "A name whose value is the command's stdin, with no newline." },
+                "askpass": { "type": "string", "description": "A name given to password prompts, macOS and Linux only." },
+                "timeout": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Seconds, 120 when left out." }
+            },
+            "required": ["command"]
+        }
+    })
+}
+
+/// A call on a secret tool, appended for the core that holds the secrets.
+fn secret_request(
+    home: &Path,
+    cwd: &Path,
+    session: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<String, String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    show::append(
+        home,
+        &Request::Secret(SecretRequest {
+            id: id.clone(),
+            tool: tool.to_string(),
+            arguments: arguments.clone(),
+            cwd: cwd.to_string_lossy().to_string(),
+            session: Some(session.to_string()),
+        }),
+    )?;
+    Ok(id)
+}
+
+/// The core is told the call is no longer waited on.
+fn secret_cancel(home: &Path, id: &str) {
+    let _ = show::append(
+        home,
+        &Request::SecretCancel(SecretCancelRequest { id: id.to_string() }),
+    );
+}
+
+fn secret_answer(answer: Answer) -> Result<Value, String> {
+    if let Some(error) = answer.error {
+        return Err(error);
+    }
+    Ok(json!({ "content": [{ "type": "text", "text": answer.content.unwrap_or_default() }] }))
+}
+
+/// Asks the user for a secret: the core shows the card, or answers at once
+/// where the session holds the name. An ask the user leaves for as long as
+/// a wait lasts is ended, so the agent hears in time.
+fn secret_ask_call(
+    home: &Path,
+    cwd: &Path,
+    session: Option<&str>,
+    arguments: &Value,
+    waits: Waits,
+    cancelled: &AtomicBool,
+) -> Result<Value, String> {
+    let session = session.ok_or(crate::secrets::NO_SESSION)?;
+    let name = arguments["name"].as_str().unwrap_or_default().trim();
+    if !crate::secrets::valid_name(name) {
+        return Err("name is an environment variable's name: a capital letter or an underscore, then capitals, digits and underscores, 64 at most.".to_string());
+    }
+    let why = arguments["why"].as_str().unwrap_or_default().trim();
+    if why.is_empty() || why.contains('\n') || why.chars().count() > 200 {
+        return Err(
+            "why is one line of at most 200 characters on what the secret is for.".to_string(),
+        );
+    }
+    let arguments = json!({ "name": name, "why": why });
+    let id = secret_request(home, cwd, session, crate::secrets::ASK_TOOL, &arguments)?;
+    match await_answer_unless(home, &id, waits.watching, cancelled) {
+        Some(answer) => secret_answer(answer),
+        None => {
+            secret_cancel(home, &id);
+            if cancelled.load(Ordering::SeqCst) {
+                return Err("the secret_ask call was cancelled".to_string());
+            }
+            Ok(json!({ "content": [{ "type": "text", "text": crate::secrets::timed_out(name) }] }))
+        }
+    }
+}
+
+/// How long past a command's own time a run's answer is waited for.
+const RUN_GRACE: Duration = Duration::from_secs(30);
+
+/// Runs a command with the session's secrets: the core runs it and answers
+/// with its output, the values hidden.
+fn secret_run_call(
+    home: &Path,
+    cwd: &Path,
+    session: Option<&str>,
+    arguments: &Value,
+    cancelled: &AtomicBool,
+) -> Result<Value, String> {
+    let session = session.ok_or(crate::secrets::NO_SESSION)?;
+    if arguments["command"]
+        .as_str()
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return Err("secret_run needs a command.".to_string());
+    }
+    let timeout = arguments["timeout"]
+        .as_u64()
+        .unwrap_or(crate::secrets::RUN_TIMEOUT)
+        .clamp(1, crate::secrets::RUN_TIMEOUT_MOST);
+    let id = secret_request(home, cwd, session, crate::secrets::RUN_TOOL, arguments)?;
+    match await_answer_unless(
+        home,
+        &id,
+        Duration::from_secs(timeout) + RUN_GRACE,
+        cancelled,
+    ) {
+        Some(answer) => secret_answer(answer),
+        None => {
+            secret_cancel(home, &id);
+            Err(if cancelled.load(Ordering::SeqCst) {
+                "the secret_run call was cancelled".to_string()
+            } else {
+                "Chord did not answer the secret_run call in time.".to_string()
+            })
+        }
+    }
 }
 
 /// A plugin's tool: the call goes in the log for the core to hand to the
@@ -3420,6 +3583,204 @@ mod tests {
         );
     }
 
+    /// Answers the first secret call in the log as the core would, once it
+    /// is there, and hands back the call.
+    fn answer_the_secret_call(
+        home: &Path,
+        answer: Answer,
+    ) -> std::thread::JoinHandle<show::SecretRequest> {
+        let home = home.to_path_buf();
+        std::thread::spawn(move || {
+            for _ in 0..1000 {
+                let text = std::fs::read_to_string(show::requests_path(&home)).unwrap_or_default();
+                let call = text.lines().find_map(|line| match show::classify(line) {
+                    Some(Request::Secret(call)) => Some(call),
+                    _ => None,
+                });
+                if let Some(call) = call {
+                    show::write_answer(&home, &call.id, &answer).unwrap();
+                    return call;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no secret call");
+        })
+    }
+
+    fn secret_call(home: &Path, session: Option<&str>, tool: &str, arguments: Value) -> Value {
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": tool, "arguments": arguments },
+        })
+        .to_string();
+        test_handle_within(
+            home,
+            Path::new("/p"),
+            session,
+            &line,
+            Duration::from_secs(10),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_secret_ask_carries_the_name_and_why_and_answers_what_the_core_said() {
+        let home = home("secret-ask");
+        let core = answer_the_secret_call(
+            &home,
+            Answer {
+                content: Some(crate::secrets::given("DB_PASSWORD")),
+                error: None,
+            },
+        );
+        let answer = secret_call(
+            &home,
+            Some("s-1"),
+            "secret_ask",
+            json!({ "name": "DB_PASSWORD", "why": "To run the migration" }),
+        );
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            crate::secrets::given("DB_PASSWORD")
+        );
+        assert!(answer["result"]["isError"].is_null());
+        let call = core.join().unwrap();
+        assert_eq!(call.tool, "secret_ask");
+        assert_eq!(
+            call.arguments,
+            json!({ "name": "DB_PASSWORD", "why": "To run the migration" })
+        );
+        assert_eq!(call.session.as_deref(), Some("s-1"));
+    }
+
+    #[test]
+    fn a_secret_ask_needs_a_session_a_name_and_one_line_of_why() {
+        let home = home("secret-ask-refused");
+        for (session, arguments, says) in [
+            (
+                None,
+                json!({ "name": "DB_PASSWORD", "why": "x" }),
+                crate::secrets::NO_SESSION,
+            ),
+            (
+                Some("s-1"),
+                json!({ "name": "db_password", "why": "x" }),
+                "environment variable",
+            ),
+            (
+                Some("s-1"),
+                json!({ "name": "DB_PASSWORD", "why": "two\nlines" }),
+                "one line",
+            ),
+            (
+                Some("s-1"),
+                json!({ "name": "DB_PASSWORD", "why": "x".repeat(201) }),
+                "one line",
+            ),
+        ] {
+            let answer = secret_call(&home, session, "secret_ask", arguments);
+            assert_eq!(answer["result"]["isError"], true);
+            assert!(answer["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(says));
+        }
+        assert!(!show::requests_path(&home).exists());
+        let answer = secret_call(
+            &home,
+            None,
+            "secret_run",
+            json!({ "command": "true", "env": ["A_B"] }),
+        );
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            crate::secrets::NO_SESSION
+        );
+    }
+
+    #[test]
+    fn a_secret_ask_left_unanswered_times_out_and_the_core_is_told() {
+        let home = home("secret-ask-timeout");
+        let waits = Waits {
+            watching: Duration::from_millis(300),
+            ..Waits::default()
+        };
+        let answer = test_handle_with(&home, Path::new("/p"), Some("s-1"), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret_ask","arguments":{"name":"DB_PASSWORD","why":"x"}}}"#, waits).unwrap();
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            crate::secrets::timed_out("DB_PASSWORD")
+        );
+        assert!(answer["result"]["isError"].is_null());
+        let text = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+        let requests: Vec<Request> = text.lines().filter_map(show::classify).collect();
+        let [Request::Secret(asked), Request::SecretCancel(cancel)] = &requests[..] else {
+            panic!("{requests:?}");
+        };
+        assert_eq!(asked.id, cancel.id);
+    }
+
+    #[test]
+    fn a_secret_run_carries_its_names_and_answers_the_hidden_output() {
+        let home = home("secret-run");
+        let core = answer_the_secret_call(
+            &home,
+            Answer {
+                content: Some(
+                    "[DB_PASSWORD]\nexit 0\nChord hid DB_PASSWORD in the output 1 time.".into(),
+                ),
+                error: None,
+            },
+        );
+        let arguments =
+            json!({ "command": "npm run db:migrate", "env": ["DB_PASSWORD"], "timeout": 5 });
+        let answer = secret_call(&home, Some("s-1"), "secret_run", arguments.clone());
+        assert!(answer["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("[DB_PASSWORD]\nexit 0"));
+        let call = core.join().unwrap();
+        assert_eq!(call.tool, "secret_run");
+        assert_eq!(call.arguments, arguments);
+
+        let home = super::tests::home("secret-run-refused");
+        let core = answer_the_secret_call(
+            &home,
+            Answer {
+                content: None,
+                error: Some(crate::secrets::not_held("DB_PASSWORD")),
+            },
+        );
+        let answer = secret_call(
+            &home,
+            Some("s-1"),
+            "secret_run",
+            json!({ "command": "true", "stdin": "DB_PASSWORD" }),
+        );
+        assert_eq!(answer["result"]["isError"], true);
+        assert_eq!(
+            answer["result"]["content"][0]["text"],
+            crate::secrets::not_held("DB_PASSWORD")
+        );
+        core.join().unwrap();
+    }
+
+    #[test]
+    fn the_secret_tools_say_when_to_ask_and_what_a_placeholder_is() {
+        let ask = secret_ask_tool()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(ask.contains("never ask the user to type one"), "{ask}");
+        assert!(ask.contains("Returns the name only"), "{ask}");
+        let run = secret_run_tool()["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(run.contains("{{secret:NAME}}"), "{run}");
+    }
+
     #[test]
     fn the_settings_tools_say_they_are_for_the_workbench_and_only_when_asked() {
         let tools = test_settings_tools();
@@ -3651,7 +4012,7 @@ mod tests {
             .unwrap();
             listed["result"]["tools"].as_array().unwrap().clone()
         };
-        assert_eq!(ask(&home).len(), 30);
+        assert_eq!(ask(&home).len(), 32);
         publish_a_tool(&home);
         let listed = ask(&home);
         let names: Vec<&str> = listed
@@ -3684,6 +4045,8 @@ mod tests {
                 "theme_save",
                 "styles_write",
                 "harness_save",
+                "secret_ask",
+                "secret_run",
                 "projects",
                 "sessions",
                 "start",
@@ -3694,9 +4057,9 @@ mod tests {
                 "github_pr"
             ]
         );
-        assert_eq!(listed[30]["description"], "The branch's pull request.");
+        assert_eq!(listed[32]["description"], "The branch's pull request.");
         assert_eq!(
-            listed[30]["inputSchema"]["properties"]["state"]["type"],
+            listed[32]["inputSchema"]["properties"]["state"]["type"],
             "string"
         );
     }
@@ -3931,6 +4294,8 @@ mod tests {
                 "theme_save",
                 "styles_write",
                 "harness_save",
+                "secret_ask",
+                "secret_run",
                 "projects",
                 "sessions",
                 "start",
@@ -4044,7 +4409,7 @@ mod tests {
         )
         .unwrap();
         let listed = listed["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(listed.len(), 30);
+        assert_eq!(listed.len(), 32);
         let named = |name: &str| {
             listed
                 .iter()
@@ -5458,7 +5823,7 @@ mod tests {
             "no gate of the Developer's"
         );
         assert!(run_tools_of(Some("other")).is_empty());
-        assert_eq!(listed_names(&home, Some("other")).len(), 30);
+        assert_eq!(listed_names(&home, Some("other")).len(), 32);
     }
 
     #[test]
