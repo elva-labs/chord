@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunGateState, RunState } from "$lib/core";
 import { allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
+import reasons from "../../src-tauri/crates/core/fixtures/gate-reasons.json";
 
 const gate = (id: number, who: string, when: "plan" | "change", over: Partial<RunGateState> = {}): RunGateState => ({
   gate: { id, who, when, touches: null, rounds: 3, added: false },
@@ -214,6 +215,23 @@ describe("a round the user allowed", () => {
       "you allowed Reviewer a 4th round on the change",
     );
     expect(roundLine(gate(3, "Reviewer", "change"))).toBe("I allowed Reviewer another round on the change.");
+  });
+
+  it("rewords each reason the core gives, as the core's fixture pins them, into the user's words alone", () => {
+    expect(forYou(reasons.atLimit)).toBe(
+      "Reviewer asked for changes to the change 3 times; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.allowedNext)).toBe("you allowed Reviewer a 4th round on the change");
+    expect(forYou(reasons.raisedOnce)).toBe(
+      "Reviewer asked for changes to the change 4 times, once in a round you allowed; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.raisedTwice)).toBe(
+      "Reviewer asked for changes to the change 5 times, twice in rounds you allowed; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.raisedThrice)).toBe(
+      "Reviewer asked for changes to the change 6 times, 3 times in rounds you allowed; the gate waits for you: allow another round or waive it",
+    );
+    for (const said of Object.values(reasons)) expect(forYou(said)).not.toContain("the user");
   });
 
   it("is said on the line while its reviewer reads, and as the user's own while none does", () => {

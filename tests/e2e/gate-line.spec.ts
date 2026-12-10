@@ -810,8 +810,17 @@ test("a gate's row at its limit offers another round, and says the round allowed
   await expect(note).toContainText("You allowed a 4th round,");
   await expect(note).toContainText("It asked for changes 3 times before it.");
   // The note stands between what was reviewed and the verdict.
-  const [n, v] = [(await note.boundingBox())!, (await page.getByTestId("gate-record-verdict").boundingBox())!];
+  const what = note.locator("xpath=preceding-sibling::p[1]");
+  const [h, n, t, v] = [
+    (await what.boundingBox())!,
+    (await note.boundingBox())!,
+    (await note.locator("b").boundingBox())!,
+    (await page.getByTestId("gate-record-verdict").boundingBox())!,
+  ];
   expect(n.y + n.height).toBeLessThanOrEqual(v.y);
+  // Its words stand apart from what was reviewed and from the verdict, as the mockup draws them.
+  expect(t.y - (h.y + h.height)).toBeGreaterThanOrEqual(20);
+  expect(v.y - (t.y + t.height)).toBeGreaterThanOrEqual(20);
   await expect(page.getByTestId("gate-record-waiver")).toHaveCount(0);
 });
 
@@ -847,5 +856,39 @@ test("another round the core refuses says why where it was asked, and the run is
   await row.getByTestId("gate-another-round").click();
   await expect(row.getByTestId("gate-round-problem")).toHaveText("Reviewer's gate does not wait for the user, so it needs no other round.");
   await row.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByTestId("gate-round-problem")).toHaveCount(0);
+});
+
+test("a gate at its raised limit says, in the user's words alone, how many asks came in rounds they allowed", async ({ page }) => {
+  const own = await open(page);
+  await tellGate(page, own, {
+    ...AT_LIMIT,
+    asks: 4,
+    allowed: 1,
+    allowances: [{ gate: 2, folder: "/projects/demo", at: 1_790_000_600 }],
+    reason: "Reviewer asked for changes to the change 4 times, once in a round the user allowed; the gate waits for the user, who may allow another round or waive it",
+  });
+  await expect(page.getByTestId("gate-line-why")).toHaveText("Reviewer asked for changes 4 times");
+  await expect(page.getByTestId("run-another-round")).toBeVisible();
+  await page.getByTestId("gate-line-toggle").click();
+  const row = page.getByTestId("gate-row").nth(1);
+  await expect(row.getByTestId("gate-limit")).toHaveText(
+    "Reviewer asked for changes to the change 4 times, once in a round you allowed; the gate waits for you: allow another round or waive it",
+  );
+  await row.hover();
+  await expect(row.getByTestId("gate-another-round")).toBeVisible();
+});
+
+test("a double click on Another round allows one round, and says nothing was refused", async ({ page }) => {
+  const own = await open(page);
+  await tellGate(page, own, AT_LIMIT);
+  // The core takes a while, so the second click lands while the first call is out.
+  await page.evaluate(() => {
+    (window as unknown as { __allowRoundTakes?: number }).__allowRoundTakes = 300;
+  });
+  await page.getByTestId("run-another-round").dblclick();
+  await expect(page.getByTestId("run-another-round")).toHaveCount(0);
+  const allowed = await page.evaluate(() => (window as unknown as { __allowed?: unknown[] }).__allowed);
+  expect(allowed).toEqual([{ token: own, gate: 2 }]);
   await expect(page.getByTestId("gate-round-problem")).toHaveCount(0);
 });

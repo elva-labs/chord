@@ -116,6 +116,9 @@
   /** Why the core refused another round, and where it was asked: the
       closed line, or the gate's row. */
   let roundRefused = $state<{ gate: number; line: boolean; why: string } | null>(null);
+  /** The gate another round is being allowed for, while the call is out:
+      a second click then asks nothing. */
+  let allowing = $state<number | null>(null);
   /** The gate whose record is open, by id. */
   let record = $state<number | null>(null);
   /** Whether ending the run is being asked, and why the core refused it. */
@@ -323,10 +326,11 @@
   /** Allows the gate another round for what the gates show now, and tells
       the lead as from the user, after its turn where it is at work. */
   async function anotherRound(gate: RunGateState, line = false) {
-    if (run === null) return;
+    if (run === null || allowing !== null) return;
     roundRefused = null;
     const lead = byToken(run.run.lead);
-    const said = await allowRound(sessionKey, gate.gate.id, seenOf(run));
+    allowing = gate.gate.id;
+    const said = await allowRound(sessionKey, gate.gate.id, seenOf(run)).finally(() => (allowing = null));
     if (said !== null) {
       roundRefused = { gate: gate.gate.id, line, why: said };
       return;
@@ -584,7 +588,7 @@
     <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
     <span class="e">
       {#if holds(gate) && gate.atLimit}
-        <button type="button" class="wv" onclick={() => void anotherRound(gate)} data-testid="gate-another-round">Another round</button>
+        <button type="button" class="wv" disabled={allowing !== null} onclick={() => void anotherRound(gate)} data-testid="gate-another-round">Another round</button>
       {/if}
       {#if holds(gate)}
         <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
@@ -691,7 +695,7 @@
         <span class="now" title={step === "done" && run.handedOver ? `${said.what}: ${run.handedOver.line}` : `${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
       {#if limit !== null && !open}
-        <button type="button" class="wv shown" onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">Another round</button>
+        <button type="button" class="wv shown" disabled={allowing !== null} onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">Another round</button>
         <button type="button" class="wv shown" onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">Waive</button>
       {/if}
       {#if gone}
@@ -1546,7 +1550,7 @@
   /* A round the user allowed is said in a line of its own, not boxed as
      a waiver or a keep is, since it passes nothing. */
   .note.plain {
-    padding: 0 0 4px;
+    padding: 12px 0 13px;
     background: none;
   }
 

@@ -2491,7 +2491,9 @@ export async function installFakeCore(
             __runs?: Record<string, unknown>;
             __allowed?: { token: string; gate: number }[];
             __allowRoundFails?: string;
+            __allowRoundTakes?: number;
           };
+          if (w.__allowRoundTakes !== undefined) await new Promise((done) => setTimeout(done, w.__allowRoundTakes));
           if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
           if (w.__allowRoundFails !== undefined) throw new Error(w.__allowRoundFails);
           type Shown = {

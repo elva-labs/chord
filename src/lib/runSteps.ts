@@ -112,6 +112,7 @@ export const inAllowedRound = (gate: RunGateState) =>
 export function forYou(reason: string | null): string {
   return (reason ?? "")
     .replace("the gate waits for the user, who may allow another round or waive it", "the gate waits for you: allow another round or waive it")
+    .replace(/ in (a round|rounds) the user allowed;/, " in $1 you allowed;")
     .replace(/^the user allowed /, "you allowed ");
 }
 
