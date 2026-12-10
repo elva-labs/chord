@@ -233,14 +233,15 @@ export async function scrollToRow(page: Page, name: string) {
   const tree = page.locator("[data-testid='file-tree']");
   const named = tree.getByText(name, { exact: true });
   await tree.evaluate((element) => (element.scrollTop = 0));
-  // Each step waits for the rows the scroll brings into view to be drawn
-  // before looking for the row among them.
-  for (let step = 0; step < 1000 && (await named.count()) === 0; step++) {
+  // Each step, a view at a time, waits for the rows the scroll brings into
+  // view to be drawn before looking for the row among them.
+  const views = await tree.evaluate((element) => Math.ceil(element.scrollHeight / element.clientHeight));
+  for (let step = 0; step <= views && (await named.count()) === 0; step++) {
     const moved = await tree.evaluate(
       (element) =>
         new Promise<boolean>((done) => {
           const before = element.scrollTop;
-          element.scrollTop += element.clientHeight / 2;
+          element.scrollTop += element.clientHeight;
           const moved = element.scrollTop !== before;
           requestAnimationFrame(() => requestAnimationFrame(() => done(moved)));
         }),
@@ -2894,6 +2895,60 @@ export async function installFakeCore(
               ...state.fixture.status.filter((file) => file.status === "D").map((file) => file.path),
             ]),
           ].sort(),
+        // As the core does: what changed since the versions the window
+        // holds, or everything when it holds another. The entries sent are
+        // counted, for a spec to see what a refresh carried.
+        gitTree: async (
+          _root: string,
+          statusSince: number | null,
+          filesSince: number | null,
+          all: boolean,
+        ) => {
+          type Part = { version: number; full: unknown[] | null; added: unknown[]; removed: string[] };
+          const w = window as unknown as {
+            __treeKept?: Record<string, { version: number; entries: Map<string, string> }>;
+            __treeVersion?: number;
+            __treeSent?: number;
+          };
+          const kept = (w.__treeKept ??= {});
+          const part = (
+            name: string,
+            since: number | null,
+            now: unknown[],
+            path: (entry: unknown) => string,
+          ): Part => {
+            // Kept as text, so an entry a spec changes in place is seen to.
+            const before = kept[name];
+            const entries = new Map(now.map((entry) => [path(entry), JSON.stringify(entry)]));
+            const next = () => (w.__treeVersion = (w.__treeVersion ?? 0) + 1);
+            if (before === undefined || before.version !== since) {
+              kept[name] = { version: next(), entries };
+              w.__treeSent = (w.__treeSent ?? 0) + now.length;
+              return { version: kept[name].version, full: now, added: [], removed: [] };
+            }
+            const added = now.filter((entry) => before.entries.get(path(entry)) !== entries.get(path(entry)));
+            const removed = [...before.entries.keys()].filter((gone) => !entries.has(gone));
+            w.__treeSent = (w.__treeSent ?? 0) + added.length + removed.length;
+            if (added.length === 0 && removed.length === 0)
+              return { version: before.version, full: null, added, removed };
+            kept[name] = { version: next(), entries };
+            return { version: kept[name].version, full: null, added, removed };
+          };
+          const status = part(
+            "status",
+            statusSince,
+            state.fixture.status,
+            (entry) => (entry as { path: string }).path,
+          );
+          const listed = [
+            ...new Set([
+              ...state.fixture.files,
+              ...state.fixture.status.filter((file) => file.status === "D").map((file) => file.path),
+            ]),
+          ].sort();
+          const files = all ? part("files", filesSince, listed, (entry) => entry as string) : null;
+          return { status, files };
+        },
         // A search over what the fixture's viewer shows: every listed file
         // "contains" the shared header line, and the cache module a struct.
         gitGrep: async (_root: string, query: string, scope: string) => {

@@ -1856,6 +1856,23 @@ export interface ChangedFile {
   binary: boolean;
 }
 
+/** One part of the file tree's read: every entry, or what changed since the
+    version the window named. The same version back means nothing did. */
+export interface TreePart<T> {
+  version: number;
+  full: T[] | null;
+  /** New entries, and changed ones that take the place of the entry with
+      their path. */
+  added: T[];
+  removed: string[];
+}
+
+export interface TreeRead {
+  status: TreePart<ChangedFile>;
+  /** Null unless the listing was asked for. */
+  files: TreePart<string> | null;
+}
+
 export interface DiffLine {
   kind: "hunk" | "add" | "del" | "ctx";
   text: string;
@@ -4200,6 +4217,15 @@ export interface Core {
 
   gitStatus(root: string): Promise<ChangedFile[]>;
   gitFiles(root: string): Promise<string[]>;
+  /** The file tree's read: the status, and the listing when `all` is set,
+      as what changed since the versions given. A core without it is read
+      whole through `gitStatus` and `gitFiles`. */
+  gitTree?(
+    root: string,
+    statusSince: number | null,
+    filesSince: number | null,
+    all: boolean,
+  ): Promise<TreeRead>;
   /** Lines matching a query, in the changed files or in every file listed. */
   gitGrep(
     root: string,
@@ -4878,6 +4904,8 @@ const tauriCore: Core = {
 
   gitStatus: (root) => invoke<ChangedFile[]>("git_status", { root }),
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
+  gitTree: (root, statusSince, filesSince, all) =>
+    invoke<TreeRead>("git_tree", { root, statusSince, filesSince, all }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
   gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),

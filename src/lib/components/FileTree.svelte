@@ -128,7 +128,21 @@
   let end = $derived(
     Math.min(rows.length, Math.ceil((scrollTop - padTop + viewHeight) / rowHeight) + OVERSCAN),
   );
-  let drawn = $derived(rows.slice(start, end));
+  /** The ranges of rows drawn: the view's, and the row the name field for
+      a new file follows when that row is out of view, so the field always
+      has its row beside it, wherever the tree is scrolled. */
+  let ranges = $derived.by(() => {
+    const view = { from: start, to: end };
+    const after = placement?.after ?? -1;
+    if (after < 0 || (after >= start && after < end)) return [view];
+    const pin = { from: after, to: after + 1 };
+    return after < start ? [pin, view] : [view, pin];
+  });
+  let drawn = $derived(ranges.flatMap((range) => rows.slice(range.from, range.to)));
+
+  function isDrawn(index: number): boolean {
+    return ranges.some((range) => index >= range.from && index < range.to);
+  }
 
   /** Reads the row height and padding from the page, after a look or a
       stylesheet may have changed them. */
@@ -157,15 +171,27 @@
   // navigable without tabbing through all of them.
   let cursor = $state(0);
 
-  $effect(() => {
-    const selected = files.selected;
-    if (selected === null) return;
-    const at = rows.findIndex((row) => row.node.path === selected);
+  // A file chosen elsewhere, by a search hit or the agent, takes the
+  // cursor and is brought into view once, when it is chosen or its row
+  // first appears. The tree's rows changing after that leave the scroll
+  // where the user put it.
+  let unrevealed: string | null = null;
+  function revealSelected() {
+    if (unrevealed === null) return;
+    const path = unrevealed;
+    const at = rows.findIndex((row) => row.node.path === path);
     if (at === -1) return;
+    unrevealed = null;
     cursor = at;
-    // A file chosen elsewhere, by a search hit or the agent, is brought
-    // into view.
-    untrack(() => reveal(at));
+    reveal(at);
+  }
+  $effect(() => {
+    unrevealed = files.selected;
+    untrack(revealSelected);
+  });
+  $effect(() => {
+    rows;
+    untrack(revealSelected);
   });
 
   let total = $derived(rows.length + (beyond?.ids.length ?? 0));
@@ -260,6 +286,15 @@
       };
     }
     return { after: end - 1, depth: shown.depth + 1, prefix: `${rest}/`, virtual: null };
+  });
+
+  // A naming that starts brings the end of its folder into view, where the
+  // field is.
+  $effect(() => {
+    if (field?.session === undefined) return;
+    untrack(() => {
+      if (placement !== null) reveal(placement.after);
+    });
   });
 
   /** The order the name field takes among the rows. */
@@ -515,8 +550,13 @@
   /** The cursor's element, for the tree's active descendant: none while
       its row is scrolled out of the drawn ones. */
   function activeId(): string | undefined {
-    if (cursor < rows.length && (cursor < start || cursor >= end)) return undefined;
+    if (cursor < rows.length && !isDrawn(cursor)) return undefined;
     return idAt(cursor);
+  }
+
+  /** The rows a page of the view holds, for PageUp and PageDown. */
+  function page(): number {
+    return Math.max(1, Math.floor(viewHeight / rowHeight) - 1);
   }
 
   function activate(node: TreeNode) {
@@ -535,7 +575,10 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) touched = true;
+    if (
+      ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(e.key)
+    )
+      touched = true;
     if (!active) {
       if (beyond === undefined || beyondAt < 0) return;
       if (beyond.key?.(beyondAt, e) === true) {
@@ -556,6 +599,12 @@
           break;
         case "End":
           moveTo(total - 1);
+          break;
+        case "PageUp":
+          moveTo(cursor - page());
+          break;
+        case "PageDown":
+          moveTo(cursor + page());
           break;
         case "Enter":
         case " ":
@@ -605,6 +654,14 @@
         break;
       case "End":
         moveTo(total - 1);
+        break;
+      // A page of rows at a time, the cursor staying in the tree: the
+      // sections beneath it are a step past its last row.
+      case "PageUp":
+        moveTo(cursor - page());
+        break;
+      case "PageDown":
+        moveTo(Math.min(cursor + page(), rows.length - 1));
         break;
       case "Enter":
       case " ":
@@ -671,123 +728,133 @@
       </p>
     {/if}
   {/snippet}
-  <div class="spacer" style:height="{start * rowHeight}px" aria-hidden="true"></div>
-  {#each drawn as row, at (row.node.path)}
-    {@const index = start + at}
-    {@const node = row.node}
-    {@const renaming = field !== null && field.rename === node.path}
-    {@const status = node.entry?.status ?? null}
-    {@const cut = cuts.get(node.path)}
-    <!-- Keyboard handling belongs to the tree, not to each row: that is the
-         ARIA tree pattern, and one tab stop is what keeps a few hundred rows
-         navigable. -->
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <!-- svelte-ignore a11y_interactive_supports_focus -->
+  {#each ranges as range, r (r)}
+    {@const gap = range.from - (r === 0 ? 0 : ranges[r - 1].to)}
     <div
-      id={rowId(row)}
-      class="row"
-      class:dir={node.dir}
-      class:selected={!node.dir && files.selected === node.path}
-      class:cursor={active === row}
-      class:quiet={!node.hasChange}
-      class:marked={marked === node.path}
-      class:naming={renaming}
-      data-status={status}
-      role="treeitem"
-      aria-label={rowLabel(node.name, {
-        status: node.dir ? null : status,
-        add: node.dir ? 0 : node.entry?.add,
-        del: node.dir ? 0 : node.entry?.del,
-        unsaved: !node.dir && unsaved?.(node.path) === true,
-        changesInside: node.dir && node.hasChange && !isOpen(node),
-      })}
-      aria-level={row.depth + 1}
-      aria-selected={!node.dir && files.selected === node.path}
-      aria-expanded={node.dir ? isOpen(node) : undefined}
-      style:--depth={row.depth}
-      style:order={orderOf(index)}
-      onclick={() => {
-        cursor = index;
-        touched = true;
-        activate(node);
-      }}
-      ondblclick={() => {
-        if (!node.dir) onDouble?.(node.path);
-      }}
-      oncontextmenu={(e) => menu(e, row)}
-    >
-      <span class="twist">
-        {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
-      </span>
-      <span class="kind" class:dir={node.dir} data-testid="tree-icon">
-        <Icon name={iconOf(node)} size={15} />
-        <!-- A changed file, or a folded folder holding one. -->
-        {#if status !== null || (node.dir && node.hasChange && !isOpen(node))}
-          <b class="badge" data-testid="tree-badge"></b>
-        {/if}
-      </span>
-
-      {#if renaming && field !== null}
-        <span class="field-box">
-          <input
-            value={field.value}
-            use:takeKeys
-            oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
-            onkeydown={fieldKeys}
-            onblur={left}
-            data-session={field.session}
-            onclick={(e) => e.stopPropagation()}
-            aria-label={field.label}
-            aria-invalid={field.problem !== null}
-            spellcheck="false"
-            autocomplete="off"
-            data-testid="name-field"
-          />
-        </span>
-      {:else}
-        {@const shown = columnsOf(node)}
-        <span
-          class="name"
-          class:wide={!shown.stat && !shown.letter}
-          data-path={node.path}
-          title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
-        >
-        {#if shown.stat || shown.letter}
-          {#if shown.stat}
-            <span class="stat" aria-hidden="true" data-testid="tree-stat">
-              {#if node.entry?.add}<span class="add">+{node.entry.add}</span>{/if}
-              {#if node.entry?.del}<span class="del">−{node.entry.del}</span>{/if}
-            </span>
-          {:else}
-            <span></span>
-          {/if}
-          <span class="letter" aria-hidden="true" data-testid="tree-letter">
-            {#if unsaved?.(node.path)}
-              <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
-            {:else}
-              {status}
-            {/if}
-          </span>
-        {/if}
-      {/if}
-    </div>
-    {#if field !== null && field.rename === node.path && field.problem}
-      <p
-        class="problem"
+      class="spacer"
+      style:height="{gap * rowHeight}px"
+      style:order={orderOf(range.from - 1)}
+      aria-hidden="true"
+    ></div>
+    {#each rows.slice(range.from, range.to) as row, at (row.node.path)}
+      {@const index = range.from + at}
+      {@const node = row.node}
+      {@const renaming = field !== null && field.rename === node.path}
+      {@const status = node.entry?.status ?? null}
+      {@const cut = cuts.get(node.path)}
+      <!-- Keyboard handling belongs to the tree, not to each row: that is the
+           ARIA tree pattern, and one tab stop is what keeps a few hundred rows
+           navigable. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <!-- svelte-ignore a11y_interactive_supports_focus -->
+      <div
+        id={rowId(row)}
+        class="row"
+        class:dir={node.dir}
+        class:selected={!node.dir && files.selected === node.path}
+        class:cursor={active === row}
+        class:quiet={!node.hasChange}
+        class:marked={marked === node.path}
+        class:naming={renaming}
+        data-status={status}
+        role="treeitem"
+        aria-label={rowLabel(node.name, {
+          status: node.dir ? null : status,
+          add: node.dir ? 0 : node.entry?.add,
+          del: node.dir ? 0 : node.entry?.del,
+          unsaved: !node.dir && unsaved?.(node.path) === true,
+          changesInside: node.dir && node.hasChange && !isOpen(node),
+        })}
+        aria-level={row.depth + 1}
+        aria-posinset={row.pos}
+        aria-setsize={row.size}
+        aria-selected={!node.dir && files.selected === node.path}
+        aria-expanded={node.dir ? isOpen(node) : undefined}
         style:--depth={row.depth}
         style:order={orderOf(index)}
-        role="alert"
-        data-testid="name-problem"
+        onclick={() => {
+          cursor = index;
+          touched = true;
+          activate(node);
+        }}
+        ondblclick={() => {
+          if (!node.dir) onDouble?.(node.path);
+        }}
+        oncontextmenu={(e) => menu(e, row)}
       >
-        {field.problem}
-      </p>
-    {/if}
+        <span class="twist">
+          {#if node.dir}<Chevron open={isOpen(node)} turns={false} />{/if}
+        </span>
+        <span class="kind" class:dir={node.dir} data-testid="tree-icon">
+          <Icon name={iconOf(node)} size={15} />
+          <!-- A changed file, or a folded folder holding one. -->
+          {#if status !== null || (node.dir && node.hasChange && !isOpen(node))}
+            <b class="badge" data-testid="tree-badge"></b>
+          {/if}
+        </span>
+
+        {#if renaming && field !== null}
+          <span class="field-box">
+            <input
+              value={field.value}
+              use:takeKeys
+              oninput={(e) => field?.onInput((e.currentTarget as HTMLInputElement).value)}
+              onkeydown={fieldKeys}
+              onblur={left}
+              data-session={field.session}
+              onclick={(e) => e.stopPropagation()}
+              aria-label={field.label}
+              aria-invalid={field.problem !== null}
+              spellcheck="false"
+              autocomplete="off"
+              data-testid="name-field"
+            />
+          </span>
+        {:else}
+          {@const shown = columnsOf(node)}
+          <span
+            class="name"
+            class:wide={!shown.stat && !shown.letter}
+            data-path={node.path}
+            title={cut === undefined ? undefined : node.name}>{cut ?? node.name}</span
+          >
+          {#if shown.stat || shown.letter}
+            {#if shown.stat}
+              <span class="stat" aria-hidden="true" data-testid="tree-stat">
+                {#if node.entry?.add}<span class="add">+{node.entry.add}</span>{/if}
+                {#if node.entry?.del}<span class="del">−{node.entry.del}</span>{/if}
+              </span>
+            {:else}
+              <span></span>
+            {/if}
+            <span class="letter" aria-hidden="true" data-testid="tree-letter">
+              {#if unsaved?.(node.path)}
+                <span class="unsaved" title="Unsaved" data-testid="tree-unsaved"></span>
+              {:else}
+                {status}
+              {/if}
+            </span>
+          {/if}
+        {/if}
+      </div>
+      {#if field !== null && field.rename === node.path && field.problem}
+        <p
+          class="problem"
+          style:--depth={row.depth}
+          style:order={orderOf(index)}
+          role="alert"
+          data-testid="name-problem"
+        >
+          {field.problem}
+        </p>
+      {/if}
+    {/each}
   {/each}
   <div
     class="spacer"
-    style:height="{(rows.length - end) * rowHeight}px"
-    style:order={orderOf(rows.length)}
+    style:height="{(rows.length - ranges[ranges.length - 1].to) * rowHeight}px"
+    style:order={orderOf(ranges[ranges.length - 1].to)}
     aria-hidden="true"
   ></div>
   <!-- The field for a new file or folder, and a folder shown before it

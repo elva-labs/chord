@@ -48,7 +48,7 @@ import { enterReview, layout } from "$lib/layout.svelte";
 const ROOT = "/repo";
 
 /** What the core would report. Reassigned per test to stand in for git. */
-import type { BrowserOwner } from "$lib/core";
+import type { BrowserOwner, ChangedFile, TreePart, TreeRead } from "$lib/core";
 
 const HERE: BrowserOwner = { kind: "project", path: ROOT };
 
@@ -75,10 +75,22 @@ const fake = {
   diffCalls: 0,
   fail: null as string | null,
   browserOpenCalls: [] as { url: string | null; owner: unknown }[],
+  /** The core's tree read, when the test stands one in. */
+  tree: undefined as
+    | ((
+        root: string,
+        statusSince: number | null,
+        filesSince: number | null,
+        all: boolean,
+      ) => Promise<TreeRead>)
+    | undefined,
 };
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    get gitTree() {
+      return fake.tree;
+    },
     async gitStatus() {
       fake.statusCalls += 1;
       if (fake.fail !== null) throw new Error(fake.fail);
@@ -146,6 +158,7 @@ const changed = (path: string, status = "M", add = 2, del = 1) => ({
 });
 
 beforeEach(() => {
+  fake.tree = undefined;
   localStorage.clear();
   clear();
   files.view = "diff";
@@ -181,6 +194,82 @@ beforeEach(() => {
 });
 
 describe("refresh", () => {
+  const change = (path: string, add = 1): ChangedFile => ({
+    path,
+    status: "A",
+    add,
+    del: 0,
+    binary: false,
+  });
+  const part = <T>(version: number, over: Partial<TreePart<T>> = {}): TreePart<T> => ({
+    version,
+    full: null,
+    added: [],
+    removed: [],
+    ...over,
+  });
+
+  it("asks for what changed since the versions it holds, and a tree that did not move changes nothing", async () => {
+    const asked: [number | null, number | null, boolean][] = [];
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      { status: part(1), files: part(2) },
+    ];
+    fake.tree = async (_root, statusSince, filesSince, all) => {
+      asked.push([statusSince, filesSince, all]);
+      return answers.shift()!;
+    };
+    await setScope("all");
+    const everything = files.everything;
+    const changed = files.changed;
+    expect(everything.map((file) => file.path)).toEqual(["README.md", "shots/a.png", "shots/b.png"]);
+
+    await refresh();
+    expect(asked).toEqual([
+      [null, null, true],
+      [1, 2, true],
+    ]);
+    // Nothing was put in place, so nothing that draws the list runs again.
+    expect(files.everything).toBe(everything);
+    expect(files.changed).toBe(changed);
+  });
+
+  it("puts what changed in place of what the window held", async () => {
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      {
+        status: part(3, { added: [change("shots/a.png", 7), change("shots/c.png")], removed: ["shots/b.png"] }),
+        files: part(4, { added: ["shots/c.png"], removed: ["shots/b.png"] }),
+      },
+    ];
+    fake.tree = async () => answers.shift()!;
+    await setScope("all");
+    await refresh();
+    expect(files.changed.map((file) => [file.path, file.add])).toEqual([
+      ["shots/a.png", 7],
+      ["shots/c.png", 1],
+    ]);
+    expect(files.everything.map((file) => [file.path, file.status])).toEqual([
+      ["README.md", null],
+      ["shots/a.png", "A"],
+      ["shots/c.png", "A"],
+    ]);
+  });
+
+  it("drops a read a newer one stopped, without an error", async () => {
+    fake.tree = async () => {
+      throw new Error("superseded by a newer read");
+    };
+    await refresh();
+    expect(files.error).toBeNull();
+  });
+
   it("reads the changed files from the core", async () => {
     await refresh();
     expect(changedCount()).toBe(3);

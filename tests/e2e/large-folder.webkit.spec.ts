@@ -105,9 +105,10 @@ test("closing a folder keeps what was open below it for when it opens again", as
     "aria-expanded",
     "true",
   );
-  await expect(row(page, `${BIG}/area-1`)).toHaveAttribute(
+  // Forty changes each: the folders in it open of themselves.
+  await expect(row(page, `${BIG}/area-0/part-0`)).toHaveAttribute(
     "aria-expanded",
-    "false",
+    "true",
   );
 });
 
@@ -181,4 +182,158 @@ test("every folder open, the tree draws what is in view and scrolls within a fra
   await expect(row(page, "src/main.ts")).toBeInViewport();
   await page.keyboard.press("Home");
   await expect(tree.locator("[role='treeitem']").first()).toBeInViewport();
+});
+
+test("the tree stays where it was scrolled as its rows change, after a file is selected", async ({
+  page,
+}) => {
+  await open(page);
+  await openEveryFolder(page, FILES, BIG);
+  const selected = `${BIG}/area-0/part-0/frame-3.png`;
+  await row(page, selected).click();
+  await expect(row(page, selected)).toHaveAttribute("aria-selected", "true");
+
+  const tree = page.locator(TREE);
+  await tree.evaluate(async (element) => {
+    element.scrollTop = 40_000;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  const scrolled = await tree.evaluate((element) => element.scrollTop);
+  expect(scrolled).toBeGreaterThan(30_000);
+
+  // A folder far from the selection folds, and the tree is read again as
+  // the watcher would have it: neither brings the selection back.
+  const folded = await tree.evaluate((element) => {
+    const view = element.getBoundingClientRect();
+    const folder = [...element.querySelectorAll<HTMLElement>("[role='treeitem'][aria-expanded='true']")].find(
+      (one) => one.getBoundingClientRect().top > view.top && one.getBoundingClientRect().bottom < view.bottom,
+    )!;
+    folder.click();
+    return folder.id.slice("tree-".length);
+  });
+  await expect(row(page, folded)).toHaveAttribute("aria-expanded", "false");
+  await page.evaluate(() => (window as unknown as { __gitChanged: () => void }).__gitChanged());
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  expect(await tree.evaluate((element) => element.scrollTop)).toBe(scrolled);
+});
+
+test("a read of the tree that did not move carries nothing", async ({ page }) => {
+  await open(page);
+  const sent = () => page.evaluate(() => (window as unknown as { __treeSent?: number }).__treeSent ?? 0);
+  const before = await sent();
+  expect(before).toBeGreaterThanOrEqual(FILES.length);
+  await page.evaluate(() => (window as unknown as { __gitChanged: () => void }).__gitChanged());
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 300)));
+  expect(await sent()).toBe(before);
+});
+
+test("the field for a new file sits after the last row of its folder, out of view or not", async ({
+  page,
+}) => {
+  await open(page);
+  await openEveryFolder(page, FILES, BIG);
+  await expect(row(page, BIG)).toBeVisible();
+  await page.locator(TREE).focus();
+  await page.keyboard.press("ControlOrMeta+Shift+E");
+  await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
+  // The folder's 328 rows run far past the rows drawn.
+  await row(page, `${BIG}/area-0`).click({ button: "right" });
+  await page.getByTestId("row-menu-new-file").click();
+  const field = page.getByTestId("name-row");
+  await expect(page.getByTestId("name-field")).toBeFocused();
+  await expect(field).toBeInViewport();
+
+  const last = row(page, `${BIG}/area-0/part-7/frame-9.png`);
+  const next = row(page, `${BIG}/area-1`);
+  await expect(last).toBeVisible();
+  await expect(next).toBeVisible();
+  const above = (await last.boundingBox())!;
+  const at = (await field.boundingBox())!;
+  const below = (await next.boundingBox())!;
+  expect(at.y).toBeCloseTo(above.y + above.height, 0);
+  expect(below.y).toBeCloseTo(at.y + at.height, 0);
+});
+
+test("PageDown and PageUp move the cursor a view of rows at a time", async ({ page }) => {
+  await open(page);
+  await openEveryFolder(page, FILES, BIG);
+  const tree = page.locator(TREE);
+  await tree.focus();
+  await page.keyboard.press("Home");
+  const cursorRow = () => tree.locator(".row.cursor");
+  await expect(cursorRow()).toBeInViewport();
+  const ids = async () =>
+    tree.evaluate((element) => [...element.querySelectorAll("[role='treeitem']")].map((r) => r.id));
+  const index = async () => {
+    const id = await tree.getAttribute("aria-activedescendant");
+    const first = await tree.evaluate((element) => {
+      const top = element.querySelector<HTMLElement>("[role='treeitem']")!.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(element).paddingTop);
+      const from = top.top - element.getBoundingClientRect().top + element.scrollTop - pad;
+      return Math.round(from / top.height);
+    });
+    return first + (await ids()).indexOf(id!);
+  };
+  await page.keyboard.press("PageDown");
+  const rowsInPage = await index();
+  // Most of a view, short of a row.
+  const viewRows = await tree.evaluate(
+    (element) =>
+      element.clientHeight / element.querySelector("[role='treeitem']")!.getBoundingClientRect().height,
+  );
+  expect(rowsInPage).toBeGreaterThan(viewRows / 2);
+  expect(rowsInPage).toBeLessThan(viewRows);
+  await page.keyboard.press("PageDown");
+  await expect(cursorRow()).toBeInViewport();
+  expect(await index()).toBe(rowsInPage * 2);
+  await page.keyboard.press("PageUp");
+  await expect(cursorRow()).toBeInViewport();
+  expect(await index()).toBe(rowsInPage);
+});
+
+test("each row says where it stands among its folder's rows", async ({ page }) => {
+  await open(page);
+  await row(page, BIG).click();
+  // 38 folders and 154 files.
+  await expect(row(page, `${BIG}/area-0`)).toHaveAttribute("aria-posinset", "1");
+  await expect(row(page, `${BIG}/area-0`)).toHaveAttribute("aria-setsize", "192");
+  await expect(row(page, `${BIG}/area-1`)).toHaveAttribute("aria-posinset", "2");
+});
+
+test("names scrolled into view are cut before the frame is painted", async ({ page }) => {
+  // Long names, every one wider than the tree.
+  const long = "a-very-long-name-of-a-mockup-screenshot-that-runs-past-the-tree";
+  const files = Array.from({ length: 3000 }, (_, at) => `shots/${long}-${at}.png`);
+  await installFakeCore(page, {
+    fixture: {
+      files,
+      status: files.map((path) => ({ path, status: "A", add: 0, del: 0, binary: true })),
+    },
+  });
+  await page.goto("/");
+  await openEveryFolder(page, files, "shots");
+  await expect(row(page, files[0])).toBeVisible();
+  // The scroll event comes in the frame's own steps, before its animation
+  // frame callbacks; what the tree asks for in answer to it runs ahead of
+  // a callback asked for after it, and the frame is painted once both ran.
+  const overflowing = await page.locator(TREE).evaluate(
+    (element) =>
+      new Promise<number>((done) => {
+        element.addEventListener(
+          "scroll",
+          () =>
+            requestAnimationFrame(() => {
+              const view = element.getBoundingClientRect();
+              const names = [...element.querySelectorAll<HTMLElement>(".row .name")].filter((name) => {
+                const box = name.getBoundingClientRect();
+                return box.bottom > view.top && box.top < view.bottom;
+              });
+              done(names.filter((name) => name.scrollWidth > name.clientWidth + 1).length);
+            }),
+          { once: true },
+        );
+        element.scrollTop = element.scrollHeight / 2;
+      }),
+  );
+  expect(overflowing).toBe(0);
 });

@@ -117,7 +117,7 @@ describe("flatten", () => {
 });
 
 describe("folders open of themselves", () => {
-  it("are those holding a change, short of a flood of them in it or around it", () => {
+  it("are those holding a change, short of a flood of them", () => {
     const flood = Array.from({ length: OPEN_AT_MOST + 1 }, (_, i) =>
       file(`shots/set${i % 3}/frame${i}.png`, "A"),
     );
@@ -126,9 +126,29 @@ describe("folders open of themselves", () => {
     expect(byPath.get("src/lib")?.opens).toBe(true);
     expect(byPath.get("docs")?.opens).toBe(false);
     expect(byPath.get("shots")?.opens).toBe(false);
-    // Each holds fewer than the most, but the folder around it holds more.
+    // Each folder in a flooded one decides by what it holds itself.
     expect(byPath.get("shots/set0")?.changes).toBeLessThan(OPEN_AT_MOST);
-    expect(byPath.get("shots/set0")?.opens).toBe(false);
+    expect(byPath.get("shots/set0")?.opens).toBe(true);
+  });
+
+  it("include a folder of a few changes inside a refactor of hundreds", () => {
+    const refactor = Array.from({ length: 250 }, (_, i) => file(`src/mod${i % 5}/f${i}.ts`, "M"));
+    const tree = buildTree([...refactor, file("src/lib/a.ts", "M"), file("src/lib/b.ts", "A")]);
+    const byPath = new Map(flatten(tree, openAll).map((row) => [row.node.path, row.node]));
+    expect(byPath.get("src")?.opens).toBe(false);
+    expect(byPath.get("src/lib")?.opens).toBe(true);
+    expect(byPath.get("src/mod0")?.opens).toBe(true);
+  });
+
+  it("place each row among its folder's rows", () => {
+    const rows = flatten(buildTree([file("a/x.ts"), file("a/y.ts"), file("b.ts"), file("c.ts")]), openAll);
+    expect(rows.map((row) => [row.node.name, row.pos, row.size])).toEqual([
+      ["a", 1, 3],
+      ["x.ts", 1, 2],
+      ["y.ts", 2, 2],
+      ["b.ts", 2, 3],
+      ["c.ts", 3, 3],
+    ]);
   });
 
   it("are found over a tree of thousands, which flattens whole", () => {

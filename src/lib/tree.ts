@@ -33,6 +33,11 @@ export interface TreeNode {
 export interface Row {
   node: TreeNode;
   depth: number;
+  /** Where the row stands among the rows of its folder, from 1, and how
+      many those are: what a screen reader announces of a tree it is shown
+      only part of. */
+  pos: number;
+  size: number;
 }
 
 function emptyDir(name: string, path: string): TreeNode {
@@ -48,34 +53,24 @@ function sortNodes(nodes: TreeNode[]) {
   for (const node of nodes) if (node.dir) sortNodes(node.children);
 }
 
-/** More changed files than this beneath a folder, and the folder and every
-    folder in it stay closed until opened: a folder of thousands of new files
-    is one row, not thousands, and opening it shows its own entries. */
+/** More changed files than this beneath a folder, and the folder stays
+    closed until opened: a folder of thousands of new files is one row, not
+    thousands. The folders in it decide for themselves, each by what it
+    holds. */
 export const OPEN_AT_MOST = 200;
 
 /** Counts the changes beneath each folder and settles which open of
-    themselves: those holding a change, with no more than `OPEN_AT_MOST`
-    beneath them or any folder they are in. */
-function markChanges(node: TreeNode, flooded = false): number {
+    themselves: those holding a change and no more than `OPEN_AT_MOST`. */
+function markChanges(node: TreeNode): number {
   if (!node.dir) {
     node.hasChange = node.entry?.status != null;
     return node.hasChange ? 1 : 0;
   }
-  const count = countChanges(node);
-  const over = flooded || count > OPEN_AT_MOST;
-  for (const child of node.children) markChanges(child, over);
+  let count = 0;
+  for (const child of node.children) count += markChanges(child);
   node.changes = count;
   node.hasChange = count > 0;
-  node.opens = node.hasChange && !over;
-  return count;
-}
-
-function countChanges(node: TreeNode): number {
-  if (!node.dir) return node.entry?.status != null ? 1 : 0;
-  if (node.changes !== undefined) return node.changes;
-  let count = 0;
-  for (const child of node.children) count += countChanges(child);
-  node.changes = count;
+  node.opens = node.hasChange && count <= OPEN_AT_MOST;
   return count;
 }
 
@@ -146,10 +141,10 @@ export function flatten(
 ): Row[] {
   const rows: Row[] = [];
   const walk = (level: TreeNode[], at: number) => {
-    for (const node of level) {
-      rows.push({ node, depth: at });
+    level.forEach((node, index) => {
+      rows.push({ node, depth: at, pos: index + 1, size: level.length });
       if (node.dir && isOpen(node)) walk(node.children, at + 1);
-    }
+    });
   };
   walk(nodes, depth);
   return rows;

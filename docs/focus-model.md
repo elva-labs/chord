@@ -179,9 +179,8 @@ is Markdown, HTML, Mermaid or SVG (the commands have no shortcut). With a
 text file shown as text in the editor, Turn word wrap on or Turn word wrap off
 is listed too, with its shortcut, in place of the action of that name. With
 a project's files listed, Collapse all folders closes every folder of the
-file tree. Picking an
-action does what its shortcut does. The first entry goes to
-the next session that needs you, as <kbd>Cmd</kbd><kbd>.</kbd> does (see
+file tree. Picking an action does what its shortcut does. The first entry
+goes to the next session that needs you, as <kbd>Cmd</kbd><kbd>.</kbd> does (see
 [sessions](reference/sessions.md#active-and-inactive)). It shows how many are waiting, and with none it
 cannot be picked.
 After the app's come the commands that the
@@ -601,7 +600,9 @@ typing goes into the terminal again without a click.
 
 The sessions pane and the file tree are each a single tab stop with a cursor
 inside. <kbd>↑</kbd> and <kbd>↓</kbd> move the cursor, <kbd>Home</kbd> and
-<kbd>End</kbd> jump, <kbd>Enter</kbd> does what a click on the row does, and
+<kbd>End</kbd> jump, in the file tree <kbd>Page Up</kbd> and
+<kbd>Page Down</kbd> move it a view of rows at a time, <kbd>Enter</kbd> does
+what a click on the row does, and
 the cursor only shows while the keyboard is in the pane. A click puts the
 cursor on what was clicked; focusing the pane by key starts it over from the
 session you are in, else your project, or the selected file. Everything in
