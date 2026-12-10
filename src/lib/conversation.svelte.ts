@@ -351,6 +351,9 @@ export class Conversation {
   /** What the agent said of itself and what it offers, once ready, with
       its commands as they now are. */
   ready = $state<Ready | null>(null);
+  /** The models a fork's original offered, which name the models in the
+      thread it takes up until the fork is ready and offers its own. */
+  inheritedModels = $state<Ready["models"]>([]);
   settings = $state<IntegratedSettings>({ model: null, mode: null, effort: null });
   /** Whether the session reads only, as the core last said: the agent's
       own tools that change files are refused. */
@@ -858,7 +861,8 @@ export class Conversation {
    * `before` names, or all of it, as a fork of it goes on from there: the
    * messages, commands, turns and lines in its thread, copied, each
    * message as one of `from`'s conversation, which this run of the fork
-   * cannot go back to. Lines that only mark where
+   * cannot go back to. Until the fork is ready, it shows the original's
+   * settings and names its models as the original did. Lines that only mark where
    * `from` went back or was read again stay behind. Answers the key of the
    * last entry taken, or null where none was.
    */
@@ -873,6 +877,10 @@ export class Conversation {
     const ran = new Set(taken.flatMap((entry) => (entry.kind === "command" ? [entry.command] : [])));
     const ended = new Set(taken.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
     this.#changed();
+    if (this.ready === null) {
+      this.inheritedModels = copy(from.ready?.models ?? from.inheritedModels);
+      this.settings = copy(from.settings);
+    }
     this.entries = [...copy(taken), ...this.entries];
     for (const id of said) {
       const message = from.messages[id];

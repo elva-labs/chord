@@ -9,6 +9,7 @@ import {
   send,
 } from "$lib/integrated.svelte";
 import { Conversation } from "$lib/conversation.svelte";
+import { modelName } from "$lib/thread";
 import { byKey, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import {
   canFork,
@@ -111,6 +112,17 @@ describe("the conversation store taking up a fork", () => {
     cut.apply({ type: "turnStarted", messages: [] });
     expect(Object.keys(cut.turns)).toHaveLength(2);
     expect(from.entries).toHaveLength(4);
+  });
+
+  it("names the original's models and shows its settings until the fork is ready", () => {
+    const from = new Conversation(() => 1_000);
+    from.ready = { models: [{ value: "claude-sonnet-5-5", name: "Sonnet" }] } as unknown as Conversation["ready"];
+    from.settings = { model: "claude-sonnet-5-5", mode: null, effort: "high" };
+    const fork = new Conversation(() => 2_000);
+    fork.inherit(from, null);
+    expect(modelName(fork, "claude-sonnet-5-5")).toBe("Sonnet");
+    expect(fork.settings).toEqual(from.settings);
+    expect(fork.ready).toBeNull();
   });
 });
 
