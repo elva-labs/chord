@@ -214,6 +214,11 @@ capability, with what the window does with it:
 | `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
 
+A harness a manifest describes, such as [Grok Build](grok.md), has the
+capabilities its manifest fills in and none of the others. A manifest says
+nothing of forking, so `forks` and `forksAtMessage` are false and
+`forkCommand` is empty for one.
+
 A capability that names a part is true exactly when the harness has the
 part, and one that needs a part is never true without it. The
 [conformance checks](#how-the-contract-is-held) list them.

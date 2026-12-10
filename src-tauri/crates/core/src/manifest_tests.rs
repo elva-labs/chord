@@ -119,6 +119,7 @@ fn a_full_manifest_describes_every_part_it_fills_in() {
     assert!(caps.compacts_when_asked && caps.terminal_effort && caps.commands);
     assert_eq!(caps.send_now, SendNow::Steers);
     assert!(!caps.lists_models && !caps.goes_back && !caps.carries);
+    assert!(!caps.forks && !caps.forks_at_message && caps.fork_command.is_none());
     let modes: Vec<(&str, bool)> = described
         .modes
         .iter()
