@@ -254,6 +254,7 @@ fn parts(registry: &Registry) -> Vec<String> {
             (caps.goes_on_after_limit, "goes_on_after_limit"),
             (caps.commands, "commands"),
             (caps.compacts_when_asked, "compacts_when_asked"),
+            (caps.reviews, "reviews"),
             (caps.message_closes_questions, "message_closes_questions"),
             (caps.knows_subagents, "knows_subagents"),
             (caps.subagent_threads, "subagent_threads"),

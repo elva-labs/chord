@@ -1023,7 +1023,7 @@ the settings.
 
 ## An agent changing them
 
-An agent can read the settings and ask to change them, with two tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
+An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
 when the user asks the agent for a change to Chord itself, a darker
 appearance or a shortcut of their own, and the agent is told so.
 
@@ -1103,6 +1103,32 @@ before the user is troubled, and is shown to the user as the sheet itself;
 allowing it writes it and turns custom styles on. Undo puts back the sheet
 it replaced. The agent reads the sheet there with the other settings, and
 is told to aim at the stable parts named in the section above.
+
+An agent can add a harness manifest, or change one, when the user asks for
+that harness. It gives the manifest's keys, and Chord writes them as the
+TOML file, under a first line saying an agent added or changed it on that
+day and the user allowed it, and reads that text with the same loader the
+Setup tab reads the folder with. A file the loader refuses, an id a
+built-in harness has, a manifest larger than a manifest needs, or a call
+that asks for the harness turned on is refused before the user is
+troubled. A new file is only written where no file has its name; a file
+already there is changed only when the call names it and it is a plain
+file in the folder, not a link, and a change that leaves it as it is is
+refused. The user is shown the product, the program
+and where the file goes, then the commands a session runs, in Chord, in a
+terminal and resumed, first and largest, and then the whole file. A change
+shows each command it moves as it was, struck, over what it will be,
+below them any other line the Setup tab lists for the harness that the
+change moves, such as its mode, sign-in or environment, and the file with
+the lines it takes out and puts in marked where they stand.
+Allowing it writes the file as it was shown, and only over the file as it
+was when it was shown. A new file is off, and a changed one goes off as any
+change to a file does; turning it on is the user's own step in the Setup
+tab, and takes effect when Chord next starts. Undoing removes a file added,
+with any switch the user gave it meanwhile, or puts back the one a change
+replaced, while the file is still as it was written. A file put back is on
+again if it was on before the change, since its switch still holds those
+bytes.
 
 The settings an agent changes are those of the machine the window runs
 on, whichever machine the agent runs on.

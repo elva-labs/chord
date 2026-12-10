@@ -173,7 +173,13 @@ function fromSettings(ask: SettingsAsk): Waiting {
   return {
     name: JSON.stringify(["settings", ask.request.id]),
     title: row === null ? ask.caller : titleFor(row),
-    body: line(`Wants to change ${kinds(ask)}`),
+    body: line(
+      ask.harness === null
+        ? `Wants to change ${kinds(ask)}`
+        : ask.harness.checked.previous === null
+          ? "Wants to add a harness"
+          : "Wants to change a harness",
+    ),
     at: null,
   };
 }

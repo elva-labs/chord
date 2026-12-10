@@ -1619,6 +1619,44 @@ impl Core {
         crate::manifest::set(home, file, on, hash)
     }
 
+    /// Checks a manifest an agent asked to save, as its keys, on this
+    /// machine: the file it would be written to and its text, or why it
+    /// will not do. See the manifest_save module.
+    pub fn manifest_check(
+        &self,
+        fields: &serde_json::Value,
+        replaces: Option<&str>,
+        today: &str,
+    ) -> Result<crate::manifest_save::Checked, String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::check(home, &self.registry, fields, replaces, today)
+    }
+
+    /// Writes a manifest as it was checked: a new file, or a change over
+    /// the file whose hash is `previous`. It is off either way.
+    pub fn manifest_write(
+        &self,
+        file: &str,
+        text: &str,
+        hash: &str,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::write(home, file, text, hash, previous)
+    }
+
+    /// Takes back a manifest written as `hash`: removes it, or puts back
+    /// `previous`, the text it had.
+    pub fn manifest_undo(
+        &self,
+        file: &str,
+        hash: &str,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::undo(home, file, hash, previous)
+    }
+
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
         let adapter = self
             .registry
@@ -2931,6 +2969,21 @@ impl Core {
         .map(|_| ())
     }
 
+    /// Has the agent review code on the target given, in a turn of its
+    /// own. Comes back once asked; the review's events follow.
+    pub fn integrated_review(
+        &self,
+        id: &str,
+        target: crate::integrated::ReviewTarget,
+    ) -> Result<(), String> {
+        crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::Review { target },
+        )
+        .map(|_| ())
+    }
+
     /// Starts signing in to an MCP server the session's agent uses, for an
     /// agent that signs in to its servers itself: the page the user signs
     /// in on, for the window to open in the browser. How it ends comes as
@@ -3784,6 +3837,11 @@ impl Core {
         git::status(root)
     }
 
+    /// The branches and commits a review of the folder's code can look at.
+    pub fn git_review_targets(&self, root: &Path) -> Result<git::ReviewTargets, String> {
+        git::review_targets(root)
+    }
+
     pub fn git_files(&self, root: &Path) -> Result<Vec<String>, String> {
         git::list_files(root)
     }
@@ -3810,6 +3868,25 @@ impl Core {
 
     pub fn git_diff(&self, root: &Path, file: &str) -> Result<git::FileDiff, String> {
         git::diff(root, file)
+    }
+
+    /// The files a range of commits changes; see [`git::Range`].
+    pub fn git_range_status(
+        &self,
+        root: &Path,
+        range: &git::Range,
+    ) -> Result<Vec<git::ChangedFile>, String> {
+        git::range_status(root, range)
+    }
+
+    /// How a range of commits changes a file; see [`git::Range`].
+    pub fn git_range_diff(
+        &self,
+        root: &Path,
+        range: &git::Range,
+        file: &str,
+    ) -> Result<git::FileDiff, String> {
+        git::range_diff(root, range, file)
     }
 
     pub fn git_content(&self, root: &Path, file: &str) -> Result<git::FileContent, String> {

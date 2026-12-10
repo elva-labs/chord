@@ -49,6 +49,7 @@
     handleOf,
     launch as launchIntegrated,
     linkOf,
+    reviewingOf,
     unspoken,
   } from "$lib/integrated.svelte";
   import { conductor, dismissRefusal, runStanding, workflowTag } from "$lib/conductor.svelte";
@@ -160,7 +161,8 @@
 
   /** The model a terminal session runs on, by its full display name: the
       header is the only place a terminal session says it, a chat's aside.
-      A conversation says its model on the composer. */
+      A conversation says its model on the composer, and says here that it
+      reviews while a review runs. */
   let model = $derived(
     subThread !== null && current !== null
       ? `${harnessLabel(current.agent)} subagent`
@@ -168,6 +170,8 @@
       ? away.session.harness === null
         ? null
         : harnessLabel(away.session.harness)
+      : current !== null && integrated && reviewingOf(current.key) !== null
+        ? `${harnessLabel(current.agent)} · Reviewing`
       : current === null || integrated || chat
         ? null
         : sessionModelName(current),

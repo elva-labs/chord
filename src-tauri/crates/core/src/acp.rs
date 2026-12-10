@@ -2927,6 +2927,7 @@ impl Driver for AcpDriver {
                 Err(format!("{label} cannot go back through Chord"))
             }
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
+            Control::Review { .. } => Err(format!("Chord does not ask {label} to review")),
             Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
         }
     }

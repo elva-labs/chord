@@ -51,6 +51,7 @@ import {
   type Joining,
   type LedNone,
   type PermissionChoice,
+  type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
@@ -93,6 +94,7 @@ import {
   wholeOf,
 } from "$lib/goingOn.svelte";
 import { clock as timeOfDay } from "$lib/thread";
+import { fixMessage, REVIEW_DONE } from "$lib/review";
 import {
   nameTaken,
   adopt,
@@ -218,6 +220,8 @@ export class Link {
   configureError = $state<string | null>(null);
   /** Why the conversation could not be compacted, until it next is. */
   compactError = $state<string | null>(null);
+  /** Why a review could not be started, until one next is asked for. */
+  reviewError = $state<string | null>(null);
   /** The waiting messages were asked to go now, and the core has not
       answered yet. */
   sendingNow = $state(false);
@@ -346,6 +350,15 @@ export class Link {
 }
 
 const links = new Map<string, Link>();
+/** What each session's running review looks at, in the agent's words,
+    while one runs: kept apart from the links so a row or a pane bar drawn
+    before its session's link was made still hears of it. */
+const reviewingNow = new SvelteMap<string, string>();
+
+/** What the session's running review looks at, or null while none runs. */
+export function reviewingOf(key: string): string | null {
+  return reviewingNow.get(key) ?? null;
+}
 /** The row each running session belongs to, by the core's id. */
 const byHandle = new Map<string, string>();
 /** Events of ids no row has claimed yet, by the core's id, with when the
@@ -511,6 +524,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
+  const reviewing = link.conversation.reviewing;
+  if (reviewing === null) reviewingNow.delete(key);
+  else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
   // What the user gave a question goes with it once it is settled.
   if (link.questionDrafts.size > 0 && (body.type === "answered" || body.type === "withdrawn" || body.type === "ended"))
     for (const request of [...link.questionDrafts.keys()])
@@ -740,8 +756,15 @@ function settle(
 
 /** The first line of the last thing the agent said in the main thread in
     its latest turn: its last words, or the thinking drawn in sight after
-    them. A turn that said nothing leaves no line. */
+    them. A turn that said nothing leaves no line, and a turn that made a
+    review says the review is done. */
 export function lastWords(entries: Conversation["entries"]): string | null {
+  const latest = entries.findLast((entry): entry is Extract<typeof entry, { kind: "agent" }> => entry.kind === "agent");
+  if (
+    latest !== undefined &&
+    entries.some((entry) => entry.kind === "review" && entry.turn === latest.turn && entry.review !== null)
+  )
+    return REVIEW_DONE;
   let turn: number | null = null;
   for (let at = entries.length - 1; at >= 0; at--) {
     const entry = entries[at];
@@ -2785,6 +2808,42 @@ export async function compact(key: string, instructions = ""): Promise<boolean> 
   }
 }
 
+/** Asks the agent to review `target`, in a turn of its own. Resolves true
+    once the core has sent it, and false when it could not, saying why. */
+export async function review(key: string, target: ReviewTarget): Promise<boolean> {
+  const link = links.get(key);
+  const session = byKey(key);
+  if (link === undefined || link.handle === null || session === null) return false;
+  link.reviewError = null;
+  link.conversation.reviewAsked(target);
+  try {
+    await core().integratedReview(link.handle, target);
+    return true;
+  } catch (error) {
+    link.conversation.reviewAsked(null);
+    link.reviewError = message(error);
+    return false;
+  }
+}
+
+/** Writes a message asking the agent to fix what a review found into the
+    composer, after anything written there, for the user to send. `target`
+    is what the review looked at, in the agent's words. */
+export function fixReview(key: string, target = "") {
+  const link = links.get(key);
+  if (link === undefined) return;
+  const said = fixMessage(target);
+  link.upChain = null;
+  link.draft = link.draft.trim() === "" ? said : `${link.draft}\n\n${said}`;
+  void tick().then(() => {
+    const field = document.querySelector<HTMLTextAreaElement>(
+      `[data-session="${key}"] [data-testid="composer-input"]`,
+    );
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
+  });
+}
+
 /** Stops the running turn. Messages that wait go on waiting. */
 export function interrupt(key: string) {
   const link = links.get(key);
@@ -3537,6 +3596,7 @@ async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
   links.delete(session.key);
+  reviewingNow.delete(session.key);
   reached.delete(session.key);
   compactedAtFigure.delete(session.key);
   forgetAgentRow(session.key);
