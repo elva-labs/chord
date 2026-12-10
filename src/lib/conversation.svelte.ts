@@ -446,6 +446,9 @@ export class Conversation {
   #laying = false;
   /** The conversation the item being laid was read from, where known. */
   #layingIn: string | null = null;
+  /** The conversation a fork's thread was copied from, until something is
+      said in the fork: its messages are the fork's own from then. */
+  #inherited: string | null = null;
   /** What the thread held before it went back, while that can be undone. */
   #before: {
     entries: Entry[];
@@ -860,9 +863,10 @@ export class Conversation {
    * Takes up what `from` holds as far as the message of the user's
    * `before` names, or all of it, as a fork of it goes on from there: the
    * messages, commands, turns and lines in its thread, copied, each
-   * message as one of `from`'s conversation, which this run of the fork
-   * cannot go back to. Until the fork is ready, it shows the original's
-   * settings and names its models as the original did. Lines that only mark where
+   * message as one of `from`'s conversation until something is said in
+   * the fork, which keeps nothing of them before. Until the fork is ready,
+   * it shows the original's settings and names its models as the original
+   * did. Lines that only mark where
    * `from` went back or was read again stay behind. Answers the key of the
    * last entry taken, or null where none was.
    */
@@ -895,6 +899,7 @@ export class Conversation {
       if (turn !== undefined) this.turns[id] = copy(turn);
     }
     this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
+    this.#inherited = from.sessionId;
     this.#turnCount = Math.max(this.#turnCount, ...ended);
     for (const entry of this.entries) {
       const n = Number(entry.key.slice(1));
@@ -1554,6 +1559,19 @@ export class Conversation {
     if (message.goal === true) return;
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
+    if (!this.#laying) this.#adopt();
+  }
+
+  /** Something is said in a fork: the messages copied from the
+      conversation it was forked from stand in the fork's own conversation,
+      which the harness keeps from now, so they can be gone back to and
+      forked from there. */
+  #adopt() {
+    const from = this.#inherited;
+    if (from === null || this.sessionId === null) return;
+    this.#inherited = null;
+    for (const message of Object.values(this.messages))
+      if (message.conversationId === from) message.conversationId = this.sessionId;
   }
 
   /** Where a command stands. One that has begun stands in the thread once
@@ -1609,6 +1627,7 @@ export class Conversation {
     if (command.placed) return;
     command.placed = true;
     this.#push({ kind: "command", key: "", command: command.id });
+    if (!this.#laying) this.#adopt();
   }
 
   /** The commands that began while a turn ran take their place in the

@@ -115,6 +115,34 @@ test.describe("forking a conversation", () => {
     await expect(field).toHaveValue("");
   });
 
+  test("a fork goes back and forks at the messages it goes on from once something is said in it", async ({
+    page,
+  }) => {
+    await open(page);
+    await talk(page);
+    await rowMenu(page);
+    await page.getByTestId("session-menu-fork").click();
+    await expect(rows(page)).toHaveCount(2);
+    const messages = view(page).getByTestId("user-message");
+    await expect(messages).toHaveCount(3);
+    // The harness keeps nothing of the fork yet, so nothing it goes on from
+    // can be gone back to or forked from, nor the fork forked.
+    await messages.nth(1).hover();
+    await expect(messages.nth(1).getByTestId("go-back-here")).toHaveCount(0);
+    await expect(messages.nth(1).getByTestId("fork-here")).toHaveCount(0);
+    await rowMenu(page);
+    await expect(page.getByTestId("session-menu-fork")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    const field = view(page).getByTestId("composer-input");
+    await field.fill("Now cap it at 4 seconds.");
+    await field.press("Enter");
+    await expect(messages).toHaveCount(4);
+    await agent(page, `f.turn("int-2", "Capped at 4 seconds.");`);
+    await messages.nth(1).hover();
+    await expect(messages.nth(1).getByTestId("go-back-here")).toBeVisible();
+    await expect(messages.nth(1).getByTestId("fork-here")).toBeVisible();
+  });
+
   test("the original says where it was forked, and each line goes to the other", async ({ page }) => {
     await open(page);
     await talk(page);
@@ -141,6 +169,7 @@ test.describe("forking a conversation", () => {
     await page.keyboard.type("fork");
     const row = page.getByTestId("palette-row").filter({ hasText: "Fork this conversation" });
     await expect(row).toHaveCount(1);
+    await expect(row.getByTestId("palette-detail")).toHaveText("Claude Code");
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("palette")).toHaveCount(0);
     await expect(rows(page)).toHaveCount(2);
@@ -221,7 +250,7 @@ test.describe("forking a conversation", () => {
     await expect(field).not.toBeEditable();
   });
 
-  test("a refused fork leaves no row and says the harness's words over the original, with Try again", async ({
+  test("a refused fork leaves no row and says why over the original, with Try again", async ({
     page,
   }) => {
     await open(page);
@@ -232,7 +261,7 @@ test.describe("forking a conversation", () => {
     const notice = view(page).getByTestId("fork-failed");
     await expect(notice).toBeVisible();
     await expect(notice).toContainText(
-      "Could not fork. Claude Code said: “the conversation file is locked.” This conversation is as it was.",
+      "Could not fork. The conversation file is locked. This conversation is as it was.",
     );
     await expect(rows(page)).toHaveCount(1);
     await expect(page.locator(".session").first()).toHaveClass(/\bon\b/);
@@ -280,7 +309,7 @@ test.describe("forking a conversation", () => {
     await expect(page.getByTestId("session-menu-fork-detail")).toHaveCount(0);
   });
 
-  test("Codex forks from before a message on the same connection", async ({ page }) => {
+  test("Codex forks from before a message", async ({ page }) => {
     await open(page, "codex");
     await talk(page);
     const third = await idOf(page, SAID[2][0]);

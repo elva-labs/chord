@@ -1,5 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
-import { keepFork, resetForkStore, storedForks } from "$lib/forkStore.svelte";
+import { keepFork, resetForkStore, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { Conversation, Entry, Message } from "$lib/conversation.svelte";
 import type { ForkFrom, SessionFork } from "$lib/core";
 import { capsOf, harnessLabel } from "$lib/harness.svelte";
@@ -76,9 +76,17 @@ const failures = new SvelteMap<string, ForkFailure>();
     it forked in this window. */
 const tookUpTo = new Map<string, string | null>();
 
-/** The machine's forks a project's conversations are kept with. */
+/** The machine's forks a project's conversations are kept with: those its
+    store holds, and those started here whose row is still open, which the
+    store holds once something is said in them. */
 function forksOn(project: string): ReadonlyMap<string, SessionFork> | null {
-  return storedForks(hostOf(project));
+  const host = hostOf(project);
+  const kept = storedForks(host);
+  const here = [...(startedForks(host)?.entries() ?? [])].filter(
+    ([conversation]) => kept?.has(conversation) !== true && sessions.all.some((session) => session.id === conversation),
+  );
+  if (here.length === 0) return kept;
+  return new Map([...(kept?.entries() ?? []), ...here]);
 }
 
 /** Where a conversation was forked from, where it is a fork. */
@@ -155,13 +163,23 @@ export function forkOffer(key: string): { can: boolean; why: string | null; titl
   const why = unrested(key);
   if (why === "a turn runs" || why === "it is at work") return { can: false, why: "Once the turn ends", title: "Fork once the turn ends." };
   if (why !== null) return { can: false, why: `Not while ${why}`, title: `Fork once ${why.replace(/^it /, "it no longer ")}.` };
-  if (link.conversation.sessionId === null && session.id === null)
+  if (!saidIn(link.conversation))
     return { can: false, why: "Once something is said", title: "There is nothing to fork yet." };
   return {
     can: true,
     why: null,
     title: "Start a new session that goes on from the end of this conversation. This one stays as it is.",
   };
+}
+
+/** Whether the conversation the agent runs now holds a message of the
+    user's: a fork's copied messages count once something is said in it. */
+function saidIn(conversation: Conversation): boolean {
+  return conversation.entries.some((entry) => {
+    if (entry.kind !== "user") return false;
+    const said = conversation.messages[entry.message];
+    return said !== undefined && conversation.runsNow(said);
+  });
 }
 
 /** Whether a row can be forked now, from its end. */
@@ -273,13 +291,13 @@ export function dismissForkFailure(key: string) {
   failures.delete(key);
 }
 
-/** The words a failure says, the harness's own quoted. */
+/** The words a failure says under "Could not fork.": why, as the core put
+    it, which may hold the harness's own words but is never only them. */
 export function forkFailureText(key: string): string {
   const failure = failures.get(key);
-  const session = byKey(key);
-  if (failure === undefined || session === null) return "";
+  if (failure === undefined || byKey(key) === null) return "";
   const why = failure.why.trim().replace(/[.\s]+$/, "");
-  return `${harnessLabel(session.agent)} said: “${why}.” This conversation is as it was.`;
+  return `${why.charAt(0).toUpperCase()}${why.slice(1)}. This conversation is as it was.`;
 }
 
 /** A name or a message's first line, cut short to a few words. */

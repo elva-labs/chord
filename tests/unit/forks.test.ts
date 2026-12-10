@@ -10,7 +10,7 @@ import {
 } from "$lib/integrated.svelte";
 import { Conversation } from "$lib/conversation.svelte";
 import { modelName } from "$lib/thread";
-import { byKey, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { byKey, close, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
 import {
   canFork,
   canForkAt,
@@ -210,7 +210,7 @@ describe("forking from the window", () => {
     expect(sessions.active).toBe(key);
     expect(forkFailureOf(key)).toEqual({ why: "No message found with message.uuid of: x", message: null });
     expect(forkFailureText(key)).toBe(
-      "Claude Code said: “No message found with message.uuid of: x.” This conversation is as it was.",
+      "No message found with message.uuid of: x. This conversation is as it was.",
     );
     fake.forkRefusal = null;
     const again = forkAgain(key)!;
@@ -222,6 +222,37 @@ describe("forking from the window", () => {
     await launch(third.key);
     dismissForkFailure(key);
     expect(forkFailureOf(key)).toBeNull();
+  });
+
+  it("is offered once something is said, in a fork once something is said in it", async () => {
+    const key = await started();
+    expect(forkOffer(key)).toMatchObject({ can: false, why: "Once something is said" });
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    expect(canFork(key)).toBe(true);
+    const row = fork(key)!;
+    await launch(row.key);
+    // The harness keeps nothing of the fork yet: its copied messages are
+    // the original's, which it cannot go back to nor fork from.
+    const copied = conversationOf(row.key).messages[second];
+    expect(forkOffer(row.key)).toMatchObject({ can: false, why: "Once something is said" });
+    expect(canForkAt(row.key, copied)).toBe(false);
+    await said(row.key, "Three.");
+    expect(canFork(row.key)).toBe(true);
+    expect(canForkAt(row.key, conversationOf(row.key).messages[second])).toBe(true);
+  });
+
+  it("keeps a fork started here until the store holds it, or its row closes first", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const row = fork(key)!;
+    await launch(row.key);
+    // A snapshot before anything is said in the fork does not hold it.
+    takeStoredForks(null, {});
+    expect(isFork(byKey(row.key)!)).toBe(true);
+    expect(forkLinesOf(key, () => {}).map((line) => line.text)).toEqual([expect.stringMatching(/^Forked here, /)]);
+    close(row.key);
+    expect(forkLinesOf(key, () => {})).toEqual([]);
   });
 
   it("is offered at rest only, and greyed with the way to fork in a terminal", async () => {

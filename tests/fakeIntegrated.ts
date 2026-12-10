@@ -2055,7 +2055,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const why = unrested(parent);
     if (why !== null) throw new Error(`it cannot fork now: ${why}`);
     const product = harnessOf(parent.agent).product;
-    if (!parent.caps.forks) throw new Error(`${parent.agent} cannot fork a conversation`);
+    if (!parent.caps.forks) throw new Error(`${product} cannot fork a conversation`);
     if (from.message !== undefined && !parent.caps.forksAtMessage)
       throw new Error(`${product} forks a conversation only from its end`);
     if (fake.forkRefusal !== null) throw new Error(fake.forkRefusal);

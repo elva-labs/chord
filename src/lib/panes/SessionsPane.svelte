@@ -4149,8 +4149,6 @@
     flex: 1;
   }
 
-  /* The chat a session drawn in its project was started by: a small
-     bubble after its name that goes to the chat. */
   /* A fork's glyph, one icon's width before its name. */
   .fork-glyph {
     flex: none;
@@ -4161,6 +4159,8 @@
     color: var(--ink-3);
   }
 
+  /* The chat a session drawn in its project was started by: a small
+     bubble after its name that goes to the chat. */
   .chat-tag {
     flex: none;
     align-self: center;

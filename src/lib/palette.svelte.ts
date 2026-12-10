@@ -55,6 +55,7 @@ import {
   lastActive,
   lastChanged,
   activeShown,
+  byKey,
   turnAt,
   otherWay,
   create,
@@ -214,6 +215,9 @@ export type PaletteItem =
       group: null;
       command: CommandId;
       chord: string;
+      /** A line beside the label, such as the harness a session's command
+          acts through. */
+      detail?: string;
     }
   | {
       kind: "choice";
@@ -462,6 +466,13 @@ const COMMAND_LABELS = {
   welcome: "Show welcome",
 };
 
+/** The product of the harness a row runs, which the palette names beside
+    forking it. */
+function forkHarness(key: string): string | undefined {
+  const session = byKey(key);
+  return session === null ? undefined : harnessLabel(session.agent);
+}
+
 /** The command that shows the file open in the viewer the other way, when
     it is one the app renders: Preview file while its source is shown, Show
     source while its rendering is. Offered with the viewer holding a file,
@@ -658,13 +669,14 @@ export function commandItems(query: string): PaletteItem[] {
       .length,
     chord: describe(chordFor("session.attention")),
   };
-  const command = (id: CommandId, label: string, chord = ""): PaletteItem => ({
+  const command = (id: CommandId, label: string, chord = "", detail?: string): PaletteItem => ({
     kind: "command",
     id: `command:${id}`,
     label,
     group: null,
     command: id,
     chord,
+    ...(detail === undefined ? {} : { detail }),
   });
   // Nothing new starts in the orchestrator folder, so with it on screen
   // only New session is offered, which asks for the project.
@@ -696,7 +708,7 @@ export function commandItems(query: string): PaletteItem[] {
       : []),
     // So is forking it, from its end.
     ...(sessions.active !== null && canFork(sessions.active)
-      ? [command("fork", COMMAND_LABELS.fork)]
+      ? [command("fork", COMMAND_LABELS.fork, "", forkHarness(sessions.active))]
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
