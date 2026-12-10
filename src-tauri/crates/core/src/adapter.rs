@@ -2679,6 +2679,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
 
         // Untrusted path outside the allow-list is refused before writing or recording a receipt.

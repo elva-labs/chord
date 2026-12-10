@@ -655,8 +655,9 @@ struct Left {
 }
 
 /// What placing a session's conversation here costs, by token: the head
-/// of the conversation's stream it was read from, and what the card says.
-pub(super) type Costs = std::collections::HashMap<String, (String, CheckLine)>;
+/// of the conversation's stream and the harness's folder for the account
+/// it was read for, and what the card says.
+pub(super) type Costs = std::collections::HashMap<String, (String, PathBuf, CheckLine)>;
 
 /// What the checks read, kept for continuing.
 struct Read {
@@ -854,10 +855,10 @@ impl Inner {
         }
         if let Some(stream) = &carrying.stream {
             let slot = self.slot();
-            if let Some((_, cost)) = slot
+            if let Some((_, _, cost)) = slot
                 .costs
                 .get(token)
-                .filter(|(head, _)| *head == stream.head)
+                .filter(|(head, dir, _)| *head == stream.head && account_dir.as_ref() == Some(dir))
             {
                 lines.push(cost.clone());
             }
@@ -1952,18 +1953,21 @@ impl Run<'_> {
             CanPlace::Warn(text) => Some(line(check, Level::Warn, text)),
             CanPlace::No(text) => Some(line(check, Level::Refuse, text)),
         };
+        // The cost the user went on past, which placing may then incur.
+        let mut agreed = Vec::new();
         match cost {
             None => {
                 self.inner.slot().costs.remove(&self.token);
             }
             Some(cost) => {
-                self.inner
-                    .slot()
-                    .costs
-                    .insert(self.token.clone(), (stream.head.clone(), cost.clone()));
+                self.inner.slot().costs.insert(
+                    self.token.clone(),
+                    (stream.head.clone(), self.account_dir.clone(), cost.clone()),
+                );
                 if cost.level == Level::Refuse || !self.warnings.contains(&cost.id) {
                     return Err(Stop::Refused(vec![cost]));
                 }
+                agreed.push(cost.text);
             }
         }
         self.tell(Step::Conversation, StepState::Done, Some(bytes), None);
@@ -2090,6 +2094,7 @@ impl Run<'_> {
             folder: folder.clone(),
             home: self.inner.home.clone(),
             platform: Platform::current(),
+            agreed,
         };
         let placed = carry
             .place(&ctx, &carried, &origin, &target, &mut |_| Ok(()))

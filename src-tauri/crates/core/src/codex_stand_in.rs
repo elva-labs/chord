@@ -3960,6 +3960,7 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
         folder: b_work.clone(),
         home: PathBuf::from("/nowhere-b"),
         platform: Platform::current(),
+        agreed: Vec::new(),
     };
     assert_eq!(
         crate::adapter::Codex.can_place(
@@ -4007,6 +4008,7 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
         folder: c_work.clone(),
         home: PathBuf::from("/nowhere-c"),
         platform: Platform::current(),
+        agreed: Vec::new(),
     };
     let placed = crate::adapter::Codex
         .place(&c, &carried, &from, &to_c, &mut |_| Ok(()))
@@ -4123,7 +4125,9 @@ fn real_turns(
 #[test]
 #[ignore = "runs the real codex app-server on PATH"]
 fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
-    use crate::carry::{CanPlace, Carried, CarriedFile, Carry, CarryCtx, Origin, Platform, Target};
+    use crate::carry::{
+        CanPlace, Carried, CarriedFile, Carry, CarryCtx, Error, Origin, Platform, Target,
+    };
     let port = model::serve();
     let base = Arc::new(Scratch::new("real-codex-take-back"));
     let config = format!(
@@ -4182,6 +4186,7 @@ fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
         folder: work.to_path_buf(),
         home: PathBuf::from(home),
         platform: Platform::current(),
+        agreed: Vec::new(),
     };
     let messages = |home: &Path, work: &Path, thread: &str| -> Vec<String> {
         let history = crate::codex_history::read_within(
@@ -4238,6 +4243,25 @@ fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
         panic!("no cost said");
     };
     println!("cost: {cost}");
+    // Without the cost agreed, nothing changes.
+    assert!(matches!(
+        crate::adapter::Codex.place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to(&a_work, "/nowhere-a"),
+            &mut |_| Ok(()),
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    let to_a = Target {
+        agreed: vec![cost.clone()],
+        ..to(&a_work, "/nowhere-a")
+    };
 
     // Undone, Codex on a resumes a's own copy as it was.
     let placed = crate::adapter::Codex
@@ -4245,7 +4269,7 @@ fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
             &a,
             &back,
             &at(&b_work, "/nowhere-b"),
-            &to(&a_work, "/nowhere-a"),
+            &to_a,
             &mut |_| Ok(()),
         )
         .unwrap();
@@ -4271,7 +4295,7 @@ fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
             &a,
             &back,
             &at(&b_work, "/nowhere-b"),
-            &to(&a_work, "/nowhere-a"),
+            &to_a,
             &mut |_| Ok(()),
         )
         .unwrap();

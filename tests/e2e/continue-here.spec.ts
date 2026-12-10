@@ -277,7 +277,7 @@ test("what placing the conversation costs, read once it came, shows on the card 
     kind: "placing",
     harness: "codex",
     level: "warn",
-    text: "A message was taken back in this conversation on the other machine. Continuing deletes the copy in Codex here: its name and logs are lost.",
+    text: "A message was taken back on the other machine. To continue here, Codex deletes its copy and reads the conversation again: what it kept for it here, such as its name, pins and logs, is lost, even if you undo, and it lists only the turns since the message taken back.",
     id: "placing-cost",
   };
   await open(
@@ -304,7 +304,7 @@ test("what placing the conversation costs, read once it came, shows on the card 
   const line = card.locator("[data-testid='continue-check'][data-level='warn']");
   await expect(line).toContainText("Continuing loses what Codex here kept of it");
   await line.getByTestId("info-tip-trigger").hover();
-  await expect(page.getByTestId("info-tip")).toContainText("its name and logs are lost");
+  await expect(page.getByTestId("info-tip")).toContainText("such as its name, pins and logs, is lost");
   await expect(card.getByTestId("continue-here")).toHaveText("Continue anyway");
   await card.getByTestId("continue-here").click();
   await expect

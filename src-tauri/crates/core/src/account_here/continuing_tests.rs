@@ -2081,6 +2081,12 @@ fn a_codex_thread_taken_back_elsewhere_says_what_it_costs_before_it_goes_on() {
     assert!(checks.can_continue && checks.warned, "{:?}", checks.lines);
     assert!(kinds(&checks).contains(&("placing", Level::Warn)));
     assert!(checks.lines.iter().any(|line| line.id == lines[0].id));
+    // Read for another account's Codex home, the cost is not this one's.
+    let kept = two.here.inner().slot().costs[TOKEN].clone();
+    let other = (kept.0.clone(), two.repo.join("other"), kept.2.clone());
+    two.here.inner().slot().costs.insert(TOKEN.into(), other);
+    assert!(!kinds(&two.checks(None)).contains(&("placing", Level::Warn)));
+    two.here.inner().slot().costs.insert(TOKEN.into(), kept);
 
     // Gone on past it, Codex here lets go of the thread and takes it in
     // afresh: T gains a's turn, and the revision comes beside it.

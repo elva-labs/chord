@@ -2634,9 +2634,13 @@ The card checks, before anything moves, and shows each check as a line:
   shows it as a warning, or as a refusal when it cannot be placed. A Codex
   conversation in which a message was taken back on the other machine,
   continued on a machine where Codex already keeps it, is one: Codex here
-  deletes its copy and takes the conversation in afresh, so the name and
-  logs it kept for it are lost, even if continuing is undone, and it shows
-  only the turns since the message taken back.
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

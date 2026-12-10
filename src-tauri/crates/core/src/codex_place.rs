@@ -14,21 +14,26 @@
 //! it does for any rollout it finds that its index lacks. Chord writes
 //! nothing into Codex's databases. Undoing a placing that brought the
 //! thread here asks the app-server to delete the thread once its rollouts
-//! are gone, which drops the index's entry and nothing else.
+//! are gone, which drops its index entry; Codex keeps nothing else of a
+//! thread it never resumed.
 //!
 //! A thread already here with a rollout the carried conversation lacks, or
-//! one Codex's index places in another file, is refused untouched.
+//! one Codex's index places in another file that is here and not among the
+//! carried rollouts, is refused untouched.
 //!
 //! A thread whose message was taken back on the other machine comes with a
 //! newer rollout than the one Codex's index here names, and Codex never
-//! moves an existing entry to another file. Placing it first has Codex
-//! delete the thread here, which removes its rollouts, its entry and what
-//! Codex keeps of it apart from them, such as its name and logs; Chord
-//! writes the rollouts back as they were, then places the conversation as
-//! usual, and Codex reads the thread afresh from its newest rollout, so it
-//! lists only the turns that rollout holds. An undone placing does the
+//! moves an existing entry to another file; an entry naming a rollout that
+//! is gone while others of the thread are here is mended the same way.
+//! Placing such a thread first has Codex delete it here, which removes its
+//! rollouts, its entry and what Codex keeps of it apart from them, such as
+//! its name, pins and logs; Chord writes the rollouts back as they were,
+//! then places the conversation as usual, and Codex reads the thread
+//! afresh from its newest rollout, so it lists only the turns that rollout
+//! holds. Every check runs before the delete, and it is done only when the
+//! user went on past [`costs`]'s warning of it. An undone placing does the
 //! same once its own files are gone, so Codex's index names the rollout it
-//! named before; the name and logs stay lost.
+//! named before; what Codex kept apart from the rollouts stays lost.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -111,7 +116,14 @@ impl Register for AppServer {
     }
 
     fn forget(&self, ctx: &CarryCtx, thread: &str) -> Result<(), Error> {
-        delete_in(&mut Self::start(ctx, &std::env::temp_dir())?, thread)
+        let mut server = Self::start(ctx, &std::env::temp_dir())?;
+        let deleted = delete_in(&mut server, thread);
+        // Codex may still be deleting after a late answer; once it has
+        // ended, it removes nothing more.
+        if deleted.is_err() {
+            server.end();
+        }
+        deleted
     }
 }
 
@@ -165,14 +177,26 @@ pub(crate) fn place(
         Ok(()) | Err(Error::Conflict(_)) => {}
         Err(e) => return Err(e),
     }
-    settle_index(ctx, id, register)?;
-    let let_go = taken_back(
+    let cost = let_go_cost(
         ctx.account_dir,
         id,
         files.iter().map(|(path, _)| path),
         &leaf,
     );
-    check_here(ctx.account_dir, id, &ids, &files, &leaf, let_go)?;
+    if cost.is_some_and(|cost| !to.agreed.iter().any(|agreed| agreed == cost)) {
+        return Err(Error::Conflict(CHANGED.into()));
+    }
+    let let_go = cost.is_some();
+    let forget_first = !let_go
+        && crate::codex::rollout_path(ctx.account_dir, id).is_some_and(|indexed| !indexed.exists());
+    check_here(
+        ctx.account_dir,
+        id,
+        &ids,
+        &files,
+        &leaf,
+        let_go || forget_first,
+    )?;
     let incoming = &files
         .iter()
         .find(|(path, _)| path == &leaf)
@@ -198,6 +222,8 @@ pub(crate) fn place(
             }
         }
         let_go_of(ctx, id, register)?;
+    } else if forget_first {
+        register.forget(ctx, id)?;
     }
 
     let registering = Cell::new(false);
@@ -218,7 +244,7 @@ pub(crate) fn place(
                 let _ = forget_if_gone(ctx, id, register);
             }
             if let_go {
-                let _ = settle_index(ctx, id, register);
+                let _ = settle_index(ctx, id, register, &to.folder);
                 if crate::codex::rollout_path(ctx.account_dir, id).is_none() {
                     let _ = register.register(ctx, id, &to.folder);
                 }
@@ -241,13 +267,16 @@ pub(crate) fn unplace(
     carry_files::unplace::<Codex>(ctx, receipt)?;
     let id = handle(&placing.conversation)?;
     if brought(&placing)? && ctx.account_dir.exists() {
-        settle_index(ctx, id, register)?;
+        // Codex takes the thread's folder from its rollout; the folder it
+        // runs in matters only for a project's own settings.
+        settle_index(ctx, id, register, &std::env::temp_dir())?;
     }
     Ok(())
 }
 
 /// What placing a conversation here costs: a thread whose message was
-/// taken back on the other machine is let go of in Codex first.
+/// taken back on the other machine, or whose entry in Codex's index names
+/// a rollout that is gone, is let go of in Codex first.
 pub(crate) fn costs(ctx: &CarryCtx, carried: &Carried) -> CanPlace {
     let Ok(id) = handle(&carried.conversation) else {
         return CanPlace::Yes;
@@ -255,15 +284,40 @@ pub(crate) fn costs(ctx: &CarryCtx, carried: &Carried) -> CanPlace {
     let Ok((rollouts, leaf)) = targets(carried, id) else {
         return CanPlace::Yes;
     };
-    if taken_back(ctx.account_dir, id, rollouts.keys(), &leaf) || stale(ctx.account_dir, id) {
-        CanPlace::Warn(LET_GO.into())
-    } else {
-        CanPlace::Yes
+    match let_go_cost(ctx.account_dir, id, rollouts.keys(), &leaf) {
+        Some(cost) => CanPlace::Warn(cost.into()),
+        None => CanPlace::Yes,
     }
 }
 
-/// What the user is told before a thread is let go of in Codex here.
-pub(crate) const LET_GO: &str = "A message was taken back in this conversation on the other machine, which Codex here cannot follow in its own copy. Continuing deletes that copy in Codex and takes the conversation in afresh: the name and logs Codex kept for it here are lost, even if continuing is undone, and Codex here shows only the turns since the message taken back.";
+/// What the user is told before a thread taken back on the other machine
+/// is let go of in Codex here.
+pub(crate) const LET_GO: &str = "A message was taken back on the other machine. To continue here, Codex deletes its copy and reads the conversation again: what it kept for it here, such as its name, pins and logs, is lost, even if you undo, and it lists only the turns since the message taken back.";
+
+/// What the user is told before a thread whose entry in Codex's index
+/// names a rollout that is gone is let go of in Codex here.
+pub(crate) const STALE: &str = "Codex here no longer finds the file it keeps this conversation in. To continue here, Codex deletes its copy and reads the conversation again: what it kept for it here, such as its name, pins and logs, is lost, even if you undo.";
+
+/// Why a placing that would let go of the thread is refused when the user
+/// was not told so before.
+const CHANGED: &str = "Codex's copy of this conversation here changed since the card was read. Nothing was changed; continue again to see what it costs now.";
+
+/// What letting go of the thread in Codex costs, as the user is told it,
+/// when placing these rollouts needs it.
+fn let_go_cost<'a>(
+    root: &Path,
+    id: &str,
+    paths: impl Iterator<Item = &'a RelativePath>,
+    leaf: &RelativePath,
+) -> Option<&'static str> {
+    if taken_back(root, id, paths, leaf) {
+        Some(LET_GO)
+    } else if stale(root, id) {
+        Some(STALE)
+    } else {
+        None
+    }
+}
 
 /// Whether Codex here keeps the thread in one of the rollouts that come
 /// with it other than its newest: a message was taken back in it on the
@@ -285,8 +339,7 @@ fn taken_back<'a>(
 }
 
 /// Whether Codex's index names a rollout of the thread that is gone while
-/// others of it are here, which [`settle_index`] mends by letting go of
-/// the thread.
+/// others of it are here, which letting go of the thread mends.
 fn stale(root: &Path, id: &str) -> bool {
     crate::codex::rollout_path(root, id).is_some_and(|indexed| !indexed.exists())
         && rollouts_of(root, &HashSet::from([id])).is_ok_and(|here| !here.is_empty())
@@ -302,7 +355,12 @@ fn let_go_of(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(), Er
         .map(|path| Ok((read_regular_under(root, &path)?, path)))
         .collect::<Result<Vec<_>, Error>>()?;
     // Codex may have removed some rollouts before refusing.
-    let forgotten = register.forget(ctx, id);
+    let forgotten = register.forget(ctx, id).map_err(|e| match e {
+        Error::Failed(why) if why.contains("forked history") => Error::Failed(
+            "Codex here will not let go of its copy of this conversation, since another conversation here forks from it. Fork it in Codex on the other machine and continue the fork instead.".into(),
+        ),
+        e => e,
+    });
     let written = write_back(root, &kept);
     match (forgotten, written) {
         (Ok(()), Ok(())) => Ok(()),
@@ -334,8 +392,13 @@ fn write_back(root: &Path, kept: &[(Vec<u8>, RelativePath)]) -> Result<(), Error
 /// Mends an index entry naming a rollout of the thread that is gone: with
 /// no rollout of the thread here, Codex forgets it; with some, Codex lets
 /// go of the thread and reads it again from its newest rollout. An undone
-/// placing leaves such an entry.
-fn settle_index(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(), Error> {
+/// placing leaves such an entry. Codex runs in `folder` to read it.
+fn settle_index(
+    ctx: &CarryCtx,
+    id: &str,
+    register: &dyn Register,
+    folder: &Path,
+) -> Result<(), Error> {
     if !crate::codex::rollout_path(ctx.account_dir, id).is_some_and(|indexed| !indexed.exists()) {
         return Ok(());
     }
@@ -343,7 +406,7 @@ fn settle_index(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(),
         return register.forget(ctx, id);
     }
     let_go_of(ctx, id, register)?;
-    register.register(ctx, id, &std::env::temp_dir())
+    register.register(ctx, id, folder)
 }
 
 /// Whether the placing created the thread's newest rollout, so the thread
@@ -455,19 +518,12 @@ fn target_files(
     Ok((files, leaf, ids))
 }
 
+/// Carried rollouts by where each goes here.
+type Targets<'a> = BTreeMap<RelativePath, (Rollout<'a>, &'a CarriedFile)>;
+
 /// The carried rollouts by where each goes here, in the dated folder Codex
 /// files it in or in its archive, and where the thread's newest goes.
-#[allow(clippy::type_complexity)]
-fn targets<'a>(
-    carried: &'a Carried,
-    id: &str,
-) -> Result<
-    (
-        BTreeMap<RelativePath, (Rollout<'a>, &'a CarriedFile)>,
-        RelativePath,
-    ),
-    Error,
-> {
+fn targets<'a>(carried: &'a Carried, id: &str) -> Result<(Targets<'a>, RelativePath), Error> {
     if carried.files.len() > MAX_ROLLOUTS {
         return Err(Error::Failed("Too many conversation files".into()));
     }
@@ -488,7 +544,7 @@ fn targets<'a>(
         .max_by(|(a, _), (b, _)| a.order().cmp(&b.order()))
         .map(|(rollout, _)| rollout.name)
         .ok_or_else(|| Error::Failed("The conversation is incomplete".into()))?;
-    let mut rollouts: BTreeMap<RelativePath, (Rollout<'_>, &CarriedFile)> = BTreeMap::new();
+    let mut rollouts: Targets<'_> = BTreeMap::new();
     let mut names = HashSet::new();
     for (rollout, file) in parsed {
         if !names.insert(rollout.name.to_lowercase()) {
@@ -634,15 +690,15 @@ fn line_end(bytes: &[u8], lines: u64) -> Option<u64> {
 
 /// Refuses when Codex here holds a rollout of the conversation's threads
 /// that does not go in the same place, archived or not, or, unless the
-/// thread is let go of, indexes the thread in another file than the one it
-/// goes in.
+/// placing mends Codex's index first, indexes the thread in another file
+/// than the one it goes in.
 fn check_here(
     root: &Path,
     id: &str,
     ids: &HashSet<String>,
     files: &[Placeable],
     leaf: &RelativePath,
-    let_go: bool,
+    mended: bool,
 ) -> Result<(), Error> {
     let threads: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let coming: HashSet<String> = files
@@ -669,7 +725,7 @@ fn check_here(
         )));
     }
     match crate::codex::rollout_path(root, id) {
-        Some(indexed) if !let_go && !same_file(root, leaf, &indexed) => Err(Error::Conflict(
+        Some(indexed) if !mended && !same_file(root, leaf, &indexed) => Err(Error::Conflict(
             "Codex here keeps this conversation in another file".into(),
         )),
         _ => Ok(()),

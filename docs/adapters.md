@@ -417,15 +417,20 @@ does not carry conversations.
 Codex keeps a thread in the rollout its index names and never moves that
 entry to another file. A thread that comes back to a machine after a
 message was taken back in it elsewhere arrives with a newer rollout than
-the one the index here names. Placing it costs the copy here: Codex is
-asked to delete the thread, which removes its rollouts, its index entry and
-what Codex keeps of it beside them, such as its name and logs. The rollouts
-are written back as they were, the conversation is placed over them, and
-Codex reads the thread afresh from its newest rollout, after which it lists
-only the turns that rollout holds. Undoing that placement does the same
-once its own files are gone, so Codex resumes the copy that was here; the
-name and logs stay lost. Codex refuses to delete a thread another thread
-forks from, and the placement then stops with nothing changed.
+the one the index here names; an index entry naming a rollout that is gone
+while others of the thread are here is in the same state. Placing either
+costs the copy here: Codex is asked to delete the thread, which removes its
+rollouts, its index entry and everything Codex keeps of it beside them,
+such as its name, pins and logs. The rollouts are written back as they
+were, the conversation is placed over them, and Codex reads the thread
+afresh from its newest rollout, after which it lists only the turns that
+rollout holds. Every check of the placement runs before the delete, and the
+delete happens only when the user went on past the warning that names this
+cost; a placement that finds the cost the card did not show stops with
+nothing changed. Undoing the placement does the same once its own files are
+gone, so Codex resumes the copy that was here; what Codex kept beside the
+rollouts stays lost. Codex refuses to delete a thread another thread forks
+from, and the placement then stops with nothing changed.
 
 ## Adding a built-in harness
 

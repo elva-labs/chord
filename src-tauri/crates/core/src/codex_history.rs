@@ -1020,6 +1020,12 @@ impl AppServer {
         }
     }
 
+    /// Ends Codex and returns once it has ended, so it changes nothing
+    /// after this.
+    pub(crate) fn end(self) {
+        self.process.end();
+    }
+
     fn write(&mut self, line: &str) -> Result<(), String> {
         self.process
             .write(line)

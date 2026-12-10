@@ -176,18 +176,33 @@ impl Drop for ShortLived {
     /// signalled.
     fn drop(&mut self) {
         self.stdin.take();
-        let Some(mut child) = self.child.take() else {
+        let Some(child) = self.child.take() else {
             return;
         };
-        std::thread::spawn(move || {
-            let until = Instant::now() + END_GRACE;
-            while !ended(&mut child) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            kill_tree(&mut child);
-            let _ = child.wait();
-        });
+        std::thread::spawn(move || finish(child));
     }
+}
+
+impl ShortLived {
+    /// Ends the process as dropping it does, and returns only once it and
+    /// whatever is left in its group have ended.
+    pub(crate) fn end(mut self) {
+        self.stdin.take();
+        if let Some(child) = self.child.take() {
+            finish(child);
+        }
+    }
+}
+
+/// Gives a process whose input is closed a little while to end, then
+/// kills whatever is left in its group and reaps it.
+fn finish(mut child: Child) {
+    let until = Instant::now() + END_GRACE;
+    while !ended(&mut child) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    kill_tree(&mut child);
+    let _ = child.wait();
 }
 
 /// Whether the process has ended, leaving it unreaped where the system
