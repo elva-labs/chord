@@ -1455,8 +1455,8 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
         server_request(
             15,
             "mcpServer/elicitation/request",
-            json!({"serverName": "forms", "mode": "form", "message": "Fill this in",
-                   "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}),
+            json!({"serverName": "forms", "mode": "url", "message": "Sign in",
+                   "url": "ftp://example.com/consent", "elicitationId": "e-1"}),
         ),
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -1465,6 +1465,382 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
         matches!(&reading.events[0], Event::Notice { level: NoticeLevel::Warning, message }
         if message.contains("forms"))
     );
+}
+
+fn form_request(id: i64, schema: Value) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "tickets", "mode": "form",
+               "message": "Name the ticket", "requestedSchema": schema}),
+    )
+}
+
+#[test]
+fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "urgent": {"type": "boolean"}
+    }});
+    let out = events(&mut driver, &[form_request(20, schema.clone())]);
+    let Event::QuestionAsked {
+        request, questions, ..
+    } = &out[..].first().unwrap()
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(request, "20");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0].question,
+        "The tickets MCP server asks: Name the ticket. Title"
+    );
+    assert_eq!(questions[1].question, "The tickets MCP server asks: urgent");
+    assert!(driver.answer("20", Choice::Allow, None).is_err());
+    let error = driver
+        .reply("20", Some(&[vec!["Crash".into()], vec!["Maybe".into()]]))
+        .unwrap_err();
+    assert!(error.contains("not one of the options"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("20", Some(&[vec!["Crash".into()], vec!["Yes".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 20, "result": {"action": "accept", "content": {"title": "Crash", "urgent": true}}})
+    );
+    assert!(driver.reply("20", None).is_err(), "settled once");
+
+    events(&mut driver, &[form_request(21, schema)]);
+    let line: Value = serde_json::from_str(&driver.reply("21", None).unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 21, "result": {"action": "decline", "content": null}})
+    );
+}
+
+#[test]
+fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {}});
+    events(&mut driver, &[form_request(22, schema.clone())]);
+    let line: Value = serde_json::from_str(&driver.reply_in_chat("22").unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 22, "result": {"action": "cancel", "content": null}})
+    );
+    assert!(driver.reply_in_chat("22").is_err(), "settled once");
+
+    events(&mut driver, &[form_request(23, schema)]);
+    let reading = read(&mut driver, completed("interrupted"));
+    assert_eq!(
+        reading.events[0],
+        Event::Withdrawn {
+            request: "23".into()
+        }
+    );
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 23, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_server_that_needs_signing_in_again_is_offered_a_sign_in() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": "my docs", "status": "failed", "error": "token expired",
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "my docs".into(),
+            state: SignInState::Needed,
+            error: None,
+            login: Some("codex mcp login 'my docs'".into()),
+        }]
+    );
+}
+
+#[test]
+fn an_unnamed_server_that_needs_signing_in_again_is_only_said() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": " ", "status": "failed", "error": null,
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "An MCP server needs you to sign in again".into(),
+        }]
+    );
+}
+
+/// Asks to sign in to `server` and has Codex answer with `result`: the
+/// reply the window gets and the events.
+fn sign_in(
+    driver: &mut AppServer,
+    server: &str,
+    result: Value,
+) -> (Result<Value, String>, Vec<Event>) {
+    let Sending::Request { line, key } = driver
+        .control(&Control::SignIn {
+            server: server.into(),
+        })
+        .unwrap()
+    else {
+        panic!("a sign-in is a request to Codex");
+    };
+    let sent: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(sent["method"], "mcpServer/oauth/login");
+    assert_eq!(sent["params"], json!({"name": server, "threadId": THREAD}));
+    let reading = read(driver, json!({"id": sent["id"], "result": result}));
+    let reply = reading
+        .replies
+        .into_iter()
+        .find(|(id, _)| *id == key)
+        .expect("the window's reply")
+        .1;
+    (reply, reading.events)
+}
+
+#[test]
+fn signing_in_hands_the_window_the_page_and_tells_how_it_ended() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize?state=1", "loginId": "l1"}),
+    );
+    assert_eq!(
+        reply,
+        Ok(json!({"url": "https://linear.app/oauth/authorize?state=1"}))
+    );
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::SigningIn,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+    let done = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": true}),
+        )],
+    );
+    assert_eq!(
+        done,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+    // One the window did not start is not its to tell.
+    let other = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": null, "success": true}),
+        )],
+    );
+    assert_eq!(other, []);
+}
+
+#[test]
+fn a_sign_in_that_fails_says_why() {
+    let mut driver = ready();
+    let (reply, _) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize"}),
+    );
+    assert!(reply.is_ok(), "{reply:?}");
+    let failed = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "success": false,
+                   "error": "the page was closed"}),
+        )],
+    );
+    assert_eq!(
+        failed,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("the page was closed".into()),
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_retried_sign_in_hears_only_its_own_end() {
+    let mut driver = ready();
+    for login in ["l1", "l2"] {
+        let (reply, _) = sign_in(
+            &mut driver,
+            "linear",
+            json!({"authorizationUrl": "https://linear.app/oauth/authorize", "loginId": login}),
+        );
+        assert!(reply.is_ok(), "{reply:?}");
+    }
+    let first = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": false,
+                   "error": "timed out"}),
+        )],
+    );
+    assert_eq!(first, []);
+    let second = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l2", "success": true}),
+        )],
+    );
+    assert_eq!(
+        second,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_sign_in_page_not_on_the_web_is_never_handed_on() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "file:///etc/passwd"}),
+    );
+    assert!(reply.is_err(), "{reply:?}");
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("Codex gave no web page to sign in on".into()),
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+fn page_request(id: i64, url: &str) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "linear",
+               "mode": "url", "_meta": null, "elicitationId": "e1",
+               "message": "Sign in to Linear", "url": url}),
+    )
+}
+
+#[test]
+fn a_page_to_open_is_asked_as_a_permission_and_answered_by_its_choice() {
+    for (choice, action) in [(Choice::Allow, "accept"), (Choice::Deny, "decline")] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let out = events(
+            &mut driver,
+            &[page_request(
+                31,
+                "https://linear.app/oauth/authorize?client_id=8f2c",
+            )],
+        );
+        let [Event::PermissionAsked {
+            request,
+            tool,
+            description,
+            page,
+            choices,
+            ..
+        }] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(tool, "linear");
+        assert_eq!(description.as_deref(), Some("Sign in to Linear"));
+        assert_eq!(
+            page.as_deref(),
+            Some("https://linear.app/oauth/authorize?client_id=8f2c")
+        );
+        assert_eq!(
+            choices.iter().map(|offer| offer.choice).collect::<Vec<_>>(),
+            [Choice::Allow, Choice::Deny]
+        );
+        let line: Value =
+            serde_json::from_str(&driver.answer(request, choice, None).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            json!({"id": 31, "result": {"action": action, "content": null}})
+        );
+    }
+}
+
+#[test]
+fn a_page_left_open_when_the_turn_ends_is_cancelled() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(&mut driver, &[page_request(32, "https://linear.app/a")]);
+    let reading = read(&mut driver, completed("interrupted"));
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 32, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_page_not_on_the_web_is_turned_down_unasked() {
+    for url in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "not a page",
+    ] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let reading = read(&mut driver, page_request(33, url));
+        assert!(
+            !reading
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::PermissionAsked { .. })),
+            "{url}"
+        );
+        let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+        assert_eq!(line["result"]["action"], "decline", "{url}");
+    }
 }
 
 #[test]
@@ -2646,6 +3022,11 @@ const USES: &[(&str, &str, &[&str])] = &[
         &["failed"],
     ),
     ("notification mcpServer/startupStatus/updated", "error", &[]),
+    (
+        "notification mcpServer/startupStatus/updated",
+        "failureReason",
+        &["reauthenticationRequired"],
+    ),
     ("item agentMessage", "id", &[]),
     ("item agentMessage", "text", &[]),
     ("item reasoning", "summary", &[]),
@@ -2884,6 +3265,102 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("server mcpServer/elicitation/request", "serverName", &[]),
     ("server mcpServer/elicitation/request", "message", &[]),
     ("server mcpServer/elicitation/request", "_meta", &[]),
+    ("server mcpServer/elicitation/request", "url", &[]),
+    (
+        "server mcpServer/elicitation/request",
+        "mode",
+        &["form", "url", "openai/form", "openaiForm"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.type",
+        &["object"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.type",
+        &["string", "number", "integer", "boolean", "array"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.description",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minimum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maximum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enumNames",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.type",
+        &["string"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].title",
+        &[],
+    ),
     (
         "answer mcpServer/elicitation/request",
         "action",
@@ -2891,6 +3368,23 @@ const USES: &[(&str, &str, &[&str])] = &[
     ),
     ("answer mcpServer/elicitation/request", "content", &[]),
     ("answer mcpServer/elicitation/request", "_meta", &[]),
+    // What signing in to an MCP server is asked and told with.
+    ("request mcpServer/oauth/login", "name", &[]),
+    ("request mcpServer/oauth/login", "threadId", &[]),
+    ("response mcpServer/oauth/login", "authorizationUrl", &[]),
+    ("notification mcpServer/oauthLogin/completed", "name", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "success",
+        &[],
+    ),
+    ("notification mcpServer/oauthLogin/completed", "error", &[]),
+    ("response mcpServer/oauth/login", "loginId", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "loginId",
+        &[],
+    ),
     // What a history is read with.
     ("request thread/turns/list", "threadId", &[]),
     ("request thread/turns/list", "cursor", &[]),

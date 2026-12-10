@@ -867,6 +867,7 @@ export async function installFakeCore(
         tokenVersions: {} as Record<string, number>,
         quarantined: [] as string[],
         tombstones: {} as Record<string, Record<string, number>>,
+        goalChecks: {} as Record<string, Record<string, unknown>[]>,
       });
       const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
         data.versions[id] ?? 0;
@@ -1003,7 +1004,9 @@ export async function installFakeCore(
       };
       // What an engine does to a goal as it works, which no engine of the
       // fake does by itself: a test changes the kept goal of a conversation
-      // with `patch`, and the window is told as the core tells it.
+      // with `patch`, and the window is told as the core tells it. Each
+      // check the change makes is kept in the store as the core keeps it,
+      // where `patch` names no `goalChecks` of its own.
       (window as unknown as Record<string, unknown>).__goalEngine = (
         project: string,
         conversation: string,
@@ -1013,7 +1016,23 @@ export async function installFakeCore(
         const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
         const kept = data.goals?.[conversation];
         if (kept === undefined) throw new Error("this session has no goal");
-        const next = { ...kept, ...patch, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        const { goalChecks, ...change } = patch;
+        const next = { ...kept, ...change, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        type Check = { generation: unknown; at: number; ms: number; met: boolean; reason?: string; engine: unknown; tries: number };
+        const logs = (data.goalChecks ?? {}) as Record<string, Check[]>;
+        const checks = (goalChecks as Check[] | undefined) ?? [...(logs[conversation] ?? [])];
+        if (goalChecks === undefined) {
+          const ms = Date.now();
+          const base = { generation: next.generation, ms, engine: next.engine, tries: 0 };
+          const check = next.lastCheck as { reason: string; at: number } | undefined;
+          if (check !== undefined && JSON.stringify(check) !== JSON.stringify(kept.lastCheck))
+            checks.push({ ...base, at: check.at, met: false, reason: check.reason });
+          const met = next.metCheck as { at: number } | undefined;
+          if (met !== undefined && next.status === "met" && kept.status !== "met") checks.push({ ...base, at: met.at, met: true });
+          const last = checks[checks.length - 1];
+          if (last !== undefined && !last.met && next.tries > kept.tries) checks[checks.length - 1] = { ...last, tries: next.tries };
+        }
+        data.goalChecks = { ...logs, [conversation]: checks };
         data.goals = { ...data.goals, [conversation]: next };
         data.revision = (data.revision ?? 0) + 1;
         localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
@@ -1515,6 +1534,7 @@ export async function installFakeCore(
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
+        integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
           request: string,
