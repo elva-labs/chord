@@ -2304,8 +2304,21 @@ export async function installFakeCore(
               .filter(([, names]) => names.length > 0),
           ),
         secretSwap: async (cwd: string, session: string, text: string) => {
-          const w = window as unknown as { __secretSwaps?: unknown[] };
+          // A test sets __secretSwapPlan to hold the answer until it calls
+          // __secretSwapRelease, never to answer, or to fail with a message.
+          const w = window as unknown as {
+            __secretSwaps?: unknown[];
+            __secretSwapPlan?: { hold?: boolean; never?: boolean; fail?: string };
+            __secretSwapRelease?: () => void;
+          };
           (w.__secretSwaps ??= []).push({ cwd, session, text });
+          const plan = w.__secretSwapPlan ?? {};
+          if (plan.fail !== undefined) throw new Error(plan.fail);
+          if (plan.never === true) await new Promise(() => {});
+          if (plan.hold === true)
+            await new Promise<void>((resolve) => {
+              w.__secretSwapRelease = resolve;
+            });
           const values = Object.entries(secretValues[session] ?? {}).sort((a, b) => b[1].length - a[1].length);
           let out = text;
           const swapped = new Set<string>();

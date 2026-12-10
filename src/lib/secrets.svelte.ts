@@ -89,6 +89,36 @@ export function routeOf(session: Session): string {
   return session.project;
 }
 
+/** How long the window waits on a core to check text for the values a
+    session holds before it gives up on the check. */
+export const SWAP_WAIT_MS = 5000;
+
+/** The start of a core's error for a method it does not have. */
+const NO_SUCH_METHOD = "no such method";
+
+/** Text as the core gave it back, with the names whose values it put
+    as placeholders; "unknown" where the core does not have the check, as
+    one on a machine older than secrets; "failed" where the check could
+    not be asked or was not answered in time. */
+export type Swapped = { text: string; names: string[] } | "unknown" | "failed";
+
+/** Asks the core that runs a session for text with every value the
+    session holds put as its placeholder. */
+export async function swapSecrets(session: Session, text: string, wait: number = SWAP_WAIT_MS): Promise<Swapped> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"failed">((resolve) => {
+    timer = setTimeout(() => resolve("failed"), wait);
+  });
+  try {
+    return await Promise.race([core().secretSwap(routeOf(session), session.token, text), late]);
+  } catch (error) {
+    const said = (error instanceof Error ? error.message : String(error)).replace(/^Error:\s*/, "");
+    return said.startsWith(NO_SUCH_METHOD) ? "unknown" : "failed";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The name the asking agent goes by, such as Claude. */
 export function askerName(ask: SecretAsk): string {
   const row = byToken(ask.request.session);

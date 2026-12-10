@@ -100,7 +100,7 @@
     resumesWords,
   } from "$lib/autoResume.svelte";
   import { byKey } from "$lib/sessions.svelte";
-  import { heldBy, routeOf } from "$lib/secrets.svelte";
+  import { heldBy, swapSecrets, type Swapped } from "$lib/secrets.svelte";
   import { cutLeft, hasPlaceholder, keptWhole, placeholderPieces, placeholderSpans, swappedWords } from "$lib/secretText";
   import { profileOf } from "$lib/codexProfiles.svelte";
   import ChoiceMenu from "../ChoiceMenu.svelte";
@@ -552,20 +552,18 @@
   let swapped = $state<string[] | null>(null);
   /** The message as last checked for held values, which goes as it is. */
   let checked: string | null = null;
+  /** A check of the message is out to the core: Enter waits on it. */
+  let checking = false;
   $effect(() => {
     if (swapped !== null && !hasPlaceholder(link.draft)) swapped = null;
   });
 
   /** Asks the core for the text with every value the session holds put
-      as its name; null where it could not be asked. */
-  async function swapOut(text: string): Promise<{ text: string; names: string[] } | null> {
+      as its name. */
+  async function swapOut(text: string): Promise<Swapped> {
     const row = byKey(sessionKey);
     if (row === null) return { text, names: [] };
-    try {
-      return await core().secretSwap(routeOf(row), row.token, text);
-    } catch {
-      return null;
-    }
+    return swapSecrets(row, text);
   }
 
   function sawSwapped(names: string[]) {
@@ -576,7 +574,7 @@
       it back: any value it holds as its name. */
   async function pasteChecked(text: string, from: number, to: number, before: string) {
     const result = await swapOut(text);
-    if (result === null) {
+    if (typeof result === "string") {
       notice = "Chord could not check what you pasted for a secret it holds, so it was not pasted.";
       return;
     }
@@ -586,27 +584,28 @@
     sawSwapped(result.names);
   }
 
-  /** The message is checked for held values before it goes; true once it
-      may go as it is now. A message the core could not check goes only
-      to a session the window knows holds no secret, as one on a machine
-      whose core does not know secrets. */
-  async function checkDraft(draft: string): Promise<boolean> {
+  /**
+   * The message is checked for held values before it goes. Gives the
+   * message to send, as the core gave it back, and what was written after
+   * it while the core checked, which stays as the next message; null where
+   * nothing goes, with the reason said under the field. A message whose
+   * core does not have the check goes unchecked only to a session the
+   * window knows holds no secret, as one on a machine older than secrets.
+   */
+  async function checkDraft(draft: string): Promise<{ text: string; rest: string } | null> {
     const result = await swapOut(draft);
-    if (result === null && holdsSecrets) {
+    if (result === "failed" || (result === "unknown" && holdsSecrets)) {
       notice = "Chord could not check the message for a secret it holds, so it was not sent.";
-      return false;
+      return null;
     }
-    if (link.draft !== draft) return false;
-    if (result === null) {
-      checked = link.draft;
-      return true;
+    if (!link.draft.startsWith(draft)) {
+      notice = "The message changed while Chord checked it for a secret, so it was not sent.";
+      return null;
     }
-    if (result.names.length > 0) {
-      link.draft = result.text;
-      sawSwapped(result.names);
-    }
-    checked = link.draft;
-    return true;
+    const rest = link.draft.slice(draft.length);
+    if (result === "unknown") return { text: draft, rest };
+    sawSwapped(result.names);
+    return { text: result.text, rest };
   }
 
   let mword = $derived.by(() => {
@@ -1026,10 +1025,25 @@
    * behind the core: a value never goes as it is, typed or pasted.
    */
   function submit(again = false, after?: (went: boolean) => void): boolean {
+    if (checking) return true;
     if (ready && hasWords && !unlisted && checked !== link.draft) {
+      checking = true;
       void checkDraft(link.draft).then((ok) => {
-        if (ok) submit(again, after);
-        else after?.(false);
+        checking = false;
+        if (ok === null) {
+          after?.(false);
+          return;
+        }
+        link.draft = ok.text;
+        checked = ok.text;
+        const went = sendWritten(again);
+        // What was written meanwhile stays: alone where the message went,
+        // after it where the message is still in the field.
+        if (ok.rest !== "") {
+          link.draft += ok.rest;
+          void tick().then(grow);
+        }
+        after?.(went);
       });
       return true;
     }

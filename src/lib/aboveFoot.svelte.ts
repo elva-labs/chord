@@ -59,7 +59,12 @@ export function aboveFoot(node: HTMLElement) {
     const rect = foot?.isConnected ? foot.getBoundingClientRect() : null;
     const within = room();
     const middle = rect === null ? (within.left + within.right) / 2 : rect.left + rect.width / 2;
-    const centre = Math.max(EDGE + half, Math.min(middle, innerWidth - EDGE - half));
+    const left = Math.max(EDGE, within.left + EDGE) + half;
+    const right = Math.min(innerWidth - EDGE, within.right - EDGE) - half;
+    // A card wider than the room stands from the room's left edge, drawn
+    // back only as far as keeps it inside the window.
+    const centre =
+      left <= right ? Math.max(left, Math.min(middle, right)) : Math.max(EDGE + half, Math.min(left, innerWidth - EDGE - half));
     const low = innerHeight - within.bottom + LOW;
     const bottom = rect === null ? low : Math.max(low, innerHeight - rect.top + GAP);
     node.style.left = `${centre}px`;

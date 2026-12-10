@@ -278,6 +278,66 @@ test.describe("an ask in an integrated session", () => {
     expect((await sent(page)).some((text) => text.includes(VALUE))).toBe(false);
   });
 
+  test("sends the message as checked, and keeps what was typed while the core checked it", async ({ page }) => {
+    await hold(page, "int-1");
+    await page.evaluate(() => {
+      (window as unknown as { __secretSwapPlan: unknown }).__secretSwapPlan = { hold: true };
+    });
+    const field = page.getByTestId("composer-input");
+    await field.fill(`try ${VALUE} again`);
+    await field.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as unknown as { __secretSwapRelease?: unknown }).__secretSwapRelease))
+      .toBe("function");
+    await field.press("End");
+    await page.keyboard.type("Then read the logs.");
+    await page.evaluate(() => (window as unknown as { __secretSwapRelease: () => void }).__secretSwapRelease());
+    await expect.poll(() => sent(page)).toContain("try {{secret:DB_PASSWORD}} again");
+    await expect(field).toHaveValue("Then read the logs.");
+    expect((await sent(page)).some((text) => text.includes("logs") || text.includes(VALUE))).toBe(false);
+    await expect(page.getByTestId("composer-notice")).toHaveCount(0);
+  });
+
+  test("keeps the message and says it was not sent when the core does not answer the check", async ({ page }) => {
+    await page.evaluate(() => {
+      (window as unknown as { __secretSwapPlan: unknown }).__secretSwapPlan = { never: true };
+    });
+    const field = page.getByTestId("composer-input");
+    await field.fill("Look at the migration again.");
+    const before = (await sent(page)).length;
+    await field.press("Enter");
+    await expect(page.getByTestId("composer-notice")).toHaveText(
+      "Chord could not check the message for a secret it holds, so it was not sent.",
+      { timeout: 10_000 },
+    );
+    await expect(field).toHaveValue("Look at the migration again.");
+    expect((await sent(page)).length).toBe(before);
+  });
+
+  test("sends unchecked only when the session's core does not have the check", async ({ page }) => {
+    const field = page.getByTestId("composer-input");
+    await page.evaluate(() => {
+      (window as unknown as { __secretSwapPlan: unknown }).__secretSwapPlan = { fail: "not connected" };
+    });
+    await field.fill("Look at the migration again.");
+    const before = (await sent(page)).length;
+    await field.press("Enter");
+    await expect(page.getByTestId("composer-notice")).toHaveText(
+      "Chord could not check the message for a secret it holds, so it was not sent.",
+    );
+    await expect(field).toHaveValue("Look at the migration again.");
+    expect((await sent(page)).length).toBe(before);
+
+    await page.evaluate(() => {
+      (window as unknown as { __secretSwapPlan: unknown }).__secretSwapPlan = {
+        fail: "no such method: secret_swap",
+      };
+    });
+    await field.press("Enter");
+    await expect.poll(() => sent(page)).toContain("Look at the migration again.");
+    await expect(field).toHaveValue("");
+  });
+
   test("keeps the caret out of a placeholder in the composer", async ({ page }) => {
     // "a " is 0-2, the placeholder 2-24, " b" 24-26.
     const text = "a {{secret:DB_PASSWORD}} b";

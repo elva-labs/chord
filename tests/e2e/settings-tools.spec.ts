@@ -129,6 +129,29 @@ test("puts a change to the user, makes it when allowed, and offers an undo", asy
   expect((await file(page)).look).toBe("modern");
 });
 
+test("keeps an ask wider than the agent pane from its left edge, not over its neighbour", async ({
+  page,
+}) => {
+  await push(page, {
+    id: "c-3",
+    tool: "settings_change",
+    arguments: { appearance: "dark" },
+  });
+  const ask = page.getByTestId("settings-ask");
+  await expect(ask).toBeVisible();
+  // The agent pane stands away from the window's left edge, narrower than
+  // the card.
+  await page.addStyleTag({
+    content: `section[data-pane='agent'] { max-width: 420px !important; margin-left: 300px !important; }
+      div.over[data-card] { width: 600px !important; max-width: none !important; }`,
+  });
+  const pane = (await page.locator(AGENT).boundingBox())!;
+  expect(pane.width).toBeLessThan(600);
+  await expect
+    .poll(async () => Math.round((await ask.boundingBox())!.x - pane.x))
+    .toBe(24);
+});
+
 test("changes nothing when the user declines, and tells the agent", async ({
   page,
 }) => {
