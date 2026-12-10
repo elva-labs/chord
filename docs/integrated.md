@@ -1212,9 +1212,10 @@ it went back to forks from that point.
 Codex forks on the running session's own connection with `thread/fork`,
 which answers the new thread, and the fork's run takes it up. From before a
 message it keeps the turns up to the one before the turn the message began,
-what going back there would keep. Codex will not delete a thread whose
-forks still hold its history; deleting one says so, and Chord deletes none
-of the forks on its own.
+what going back there would keep. Codex will not forget a thread whose
+forks still hold its history. Where Chord has it forget one, as placing a
+conversation carried from another machine can, the failure says why, and
+Chord deletes none of the forks on its own.
 
 Antigravity CLI forks with ACP's `session/fork`, which names no point in
 the conversation, so it forks only from the end. Its fork takes the
