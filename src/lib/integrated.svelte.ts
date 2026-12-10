@@ -987,6 +987,17 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  // A fork that could not be made again goes on as a fresh conversation,
+  // without what it was forked from above it.
+  if (forked !== null && started.unforked !== undefined) {
+    const notice = forks.unmade(key, started.unforked);
+    row.resumedFrom = null;
+    const fresh = new Conversation(clock);
+    fresh.keptTeamLines = link.conversation.keptTeamLines;
+    fresh.settings = link.conversation.settings;
+    link.conversation = fresh;
+    fresh.apply({ type: "notice", level: "info", message: notice });
+  }
   if (started.ledNone !== undefined) ledNone(row, link, started.ledNone);
   link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
   heardRanWith(hostOf(row.project), link.ranWith);
@@ -1005,9 +1016,13 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   }
   row.error = null;
   row.exitCode = null;
+  // A fork started again under a new id lets the old one go before the
+  // row follows the new one.
+  if (forked !== null && started.unforked === undefined)
+    forks.started(key, started.sessionId, forked, started.fork ?? null);
   for (const body of claim(started.id)) deliver(key, link, body);
   if (started.sessionId !== null) identify(row, started.sessionId);
-  if (fork !== null || forked !== null) forks.started(key, started.sessionId, forked);
+  if (fork !== null) forks.started(key, started.sessionId, null, started.fork ?? null);
   // Every start and resume keeps the copy of the workflow this run was
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
@@ -1050,12 +1065,21 @@ interface ForkHooks {
   /** Where the row was forked from, where it is a fork nothing was said
       in yet, which its start forks again. */
   again: (key: string) => SessionFork | null;
-  started: (key: string, conversation: string | null, again: SessionFork | null) => void;
+  started: (key: string, conversation: string | null, again: SessionFork | null, told: SessionFork | null) => void;
+  /** A fork started again could not be made again, for why: the row is
+      no longer a fork. Answers what its thread says of it. */
+  unmade: (key: string, why: string) => string;
   /** True where the row was a fork, which its failure is then said for. */
   failed: (key: string, why: string) => boolean;
 }
 
-let forks: ForkHooks = { start: () => null, again: () => null, started: () => {}, failed: () => false };
+let forks: ForkHooks = {
+  start: () => null,
+  again: () => null,
+  started: () => {},
+  unmade: (_key, why) => why,
+  failed: () => false,
+};
 
 /** Sets what a fork's start does. */
 export function onForks(hooks: ForkHooks) {
@@ -1778,7 +1802,7 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
           ? null
           : again === null
             ? layEarlier(row, link.conversation, runFrom(snapshotting), undefined, spoken)
-            : layEarlier({ ...row, resumedFrom: again.from }, link.conversation, runFrom(snapshotting), undefined, true, again.message ?? null);
+            : layEarlier({ ...row, resumedFrom: again.from }, link.conversation, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
       if (

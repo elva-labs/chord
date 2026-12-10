@@ -1009,6 +1009,15 @@ pub struct Started {
     /// Why a lead started again with its team leads none, where it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub led_none: Option<LedNone>,
+    /// For a fork, where it was forked from, as the core keeps it until
+    /// something is said in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<crate::api::UnsaidFork>,
+    /// For a fork nothing was said in, started again, why it could not be
+    /// made again, where it could not: the session then goes on as a fresh
+    /// conversation, a fork of nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unforked: Option<String>,
 }
 
 /// Why a lead started again with the team its row says leads none: the
@@ -3680,6 +3689,8 @@ pub fn start(
         session_id: launch.session.map(str::to_string),
         compaction: None,
         led_none: None,
+        fork: None,
+        unforked: None,
     };
     on_start(&started);
     let (lines, queued) = mpsc::channel::<Line>();

@@ -659,6 +659,8 @@ fn a_message_typed_during_a_turn_goes_back_to_the_turn_s_result_before_it() {
         ]
     );
     assert_eq!(leaf(&path).as_deref(), Some("a-4"));
+    assert!(holds(&path, "r-2") && holds(&path, "a-4"));
+    assert!(!holds(&path, "a-9"));
     // Read as far as that result, the turn ends with the call it finished,
     // and neither the message nor what the agent said after it is there.
     let history = read_until(&path, Some("r-2"));

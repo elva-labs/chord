@@ -27,12 +27,12 @@ import {
   resetForks,
   unsaidForkOf,
 } from "$lib/forks.svelte";
-import { keepFork, takeStoredForks } from "$lib/forkStore.svelte";
+import { keepFork, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
 import { knowWorkflows } from "$lib/workflows.svelte";
 import { choicesOf, openBack, pickBack, resetBack } from "$lib/rewind.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
-import type { HarnessId } from "$lib/core";
+import type { HarnessId, SessionFork } from "$lib/core";
 
 const PROJECT = "/home/ada/dev/demo";
 let fake: FakeIntegrated;
@@ -292,6 +292,77 @@ describe("forking from the window", () => {
     takeStoredForks(null, { [id]: unsaid });
     expect(unsaidForkOf(back.key)).toBeNull();
     expect(isFork(byKey(back.key)!)).toBe(true);
+  });
+
+  /** Starts the window again, as after a restart, with the fork's row
+      and where it was forked from on record; the core keeps what it
+      kept. Answers the fork's row, started. */
+  async function restarted(id: string, unsaid: SessionFork) {
+    stopListening();
+    resetSessions();
+    resetIntegrated();
+    resetForks();
+    stopListening = await listenIntegrated();
+    const back = reopened(PROJECT, id, "claude-code", null, null, null, "integrated", null, false);
+    keepFork(null, id, unsaid);
+    knowWorkflows();
+    wake(back.key);
+    await launch(back.key);
+    return back;
+  }
+
+  it("starts a fork from the end again as far as the original was when forked", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const row = fork(key, null)!;
+    await launch(row.key);
+    const id = byKey(row.key)!.id!;
+    const unsaid = unsaidForkOf(row.key)!;
+    // The original goes on after the fork was made.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await said(key, "Two.");
+    const back = await restarted(id, unsaid);
+    expect(fake.calls.findLast((call) => call.method === "start")!.options).toMatchObject({ forked: unsaid });
+    await expect.poll(() => kinds(back.key)).toEqual(["you:One.", "agent"]);
+  });
+
+  it("follows a fork started again under a new id, as an agent that makes its own names it", async () => {
+    stopListening();
+    await install({ mints: true });
+    const key = await started();
+    await said(key, "One.");
+    const row = fork(key, null)!;
+    await launch(row.key);
+    const id = byKey(row.key)!.id!;
+    const unsaid = unsaidForkOf(row.key)!;
+    const back = await restarted(id, unsaid);
+    expect(byKey(back.key)!.id).not.toBe(id);
+    expect(unsaidForkOf(back.key)).toEqual(unsaid);
+    expect(startedForks(null)?.has(id)).toBe(false);
+    expect(isFork(byKey(back.key)!)).toBe(true);
+  });
+
+  it("goes on as a fresh conversation, and says why, where the fork cannot be made again", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    const row = fork(key, second)!;
+    await launch(row.key);
+    const id = byKey(row.key)!.id!;
+    const unsaid = { ...unsaidForkOf(row.key)!, message: "gone" };
+    const back = await restarted(id, unsaid);
+    expect(fake.calls.findLast((call) => call.method === "start")!.options).toMatchObject({ forked: unsaid });
+    expect(byKey(back.key)!.id).not.toBe(id);
+    expect(byKey(back.key)!.resumedFrom).toBeNull();
+    expect(unsaidForkOf(back.key)).toBeNull();
+    expect(startedForks(null)?.has(id)).toBe(false);
+    expect(isFork(byKey(back.key)!)).toBe(false);
+    await settled();
+    const entries = conversationOf(back.key).entries;
+    expect(entries.map((entry) => entry.kind)).toEqual(["note"]);
+    expect(entries[0]).toMatchObject({
+      text: "This fork could not be made again: No message found with message.uuid of: gone. It goes on as a fresh conversation.",
+    });
   });
 
   it("is offered at rest only, and greyed with the way to fork in a terminal", async () => {

@@ -122,8 +122,9 @@ interface Open {
       there after the app ends and is shown again when it opens. */
   pty?: string;
   /** Where a fork nothing was said in yet was forked from, which its next
-      start forks again. A fork the session store holds has none. */
-  fork?: SessionFork;
+      start forks again. A fork the session store holds has none. One that
+      cannot be read is left out, and the row comes back without it. */
+  fork?: unknown;
 }
 
 const isPluginStart = (start: unknown): start is PluginStart => {
@@ -212,12 +213,13 @@ function forkOf(session: Session): { fork?: SessionFork } {
 
 const isFork = (fork: unknown): fork is SessionFork => {
   if (typeof fork !== "object" || fork === null) return false;
-  const { from, at, message } = fork as Record<string, unknown>;
+  const { from, at, message, entry } = fork as Record<string, unknown>;
   return (
     typeof from === "string" &&
     from !== "" &&
     typeof at === "number" &&
-    (message === undefined || typeof message === "string")
+    (message === undefined || typeof message === "string") &&
+    (entry === undefined || typeof entry === "string")
   );
 };
 
@@ -259,7 +261,6 @@ function isOpenEntry(entry: unknown): entry is Open {
     plugin,
     active,
     pty,
-    fork,
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
@@ -280,8 +281,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
     (pty === undefined || (typeof pty === "string" && pty.startsWith(`ssh://`))) &&
-    (plugin === undefined || (isPluginStart(plugin) && plugin.project === project)) &&
-    (fork === undefined || (isFork(fork) && kind === "integrated"))
+    (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))
   );
 }
 
@@ -385,7 +385,8 @@ export function reopen(
     if (entry.moves !== undefined) recordMove(row.key, entry.moves);
     if (entry.plugin !== undefined) pluginStarted(row.key, entry.plugin);
     // A fork nothing was said in comes back as the fork it was.
-    if (entry.fork !== undefined && entry.id !== null) keepFork(hostOf(entry.project), entry.id, entry.fork);
+    if (isFork(entry.fork) && entry.kind === "integrated" && entry.id !== null)
+      keepFork(hostOf(entry.project), entry.id, entry.fork);
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.

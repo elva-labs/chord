@@ -457,6 +457,17 @@ pub fn leaf(path: &Path) -> Option<String> {
         .find_map(|entry| entry.uuid.clone())
 }
 
+/// Whether a transcript holds the entry `uuid`, where all of it is read;
+/// true where only its end is, which cannot tell.
+pub fn holds(path: &Path, uuid: &str) -> bool {
+    let found = survey(path);
+    match found.span {
+        None => false,
+        Some(span) if span.start > 0 => true,
+        Some(_) => found.parents.contains_key(uuid),
+    }
+}
+
 /// A message of the user's, as a transcript holds it, and what going back
 /// to before it takes: the entry before it, from which a start goes on
 /// without it, or None for the first, before which a conversation starts

@@ -44,8 +44,10 @@ export function layEarlier(
   run: Run | null | Promise<Run | null>,
   wait = EARLIER_WAIT,
   spoken = true,
-  /** The message of the user's the items read end before, where given. */
-  before: string | null = null,
+  /** For a fork nothing was said in, where it was forked: the items read
+      end before the message it was forked before, or at the time it was
+      forked from the end. */
+  forked: SessionFork | null = null,
 ): Promise<void> {
   const id = session.resumedFrom ?? session.id;
   // The chain is read as the start finds it, before taking it up can
@@ -93,8 +95,11 @@ export function layEarlier(
       history = null;
       why = typeof error === "string" ? error : error instanceof Error ? error.message : null;
     }
-    if (history !== null && before !== null) {
-      const cut = history.items.findIndex((item) => item.event.type === "message" && item.event.message === before);
+    if (history !== null && forked !== null) {
+      const { message, at } = forked;
+      const cut = history.items.findIndex((item) =>
+        message === undefined ? item.at > at : item.event.type === "message" && item.event.message === message,
+      );
       if (cut >= 0) history = { ...history, items: history.items.slice(0, cut) };
     }
     const began = await Promise.resolve(run).catch(() => null);
@@ -131,8 +136,8 @@ export function earlierAtStart(session: Session, conversation: Conversation, spo
 
 /** What a start of a fork nothing was said in yet does with what it goes
     on from: draws the line where this run begins and reads the
-    conversation it was forked from, as far as the message it was forked
-    before, above it, as the fork drew it when it was made. */
+    conversation it was forked from, as far as where it was forked, above
+    it, as the fork drew it when it was made. */
 export function earlierOfFork(session: Session, conversation: Conversation, fork: SessionFork) {
   if (conversation.earlier !== null || conversation.entries.some((entry) => entry.kind !== "note")) {
     conversation.beganHere(Date.now());
@@ -140,7 +145,7 @@ export function earlierOfFork(session: Session, conversation: Conversation, fork
   }
   const now = Date.now();
   conversation.beganAbove(now);
-  void layEarlier({ ...session, resumedFrom: fork.from }, conversation, { at: now, since: null }, EARLIER_WAIT, true, fork.message ?? null);
+  void layEarlier({ ...session, resumedFrom: fork.from }, conversation, { at: now, since: null }, EARLIER_WAIT, true, fork);
 }
 
 /** Where the run a snapshot is of began, for a conversation it resumed. */

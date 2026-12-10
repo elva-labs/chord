@@ -213,6 +213,34 @@ pub trait Records: Send + Sync {
         }
     }
 
+    /// Where a fork from the end of a conversation goes on from, in the
+    /// harness's own terms, kept so the same fork can be made again once
+    /// the conversation has gone on. None by default, where a fork made
+    /// again goes on from the end as it is then.
+    fn fork_end(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Whether a conversation still holds `entry`, a point
+    /// [`Records::fork_at`] or [`Records::fork_end`] answered, so a fork
+    /// can be made again from it. True by default.
+    fn holds(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+        _entry: &str,
+    ) -> bool {
+        true
+    }
+
     /// The tokens and context of a conversation's last turn, for the usage
     /// log of a session in a terminal. None by default.
     fn last_turn(

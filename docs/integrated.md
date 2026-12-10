@@ -1235,14 +1235,23 @@ thread as it forks.
 
 Until something is said in it, the fork's row keeps where it came from in
 the window's record of the sessions open, and a start of that row says so.
-The core then looks for the fork in the harness's records. Where the
-harness keeps it, as Codex does, the run resumes it. Where it keeps
-nothing, the run forks the original again, from before the same message or
-from its end as the original stands then, under the fork's own id for
-Claude Code; Antigravity CLI names a new one. So a fork that is open with
-nothing said in it when Chord quits comes back as the same fork, and its
-thread shows the original as far as the point forked. Once something is
-said in it the session store holds it and the row keeps nothing.
+For Claude Code that includes the entry of the original's transcript the
+fork goes on from, also for a fork from the end. The core then looks for
+the fork in the harness's records. Where the harness keeps it, as Codex
+does, the run resumes it. Where it keeps nothing, the run forks the
+original again from the same point, however the original went on since,
+under the fork's own id for Claude Code; Antigravity CLI, which names no
+point, forks from the original's end as it stands then and names a new
+id. So a fork that is open with nothing said in it when Chord quits comes
+back as the same fork, and its thread shows the original as far as the
+point forked. Once something is said in it the session store holds it and
+the row keeps nothing.
+
+Where the fork cannot be made again, as where the original no longer
+holds that point, or the fork fails to start, the session goes on as a
+fresh conversation under a new id. Its row is no longer a fork, and its
+thread says the fork could not be made again, why, and that it goes on as
+a fresh conversation.
 
 ## Account limits
 

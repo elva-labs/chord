@@ -1029,13 +1029,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (fake.everyStart.has(folder) && !passes.delete(folder))
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
       if (startOptions.fork !== undefined) return forkOf(startOptions);
-      // A fork nothing was said in, started again, goes on under its own id
-      // as the fork it was.
-      if (startOptions.forked !== undefined && startOptions.session !== undefined)
-        fake.forked.set(startOptions.session, {
-          from: startOptions.forked.from,
-          message: startOptions.forked.message ?? null,
-        });
+      if (startOptions.forked !== undefined && startOptions.session !== undefined) return forkedAgain(startOptions);
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
@@ -2091,6 +2085,33 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     fake.calls.push({ method: "start", options: startOptions, id: started.id });
     announce(started.id);
     return { ...started, sessionId: id };
+  }
+
+  /** A fork nothing was said in, started again: it goes on as the fork it
+      was, under its own id, or a new one for an agent that makes its own.
+      Where the original no longer holds the message it was forked before,
+      or forks are refused, it goes on as a fresh conversation, and says
+      why. */
+  function forkedAgain(startOptions: IntegratedStartOptions): IntegratedStarted {
+    const again = startOptions.forked!;
+    const held =
+      again.message === undefined ||
+      (transcripts.get(again.from) ?? []).some(
+        (item) => item.event.type === "message" && item.event.message === again.message,
+      );
+    const why = fake.forkRefusal ?? (held ? null : `No message found with message.uuid of: ${again.message}`);
+    const mints = options.mints === true || harnessOf(startOptions.agent).caps.mintsOwnId;
+    const started = open({ ...startOptions, session: why !== null || mints ? undefined : startOptions.session });
+    fake.calls.push({ method: "start", options: startOptions, id: started.id });
+    announce(started.id);
+    if (why !== null) return { ...started, unforked: why };
+    const readied = fake.events.findLast((event) => event.id === started.id && event.type === "ready");
+    const conversation =
+      started.sessionId ??
+      sessions.get(started.id)!.heldReady?.sessionId ??
+      (readied?.type === "ready" ? readied.sessionId : null);
+    if (conversation !== null) fake.forked.set(conversation, { from: again.from, message: again.message ?? null });
+    return { ...started, sessionId: conversation, fork: again };
   }
 
   /** Where a start was given to compact, as the core answers it. */

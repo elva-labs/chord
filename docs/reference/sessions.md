@@ -1506,11 +1506,15 @@ until then the messages it goes on from offer neither Go back to here nor
 Fork from here, and the fork offers no Fork of its own; from then they are
 the fork's own. A fork still open with nothing said in it comes back after
 a restart as the same fork, its thread showing what it goes on from as far
-as the point forked, as [forking](../integrated.md#forking) describes. Both
-lines come back after a restart once something was said in the fork; a
-fork closed before that leaves no line in the original. Where the fork fails, no row is left: the original comes back on
-screen with a notice above its composer saying Could not fork, why, and
-that the conversation is as it was, with Try again and Dismiss.
+as the point forked, as [forking](../integrated.md#forking) describes.
+Where it cannot be forked again it goes on as a fresh conversation, no
+longer a fork, its thread opening with This fork could not be made again,
+why, and It goes on as a fresh conversation. Both lines come back after a
+restart once something was said in the fork; a fork closed before that
+leaves no line in the original. Where the fork fails, no row is left: the
+original comes back on screen with a notice above its composer saying
+Could not fork, why, and that the conversation is as it was, with Try
+again and Dismiss.
 
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,

@@ -537,7 +537,7 @@ describe("coming back", () => {
     expect(spawned.at(-1)).toMatchObject({ session: "one", pluginStart: "req-1" });
   });
 
-  it("brings a fork nothing was said in back as the fork it was, and drops a fork entry it cannot read", () => {
+  it("brings a fork nothing was said in back as the fork it was, and leaves out a fork it cannot read", () => {
     const fork = { from: "the-original", at: 5, message: "m-2" };
     onRecord(
       [
@@ -548,8 +548,10 @@ describe("coming back", () => {
       null,
     );
     stop = reopen();
-    expect(forProject(A).map((session) => session.id)).toEqual(["one"]);
+    expect(forProject(A).map((session) => session.id)).toEqual(["one", "two", "three"]);
     expect(startedForks(null)?.get("one")).toEqual(fork);
+    expect(startedForks(null)?.has("two")).toBe(false);
+    expect(startedForks(null)?.has("three")).toBe(false);
   });
 
   it("drops an entry whose plugin's start names another project", () => {
