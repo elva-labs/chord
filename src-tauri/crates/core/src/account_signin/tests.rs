@@ -848,9 +848,50 @@ fn a_named_sign_in_by_a_github_user_with_no_account_is_another_account() {
     let landed = browser.unwrap().join().unwrap();
 
     assert_eq!(signed, Err(Error::OtherAccount));
-    assert_eq!(landed.location, Some(machine.page("cancelled")));
+    assert_eq!(landed.location, Some(machine.page("unchanged")));
     assert!(machine.kept().is_none(), "nothing of the sign-in is kept");
     assert_eq!(machine.fake.seen(|seen| seen.codes.len()), 0);
+}
+
+#[test]
+fn every_error_of_a_named_sign_in_is_sent_to_unchanged() {
+    for error in ["access_denied", "server_error", "login_required"] {
+        let machine = Machine::new();
+        machine.fake.set(|b| b.authorize_error = Some(error));
+        let client = machine.client();
+        let options = SignInOptions {
+            only_account: Some(account()),
+            ..SignInOptions::default()
+        };
+
+        let mut browser = None;
+        let result = client.sign_in(&options, &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        });
+
+        assert!(result.is_err(), "{error}");
+        let landed = browser.unwrap().join().unwrap();
+        assert_eq!(landed.location, Some(machine.page("unchanged")), "{error}");
+        assert!(machine.kept().is_none());
+    }
+}
+
+#[test]
+fn the_errors_of_a_sign_in_that_names_none_are_sent_to_cancelled() {
+    for error in ["access_denied", "no_account", "server_error"] {
+        let machine = Machine::new();
+        machine.fake.set(|b| b.authorize_error = Some(error));
+        let client = machine.client();
+
+        let mut browser = None;
+        let result = client.sign_in(&SignInOptions::default(), &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        });
+
+        assert!(result.is_err(), "{error}");
+        let landed = browser.unwrap().join().unwrap();
+        assert_eq!(landed.location, Some(machine.page("cancelled")), "{error}");
+    }
 }
 
 #[test]

@@ -358,6 +358,7 @@ impl Client {
             state: &secrets.state,
             issuer: &self.issuer,
             issuer_required: endpoints.iss_in_response,
+            named: options.only_account.is_some(),
         };
         let answer = loopback.wait(&expected, &pages, Instant::now() + lifetime, cancel);
         loopback.linger(pages);
