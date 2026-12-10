@@ -418,7 +418,9 @@
                 <span class="detail">{item.waiting === 0 ? "nothing waiting" : `${item.waiting} waiting`}</span>
                 <kbd>{item.chord}</kbd>
               {:else}
-                <span class="detail"></span>
+                <span class="detail" data-testid={item.kind === "command" && item.detail !== undefined ? "palette-detail" : undefined}
+                  >{item.kind === "command" ? (item.detail ?? "") : ""}</span
+                >
                 {#if item.chord !== ""}<kbd>{item.chord}</kbd>{/if}
               {/if}
             </button>

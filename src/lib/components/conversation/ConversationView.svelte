@@ -41,7 +41,18 @@
   import { agentByTitle } from "$lib/agents.svelte";
   import { agentSettings } from "$lib/settingChoices";
   import { notRead } from "$lib/thread";
-  import { projectLabel, sessionRoot } from "$lib/workspace.svelte";
+  import { goTo, projectLabel, sessionRoot } from "$lib/workspace.svelte";
+  import { focusPane } from "$lib/layout.svelte";
+  import {
+    canForkAt,
+    dismissForkFailure,
+    fork,
+    forkAgain,
+    forkFailureOf,
+    forkFailureText,
+    forkLinesOf,
+    isForking,
+  } from "$lib/forks.svelte";
   import { mentionOpener } from "$lib/show.svelte";
   import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
   import { reviewedChanges, type ReviewedChanges } from "$lib/review";
@@ -318,6 +329,20 @@
   /** The message the list over the composer marks, which the thread draws
       as the place it would go back to. */
   let marked = $derived(markedOf(session.key));
+
+  /** Where this conversation was forked, or this fork begins. */
+  let forkLines = $derived(
+    forkLinesOf(session.key, (key) => {
+      if (goTo(key)) focusPane("agent");
+    }),
+  );
+  /** The fork asked from here failed, and says why above the composer. */
+  let forkFailure = $derived(forkFailureOf(session.key));
+
+  /** "Fork from here" on a message: a new session from before it. */
+  function forkHere(message: Message) {
+    if (fork(session.key, message.id) !== null) focusPane("agent");
+  }
 
   /** "Go back to here" on a message: the choices for it, over the
       composer, with the keyboard there. */
@@ -677,6 +702,9 @@
       {goalLines}
       {reviews}
       onGoBack={backable ? goBackHere : null}
+      {forkLines}
+      onForkHere={(message) => canForkAt(session.key, message)}
+      onFork={forkHere}
       onUndo={() => void undoGoBack(session.key)}
       onSignIn={remote === null ? (server) => signInToServer(session.key, server) : null}
       commands={{
@@ -720,6 +748,19 @@
         </div>
       {:else}
         <LimitNotice sessionKey={session.key} {conversation} />
+        {#if forkFailure !== null}
+          <div class="fork-failed" role="alert" data-testid="fork-failed">
+            <p><b>Could not fork.</b> <Plain text={forkFailureText(session.key)} /></p>
+            <span class="fork-acts">
+              <button tabindex="0" onclick={() => forkAgain(session.key) !== null && focusPane("agent")} data-testid="fork-again"
+                >Try again</button
+              >
+              <button class="quiet" tabindex="0" onclick={() => dismissForkFailure(session.key)} data-testid="fork-dismiss"
+                >Dismiss</button
+              >
+            </span>
+          </div>
+        {/if}
         <!-- A run and a goal share one box: the run on top, the goal under it. -->
         <div class="lead" data-testid="lead-box">
           {#if switches.agents}<RunStrip sessionKey={session.key} {conversation} {active} {picked} />{/if}
@@ -744,6 +785,7 @@
           agent={name}
           ready={offLine === null && session.status === "running" && (link.handle !== null || link.restarting)}
           {offLine}
+          forking={isForking(session.key)}
           {active}
           onDock={toDock}
           onSendNow={sendWaiting}
@@ -873,6 +915,50 @@
   .why {
     flex: 1;
     min-width: 0;
+  }
+
+  /* A fork that failed, above the composer of the conversation it was
+     asked from: what the harness said, and the ways on. */
+  .fork-failed {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 8px;
+    padding: 8px 10px 8px 12px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--del) 7%, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--del) 45%, var(--rule));
+    font-size: var(--conv-small);
+    color: var(--ink-2);
+  }
+
+  .fork-failed p {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .fork-failed b {
+    font-weight: 600;
+    color: var(--del);
+  }
+
+  .fork-acts {
+    flex: none;
+    display: flex;
+    gap: 6px;
+  }
+
+  .fork-acts button {
+    height: 24px;
+    padding: 0 10px;
+    font-weight: 400;
+  }
+
+  .fork-acts button.quiet {
+    box-shadow: none;
+    color: var(--ink-2);
   }
 
   .why-more {

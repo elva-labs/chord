@@ -1757,6 +1757,28 @@ fn a_sign_in_to_another_account_deletes_nothing() {
 }
 
 #[test]
+fn deleting_names_the_account_and_a_github_user_with_none_deletes_nothing() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.no_account = true;
+
+    assert_eq!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::OtherLogin { login: None }
+    );
+
+    let state = world.server.state();
+    assert!(!state.deleted);
+    let account = world.store.load().unwrap().unwrap().id().to_string();
+    assert_eq!(state.issuer.pushed[0]["only_account"], account);
+    drop(state);
+    let record = world.store.load().unwrap().unwrap();
+    assert!(record.tokens().is_some() && record.key().is_some());
+    assert!(world.here.inner().runner().is_some(), "still syncing");
+}
+
+#[test]
 fn a_cancelled_sign_in_deletes_nothing() {
     let world = World::new(true);
     world.register(2);

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Core, RunState } from "$lib/core";
-import { followRun, readRun, runs, unread } from "$lib/runs.svelte";
+import { allowRound, followRun, readRun, runs, unread } from "$lib/runs.svelte";
 import { create, reset as resetSessions } from "$lib/sessions.svelte";
 
 // A run the core cannot read keeps why, for the window to say, and keeps
@@ -55,5 +55,48 @@ describe("reading a session's run", () => {
     expect(unread.of[key]).toBe("the store is locked");
     stop();
     expect(key in unread.of).toBe(false);
+  });
+});
+
+describe("another round", () => {
+  const SEEN = { plan: null, changes: [{ folder: A, change: "c", base: "a" }] };
+
+  it("is asked of the core for what the window showed, and the run read again", async () => {
+    const asked: unknown[] = [];
+    let reads = 0;
+    window.__CHORD_CORE__ = {
+      runState: async () => {
+        reads += 1;
+        return RUN;
+      },
+      runAllowRound: async (...args: unknown[]) => {
+        asked.push(args);
+        return [];
+      },
+    } as unknown as Core;
+    const { key, stop } = await followed();
+    const before = reads;
+    expect(await allowRound(key, 2, SEEN)).toBeNull();
+    expect(asked).toEqual([[A, expect.any(String), 2, SEEN]]);
+    expect(reads).toBe(before + 1);
+    stop();
+  });
+
+  it("answers why the core refused, having read the run again", async () => {
+    let reads = 0;
+    window.__CHORD_CORE__ = {
+      runState: async () => {
+        reads += 1;
+        return RUN;
+      },
+      runAllowRound: async () => {
+        throw new Error("The work changed since the gates were read, so no round is allowed.");
+      },
+    } as unknown as Core;
+    const { key, stop } = await followed();
+    const before = reads;
+    expect(await allowRound(key, 2, SEEN)).toBe("The work changed since the gates were read, so no round is allowed.");
+    expect(reads).toBe(before + 1);
+    stop();
   });
 });
