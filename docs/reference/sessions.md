@@ -1641,11 +1641,18 @@ ends after ten minutes, and the agent is told it timed out and to say it
 can ask again when the user is ready; a value typed after that is not kept.
 
 The agent uses a secret with `secret_run`, which takes a command and the
-names it needs and runs at once, without asking again: giving the secret is
-the consent. The core runs the command through the user's shell in the
-session's folder, with the user's login environment, no input, and a
-timeout of two minutes unless the call asks for up to ten. A secret reaches
-the command in one of three ways the call names:
+names it needs. Chord shows no card of its own for a run: giving the secret
+is the consent. The harness asks before each run as its permission rules
+say for a tool that runs a command, so in a mode that asks before shell
+commands the user is asked for every run, and in one that asks for nothing
+nobody is (see [hooks](../hooks.md)). The core runs the command through the
+user's shell in the session's folder, with the user's login environment, no
+input, and a timeout of two minutes unless the call asks for up to ten. The
+command runs outside any sandbox the harness keeps its own shell commands
+in, such as Codex's sandbox or Claude Code's sandboxed shell: it has the
+user's files, network and login environment. Once a session holds a secret,
+a call that names it gives the agent a shell without that sandbox. A secret
+reaches the command in one of three ways the call names:
 
 - in its environment, as a variable of the secret's name, for that command
   only;
@@ -1656,28 +1663,66 @@ the command in one of three ways the call names:
   `SSH_ASKPASS`, `SUDO_ASKPASS` and `GIT_ASKPASS` at a small helper and
   sets `SSH_ASKPASS_REQUIRE` to `force`, so `ssh`, `scp`, `git` over SSH
   and `sudo -A` ask the helper. The helper fetches the value from the core
-  over a socket in a private folder of that run, with a one-time token only
-  the command's environment has, and the core answers only a prompt that
-  asks for a password or a passphrase, so a question about an unknown host
-  key is refused rather than answered with the password. The value is not
-  in the command's environment. This way works on macOS and Linux.
+  over a socket in a private folder of that run, showing a token made for
+  that run, which the command's environment holds. The core answers only a
+  process under the run's own shell, only a prompt that asks for a password
+  or a passphrase, and only once: every ask after the value was given is
+  refused. A question about an unknown host key is refused rather than
+  answered with the password, so ssh refuses a host that is not yet in
+  `known_hosts`; connect to it once in a terminal first. The value is not
+  in the command's environment, and a process outside the run gets nothing
+  even with the socket and the token. A process the command itself starts
+  can fetch the value before ssh does. This way works on macOS and Linux.
 
-The command's output, its exit code and how many times the value was hidden
-are the call's answer. Before it goes back, every value the session holds
-is replaced by `[NAME]` wherever it appears in the output, as it is and in
-its base64, percent-encoded, JSON-escaped and hex forms. A name the session
-does not hold is refused.
+The call's answer is what the command wrote to its standard output, then
+what it wrote to its standard error, the last 64 KB of it, with its exit
+code and how many times a value was hidden. Before it goes back, every
+value the session holds is replaced by `[NAME]` wherever it appears, each
+stream on its own before the two are joined. The forms hidden are the value
+as it is; its base64, standard and URL-safe, encoded on its own or within a
+longer encoded text; percent-encoded, with upper or lower case hex and a
+space as `%20` or `+`; JSON-escaped, with characters past ASCII as they are
+or as `\uXXXX` escapes; and hex in either case. Other forms are not
+hidden: the value in UTF-16, broken up by colour codes or other text,
+compressed or encrypted. A name the session does not hold is refused.
+
+When the command's shell ends, whatever it left running in its process
+group is ended with it, so nothing outlives the run with the value. A
+process that leaves the group, as one that calls `setsid` or turns itself
+into a daemon does, is not reached and keeps what it was given. On Windows,
+what a command starts in the background is not ended when its shell ends.
 
 That leaves open what the user should know. Any later command in the
-session can use the secret without the user seeing it first; the thread
-shows each run as a step. Hiding the value in output does not stop a
+session can use the secret; where the harness does not ask before a run,
+the user sees it only afterwards, as a step in the thread. Hiding the value in output does not stop a
 command that transforms it, writes it to a file the agent later reads, or
 sends it elsewhere. While a command runs with a secret in its environment,
 other processes of the same user can read that environment.
 
-The value is never written to disk: not to the request log the tools write
-to, not to an answer, the session store, a synced record or a carried
-conversation. A value the user pastes or types into the composer of a
+Secret calls do not go through the request log the other tools write to,
+which any process of the user can write. Each core listens on a channel of
+its own, a socket in a private folder on macOS and Linux and a named pipe
+on Windows, and the agent's tool server reaches the core that started its
+harness there. The core asks the operating system which process called,
+and acts only for the session whose harness that process descends from;
+the call cannot name another session. So the agent of another session, a
+session an agent started, and any other process of the user can neither
+ask for nor use a session's secrets, nor put a card in front of the user. A
+secret call written to the request log is refused. What this does not
+cover: any process under the session's own harness, such as a command its
+agent runs, acts for that session; a process that can debug or inject code
+into the harness or the core can do whatever they can; and the machine's
+administrator can read any process's memory. On another machine, a process
+of the user that reaches the daemon's own socket can drive the sessions
+there as the window does.
+
+The value is never written to disk: not to the request log, not to an
+answer, the session store, a synced record or a carried conversation. The
+core keeps it in memory it clears when the value is dropped. That covers
+the store, not every copy on the way: the value passes through the window,
+the message that carries it to a core on another machine, and the
+command's environment, and those copies are not cleared. Values are not
+locked in memory, so the system may write them to swap or a crash dump. A value the user pastes or types into the composer of a
 session that holds it is swapped for `{{secret:NAME}}` before it is sent,
 and a line under the draft says so; the placeholder is drawn as a lock with
 the name, and the agent reads it as a secret the session holds.
