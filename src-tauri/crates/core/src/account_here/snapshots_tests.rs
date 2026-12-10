@@ -2301,16 +2301,25 @@ fn cleanup_completion_preserves_a_newer_persisted_delete_backoff() {
     });
     let inner = w.here.inner().clone();
     let worker_engine = engine.clone();
+    // A child process forked on another thread can briefly hold a copy of
+    // the stream's stripe lock, and a pass that finds the stripe locked
+    // leaves the stream for the next, so passes run until one deletes it.
     let worker = std::thread::spawn(move || {
         let generation = inner.slot().generation;
-        inner.execute_snapshot_jobs(
-            (&worker_engine, generation),
-            None,
-            SnapshotLimits::default(),
-            Vec::new(),
-            (vec![stream], None),
-            Vec::new(),
-        )
+        for _ in 0..2_000 {
+            inner.execute_snapshot_jobs(
+                (&worker_engine, generation),
+                None,
+                SnapshotLimits::default(),
+                Vec::new(),
+                (vec![stream], None),
+                Vec::new(),
+            );
+            if !journaled(&worker_engine, Some(stream)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     });
     gate.reached();
     let newer = (Some(T0 + 60_000), 3);
