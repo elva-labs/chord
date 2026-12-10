@@ -195,7 +195,7 @@ impl Seat for CoreSeat {
             deadline: std::time::Instant::now() + crate::judge::JUDGE_WAIT,
             models: &chosen.harness.describe().judge_models,
         };
-        crate::judge::ask(chosen.runner, &ctx, turn)
+        crate::judge::ask(&chosen, &ctx, turn)
     }
 
     fn activity(&self, session: &str) -> Option<u64> {

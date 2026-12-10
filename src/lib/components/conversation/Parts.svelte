@@ -74,7 +74,9 @@
             <p class="answer">
               <span class="label" data-find-skip>You</span>{#if answer === null}<span class="quiet" data-find-skip
                   >answered. The answer is not shown.</span
-                >{:else}<Plain text={answer.join(", ")} />{/if}{#if place !== null && at === part.questions.length - 1}<span
+                >{:else if answer.length === 0}<span class="quiet" data-find-skip>Left blank</span>{:else}<Plain
+                  text={answer.join(", ")}
+                />{/if}{#if place !== null && at === part.questions.length - 1}<span
                   class="where"
                   data-find-skip
                   data-testid="answered-on">Answered <b>on <Plain text={place} /></b></span

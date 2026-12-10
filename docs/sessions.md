@@ -95,14 +95,17 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).
 
 For projects switched on for sync, the machine's Sessions switch also
-uploads Claude Code conversations, encrypted, alongside work snapshots.
+uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
+alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code session from another machine shows in its project under On
-other machines, and its card continues it here: the conversation and its
-work are placed in this checkout or a new worktree, and it opens in Chord
-with one line told to the agent ahead of your first message. A run of
-continuing that waits on you and has no project in use to show under sits
-in a fold named Waits on you at the foot of the sessions pane, above the
-chats. See
+A Claude Code, Codex or Antigravity CLI session from another machine
+shows in its project under On other machines, and its card continues it
+here, an Antigravity CLI one only where the project is in the same
+folder on both machines: the conversation and its work are placed in
+this checkout or a new worktree, and it opens in Chord with one line
+told to the agent ahead of your first message. A run of continuing that
+waits on you and has no project in use to show under sits in a fold
+named Waits on you at the foot of the sessions pane, above the chats.
+See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

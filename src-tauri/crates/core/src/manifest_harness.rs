@@ -70,6 +70,7 @@ impl ManifestHarness {
                     tier: None,
                 },
                 modes: Box::leak(modes.into_boxed_slice()),
+                modeless: !conversation.modes,
                 settings_mode: None,
                 reads_only: match &conversation.reads_only_mode {
                     Some(mode) => ReadsOnly::Mode(kept(mode)),

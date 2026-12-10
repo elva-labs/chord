@@ -529,6 +529,25 @@ async fn integrated_compact(
 }
 
 #[tauri::command]
+async fn integrated_sign_in(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    server: String,
+) -> Result<Value, String> {
+    let named = server.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_sign_in",
+        move |rest| json!({ "id": rest, "server": named }),
+        move |core, id| core.integrated_sign_in(id, &server),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn integrated_answer(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -4146,6 +4165,7 @@ pub fn run() {
             integrated_run,
             integrated_stop_command,
             integrated_compact,
+            integrated_sign_in,
             integrated_answer,
             integrated_reply,
             integrated_configure,

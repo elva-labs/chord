@@ -5,7 +5,7 @@ use crate::adapter::{LaunchCtx, Start};
 use crate::installer::{InstallCtx, LogKind};
 use crate::manifest::{
     parse,
-    tests::{FULL, TERMINAL_ONLY},
+    tests::{FULL, GROK, TERMINAL_ONLY},
 };
 use crate::scratch::Scratch;
 
@@ -93,6 +93,44 @@ fn a_terminal_start_fills_each_template_in_order() {
         .launch(&asked, "x")
         .unwrap_err()
         .contains("not a mode"));
+}
+
+#[test]
+fn grok_takes_a_prompt_that_names_a_subcommand_as_the_prompt() {
+    let dir = Scratch::new("manifest-grok-terminal");
+    let grok = harness(GROK, "grok");
+    let env = with_program(&dir, "grok");
+    let start = Start::empty();
+    let mut asked = ctx(&dir, &env, &start);
+    asked.mode = Some("auto");
+    asked.effort = Some("high");
+    asked.prompt = Some("login");
+    assert_eq!(
+        args(grok.launch(&asked, "ignored").unwrap()),
+        [
+            "--permission-mode",
+            "auto",
+            "--effort",
+            "high",
+            "--",
+            "login"
+        ]
+    );
+    asked.prompt = None;
+    assert_eq!(
+        args(
+            grok.resume(&asked, "0199aaaa-0000-7000-8000-000000000001")
+                .unwrap()
+        ),
+        [
+            "-r",
+            "0199aaaa-0000-7000-8000-000000000001",
+            "--permission-mode",
+            "auto",
+            "--effort",
+            "high"
+        ]
+    );
 }
 
 #[test]

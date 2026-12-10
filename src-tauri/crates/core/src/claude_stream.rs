@@ -1187,9 +1187,10 @@ fn questions(input: &Value) -> Vec<Question> {
                     .collect(),
                 multiple: question["multiSelect"].as_bool().unwrap_or(false),
                 // The agent's question tool always takes words of the user's
-                // own, and asks for nothing secret.
+                // own, asks for nothing secret and wants every answer.
                 secret: false,
                 other: true,
+                optional: false,
             })
         })
         .collect()
@@ -2927,6 +2928,7 @@ impl Stream {
             path: text(&request["blocked_path"]),
             reads_only: request["decision_reason"] == READS_ONLY_ASK,
             choices: asked.offers(),
+            page: None,
         });
         self.asked.insert(id.to_string(), asked);
     }
@@ -3469,6 +3471,9 @@ impl Driver for Stream {
             }
             Control::Goal { .. } => {
                 return Err("Claude Code takes no goal request in its stream".into());
+            }
+            Control::SignIn { .. } => {
+                return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }
         };
         Ok(Sending::Request { line, key })
@@ -8695,9 +8700,11 @@ mod tests {
                     checks: 1,
                     check: Some("not yet".into()),
                     check_at: Some(1_796_726_501_000),
+                    check_after: None,
                     tries: 0,
                     ended: None,
                     ended_at: None,
+                    ended_after: None,
                 }),
                 readable: true,
                 takes: true,
