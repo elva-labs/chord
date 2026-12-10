@@ -13,11 +13,19 @@ fn harness(text: &str, id: &str) -> ManifestHarness {
     ManifestHarness::new(&format!("{id}.toml"), parse(text, id).unwrap())
 }
 
-/// A folder holding an empty program under `binary`, and the environment
-/// that finds it.
+/// A folder holding a program under `binary` that prints a version, and the
+/// environment that finds it. On Windows the program is a `.cmd`, which is
+/// what PATHEXT finds and the core runs through the command interpreter.
 fn with_program(dir: &Path, binary: &str) -> HashMap<String, String> {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(windows)]
+    crate::executable::write(
+        bin.join(format!("{binary}.cmd")),
+        format!("@echo off\r\necho {binary} 0.2.5\r\n"),
+    )
+    .unwrap();
+    #[cfg(not(windows))]
     crate::executable::write(
         bin.join(binary),
         format!("#!/bin/sh\necho \"{binary} 0.2.5\"\n"),
