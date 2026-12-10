@@ -1,6 +1,6 @@
-# Fixtures the core's tests compare byte for byte keep LF line ends on every platform.
-src-tauri/crates/core/fixtures/** text eol=lf
-# The Grok page's toml block is compared byte for byte with its fixture.
-docs/grok.md text eol=lf
-# The manifest page's least manifest is loaded by the core's tests.
-docs/manifests.md text eol=lf
+# Line ends are LF on every platform, so files compared byte for byte match on a Windows checkout.
+* text=auto eol=lf
+# Windows scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

@@ -7,6 +7,8 @@
 //! The core reads the environment once for the process, so this is one test
 //! in a binary of its own, and it settles the environment before the first
 //! core is made.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 #![cfg(unix)]
 
