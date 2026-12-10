@@ -2415,6 +2415,105 @@ async fn settings_answer(
     .await
 }
 
+/// The user's answer to a secret ask, for the core that runs the session
+/// at `cwd`: the value, or none where they did not give it. The value goes
+/// to that core alone and is kept nowhere here.
+#[tauri::command]
+async fn secret_give(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    cwd: String,
+    value: Option<String>,
+) -> Result<Value, String> {
+    let sent = (id.clone(), value.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_give",
+        move |rest| {
+            let (id, value) = sent;
+            json!({ "id": id, "cwd": rest, "value": value })
+        },
+        move |core, _| {
+            core.secret_give(&id, value)?;
+            Ok(Value::Null)
+        },
+    )
+    .await
+}
+
+/// Drops a secret a session holds, on the core that runs it.
+#[tauri::command]
+async fn secret_forget(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+    session: String,
+    name: String,
+) -> Result<Value, String> {
+    let sent = (session.clone(), name.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_forget",
+        move |rest| {
+            let (session, name) = sent;
+            json!({ "cwd": rest, "session": session, "name": name })
+        },
+        move |core, _| {
+            core.secret_forget(&session, &name)?;
+            Ok(Value::Null)
+        },
+    )
+    .await
+}
+
+/// The names of the secrets each session holds on the core `cwd` routes to.
+#[tauri::command]
+async fn secret_names(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_names",
+        move |rest| json!({ "cwd": rest }),
+        move |core, _| core.secret_names(),
+    )
+    .await
+}
+
+/// A draft with every value its session holds put as its placeholder, by
+/// the core that runs the session.
+#[tauri::command]
+async fn secret_swap(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+    session: String,
+    text: String,
+) -> Result<Value, String> {
+    let sent = (session.clone(), text.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_swap",
+        move |rest| {
+            let (session, text) = sent;
+            json!({ "cwd": rest, "session": session, "text": text })
+        },
+        move |core, _| core.secret_swap(&session, &text),
+    )
+    .await
+}
+
 /// Where the middle of the leftmost header is, in points from the window's
 /// top: the window measures it, and the platform's own controls follow.
 /// It asks for the window: one that shows a browser holds more than one
@@ -4286,6 +4385,10 @@ pub fn run() {
             conduct_answer,
             browser_answer,
             settings_answer,
+            secret_give,
+            secret_forget,
+            secret_names,
+            secret_swap,
             orchestrator_dir,
             chats_dir,
             controls_centre,
