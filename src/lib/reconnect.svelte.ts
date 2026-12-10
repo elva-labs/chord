@@ -386,16 +386,31 @@ export function whatRuns(host: string): string | null {
 }
 
 /** Whether a machine is connected and this window counts nothing running
-    there, where a waiting build goes in by itself. */
+    there, where a waiting build goes in by itself. A row starting counts;
+    a start not yet shown as a row, or a shell whose terminal has not
+    started, does not. The daemon steps aside only where it runs nothing,
+    so such a start fails at worst on the connection closing under it. */
 export function idleOn(host: string): boolean {
   if (reconnect.hosts[host] !== undefined) return false;
   const counts = onHost(host);
   return counts.sessions === 0 && counts.shells === 0;
 }
 
-/** Asks first whether to restart a machine's Chord on the newer build. */
+/** Asks first whether to restart a machine's Chord on the newer build.
+    The machine is asked what it runs, so the question counts what other
+    computers started there too; until it answers, what its hello said
+    stands in. */
 export function askRestart(host: string) {
   machines.asking = host;
+  const running = machines.heard[host]?.running ?? null;
+  machines.askedThere = running === null ? null : running.integrated + running.ptys;
+  if (reconnect.hosts[host] !== undefined) return;
+  void core()
+    .remoteRunning(host)
+    .then((entries) => {
+      if (machines.asking === host) machines.askedThere = entries.length;
+    })
+    .catch(() => {});
 }
 
 /** The restart question's title, what stops, and what comes back. */
@@ -404,10 +419,17 @@ export function restartQuestion(host: string): { title: string; fact: string; af
   const to = machines.heard[host]?.waiting ?? null;
   const counts = onHost(host);
   const runs = runningOn(host);
+  // What the machine runs that this window does not show: another
+  // computer's sessions in projects not open here.
+  const shown = counts.sessions + counts.shells;
+  const more = shown > 0 && machines.askedThere !== null ? machines.askedThere - shown : 0;
+  const unseen = shown === 0 && runs === null ? (machines.askedThere ?? 0) : 0;
   const facts: string[] = [
     runs === null
-      ? "Nothing runs there now."
-      : `This stops ${runs.what} there${runs.where === null ? "" : `, in ${runs.where}`}.`,
+      ? unseen > 0
+        ? `This stops ${counted(unseen, "session or terminal", "sessions and terminals")} there that this window does not show.`
+        : "Nothing runs there now."
+      : `This stops ${runs.what} there${runs.where === null ? "" : `, in ${runs.where}`}${more > 0 ? `, and ${more} more this window does not show` : ""}.`,
   ];
   const doing = [
     counts.working > 0 ? `${counts.working} ${counts.working === 1 ? "is" : "are"} working` : null,
@@ -435,6 +457,7 @@ export function restartQuestion(host: string): { title: string; fact: string; af
 export async function answerRestart(yes: boolean) {
   const host = machines.asking;
   machines.asking = null;
+  machines.askedThere = null;
   if (!yes || host === null) return;
   const counts = onHost(host);
   const heard = machines.heard[host];

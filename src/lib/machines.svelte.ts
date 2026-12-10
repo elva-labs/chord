@@ -62,6 +62,9 @@ export const machines = $state({
   putAway: {} as Record<string, string>,
   /** The machine whose restart is asked about, while the question is up. */
   asking: null as string | null,
+  /** How many sessions and terminals that machine runs, as it said while
+      the question is up, or null until it says. */
+  askedThere: null as number | null,
   /** The newer build each machine was asked to step aside for since this
       window last counted something running there, by host. */
   retired: {} as Record<string, string>,
@@ -196,5 +199,6 @@ export function resetMachines() {
   machines.restarting = {};
   machines.putAway = {};
   machines.asking = null;
+  machines.askedThere = null;
   machines.retired = {};
 }
