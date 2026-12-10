@@ -210,8 +210,10 @@ fn one(
     vars: &HashMap<String, String>,
     keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Check {
-    let path = find(wanted.binary, vars);
     let harness = registry.adapter_for(wanted.id);
+    let path = find(wanted.binary, vars).filter(|_| {
+        harness.is_none_or(|harness| harness.source().is_none() || harness.detect(vars).is_some())
+    });
     let version = path.as_deref().and_then(|path| match harness {
         Some(harness) => harness.version(path, home, vars),
         None => version_of(path, home, vars),

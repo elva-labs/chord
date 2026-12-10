@@ -684,3 +684,60 @@ fn the_grok_example_loads_turns_on_and_is_offered() {
     assert!(harness.integrated().is_some() && harness.records().is_some());
     assert!(harness.installer().is_none());
 }
+
+#[test]
+fn a_version_pattern_is_bounded_and_must_compile() {
+    let with = |pattern: &str| {
+        FULL.replace(
+            "oldest = ",
+            &format!("version_pattern = '{pattern}'\noldest = "),
+        )
+    };
+    assert_eq!(
+        parse(&with("^kestrel \\d+"), "kestrel")
+            .unwrap()
+            .version_pattern
+            .as_deref(),
+        Some("^kestrel \\d+")
+    );
+    let said = error(&with("(unclosed"), "kestrel");
+    assert!(
+        said.starts_with("`version_pattern` is not a regular expression on line 6:"),
+        "{said}"
+    );
+    let said = error(&with(&"a".repeat(201)), "kestrel");
+    assert!(
+        said.contains("is longer than 200 characters on line 6"),
+        "{said}"
+    );
+    assert!(error(
+        &FULL.replace("oldest = ", "version_pattern = 4\noldest = "),
+        "kestrel"
+    )
+    .contains("`version_pattern` is not a string"));
+    assert_eq!(parse(FULL, "kestrel").unwrap().version_pattern, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_whose_version_does_not_match_is_another_one() {
+    let home = Scratch::new("manifest-version-pattern");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+    let args = vec!["--version".to_string()];
+    let check = Some((args.as_slice(), "^grok \\d+\\.\\d+"));
+    crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 1.1.7\n").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", check),
+        Located::Other(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "grok", None), Located::Is(bin.join("grok")));
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\necho 'grok 0.2.5 (abc1234) [alpha]'\n",
+    )
+    .unwrap();
+    assert_eq!(locate(&vars, "grok", check), Located::Is(bin.join("grok")));
+    assert_eq!(locate(&vars, "absent", check), Located::None);
+}

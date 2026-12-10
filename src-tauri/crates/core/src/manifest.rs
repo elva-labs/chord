@@ -43,6 +43,9 @@ const EXTENSION: &str = "toml";
 /// never turns a harness on.
 pub const SWITCHES: &str = "harness-switches.json";
 
+/// The longest `version_pattern` read, in characters.
+const MAX_PATTERN: usize = 200;
+
 /// The largest manifest read. A manifest is a few dozen lines.
 const LARGEST: u64 = 64 * 1024;
 
@@ -165,6 +168,75 @@ fn code(text: &str) -> String {
 /// ones the settings listed.
 pub const CHANGED: &str = "the file changed; check it again";
 
+/// What is on the PATH under a manifest's program name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Located {
+    None,
+    /// The program, which is the harness's.
+    Is(PathBuf),
+    /// A program whose version output does not match the manifest's
+    /// pattern, so it is another program of the same name.
+    Other(PathBuf),
+}
+
+type Verdicts =
+    std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>, u64, String), bool>;
+
+/// Finds `binary` on the PATH. Given the version arguments and the pattern,
+/// the program found must print a version that matches. A verdict is kept
+/// for as long as the file is the same, so the program runs once.
+pub fn locate(
+    vars: &std::collections::HashMap<String, String>,
+    binary: &str,
+    check: Option<(&[String], &str)>,
+) -> Located {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Verdicts>> = std::sync::OnceLock::new();
+    let Some(path) = crate::env::find_on_path(vars, binary) else {
+        return Located::None;
+    };
+    let Some((args, pattern)) = check else {
+        return Located::Is(path);
+    };
+    let meta = std::fs::metadata(&path).ok();
+    let key = (
+        path.clone(),
+        meta.as_ref().and_then(|meta| meta.modified().ok()),
+        meta.as_ref().map_or(0, std::fs::Metadata::len),
+        format!("{pattern}\n{}", args.join("\n")),
+    );
+    let kept = KEPT.get_or_init(Default::default);
+    let known = kept.lock().ok().and_then(|kept| kept.get(&key).copied());
+    let matches = known.unwrap_or_else(|| {
+        let matches = prints(&path, args, pattern, vars);
+        if let Ok(mut kept) = kept.lock() {
+            kept.insert(key, matches);
+        }
+        matches
+    });
+    if matches {
+        Located::Is(path)
+    } else {
+        Located::Other(path)
+    }
+}
+
+/// Whether `program` run with `args` prints something `pattern` matches.
+fn prints(
+    program: &Path,
+    args: &[String],
+    pattern: &str,
+    vars: &std::collections::HashMap<String, String>,
+) -> bool {
+    let Ok(pattern) = regex::Regex::new(pattern) else {
+        return false;
+    };
+    let mut command = crate::adapter::process(program, vars);
+    crate::adapter::prepare_process(&mut command, &std::env::temp_dir(), vars);
+    command.args(args).stdout(std::process::Stdio::piped());
+    crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))
+        .is_some_and(|(status, text)| status.success() && pattern.is_match(&text))
+}
+
 /// A harness as its manifest describes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
@@ -174,6 +246,9 @@ pub struct Manifest {
     pub binary: String,
     /// The arguments that make the program print its version.
     pub version: Vec<String>,
+    /// A regular expression the output of the version command must match
+    /// for the program found to be this harness's, where one is given.
+    pub version_pattern: Option<String>,
     /// The oldest version a conversation is held to, where one is given.
     pub oldest: Option<(u64, u64, u64)>,
     pub dir_var: String,
@@ -301,6 +376,17 @@ impl Manifest {
                 .collect::<Vec<_>>()
                 .join(" ")
         })
+    }
+
+    /// The program on the PATH, held to `version_pattern` where there is one.
+    pub fn locate(&self, vars: &std::collections::HashMap<String, String>) -> Located {
+        locate(
+            vars,
+            &self.binary,
+            self.version_pattern
+                .as_deref()
+                .map(|pattern| (self.version.as_slice(), pattern)),
+        )
     }
 
     /// The command its version is checked with, as the settings show it.
@@ -520,6 +606,7 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         "name",
         "binary",
         "version",
+        "version_pattern",
         "oldest",
         "dir_var",
         "default_dir",
@@ -573,6 +660,30 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
     let version = top
         .arguments("version")?
         .unwrap_or_else(|| vec!["--version".into()]);
+    let version_pattern = top.str("version_pattern")?;
+    if let Some(pattern) = &version_pattern {
+        let line = text
+            .lines()
+            .position(|line| line.trim_start().starts_with("version_pattern"))
+            .map_or(String::new(), |index| format!(" on line {}", index + 1));
+        if pattern.chars().count() > MAX_PATTERN {
+            return Err(format!(
+                "{} is longer than {MAX_PATTERN} characters{line}",
+                code("version_pattern")
+            ));
+        }
+        if let Err(error) = regex::RegexBuilder::new(pattern)
+            .size_limit(1 << 20)
+            .build()
+        {
+            let said = error.to_string();
+            let said = said.lines().last().unwrap_or("").trim();
+            return Err(format!(
+                "{} is not a regular expression{line}: {said}",
+                code("version_pattern")
+            ));
+        }
+    }
     let oldest = match top.str("oldest")? {
         None => None,
         Some(oldest) => Some(crate::version::numbers(&oldest).ok_or_else(|| {
@@ -949,6 +1060,7 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         name,
         binary,
         version,
+        version_pattern,
         oldest,
         dir_var,
         default_dir,
@@ -1505,6 +1617,9 @@ pub struct Listed {
     pub env: Option<String>,
     /// Where its program is on the PATH, for one that reads.
     pub found: Option<String>,
+    /// Where a program of its name is on the PATH when its version output
+    /// does not match `version_pattern`, so it is another program's.
+    pub other: Option<String>,
     /// Why it adds no harness: it does not read, or its id is taken.
     pub error: Option<String>,
 }
@@ -1551,7 +1666,16 @@ pub fn list(
                         .is_some_and(|harness| harness.source() == Some(found.file.as_str()))
                 }),
                 found: manifest
-                    .and_then(|manifest| crate::env::find_on_path(vars, &manifest.binary))
+                    .and_then(|manifest| match manifest.locate(vars) {
+                        Located::Is(path) => Some(path),
+                        _ => None,
+                    })
+                    .map(|path| path.to_string_lossy().to_string()),
+                other: manifest
+                    .and_then(|manifest| match manifest.locate(vars) {
+                        Located::Other(path) => Some(path),
+                        _ => None,
+                    })
                     .map(|path| path.to_string_lossy().to_string()),
                 version: manifest.map(Manifest::version_command),
                 sign_in: manifest.map(Manifest::sign_in_command),

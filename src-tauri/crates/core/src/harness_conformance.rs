@@ -364,7 +364,11 @@ fn commands(registry: &Registry) -> Vec<String> {
             std::fs::create_dir_all(folder).unwrap();
         }
         let binary = bin.join(description.binary.as_ref());
-        crate::executable::write(&binary, "#!/bin/sh\n").unwrap();
+        crate::executable::write(
+            &binary,
+            format!("#!/bin/sh\necho \"{} 0.2.5\"\n", description.binary),
+        )
+        .unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
         if harness.detect(&vars).as_deref() != Some(binary.as_path()) {
             complaints.push(format!(

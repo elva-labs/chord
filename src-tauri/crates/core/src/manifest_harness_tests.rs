@@ -18,7 +18,11 @@ fn harness(text: &str, id: &str) -> ManifestHarness {
 fn with_program(dir: &Path, binary: &str) -> HashMap<String, String> {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    crate::executable::write(bin.join(binary), "#!/bin/sh\n").unwrap();
+    crate::executable::write(
+        bin.join(binary),
+        format!("#!/bin/sh\necho \"{binary} 0.2.5\"\n"),
+    )
+    .unwrap();
     HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
 }
 

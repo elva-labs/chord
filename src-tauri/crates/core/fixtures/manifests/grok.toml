@@ -5,16 +5,16 @@
 # conversations in Chord are heard; its turns in a terminal are not, since
 # Grok runs a project's hooks only once the folder is trusted.
 #
-# The community grok-cli also installs a program called `grok`, and Chord
-# cannot tell the two apart: it would be taken for Grok Build, and would
-# take a conversation's `agent stdio` as its first message. Do not turn
-# this manifest on where that one is installed.
+# The community grok-cli also installs a program called `grok`. Grok Build
+# prints `grok`, a space and its version, so a program that prints anything
+# else is not run, and Settings says it is a different one.
 
 id = "grok"
 product = "Grok Build"
 name = "Grok"
 binary = "grok"
 version = ["--version"]
+version_pattern = '^grok \d+\.\d+\.\d+'
 dir_var = "GROK_HOME"
 default_dir = ".grok"
 # On Windows, xAI's line is

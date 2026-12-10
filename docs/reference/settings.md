@@ -817,6 +817,8 @@ The switch approves the file as it was listed: one that changed since is refused
 
 A file that does not read, or whose id a built-in harness or another file has, shows why in place of the commands, with the key the reason is about in code, and has no switch. One the running core still offers says On until Chord starts again, and that it is not loaded after that.
 
+A file with a `version_pattern` whose program prints a version that does not match it shows A different program in place of the version, saying the program found under that name is another one and is not started.
+
 The switches are kept in `~/.chord/harness-switches.json`, by the harness's id with a hash of the file's bytes, on each machine. The tab lists and switches only this machine's files; a remote machine's are turned on by editing that machine's file, as [on another machine](../manifests.md#on-another-machine) says.
 
 ### The welcome

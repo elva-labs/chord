@@ -164,6 +164,7 @@ would then differ from what runs.
 | `name` | no | The short name rows and menus use, such as "Grok". The product's name where left out. |
 | `binary` | yes | The program's name on the login shell's PATH: letters, digits and `._+-`, not beginning with `-`. Never a path. Every command the harness runs starts with it. |
 | `version` | no | The arguments that make the program print its version, `["--version"]` where left out. The setup checks run it, and read the first dotted number it prints where it ends with success; one that gives none within five seconds shows as Found. |
+| `version_pattern` | no | A regular expression, up to 200 characters, that the output of the version command must match, such as `'^grok \d+\.\d+\.\d+'`. It tells the program from another of the same name. Where the output does not match, or the command fails, Chord takes the program as not installed for this manifest, never starts it, and Settings says the program found is a different one. Where left out, the program found by `binary` is taken as it is. An expression that does not compile is an error in the manifest, with its line. |
 | `oldest` | no | The oldest version a conversation runs on, such as `"0.9.0"`. A conversation whose agent reports an older version as it starts ends there, saying to update. A terminal session starts all the same. |
 | `dir_var` | no | The variable that names the harness's own folder, such as `GROK_HOME`. With it, an [agent account](reference/settings.md#agent-accounts) can name a folder of its own for the harness, and a session under the account runs with the variable set to it. Without it, every session runs on the harness's own folder. It may not be `HOME`, nor any variable the [refused list](#variables-a-manifest-cannot-set) names. |
 | `default_dir` | no | The harness's folder under the home when the variable is not set, such as `.grok`. A relative path of plain names, with no `..`. Where left out, a dot and the id: `.grok` for the id `grok`, and so on. |
@@ -407,8 +408,6 @@ is code, in a built-in harness. A manifest cannot:
   to another machine.
 - Give a figure the harness compacts at, a goal of its own, or a reader of
   its subagents.
-- Tell its program from another of the same name. Chord finds the program
-  by `binary` on the PATH, and runs whatever is found there.
 - Set variables for a terminal session: `conversation.env` reaches only
   conversations and reads of the records.
 

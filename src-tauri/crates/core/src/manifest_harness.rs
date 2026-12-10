@@ -94,7 +94,13 @@ impl ManifestHarness {
             records: profile
                 .filter(|_| manifest.acp_records)
                 .map(AcpRecords::new),
-            conversation: profile.map(Acp::new),
+            conversation: profile.map(|profile| match &manifest.version_pattern {
+                None => Acp::new(profile),
+                Some(pattern) => Acp::new(profile).identified(
+                    kept(pattern),
+                    Box::leak(manifest.version.clone().into_boxed_slice()),
+                ),
+            }),
             description,
             manifest,
         }
@@ -217,7 +223,10 @@ impl Harness for ManifestHarness {
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        crate::env::find_on_path(vars, &self.manifest.binary)
+        match self.manifest.locate(vars) {
+            crate::manifest::Located::Is(path) => Some(path),
+            _ => None,
+        }
     }
 
     fn version(
