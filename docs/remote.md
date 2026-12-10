@@ -117,10 +117,11 @@ are not clients: they neither take that first replay nor count as
 connected.
 
 Beside the answer, accepted or refused, an `about` says what else is known
-of the daemon: `installed` is `brew` where Homebrew put it there, and the
+of the daemon: `installed` is `brew` where Homebrew put it there and
+`script` where the install script or the desktop did, and the
 front adds `waiting`, its own version, where the daemon it reached is older
-than the build on the disk, and, where that daemon refused the hello,
-`running`, how many sessions and terminals it runs.
+than the build on the disk, with `running`, how many sessions and terminals
+that daemon runs.
 
 ### The idle limit
 
@@ -149,10 +150,10 @@ connected for ten minutes, the daemon exits.
 `chord-remote stop`, run on the machine, stops the daemon and every session
 and terminal it runs. `chord-remote status` says whether it runs, and
 when it does, its version and protocol range, how many clients are
-connected, how many sessions and terminals it runs, and its idle limit. From the desktop, Stop sessions in the menu of
-any project on the machine stops them all there, as
-[below](#when-the-connection-goes-away) describes, and leaves the daemon to
-exit once it is empty.
+connected, how many sessions and terminals it runs, and its idle limit.
+From the desktop, Stop sessions in the menu of any project on the machine
+stops them all there, as [below](#when-the-connection-goes-away)
+describes, and leaves the daemon to exit once it is empty.
 
 Taking a pairing back by removing its line from `authorized_keys` stops
 new connections through that key. It does not stop a daemon already
@@ -209,9 +210,15 @@ does not bring it back, though a change in what it says does. Settings has
 a Remote machines tab listing every paired machine and every host a
 project is on, with its Chord version, what runs there and what to do.
 Restart asks first, counting what stops on the machine across its
-projects; the connection is then opened again with a hello that asks for
-the restart. Each conversation that ran there is taken up again on the new
-daemon as Resume would, with a line in its thread, and its shells close.
+projects, and what runs there that the window does not show, as another
+computer's sessions in projects not open here. The connection is then
+opened again with a hello that asks for the restart. Only that one
+opening asks: a disconnect ends the ask, and so do two minutes without the
+machine answering, after which it is opened as usual. Each conversation
+that ran there is taken up again on the new daemon as Resume would, with a
+line in its thread, those the window could not take up while the machine
+refused it among them, and its shells close. One whose agent does not
+start again shows why under that line.
 The sessions keep working throughout while an update waits, so nothing in
 the sessions pane changes for it. When the last session on a machine with
 an update waiting ends while the window is connected, the desktop asks the
@@ -310,9 +317,11 @@ in Settings say what to do:
   the new build.
 - **Needs an update.** The daemon is too old and so is the build on the
   machine, as on a paired machine updated by nobody. The desktop cannot put
-  a build there, so it shows the command to run there, Homebrew's where
-  Homebrew installed it and the install line otherwise, with Copy and Try
-  again. Pairing with such a machine shows the same under Connect.
+  a build there, so it shows the command to run there, with Copy and Try
+  again: the one its daemon said it was installed with, or, from a daemon
+  too old to say, both, labelled: Homebrew's upgrade for a machine that
+  has it from Homebrew, and the install line otherwise. Pairing with such a machine shows the same
+  under Connect.
 - **Needs this app updated.** The machine runs a newer Chord than this app,
   so Chord here is the one to update.
 
