@@ -240,16 +240,27 @@ approved in another, it stands kept.
 
 A gate that has asked for changes as many times as it may takes no more
 verdicts and waits for the user, who may allow it another round or waive
-it (see [another round](#another-round)). On
-the change it counts its asks in each folder on its own: a folder where it
-reached its limit waits for the user, and takes no verdict or keep, while
-it goes on in the others. A folder it no longer judges, because the folder
-is gone or nothing is changed there any more, adds its asks to every
-folder it still judges, unless its last verdict there was an approval or
-its work is merged, so moving the work to another folder does not start
-its rounds again. It waits for the user as a whole once every folder it
-holds in has reached its limit. The `gates` tool and the window
-say which folder waits.
+it (see [another round](#another-round)). On the change it counts its asks
+in each folder on its own: a folder where it reached its limit waits for
+the user, and takes no verdict or keep, while it goes on in the others. A
+folder it no longer judges, because the folder is gone or nothing is
+changed there any more, adds its asks to every folder it still judges,
+unless its last verdict there was an approval or its work is merged, so
+moving the work to another folder does not start its rounds again. It
+waits for the user as a whole once every folder it holds in has reached
+its limit. The `gates` tool and the window say which folder waits.
+
+Rounds bound one review, not the run. They count from the last time the
+gate let the work through, on the plan or in a folder: an approval there,
+or the user's waiver of the work there. While that approval or waiver
+still stands, the gate shows the rounds that led to it. Once the plan or
+the change moves on, so the approval is out of date or the waiver no
+longer covers it, the rounds start over and the next change is reviewed
+with all of them unused. Asks and allowed rounds from before a pass in a
+folder carry to no other folder. Only a gate's latest waiver is kept, so a
+folder that an earlier waiver let through and a later one did not name
+counts from its latest approval.
+
 Gates are never taken away from a run, and none of the run's tools waives
 one or allows it a round: the user waives a gate in the window, with a
 reason, and allows a round with one click or by answering the start
@@ -306,7 +317,8 @@ does not lapse when the plan or a change moves, since the round is meant
 to read the change that follows; what the gate judged then is kept for the
 record only. A waiver that covers what the gate judges wins over an
 allowance, and an ended run that begins again drops its allowances with
-its waivers.
+its waivers. Once the gate lets the work through, its allowances end with
+the rounds they raised, and the next change starts with none.
 
 The user allows a round from the run's line in the window, or by
 answering the start tool: a lead that starts a member, resumes one with
