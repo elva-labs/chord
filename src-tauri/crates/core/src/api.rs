@@ -10707,6 +10707,27 @@ pub(crate) mod tests {
         assert_eq!(kept_goal(&core, "c7"), None);
     }
 
+    /// A session's record heard after the session was given the command
+    /// that sets Chord's goal, as a watch that lags behind its session
+    /// hears it, leaves the goal to that command's answer: the goal is
+    /// not set a second time.
+    #[test]
+    fn a_session_s_start_heard_late_sets_no_goal_the_session_was_given() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-watch-holds-late");
+        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        let request = kept_goal(&core, "c1").unwrap().native.unwrap().requests;
+        let mut hear = watched(&core, "c1");
+        hear(json!({
+            "id": "int-1", "type": "message", "message": request[0], "state": "queued",
+            "text": "/goal ship", "images": [], "error": null, "goal": true,
+        }));
+        hear(holds(None));
+        assert_eq!(engine.asks("c1"), [Ask::Set]);
+        let kept = kept_goal(&core, "c1").unwrap().native.unwrap();
+        assert_eq!((kept.asked, kept.requests), (true, request));
+    }
+
     /// The harness's record as a session starts, `held` its `setting`.
     fn holds_as(held: crate::goals::Held, setting: u64) -> Value {
         said_line(
