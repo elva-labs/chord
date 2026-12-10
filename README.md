@@ -62,5 +62,5 @@ Building it:
 
 - [Building](docs/building.md): running it from source and verifying a change.
 - [Architecture](docs/architecture.md): the one rule and the two halves.
-- [Harnesses](docs/adapters.md) and [sessions in Chord](docs/integrated.md): how Claude Code, Codex and Antigravity CLI are driven.
+- [Harnesses](docs/adapters.md) and [sessions in Chord](docs/integrated.md): how Claude Code, Codex and Antigravity CLI are driven, and [adding a harness by manifest](docs/manifests.md) for another, with [Grok Build](docs/grok.md) as one.
 - [Testing](docs/testing.md), [CI and releases](docs/release.md), and the full behaviour of [sessions](docs/reference/sessions.md), [layout](docs/reference/layout.md) and [settings](docs/reference/settings.md).

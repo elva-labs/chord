@@ -95,6 +95,22 @@ fn the_docs_give_the_grok_manifest_the_tests_load() {
     assert_eq!(block, GROK);
 }
 
+/// The page in the docs on writing a manifest.
+const MANIFEST_DOCS: &str = include_str!("../../../../docs/manifests.md");
+
+#[test]
+fn the_least_manifest_the_docs_give_loads_terminal_only() {
+    let (_, rest) = MANIFEST_DOCS.split_once("```toml\n").expect("a toml block");
+    let (block, _) = rest.split_once("```").expect("the toml block's end");
+    let manifest = parse(block, "kestrel").unwrap();
+    let caps = manifest.describe().caps;
+    assert!(!caps.integrated && !caps.resumable && !caps.heard);
+    assert!(
+        caps.mints_own_id,
+        "a terminal that names no session mints its own"
+    );
+}
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
