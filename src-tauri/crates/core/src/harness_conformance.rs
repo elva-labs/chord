@@ -1121,3 +1121,44 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
         );
     }
 }
+
+/// The manifest harnesses the suite holds to the contract: one with every
+/// part a manifest can fill in, and one that runs only in a terminal.
+fn with_manifests() -> Registry {
+    use crate::manifest::{parse, tests};
+    let mut registry = Registry::default();
+    for (id, text) in [("kestrel", tests::FULL), ("wren", tests::TERMINAL_ONLY)] {
+        let manifest = parse(text, id).unwrap();
+        registry
+            .register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new(&format!("{id}.toml"), manifest),
+            ))
+            .unwrap();
+    }
+    registry
+}
+
+#[test]
+fn a_manifest_harness_keeps_the_contract() {
+    let registry = with_manifests();
+    let mut complaints = Vec::new();
+    for id in ["kestrel", "wren"] {
+        complaints.extend(about(id, descriptions(&registry)));
+        complaints.extend(about(id, parts(&registry)));
+        #[cfg(unix)]
+        {
+            complaints.extend(about(id, commands(&registry)));
+            // The built-in harnesses' conversations are played by the test
+            // above; only the manifest's is played here.
+            complaints.extend(about(
+                id,
+                conversations(
+                    &registry,
+                    |harness| harness.source().and_then(|_| stand_in(harness)),
+                    PATIENCE,
+                ),
+            ));
+        }
+    }
+    report(&complaints);
+}

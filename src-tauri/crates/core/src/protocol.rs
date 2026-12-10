@@ -914,6 +914,16 @@ fn value<T: Serialize>(result: T) -> Result<Value, String> {
     serde_json::to_value(result).map_err(|e| format!("could not encode the result: {e}"))
 }
 
+/// A manifest's file, whether to turn it on, and the hash its listing
+/// gave, which turning it on needs.
+#[derive(Debug, Deserialize)]
+pub struct ManifestSwitchParams {
+    pub file: String,
+    pub on: bool,
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
 /// Runs one request against the core. A pty started here gets its output
 /// from `make_output`, given the new pty's id.
 pub fn dispatch(
@@ -932,6 +942,12 @@ pub fn dispatch(
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)
+        }
+        "manifest_harnesses" => value(core.manifest_harnesses()?),
+        "manifest_folder" => value(core.manifest_folder()?),
+        "manifest_harness_set" => {
+            let p: ManifestSwitchParams = parse(params)?;
+            value(core.manifest_harness_set(&p.file, p.on, p.hash.as_deref())?)
         }
         "setup_checks" => {
             let fresh = params
@@ -1566,6 +1582,81 @@ mod tests {
 
     fn no_output(_: &str) -> Output {
         Box::new(|_| true)
+    }
+
+    #[test]
+    fn manifests_are_listed_and_switched_on_for_the_next_start() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifests");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("wren.toml"),
+            crate::manifest::tests::TERMINAL_ONLY,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["file"], "wren.toml");
+        assert_eq!(listed[0]["on"], false);
+        assert_eq!(listed[0]["terminal"], "wren --session {session}");
+        assert_eq!(listed[0]["signIn"], "wren");
+        let hash = listed[0]["hash"].clone();
+        assert!(hash.is_string());
+        assert_eq!(
+            dispatch(
+                &core,
+                "manifest_harness_set",
+                json!({ "file": "wren.toml", "on": true }),
+                no_output,
+            ),
+            Err(crate::manifest::CHANGED.into()),
+            "turning a file on takes the hash it was listed with"
+        );
+        dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "wren.toml", "on": true, "hash": hash }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["on"], true);
+        assert_eq!(listed[0]["running"], false, "it runs from the next start");
+        assert!(dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "gone.toml", "on": true }),
+            no_output,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_manifests_folder_is_made_when_it_is_asked_for() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifest-folder");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let folder = crate::manifest::folder(&home);
+        assert!(!folder.exists());
+        let answered = dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(answered, json!(folder.to_string_lossy()));
+        assert!(folder.is_dir());
+        std::fs::write(folder.join("wren.toml"), "kept").unwrap();
+        dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("wren.toml")).unwrap(),
+            "kept",
+            "a folder already there is left as it is"
+        );
     }
 
     #[test]

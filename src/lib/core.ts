@@ -238,6 +238,55 @@ export interface SetupCheck {
   install: { command: string | null; link: string };
 }
 
+/** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
+export interface ManifestHarness {
+  /** The file's name in the folder. */
+  file: string;
+  /** The harness's id, product and program, where the file reads. */
+  id?: string | null;
+  product?: string | null;
+  binary?: string | null;
+  /** The commands it runs, as the file gives them: a conversation in
+      Chord, a new terminal session and a resumed one, where it has each. */
+  conversation?: string | null;
+  terminal?: string | null;
+  resume?: string | null;
+  /** The arguments added to a start for a model, an effort, a mode and a
+      first prompt, without the program, where it has each. */
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  prompt?: string | null;
+  /** The command lines that read its version, sign in, sign in in a
+      browser and say whether it is signed in, where it has each. */
+  version?: string | null;
+  signIn?: string | null;
+  signInBrowser?: string | null;
+  status?: string | null;
+  /** The file inside a project its hooks are written to, where it has one. */
+  hooksFile?: string | null;
+  /** What its conversation sets in the environment, as `KEY=value`
+      entries, where it sets anything. */
+  env?: string | null;
+  /** The SHA-256 of the file as listed, which turning it on approves. */
+  hash?: string | null;
+  /** Whether its conversations run in Chord, and whether Chord hears its
+      turns end. */
+  integrated: boolean;
+  heard: boolean;
+  /** Whether the switch is on for the file as it is now. */
+  on: boolean;
+  /** Whether it was turned on and the file changed since. */
+  changed: boolean;
+  /** Whether the running core offers it. A switch that differs takes
+      effect when Chord starts again. */
+  running: boolean;
+  /** Where its program is on the PATH, for a file that reads. */
+  found?: string | null;
+  /** Why it adds no harness: it does not read, or its id is taken. */
+  error?: string | null;
+}
+
 /** What About shows and copies. */
 export interface AboutInfo {
   version: string;
@@ -3389,6 +3438,14 @@ export interface Core {
       sent anywhere and no agent is asked anything. Fresh reads the login
       shell again first, so a program installed since launch is found. */
   setupChecks(fresh?: boolean): Promise<Setup>;
+  /** The harness files in `~/.chord/harnesses` on this machine. */
+  manifestHarnesses(): Promise<ManifestHarness[]>;
+  /** Turns the harness in `file` on or off from the next start. Turning it
+      on approves the file with the `hash` it was listed with, and fails
+      when the file no longer has it. */
+  manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
+  /** The harnesses folder's path, made first where it is missing. */
+  manifestFolder(): Promise<string>;
   /** The welcome is gone through: the main window takes its place, with a
       cross-fade when motion is true. With `answered`, the account's ask in
       it is noted as answered and is not asked again. */
@@ -4328,6 +4385,9 @@ const tauriCore: Core = {
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
+  manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
+  manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
+  manifestFolder: () => invoke<string>("manifest_folder"),
   welcomeContinue: (motion, answered) =>
     invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),
   welcomeShow: () => invoke("welcome_show"),
@@ -4953,6 +5013,15 @@ const detachedCore: Core = {
   },
   async setupChecks() {
     return { checks: [], fromLoginShell: false };
+  },
+  async manifestHarnesses() {
+    return [];
+  },
+  async manifestHarnessSet() {
+    throw new Error("no core to turn the harness on with");
+  },
+  async manifestFolder() {
+    throw new Error("no core to show the folder with");
   },
   async welcomeContinue() {},
   async welcomeShow() {},
