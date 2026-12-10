@@ -2927,6 +2927,24 @@ impl Core {
         .map(|_| ())
     }
 
+    /// Starts signing in to an MCP server the session's agent uses, for an
+    /// agent that signs in to its servers itself: the page the user signs
+    /// in on, for the window to open in the browser. How it ends comes as
+    /// the session's events.
+    pub fn integrated_sign_in(&self, id: &str, server: &str) -> Result<String, String> {
+        let reply = crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::SignIn {
+                server: server.to_string(),
+            },
+        )?;
+        reply["url"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "the agent gave no page to sign in on".to_string())
+    }
+
     /// Answers a permission request the session asked.
     pub fn integrated_answer(
         &self,
@@ -7390,6 +7408,7 @@ pub(crate) mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
     static FIXED: Fixed = Fixed;
 
@@ -8934,7 +8953,7 @@ pub(crate) mod tests {
             at: Option<u64>,
             again: bool,
         ) -> String {
-            let message = format!("sent-{}", uuid::Uuid::new_v4());
+            let message = uuid::Uuid::new_v4().to_string();
             self.sent.lock().unwrap().push((
                 message.clone(),
                 crate::goals::Sent {
@@ -10705,6 +10724,43 @@ pub(crate) mod tests {
             Some(2_000),
         ))));
         assert_eq!(kept_goal(&core, "c7"), None);
+    }
+
+    /// A session's record heard after the session was given the command
+    /// that sets Chord's goal, as a watch that lags behind its session
+    /// hears it, leaves the goal to that command's answer: the goal is
+    /// not set a second time, though no event of the command has reached
+    /// the watch yet.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_s_start_heard_late_sets_no_goal_the_session_was_given() {
+        use crate::goals::Ask;
+        let (_home, core, engine) = goaled_core("api-goal-watch-holds-late");
+        let vars = HashMap::new();
+        let id = crate::integrated::start(
+            Arc::new(Recorder::default()),
+            Arc::clone(&core.integrated),
+            &crate::integrated::tests::Minting,
+            &crate::integrated::tests::bare(&vars),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+        )
+        .unwrap()
+        .id;
+        crate::integrated::tests::ready(&core.integrated, &id, "c1");
+        core.goal_set("c1", "goaled", None, "ship", None).unwrap();
+        let request = kept_goal(&core, "c1").unwrap().native.unwrap().requests;
+        // The session is handed the command, as Claude Code's engine hands
+        // it over.
+        crate::integrated::send(&core.integrated, &id, &request[0], "/goal ship", &[]).unwrap();
+        let mut hear = watched(&core, "c1");
+        let mut start = holds(None);
+        start["id"] = json!(id);
+        hear(start);
+        assert_eq!(engine.asks("c1"), [Ask::Set]);
+        let kept = kept_goal(&core, "c1").unwrap().native.unwrap();
+        assert_eq!((kept.asked, kept.requests), (true, request));
+        let _ = crate::integrated::stop(&core.integrated, &id);
     }
 
     /// The harness's record as a session starts, `held` its `setting`.

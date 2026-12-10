@@ -2207,6 +2207,7 @@ impl AcpDriver {
             path: paths.into_iter().next(),
             reads_only: self.reads_only,
             choices: options.offers.clone(),
+            page: None,
         });
         self.asked.insert(
             key,
@@ -2895,7 +2896,7 @@ impl Driver for AcpDriver {
             return Err("the agent is not waiting on that question".into());
         };
         let answer = match answers {
-            Some(answers) => form.content(questions, answers),
+            Some(answers) => form.content(questions, answers)?,
             None => asks::declined(),
         };
         let line = acp_rpc::answer(id, answer);
@@ -2927,6 +2928,7 @@ impl Driver for AcpDriver {
                 Err(format!("{label} cannot go back through Chord"))
             }
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
+            Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
         }
     }
 

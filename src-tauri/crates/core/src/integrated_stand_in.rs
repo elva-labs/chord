@@ -2844,6 +2844,7 @@ fn a_goal_handed_to_the_judge_stops_after_its_tries_and_counts_each_turn_once() 
             Ok(Answer {
                 verdict: Verdict::NotMet,
                 reason: "not yet".into(),
+                judge: None,
             })
         });
     }

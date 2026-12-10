@@ -676,15 +676,20 @@ runs without asking, whatever the reason, is not seen (see
 A question the harness asks the user is a request of its own, answered with
 a reply rather than a permission: each question with its options, whether
 more than one may be picked, whether the user may answer in words of their
-own, and whether the answer is a secret, such as a password, that is not
-to be shown. A reply to a question that takes no words of the user's own
-names only its options. Claude Code's questions all take the user's own
-words, and none is secret. Codex's may be secret, and may offer options
-alone; none lets more than one option be picked, and one with no options
-takes the user's own words. Declining a Codex question answers none of it,
-and Codex may stop waiting for an answer after a while, which arrives as
-withdrawn. Asking to go ahead with a plan is a permission, which allowing
-grants; the plan itself arrives as a plan event first.
+own, whether the answer is a secret, such as a password, that is not to be
+shown, and whether the question may be left blank. A reply to a question
+that takes no words of the user's own names only its options, and one left
+blank is an empty list. Claude Code's questions all take the user's own
+words, none is secret, and each wants an answer. Codex's may be secret, and
+may offer options alone; none lets more than one option be picked, one with
+no options takes the user's own words, and each wants an answer. An
+Antigravity question comes as a form. A field the form does not list as
+required may be left blank and is then left out of what goes back; a listed
+field must be answered, a listed field with choices by one of them.
+Declining a Codex question answers none of it, and Codex may stop waiting
+for an answer after a while, which arrives as withdrawn. Asking to go ahead
+with a plan is a permission, which allowing grants; the plan itself arrives
+as a plan event first.
 
 ## Events
 
@@ -1486,8 +1491,8 @@ in a turn's start or as dropped, is dropped, and the next one goes.
 
 A Codex permission request or question still waiting when its turn ends is
 answered no, so Codex is not left holding it, and withdrawn with no
-answered event before it. A form an MCP server asks Codex to show is
-declined, with a notice that says so. A request on a line too long to read
+answered event before it; a form from an MCP server is answered as put
+away unanswered instead. A request on a line too long to read
 is answered no from what the start of the line says. What Codex says of a
 thread other than the session's own is left out, except what its
 subagents' threads say of their runs and requests, as [Codex's
@@ -1578,11 +1583,49 @@ is never taken for the thread a session just started.
 
 ## What has no event
 
-Two things another harness offers have no event: the words and calls of
-Codex's own subagents, which it keeps as threads of their own and which the
-window reads from Codex's records, and forms an MCP server asks the user
-to fill in from a schema. A question the harness
-asks covers options and words of the user's own, not such a form.
+The words and calls of Codex's own subagents, which it keeps as threads of
+their own and which the window reads from Codex's records, have no event.
+
+A form an MCP server asks a Codex session to show is a question event,
+one question per field, in the order the server lists them. A field of
+text or a number takes the user's own words, a yes or no field offers Yes
+and No, and a field with a list of values offers their titles, one or
+more picked. Every question opens with the MCP server that asks, and says
+what its field takes where the form sets it: a number's range, the length
+of text, how many picks, or the format of a date, a date and time, an
+email address or a web address. A field the form does not list as
+required may be left blank, and is then left out of what goes back; every
+field may be when the form lists none. A required field that takes several
+picks and may hold none may be left blank too, and goes back as an empty
+list. A form with no fields offers only Continue. Answers the form does not take, a word where it wants a number,
+text too long, a whole number too large to send exactly, or text plainly
+not in the format asked for, are turned back with why, and the question
+stays open. Declining the question
+declines the form, and a message sent while it waits, or the turn ending,
+puts it away unanswered. A form with a field of another kind, more than
+16 fields or 64 choices, or choices that read alike, is declined with a
+notice that says so.
+
+A request to open a page is a `permissionAsked` event with the page's
+address under `page` and the server's name as `tool`, offering allow and
+deny. The window opens the page in the browser and then allows it, which
+accepts; deny declines, and a message sent while it waits, or the turn
+ending, cancels. The message settles it as it does a question, told as
+`answered` with `deny` and the message under `inChat`. A page that is not
+plain `http` or `https` with a host is declined unasked, with a notice.
+
+An MCP server that needs signing in again is an `mcpSignIn` event in state
+`needed`. The window asks for the sign-in with `integrated_sign_in`, whose
+answer is the page to open in the browser, and the events go on to
+`signingIn`, then `done`, or `failed` with Codex's words why. Each event
+carries under `login` the command that signs in from a terminal, `codex
+mcp login` with the name quoted where a shell needs it, which the window
+shows for a session on another machine. Only the end of the latest
+sign-in to a server is told, matched by the login id Codex gives, or by
+the server's name where it gives none, so a sign-in tried again never
+hears that the one before it failed. Codex refreshes the MCP servers of
+its loaded threads once a sign-in succeeds, so the server's tools are
+there from the next message without a reload.
 
 ## History
 

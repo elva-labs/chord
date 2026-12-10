@@ -347,6 +347,8 @@ pub enum Event {
     /// reading only puts to the user, so that allowing it may let the
     /// session change something. `tool` is the name the window shows;
     /// `requested` the name as the agent made it, where that differs.
+    /// `page` is a web address an MCP server asks the user to open, the
+    /// server being `tool`: allowing opens it and lets the server go on.
     PermissionAsked {
         request: String,
         call: Option<String>,
@@ -360,6 +362,8 @@ pub enum Event {
         path: Option<String>,
         reads_only: bool,
         choices: Vec<Offer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
     /// The agent asks the user something, answered with `reply`: each
     /// question with options to pick from, and, where it says so, room for
@@ -375,7 +379,8 @@ pub enum Event {
     /// `allow` and the `answers`, or `deny` with none when it was declined.
     /// The answer to a secret question is left out, as null in its place.
     /// `message` is what went to the agent with a denial. `in_chat` names
-    /// the user's message that settled a question in place of an answer.
+    /// the user's message that settled a question in place of an answer,
+    /// or a page offered to open, which is then `deny`.
     Answered {
         request: String,
         choice: Choice,
@@ -494,6 +499,21 @@ pub enum Event {
     /// turn: that it fell back to another model, that its instructions are
     /// long, that something it uses is going away.
     Notice { level: NoticeLevel, message: String },
+    /// An MCP server the agent uses needs the user to sign in to it again,
+    /// which the window offers: `needed` until it is asked for with
+    /// [`Control::SignIn`], `signingIn` while its page is out in the
+    /// browser, then `done`, or `failed` with the agent's `error`. Each
+    /// tells where signing in to `server` stands now. `login` is the
+    /// command that signs in from a terminal on the machine the agent
+    /// runs on, for a window that cannot open the page there.
+    McpSignIn {
+        server: String,
+        state: SignInState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
+    },
     /// A request to the agent's model failed and the agent will try again
     /// by itself: the turn goes on. `attempt` of `attempts`, where told.
     Retrying {
@@ -766,6 +786,16 @@ pub enum NoticeLevel {
     Warning,
 }
 
+/// Where signing in to an MCP server stands, as [`Event::McpSignIn`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    Needed,
+    SigningIn,
+    Done,
+    Failed,
+}
+
 /// What sort of tool a call is, whatever the agent calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -848,7 +878,8 @@ pub enum StepStatus {
 /// `multiple` whether more than one option may be picked; `secret` whether
 /// the answer is one not to show, such as a password, which no window is
 /// told; `other` whether the user may answer in words of their own rather
-/// than with an option.
+/// than with an option; `optional` whether it may be sent with no answer at
+/// all, which goes back as an empty list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
@@ -858,6 +889,7 @@ pub struct Question {
     pub multiple: bool,
     pub secret: bool,
     pub other: bool,
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1220,6 +1252,13 @@ pub enum Control {
         ask: crate::goals::Ask,
         goal: Box<crate::goals::Goal>,
     },
+    /// Starts signing in to the MCP server named, for an agent that signs
+    /// in to its servers itself. The reply holds the page the user signs
+    /// in on under `url`, for the window to open in the browser; how it
+    /// ends comes as [`Event::McpSignIn`].
+    SignIn {
+        server: String,
+    },
 }
 
 /// A process ready to start, and the files written for it, which go when
@@ -1354,9 +1393,10 @@ pub trait Driver: Send {
     /// the user's own words; None declines to answer.
     fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String>;
 
-    /// The line that settles a question with the user's message written
-    /// just before it, in place of an answer: the agent stops waiting on
-    /// the question and takes the message into the same turn.
+    /// The line that settles a question, or a page offered to open, with
+    /// the user's message written just before it, in place of an answer:
+    /// the agent stops waiting on it and takes the message into the same
+    /// turn.
     fn reply_in_chat(&mut self, _request: &str) -> Result<String, String> {
         Err("the agent takes no message in place of an answer".into())
     }
@@ -2175,6 +2215,24 @@ impl Tracker {
         }
     }
 
+    /// How a message of the user's settles `request` in place of an
+    /// answer, if it can: a question as answered in the chat, a page
+    /// offered to open as left unopened. A permission of any other kind
+    /// waits for its choice.
+    fn settled_in_chat(&self, request: &str) -> Option<Choice> {
+        self.asking.iter().find_map(|asked| match asked {
+            Event::QuestionAsked {
+                request: asking, ..
+            } if asking == request => Some(Choice::Allow),
+            Event::PermissionAsked {
+                request: asking,
+                page: Some(_),
+                ..
+            } if asking == request => Some(Choice::Deny),
+            _ => None,
+        })
+    }
+
     /// The questions of an open question request.
     fn questions(&self, request: &str) -> Option<&[Question]> {
         self.asking.iter().find_map(|asked| match asked {
@@ -2544,8 +2602,14 @@ impl Machine {
             && self.commanding().is_none()
             && !self.driver.recording()
             && !self.tracker.asking.is_empty()
-            && self.tracker.asking.iter().all(|asked| {
-                matches!(asked, Event::QuestionAsked { request, .. } if replying.contains(request))
+            && self.tracker.asking.iter().all(|asked| match asked {
+                Event::QuestionAsked { request, .. }
+                | Event::PermissionAsked {
+                    request,
+                    page: Some(_),
+                    ..
+                } => replying.contains(request),
+                _ => false,
             })
     }
 
@@ -4098,6 +4162,16 @@ pub fn send_when_idle(
     )
 }
 
+/// Whether the session `id` was handed the message `message` to send, sent
+/// or held to go: true from inside the [`send`] that hands it over, before
+/// any event names it; false where it was refused or no such session runs.
+pub fn given(sessions: &Sessions, id: &str, message: &str) -> bool {
+    sessions.get(id).is_ok_and(|live| {
+        let machine = live.machine.lock().expect("machine lock");
+        machine.tracker.used.contains(message)
+    })
+}
+
 /// The session's activity as it stands: moved on by each message or
 /// command taken and each turn that starts.
 pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
@@ -4284,10 +4358,10 @@ fn deliver(
     }
 }
 
-/// Settles each of the questions `requests` still open with the user's
-/// message `message`, which the agent has or takes before them, in place
-/// of an answer. Hands back the answers to tell, and where to hear the
-/// last line went where one did.
+/// Settles each of the questions and pages `requests` still open with
+/// the user's message `message`, which the agent has or takes before
+/// them, in place of an answer. Hands back the answers to tell, and where
+/// to hear the last line went where one did.
 fn settle_in_chat(
     live: &Live,
     machine: &mut Machine,
@@ -4297,9 +4371,9 @@ fn settle_in_chat(
     let mut answered = Vec::new();
     let mut last = None;
     for request in requests {
-        if machine.tracker.questions(request).is_none() {
+        let Some(choice) = machine.tracker.settled_in_chat(request) else {
             continue;
-        }
+        };
         let Some(went) = machine
             .driver
             .reply_in_chat(request)
@@ -4311,7 +4385,7 @@ fn settle_in_chat(
         last = Some(went);
         answered.push(Event::Answered {
             request: request.clone(),
-            choice: Choice::Allow,
+            choice,
             answers: None,
             message: None,
             in_chat: Some(message.to_string()),
@@ -5226,6 +5300,7 @@ pub(crate) mod tests {
             path: None,
             reads_only: false,
             choices: vec![],
+            page: None,
         }
     }
 
@@ -5798,6 +5873,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: true,
                             other: true,
+                            optional: false,
                         },
                         Question {
                             header: None,
@@ -5811,6 +5887,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: false,
                             other: false,
+                            optional: false,
                         },
                     ],
                 }],
@@ -5977,7 +6054,8 @@ pub(crate) mod tests {
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
                 | Control::SetReadsOnly(_)
-                | Control::Goal { .. } => return Err("not here".into()),
+                | Control::Goal { .. }
+                | Control::SignIn { .. } => return Err("not here".into()),
             };
             self.model = model.clone();
             Ok(Sending::Local {
