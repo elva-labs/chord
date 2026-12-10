@@ -628,6 +628,29 @@ export async function installFakeCore(
       // makes as a session, by its id, reaches the window as that
       // session's tools make it, by its token.
       const tokens: Record<string, string> = {};
+
+      // Forks that have said nothing yet, by their run, with where they came
+      // from: the core keeps one in the session store with its first
+      // message, command or review.
+      const unsaidForks = new Map<
+        string,
+        { project: string; id: string; from: string; message: string | null; at: number }
+      >();
+      const forkSaid = (run: string) => {
+        const fork = unsaidForks.get(run);
+        if (fork === undefined) return;
+        unsaidForks.delete(run);
+        const res = readSessionStore(fork.project);
+        if (!res.found || res.unreadable) return;
+        const data = res.data as ReturnType<typeof emptySessions> & { forks?: Record<string, unknown> };
+        data.forks = {
+          ...data.forks,
+          [fork.id]: { from: fork.from, at: fork.at, ...(fork.message === null ? {} : { message: fork.message }) },
+        };
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(fork.project), JSON.stringify(data));
+        emitSessionStore(fork.project, data);
+      };
       const named = <T extends { session?: string | null }>(request: T): T =>
         typeof request.session === "string" && tokens[request.session] !== undefined
           ? { ...request, session: tokens[request.session] }
@@ -1615,6 +1638,11 @@ export async function installFakeCore(
           );
           const id = started.sessionId ?? (ready?.type === "ready" ? ready.sessionId : null);
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
+          // The core keeps where a fork came from in the session store once
+          // something is said in it.
+          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          if (id !== null && forked !== undefined)
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
@@ -1627,17 +1655,27 @@ export async function installFakeCore(
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
           answering?: string[],
-        ) => integrated().send(id, message, text, images, answering),
+        ) => {
+          const sent = integrated().send(id, message, text, images, answering);
+          forkSaid(id);
+          return sent;
+        },
         integratedInterrupt: async (id: string) => integrated().interrupt(id),
         integratedSendNow: async (id: string) => integrated().sendNow(id),
         integratedWithdraw: async (id: string, message: string) => integrated().withdraw(id, message),
-        integratedRun: async (id: string, command: string, text: string, offered?: boolean) =>
-          integrated().run(id, command, text, offered),
+        integratedRun: async (id: string, command: string, text: string, offered?: boolean) => {
+          const ran = integrated().run(id, command, text, offered);
+          forkSaid(id);
+          return ran;
+        },
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
-        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) =>
-          integrated().review(id, target),
+        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => {
+          const asked = integrated().review(id, target);
+          forkSaid(id);
+          return asked;
+        },
         integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,

@@ -42,6 +42,7 @@ import { hostOf, pathOn } from "$lib/remote.svelte";
 import {
   core,
   isUntrusted,
+  type ForkFrom,
   type GoingOn,
   type IntegratedEvent,
   type IntegratedEventBody,
@@ -937,6 +938,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
+  // A fork's start forks the conversation of the session it is a fork of.
+  const fork = forks.start(key);
   const started = await core().integratedStart({
     agent: starting.agent,
     project: starting.project,
@@ -959,6 +962,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...originOf(starting),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
+    ...(fork === null ? {} : { fork }),
   });
   link.busy = false;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -995,6 +999,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   row.exitCode = null;
   for (const body of claim(started.id)) deliver(key, link, body);
   if (started.sessionId !== null) identify(row, started.sessionId);
+  if (fork !== null) forks.started(key, started.sessionId);
   // Every start and resume keeps the copy of the workflow this run was
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
@@ -1030,9 +1035,25 @@ function ledNone(row: Session, link: Link, why: LedNone) {
   keepToken(row);
 }
 
+/** What a row's start does where the row is a fork: what it tells the
+    core to fork, and what follows the core's answer. */
+interface ForkHooks {
+  start: (key: string) => ForkFrom | null;
+  started: (key: string, conversation: string | null) => void;
+  /** True where the row was a fork, which its failure is then said for. */
+  failed: (key: string, why: string) => boolean;
+}
+
+let forks: ForkHooks = { start: () => null, started: () => {}, failed: () => false };
+
+/** Sets what a fork's start does. */
+export function onForks(hooks: ForkHooks) {
+  forks = hooks;
+}
+
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
-  if (byKey(key) === null) return;
+  if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
     failed(key, "The folder is not trusted yet.");

@@ -52,6 +52,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         resume: true,
         load: true,
         close: true,
+        fork: true,
     },
     meta: Meta {
         system_prompt_append: Some(&["antigravity", "systemPrompt", "append"]),
