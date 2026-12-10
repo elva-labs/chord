@@ -129,11 +129,21 @@ pub(crate) fn delete_in(server: &mut dyn Ask, thread: &str) -> Result<(), Error>
         Answer::TooLong => Err(Error::Failed(
             "Codex did not forget the conversation".into(),
         )),
+        Answer::Refused(why) if why.contains(STILL_FORKED) => Err(Error::Failed(HAS_FORKS.into())),
         Answer::Refused(why) | Answer::Gone(why) => Err(Error::Failed(format!(
             "Codex did not forget the conversation: {why}"
         ))),
     }
 }
+
+/// What Codex says where a thread it is asked to delete has forks, whose
+/// history it still holds.
+const STILL_FORKED: &str = "forked history still references it";
+
+/// Why a Codex conversation with forks is not deleted: Codex keeps it for
+/// them, and Chord deletes none of them on its own.
+pub(crate) const HAS_FORKS: &str =
+    "Codex keeps a conversation while it has forks. Delete its forks first, or close it instead.";
 
 pub(crate) fn place(
     ctx: &CarryCtx,

@@ -132,6 +132,9 @@ pub struct Uses {
     pub load: bool,
     /// `session/close`, sent before the agent's stdin closes.
     pub close: bool,
+    /// `session/fork`: a new conversation that goes on from the end of
+    /// another, which stays as it was.
+    pub fork: bool,
 }
 
 /// The `_meta` fields beyond the protocol that an agent understands.
@@ -451,6 +454,7 @@ enum Opening {
     New,
     Resume,
     Load,
+    Fork,
 }
 
 impl Opening {
@@ -459,6 +463,7 @@ impl Opening {
             Opening::New => "session/new",
             Opening::Resume => "session/resume",
             Opening::Load => "session/load",
+            Opening::Fork => "session/fork",
         }
     }
 
@@ -466,6 +471,7 @@ impl Opening {
         match self {
             Opening::New => "start a conversation",
             Opening::Resume | Opening::Load => "go on with the conversation",
+            Opening::Fork => "fork the conversation",
         }
     }
 }
@@ -476,6 +482,7 @@ struct Caps {
     load: bool,
     resume: bool,
     close: bool,
+    fork: bool,
     image: bool,
 }
 
@@ -565,6 +572,8 @@ struct AcpDriver {
     toolless: bool,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
+    /// The conversation a fresh one forks from, where the start forks one.
+    fork: Option<String>,
     /// Whether the conversation has a turn behind it to compact: it is one
     /// gone on with, or a turn of it ended done in this run.
     spoken: bool,
@@ -681,7 +690,8 @@ impl AcpDriver {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
-            spoken: launch.resume && launch.session.is_some(),
+            fork: launch.fork.map(str::to_string),
+            spoken: (launch.resume && launch.session.is_some()) || launch.fork.is_some(),
             rpc: Rpc::default(),
             caps: Caps::default(),
             version: None,
@@ -752,6 +762,7 @@ impl AcpDriver {
             load: uses.load && agent["loadSession"] == true,
             resume: uses.resume && offered(&session["resume"]),
             close: uses.close && offered(&session["close"]),
+            fork: uses.fork && offered(&session["fork"]),
             image: agent["promptCapabilities"]["image"] == true,
         };
         self.version = text(&result["agentInfo"]["version"]);
@@ -773,6 +784,17 @@ impl AcpDriver {
             }
         }
         let opening = match &self.resume {
+            None if self.fork.is_some() && self.caps.fork => Opening::Fork,
+            None if self.fork.is_some() => {
+                out.fatal = Some((
+                    ErrorKind::Agent,
+                    format!(
+                        "{} cannot fork a conversation through Chord",
+                        self.profile.label
+                    ),
+                ));
+                return;
+            }
             None => Opening::New,
             Some(_) if self.caps.resume => Opening::Resume,
             Some(_) if self.caps.load => Opening::Load,
@@ -791,7 +813,7 @@ impl AcpDriver {
             "cwd": self.project.to_string_lossy(),
             "mcpServers": [],
         });
-        if let Some(session) = &self.resume {
+        if let Some(session) = self.resume.as_ref().or(self.fork.as_ref()) {
             params["sessionId"] = json!(session);
         }
         if let Some(path) = self.profile.meta.system_prompt_append {
@@ -1399,7 +1421,7 @@ impl AcpDriver {
                     error.said()
                 ),
             ),
-            NOT_FOUND if self.resume.is_some() => (
+            NOT_FOUND if self.resume.is_some() || self.fork.is_some() => (
                 ErrorKind::Agent,
                 format!("{label} does not have this conversation: {}", error.said()),
             ),
