@@ -677,6 +677,18 @@ describe("a range of commits", () => {
     expect(files.mode).toBe("files");
   });
 
+  it("drops the lines search's text when a range is shown during one", async () => {
+    await refresh();
+    fake.inRange = [changed("src/lib.rs")];
+    setMode("lines");
+    setQuery("fn main");
+    await showRangeChanges(COMMIT);
+    expect(files.mode).toBe("files");
+    expect(files.query).toBe("");
+    expect(filtering()).toBe(false);
+    expect(files.selected).toBe("src/lib.rs");
+  });
+
   it("goes back to the working tree's changes, keeping a file they list too", async () => {
     await refresh();
     fake.inRange = [changed("src/lib.rs"), changed("src/export/csv.ts")];

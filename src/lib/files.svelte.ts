@@ -421,7 +421,9 @@ export async function showRangeChanges(range: GitRange) {
   rangeShown += 1;
   files.range = range;
   files.inRange = [];
-  // A range lists files by path; a lines search is of the working tree.
+  // A range lists files by path; a lines search is of the working tree, and
+  // the text typed for it would narrow the range's paths to nothing.
+  if (files.mode === "lines") clearQuery();
   setMode("files");
   deselect();
   enterReview();
