@@ -36,7 +36,8 @@ import {
   worktreeName,
 } from "$lib/conductor.svelte";
 import { say } from "$lib/flash.svelte";
-import { agentNote, holdsAgentNote, holdsUnansweredNote, pluginLead } from "$lib/instructions";
+import { agentNote, holdsAgentNote, holdsPluginLead, holdsUnansweredNote, pluginLead } from "$lib/instructions";
+import { didHear } from "$lib/pluginHeard.svelte";
 import { wentOnFrom } from "$lib/goingOn.svelte";
 import { send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { choose, modelToStart } from "$lib/lastChosen.svelte";
@@ -307,9 +308,72 @@ export const HELD_MOST = 60 * 60_000;
 
 /** The row of the session a tell names: one in the project it was heard
     in that runs under that id, or under the id of a conversation that went
-    on from it. */
+    on from it, and only while the window's own record says the plugin
+    heard from that session there. The core's record is not enough on its
+    own, as for a send. */
 function heardRow(event: PluginTellEvent): Session | null {
+  if (!didHear(event.source, event.plugin, event.project, event.session)) return null;
   return sessions.all.find((row) => row.project === event.project && namedBy(row, event.session)) ?? null;
+}
+
+/** The most lines a plugin tells one row in `TELL_SPAN`, and the least time
+    between two: the core's bound, counted here by the row, so a session
+    named by two ids has one budget. */
+export const TELL_MOST = 12;
+export const TELL_SPAN = 60 * 60_000;
+export const TELL_GAP = 10_000;
+
+/** The most sessions put away a plugin resumes with its lines in
+    `TELL_SPAN`, across every session it heard from. */
+export const RESUMES_MOST = 3;
+
+/** When each plugin last told each row a line, by the plugin and the row's
+    key, and when it last resumed a session, by the plugin. */
+const toldAt = new Map<string, number[]>();
+const resumedAt = new Map<string, number[]>();
+
+/** The times in `list` within `TELL_SPAN` of now. */
+function recent(list: number[] | undefined, now: number): number[] {
+  return (list ?? []).filter((at) => now - at < TELL_SPAN);
+}
+
+/** Whether a plugin may tell a row a line now, by `TELL_MOST` and
+    `TELL_GAP`, and if it may, counts it. */
+function mayTell(plugin: string, row: string, now: number): boolean {
+  const key = `${plugin}\n${row}`;
+  const times = recent(toldAt.get(key), now);
+  const last = times.at(-1);
+  if (times.length >= TELL_MOST || (last !== undefined && now - last < TELL_GAP)) {
+    toldAt.set(key, times);
+    return false;
+  }
+  times.push(now);
+  toldAt.set(key, times);
+  return true;
+}
+
+/** Whether a plugin may resume one more session put away now, by
+    `RESUMES_MOST`, and if it may, counts it. */
+function mayResume(plugin: string, now: number): boolean {
+  const times = recent(resumedAt.get(plugin), now);
+  if (times.length >= RESUMES_MOST) {
+    resumedAt.set(plugin, times);
+    return false;
+  }
+  times.push(now);
+  resumedAt.set(plugin, times);
+  return true;
+}
+
+/** Test seam. */
+export function resetPluginTells() {
+  toldAt.clear();
+  resetResumes();
+}
+
+/** Test seam: the resumes counted, alone. */
+export function resetResumes() {
+  resumedAt.clear();
 }
 
 /** The line each plugin holds for each busy terminal, by the row's key and
@@ -426,9 +490,12 @@ async function tell(event: PluginTellEvent, later: (outcome: PluginToldOutcome) 
   if (line === "" || bytes(event.text) > TEXT_MOST) return "refused";
   if (commandLed(line) || commandLed(event.text)) return "refused";
   if (holdsAgentNote(event.text) || holdsUnansweredNote(event.text)) return "refused";
+  if (holdsPluginLead(event.text)) return "refused";
   const row = heardRow(event);
   if (row === null || OVER.has(row.status)) return "gone";
   if (reopeningRow(row.key) || heldHere(row) !== null) return "away";
+  const plugin = JSON.stringify([event.source, event.plugin]);
+  if (!mayTell(plugin, row.key, Date.now())) return "refused";
   const lead = pluginLead(event.plugin);
 
   if (row.status === "dormant") {
@@ -436,6 +503,9 @@ async function tell(event: PluginTellEvent, later: (outcome: PluginToldOutcome) 
     if (row.startIn !== null && !(await treeStands(row.project, row.startIn))) return "gone";
     const now = byKey(row.key);
     if (now === null || now.status !== "dormant") return "away";
+    // A plugin wakes only a few sessions an hour, however many it heard
+    // from: each is an agent's process and a turn on the user's account.
+    if (!mayResume(plugin, Date.now())) return "away";
     // A terminal is resumed with the line as what it goes on with, as a
     // send's is; a conversation is resumed and then sent it, so the thread
     // shows it as the plugin's.

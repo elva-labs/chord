@@ -152,6 +152,12 @@ export function pluginLead(plugin: string): string {
 
 const PLUGIN_LEAD = /^From the [a-z0-9_-]+ plugin, not the user: /;
 
+/** Whether a text holds a plugin's lead anywhere in it, where a later
+    paragraph could pass for another plugin's line. */
+export function holdsPluginLead(text: string): boolean {
+  return /From the \S+ plugin, not the user:/i.test(text);
+}
+
 /** A plugin's words without the lead a tell went behind, which the thread
     says in the message's header instead. */
 export function withoutPluginLead(text: string): string {

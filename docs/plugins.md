@@ -462,15 +462,20 @@ tools, or whose section the user ran one of its actions on, and that it
 never starts a session or brings one on screen this way. A plugin turned
 on before it declared `tells` is turned off when an update brings it, and
 its row says it asks to write to sessions now, until it is turned on and
-the question answered again.
+the question answered again. So is one that dropped `tells` and took it
+back, and one whose leave an older version of the app wrote away. Turned
+off and on again, a plugin keeps the leave it had.
 
 The core keeps a record per plugin of the sessions it heard from: one
 that ran a command it hears, one that called one of its tools, and one
 whose section the user ran one of its actions on. Only a plugin allowed
 to tell keeps one. It holds the 300 heard from last, is kept across
 starts of the app, and is cleared when the source is removed or added
-again. Nothing is told when the record begins; a session learns of the
-plugin only from a line it is told.
+again. The window keeps a record of its own, as the core tells it of each
+session heard from, and a line goes only to a session in both, in the
+project it was heard in: both are files on the machine, which a plugin
+running as the user could write. Nothing is told when the record begins;
+a session learns of the plugin only from a line it is told.
 
 ```json
 {
@@ -484,24 +489,31 @@ plugin only from a line it is told.
 `session` is the harness's id for the session, as the session events give
 it, and `id` is the plugin's own, at most 128 characters, which the answer
 names. `text` is at most 4 KiB, and a line that begins with `/` or `!` is
-a command, not words, and goes nowhere; neither does a line that holds the
-note the app tells a session its agent with. A plugin tells one session 12
-lines an hour at most, at least 10 seconds apart; a line past either goes
-nowhere.
+a command, not words, and goes nowhere. Neither does a line that holds a
+line of the note the app tells a session its agent with, or of the note on
+the user's unanswered messages, or that holds "From the … plugin, not the
+user:" anywhere, which would read to the agent as another plugin's line.
+A plugin tells one session 12 lines an hour at most, at least 10 seconds
+apart, counted by the session's id and again by the session, so a
+conversation named by the id it went on from as well as its own has one
+budget. A line past either goes nowhere.
 
 The session is told the text as the plugin's, behind "From the github
-plugin, not the user:", which tells the agent who wrote it. A
-conversation shows it as the plugin's words, without the lead. The window
-stays where it is: the session is not brought on screen. A conversation
-at rest takes the line as its next turn, and one at work has it queued,
-as a message of the user's would be. A terminal is typed it as one line
-while it is idle, as a sent line is; while it is not, the window holds the
-plugin's newest line for that session and types it once the terminal is
-idle, for an hour at most. A newer line takes the place of one held. A
-session put away to rest is resumed with the line, as a line of the
-user's would resume it. Nothing is told while the app is closed; a plugin
-that wants a session to know what happened meanwhile tells it once it is
-back.
+plugin, not the user:", which tells the agent who wrote it. A conversation
+shows it as the plugin's words, without the lead. The window stays where
+it is: the session is not brought on screen. A conversation at rest takes
+the line as its next turn, and one at work has it queued, as a message of
+the user's would be. A terminal is typed it as one line while it is idle,
+as a sent line is; while it is not, the window holds the plugin's newest
+line for that session and types it once the terminal is idle, for an hour
+at most. A newer line takes the place of one held. A session put away to
+rest is resumed with the line, as a line of the user's would resume it,
+but a plugin resumes 3 sessions an hour at most, however many it heard
+from: each is an agent at work on the user's account. A conversation shows
+a line waiting under a running turn as the plugin's, with Send now and
+Take back; taken back, it is let go of, and nothing of it comes to the
+composer. Nothing is told while the app is closed; a plugin that wants a
+session to know what happened meanwhile tells it once it is back.
 
 The plugin hears what came of the line, under its `id`:
 
@@ -520,10 +532,11 @@ The plugin hears what came of the line, under its `id`:
 - `dropped`: a held line was not typed: a newer one took its place, or
   the terminal was not idle within the hour.
 - `away`: the session is there but cannot take a line now. It is being
-  reopened, is starting, or is held on another machine. The plugin may
-  tell it again later.
-- `gone`: the session is not one the plugin heard from, or will not come
-  back. It ended, its row was closed, or the worktree it ran in is gone.
+  reopened, is starting and did not come up, is held on another machine,
+  or is put away while the plugin has resumed its 3 for the hour. The
+  plugin may tell it again later.
+- `gone`: the session is not one the plugin heard from, in the core's
+  record and the window's, or will not come back. It ended, its row was closed, or the worktree it ran in is gone.
 - `refused`: the line was not put to the session. It is empty, over its
   size, or begins as a command, it is past the plugin's rate, or the
   session could not be written to.

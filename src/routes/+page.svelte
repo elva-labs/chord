@@ -87,6 +87,7 @@
   import { markChanged } from "$lib/pluginMarks.svelte";
   import { dataArrived as pluginViewData, pluginNotified, viewChanged as pluginViewChanged } from "$lib/pluginView.svelte";
   import { pluginSendAsked, pluginStartAsked, pluginTellAsked, takeDownCardsOf } from "$lib/pluginSessions.svelte";
+  import { heardFrom } from "$lib/pluginHeard.svelte";
   import { loadMedia, presented } from "$lib/media.svelte";
   import {
     activeTab as browserTab,
@@ -338,6 +339,11 @@
     // session it heard from.
     core()
       .onPluginTell((event) => void pluginTellAsked(event))
+      .then((unlisten) => offs.push(unlisten));
+    // The window's own record of whom each such plugin heard from, which a
+    // tell must be in as well as the core's.
+    core()
+      .onPluginHeard((event) => heardFrom(event))
       .then((unlisten) => offs.push(unlisten));
     core()
       .onPluginHears(() => void hearsChanged(hookedProjects()))

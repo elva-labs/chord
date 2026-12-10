@@ -2925,10 +2925,16 @@ export async function takeBack(key: string, id: string): Promise<boolean> {
     the caret where `caret` says. One that never stood in the thread leaves
     it. One Up took back, while the composer holds only what Up took back,
     goes among those in the order they were sent, with the caret at the
-    start. */
+    start. A plugin's line is let go of, and nothing comes to the composer. */
 export function restore(key: string, said: Message, caret: "start" | "end" | null = null) {
   const link = links.get(key);
   if (link === undefined) return;
+  // A plugin's line taken back is let go of: its words are none of the
+  // user's to send.
+  if (senderOf(said)?.plugin === true) {
+    if (!said.placed) link.conversation.forget(said.id);
+    return;
+  }
   const back = unsent(spoken(said.text, senderOf(said) === null).text, mentionsOf(said.id));
   const images = ownImages(said.text, said.images);
   const chain = link.upChain;

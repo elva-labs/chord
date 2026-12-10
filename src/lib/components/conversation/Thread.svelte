@@ -1746,7 +1746,7 @@
     {#if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
-      {@const take = waiting !== undefined && from === null && waiting.canTake}
+      {@const take = waiting !== undefined && (from === null || from.plugin === true) && waiting.canTake}
       <p class="state" data-testid="message-waiting">
         {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
@@ -1763,7 +1763,11 @@
                 tabindex="-1"
                 data-thread-item
                 onclick={() => waiting.takeBack(said)}
-                title={said.id === newestOwn && waiting.takeChord !== "" ? `${waiting.takeTitle} (${waiting.takeChord})` : waiting.takeTitle}
+                title={from !== null
+                  ? "Takes it back: the agent is not given it"
+                  : said.id === newestOwn && waiting.takeChord !== ""
+                    ? `${waiting.takeTitle} (${waiting.takeChord})`
+                    : waiting.takeTitle}
                 aria-label="Take back “{shortly(words.text)}”"
                 data-testid="take-back">Take back</button
               >{/if}</span

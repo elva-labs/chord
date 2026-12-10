@@ -1966,6 +1966,8 @@ export async function installFakeCore(
           const plugin = source.plugins.find((p) => p.name === name)!;
           plugin.enabled = on;
           plugin.state = on ? "starting" : "off";
+          // Turned on, it is allowed what it declares; turned off, it keeps it.
+          if (on) (plugin as { tellsAllowed?: boolean }).tellsAllowed = (plugin as { tells?: unknown }).tells != null;
           return source;
         },
         // Every set of open projects the window sent, for a test to read
@@ -2024,6 +2026,10 @@ export async function installFakeCore(
         },
         onPluginTell: async (handler: (event: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__pluginTell = handler;
+          return () => {};
+        },
+        onPluginHeard: async (handler: (event: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__pluginHeard = handler;
           return () => {};
         },
         // Every outcome of a plugin's tell, for a test to read back.

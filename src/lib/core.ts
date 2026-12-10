@@ -1548,6 +1548,9 @@ export interface PluginInfo {
   tells?: "heard" | null;
   /** What it writes to them, in the plugin's own words. */
   tellsWhy?: string | null;
+  /** Whether the user allowed it to tell sessions, by turning it on while
+      it declared `tells`. */
+  tellsAllowed?: boolean;
   enabled: boolean;
   state: "off" | "building" | "starting" | "running" | "stopped" | "failed";
   detail: string | null;
@@ -1803,6 +1806,16 @@ export interface PluginTellEvent {
     later; the session cannot take it now; it will not come back; or the
     window would not give it. */
 export type PluginToldOutcome = "delivered" | "held" | "dropped" | "away" | "gone" | "refused";
+
+/** A plugin that tells sessions heard from one just now: it ran a command
+    the plugin hears, called one of its tools, or had one of its actions run
+    on its section. `session` is the agent's id. */
+export interface PluginHeardEvent {
+  source: string;
+  plugin: string;
+  project: string;
+  session: string;
+}
 
 /** A plugin's own page for a project, as the changes pane's viewer shows
     it. The width says how much room it wants; no html at all means the
@@ -3932,6 +3945,8 @@ export interface Core {
   onPluginTell(handler: (event: PluginTellEvent) => void): Promise<() => void>;
   /** Tells the plugin what came of its tell. */
   pluginTold(project: string, request: string, outcome: PluginToldOutcome): Promise<void>;
+  /** A plugin that tells sessions heard from one. */
+  onPluginHeard(handler: (event: PluginHeardEvent) => void): Promise<() => void>;
   /** Tells the core whether a plugin's start began a session, so it keeps
       the request only for one that did. The plugin hears nothing of it. */
   pluginStartSettled(project: string, request: string, started: boolean): Promise<void>;
@@ -4837,6 +4852,11 @@ const tauriCore: Core = {
   },
   pluginTold: (project, request, outcome) =>
     invoke<void>("plugin_told", { project, request, outcome }),
+  async onPluginHeard(handler) {
+    return listen<PluginHeardEvent>("plugin_heard", (event) =>
+      handler(event.payload),
+    );
+  },
   pluginStartSettled: (project, request, started) =>
     invoke<void>("plugin_start_settled", { project, request, started }),
 
@@ -5457,6 +5477,9 @@ const detachedCore: Core = {
     return () => {};
   },
   async pluginTold() {},
+  async onPluginHeard() {
+    return () => {};
+  },
   async pluginStartSettled() {},
   async ptyCwd() {
     return null;

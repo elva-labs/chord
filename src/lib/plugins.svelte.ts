@@ -12,6 +12,7 @@ import {
   type PluginStateEvent,
   type ProjectInfo,
 } from "$lib/core";
+import { forgetHeardOf } from "$lib/pluginHeard.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 export const plugins = $state({
@@ -121,6 +122,7 @@ export async function removeSource(id: string) {
   });
   if (!done) return;
   plugins.sources = plugins.sources.filter((s) => s.id !== id);
+  forgetHeardOf(id);
   // A source the app offers is listed again, unfetched, once its clone
   // is gone, so the core is asked what it lists now.
   if (known) await loadPlugins();

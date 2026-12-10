@@ -372,6 +372,7 @@ fn plugin(name: &str, enabled: bool) -> PluginInfo {
     PluginInfo {
         declared: Declared::listed(name, ""),
         enabled,
+        tells_allowed: false,
         state: PluginState::Off,
         detail: None,
         hello: None,

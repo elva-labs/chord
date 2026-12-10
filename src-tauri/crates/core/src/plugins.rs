@@ -58,6 +58,10 @@ pub const PLUGIN_SEND: &str = "plugin_send";
 /// The event a line a plugin tells a session it heard from is told by.
 pub const PLUGIN_TELL: &str = "plugin_tell";
 
+/// The event told as a plugin that tells sessions comes to hear from one,
+/// so the window keeps a record of its own of whom each plugin heard from.
+pub const PLUGIN_HEARD: &str = "plugin_heard";
+
 /// The event told when an enabled plugin comes to listen for commands, or
 /// the last one stops, so the hooks are brought up to date at once.
 pub const PLUGIN_HEARS: &str = "plugin_hears";
@@ -192,6 +196,9 @@ pub struct PluginInfo {
     #[serde(flatten)]
     pub declared: Declared,
     pub enabled: bool,
+    /// Whether the user allowed it to tell sessions, by turning it on while
+    /// its manifest declared `tells`.
+    pub tells_allowed: bool,
     pub state: State,
     /// Why the state is what it is, when there is something to say.
     pub detail: Option<String>,
@@ -503,6 +510,18 @@ pub struct TellAsk {
     /// The agent's id of the session, as the plugin names it.
     pub session: String,
     pub text: String,
+}
+
+/// A plugin that tells sessions heard from one just now, as told to the
+/// window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeardEvent {
+    pub source: String,
+    pub plugin: String,
+    /// The project the session was heard in.
+    pub project: String,
+    /// The agent's id of the session.
+    pub session: String,
 }
 
 /// What came of a plugin's tell, as the window says and the plugin hears
@@ -1346,6 +1365,7 @@ fn offered(source: &KnownSource) -> SourceInfo {
             .map(|plugin| PluginInfo {
                 declared: Declared::listed(&plugin.name, &plugin.description),
                 enabled: false,
+                tells_allowed: false,
                 state: State::Off,
                 detail: None,
                 hello: None,
@@ -2478,6 +2498,7 @@ impl Inner {
                 let waiting = live.is_none().then(|| building.get(&key)).flatten();
                 PluginInfo {
                     enabled,
+                    tells_allowed: source.tells.contains(&declared.name),
                     state: live
                         .map(|r| r.state.clone())
                         .or_else(|| waiting.map(|(state, _)| state.clone()))
@@ -3975,7 +3996,8 @@ impl Inner {
     }
 
     /// The plugin heard from a session: kept among its `HEARD_MOST`, on
-    /// disk, as the one heard from last.
+    /// disk, as the one heard from last, and told to the window, which
+    /// keeps a record of its own.
     fn hear_from(&self, plugin: &Key, session: &str, project: &str) {
         if session.is_empty() || session.len() > REF_MOST || !Path::new(project).is_absolute() {
             return;
@@ -3990,6 +4012,17 @@ impl Inner {
         });
         keep_heard(sessions);
         write_heard(&self.root, &heard);
+        drop(heard);
+        crate::events::emit(
+            &self.sink,
+            PLUGIN_HEARD,
+            &HeardEvent {
+                source: plugin.0.clone(),
+                plugin: plugin.1.clone(),
+                project: project.to_string(),
+                session: session.to_string(),
+            },
+        );
     }
 
     /// The same, for a plugin running now that declares `tells`: a plugin
@@ -9086,6 +9119,27 @@ done
         assert!(read(&most).is_ok());
     }
 
+    #[test]
+    fn a_plugin_keeps_the_sessions_it_heard_from_last() {
+        let mut sessions: Vec<Heard> = (0..HEARD_MOST as u64 + 2)
+            .map(|at| Heard {
+                id: format!("s-{at}"),
+                project: "/p".to_string(),
+                at,
+            })
+            .collect();
+        sessions.swap(0, 5);
+        keep_heard(&mut sessions);
+        assert_eq!(sessions.len(), HEARD_MOST);
+        assert!(!sessions
+            .iter()
+            .any(|one| one.id == "s-0" || one.id == "s-1"));
+        assert!(sessions.iter().any(|one| one.id == "s-2"));
+        assert!(sessions
+            .iter()
+            .any(|one| one.id == format!("s-{}", HEARD_MOST + 1)));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_plugin_tells_only_the_sessions_it_heard_from_within_its_bounds() {
@@ -9234,6 +9288,37 @@ commands = ["gh pr create"]
             .collect();
         assert!(sessions.contains(&"s-3".to_string()), "{sessions:?}");
         assert!(sessions.contains(&"s-2".to_string()), "{sessions:?}");
+
+        // The window is told of each session heard from, by the plugin that
+        // tells alone, so it keeps a record of its own.
+        let mut heard: Vec<(String, String, String)> = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == PLUGIN_HEARD)
+            .map(|(_, payload)| {
+                (
+                    payload["plugin"].as_str().unwrap().to_string(),
+                    payload["project"].as_str().unwrap().to_string(),
+                    payload["session"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        heard.sort();
+        heard.dedup();
+        let watched = |session: &str| ("watch".to_string(), "/p".to_string(), session.to_string());
+        assert_eq!(heard, vec![watched("s-1"), watched("s-2"), watched("s-3")]);
+        let listed = plugins.list().swap_remove(0).plugins;
+        let allowed = |name: &str| {
+            listed
+                .iter()
+                .find(|p| p.declared.name == name)
+                .unwrap()
+                .tells_allowed
+        };
+        assert!(allowed("watch"));
+        assert!(!allowed("plain"));
 
         // The record outlasts a restart, for the plugin that tells alone.
         let again = plugins_at(&home, Arc::new(Recorder::default()));
