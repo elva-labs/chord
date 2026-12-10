@@ -24,6 +24,7 @@
   import ReviewCard from "./ReviewCard.svelte";
   import type { ReviewTarget } from "$lib/core";
   import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import type { ForkLine } from "$lib/forks.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -133,6 +134,14 @@
       fix: (target: string) => void;
       changes: (asked: ReviewTarget | null, target: string) => (() => void) | null;
     };
+    /** Where the conversation was forked, or this fork begins, each after
+        the entry it follows. */
+    forkLines?: ForkLine[];
+    /** Forks a new session from before a message of the user's own, while
+        the session can fork there: on each one but the first. */
+    onForkHere?: ((message: Message) => boolean) | null;
+    /** Starts the fork from before a message. */
+    onFork?: (message: Message) => void;
   }
 
   let {
@@ -157,6 +166,9 @@
     agentSettings,
     goalLines = [],
     reviews,
+    forkLines = [],
+    onForkHere = null,
+    onFork,
   }: Props = $props();
 
   type ReviewEntry = Extract<Entry, { kind: "review" }>;
@@ -179,6 +191,20 @@
       !conversation.entries.some((entry) => entry.kind === "agent" && entry.turn === review.turn && visible(entry))
     );
   }
+
+  /** The fork lines, by the entry they follow: before every row where
+      none, and after every row where it is no longer drawn. */
+  let forkAfter = $derived.by(() => {
+    const after = new Map<string, ForkLine[]>();
+    const first: ForkLine[] = [];
+    const last: ForkLine[] = [];
+    for (const line of forkLines) {
+      if (line.after === null) first.push(line);
+      else if (!rowAt.has(line.after)) last.push(line);
+      else after.set(line.after, [...(after.get(line.after) ?? []), line]);
+    }
+    return { after, first, last };
+  });
 
   /** The goal's checks of each turn, by the agent entry they end. */
   let goalChecks = $derived(
@@ -1348,6 +1374,7 @@
     {/if}
 
     {#each goalAfter.first as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
+    {#each forkAfter.first as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
     {#if rows.length > 0}
     <div class="rows" bind:this={box} data-testid="thread-rows">
     {#each drawn as entry (entry.key)}
@@ -1470,6 +1497,7 @@
         </div>
       {/if}
       {#each goalAfter.after.get(entry.key) ?? [] as line (line.id)}{@render goalLine(line)}{/each}
+      {#each forkAfter.after.get(entry.key) ?? [] as line (line.id)}{@render forkLine(line)}{/each}
       {#if conversation.began !== null && entry.key === conversation.began.after}
         {@render runBegan()}
       {/if}
@@ -1478,6 +1506,7 @@
     </div>
     {/if}
     {#each goalAfter.last as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
+    {#each forkAfter.last as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
 
     {#each conversation.below as item (item.kind === "message" ? item.message.id : item.command.id)}
       {#if item.kind === "message"}
@@ -1519,6 +1548,16 @@
       class="num tm"
       datetime={new Date(line.at).toISOString()}>{clock(line.at)}</time
     >
+  </div>
+{/snippet}
+
+{#snippet forkLine(line: ForkLine)}
+  <div class="divider" data-testid="fork-line">
+    <span><Plain text={line.text} /></span>
+    {#if line.go !== null}
+      {@const go = line.go}
+      <button class="link go" tabindex="-1" data-thread-item onclick={go.to} data-testid="fork-line-go">{go.label}</button>
+    {/if}
   </div>
 {/snippet}
 
@@ -1621,6 +1660,16 @@
         {#if from.key !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
             >Go to it</button
           >{/if}
+      {/if}
+      {#if from === null && said.placed && onForkHere?.(said) === true}
+        <button
+          class="goback fork"
+          tabindex="-1"
+          data-thread-item
+          onclick={() => onFork?.(said)}
+          aria-label="Fork from before “{shortly(words.text)}”"
+          data-testid="fork-here">Fork from here</button
+        >
       {/if}
       {#if from === null && said.placed && onGoBack !== null && conversation.runsNow(said)}
         <button
@@ -2619,6 +2668,15 @@
   :global([data-copy-host="message"]:hover:not(:has([data-copy-host]:hover))) .goback,
   .goback:focus-visible {
     opacity: 1;
+  }
+
+  /* Fork from here stands just before Go back to here. */
+  .goback.fork {
+    margin-right: 0;
+  }
+
+  .goback.fork + .goback {
+    margin-left: 0;
   }
 
   .goback:hover {

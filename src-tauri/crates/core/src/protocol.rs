@@ -324,6 +324,10 @@ struct IntegratedStartParams {
     /// directory.
     #[serde(default)]
     account: Option<crate::account::Dirs>,
+    /// The running session whose conversation the new one forks, and the
+    /// message it forks before.
+    #[serde(default)]
+    fork: Option<crate::api::ForkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -1091,6 +1095,7 @@ pub fn dispatch(
                 p.joining,
                 p.wrap_up_at,
                 p.account,
+                p.fork,
             )?)
         }
         "integrated_trust" => {

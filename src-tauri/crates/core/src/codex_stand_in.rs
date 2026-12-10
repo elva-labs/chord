@@ -252,6 +252,7 @@ fn start_on(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2719,6 +2720,7 @@ fn real_codex_holds_turns_approvals_an_interrupt_and_a_resume() {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -3014,6 +3016,7 @@ fn real_codex_lead(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only,
         home: Some(&run),
         start: &crate::adapter::NO_START,
@@ -3146,6 +3149,7 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
             instructions: workflow.then_some(told),
             start_only,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -3606,6 +3610,7 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -5734,4 +5739,57 @@ fn a_goal_the_store_cannot_keep_leaves_codex_with_the_goal_kept() {
         ]
     );
     h.stop();
+}
+
+const FORKED_FROM: &str = "019a0000-0000-7000-8000-0000000000aa";
+
+/// A fork is a thread of its own, which Codex names, made by the fork's own
+/// app-server from the thread forked, keeping its turns as far as the
+/// one given, without them in the answer.
+#[test]
+fn a_fork_is_a_thread_codex_makes_from_the_one_forked() {
+    let scenario = [ready_scenario(), "drain".to_string()].join("\n");
+    let h = start_with("fork", &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+        launch.resume_at = Some("turn-1");
+    });
+    let ready = h.until_type("ready");
+    assert_eq!(ready.last().unwrap()["sessionId"], THREAD);
+    let params = &h.sent("thread/fork")[0]["params"];
+    assert_eq!(params["threadId"], FORKED_FROM);
+    assert_eq!(params["lastTurnId"], "turn-1");
+    assert_eq!(params["excludeTurns"], true);
+    assert!(h.sent("thread/start").is_empty());
+    assert!(h.sent("thread/resume").is_empty());
+    h.stop();
+}
+
+/// A fork Codex refuses ends the session with Codex's words.
+#[test]
+fn a_fork_codex_refuses_ends_the_session_saying_why() {
+    let scenario = [
+        r#"expect "method":"initialize","#,
+        r#"reply {"id":@ID@,"result":{"userAgent":"chord/0.169.0 (stand-in)","codexHome":"/h","platformFamily":"unix","platformOs":"macos"}}"#,
+        r#"expect "method":"initialized""#,
+        r#"expect "method":"account/read""#,
+        r#"reply {"id":@ID@,"result":{"account":{"type":"chatgpt","email":null,"planType":"plus"},"requiresOpenaiAuth":true}}"#,
+        r#"expect "method":"model/list""#,
+        r#"reply {"id":@ID@,"result":{"data":[]}}"#,
+        r#"expect "method":"config/read""#,
+        r#"reply {"id":@ID@,"result":{"config":{},"origins":{}}}"#,
+        r#"expect "method":"thread/fork""#,
+        r#"reply {"id":@ID@,"error":{"code":-32600,"message":"turn not found: turn-9"}}"#,
+        "drain",
+    ]
+    .join("\n");
+    let h = start_with("fork-refused", &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+        launch.resume_at = Some("turn-9");
+    });
+    let why = ready(&h.sessions, &h.id).unwrap_err();
+    assert!(
+        why.contains(&format!("Codex could not fork the thread {FORKED_FROM}"))
+            && why.contains("turn not found: turn-9"),
+        "{why}"
+    );
 }

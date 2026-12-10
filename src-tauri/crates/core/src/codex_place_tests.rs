@@ -1440,3 +1440,17 @@ fn codex_is_asked_to_read_the_thread_without_its_turns_and_to_delete_it() {
         ("thread/delete".to_string(), json!({"threadId": ID}))
     );
 }
+
+/// A thread with forks is kept by Codex, and the refusal says so plainly,
+/// with what the user can do instead.
+#[test]
+fn a_thread_with_forks_is_not_deleted_and_says_why() {
+    let mut server = Answers(
+        Vec::new(),
+        vec![Answer::Refused(format!(
+            "cannot delete thread {ID}: forked history still references it"
+        ))],
+    );
+    let refused = delete_in(&mut server, ID).unwrap_err().to_string();
+    assert!(refused.contains(crate::codex_place::HAS_FORKS), "{refused}");
+}

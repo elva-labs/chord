@@ -327,6 +327,9 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 ///   ready and runs one sent as a prompt that begins with it, as ACP has
 ///   it, so `commands` is true. It lists its models in its config options
 ///   and they go by the names given there, so `lists_models` is true.
+/// - A conversation forks at its end with ACP's `session/fork`, which
+///   names no point within it, so `forks` is true and `forks_at_message`
+///   false. Its terminal forks with its own `/fork` command.
 /// - A conversation cannot go back, so `goes_back` is false. Chord asks it
 ///   to compact by sending its own `/compact` command alone between turns,
 ///   once the conversation has a turn to compact, so `compacts_when_asked`
@@ -408,6 +411,8 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
         compacts_when_asked: true,
         lists_models: true,
         goes_on_from_notes: true,
+        forks: true,
+        fork_command: Some("/fork"),
         send_now: SendNow::Steers,
         heard: !cfg!(windows),
         terminal_effort: true,
