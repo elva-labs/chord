@@ -399,6 +399,9 @@ export class Conversation {
   #loose = new Set<number>();
   #entryCount = 0;
   #revisions = 0;
+  /** A quiet line that goes under what was said before, once that is
+      laid. */
+  #underEarlier: string | null = null;
   /** What was said before is being laid: a command read stands where the
       transcript has it. */
   #laying = false;
@@ -865,12 +868,37 @@ export class Conversation {
     this.earlierWhy = why;
     if (this.began?.after === null) this.began = null;
     const lines = this.#teamLinesToPlace();
-    if (lines.length === 0) return;
+    if (lines.length === 0 && this.#underEarlier === null) return;
     this.#changed();
     const later = this.entries;
     this.entries = [];
     for (const line of lines) this.#push({ kind: "team", key: "", at: line.at, text: line.text });
+    this.#placeUnderEarlier();
     this.entries = [...this.entries, ...later];
+  }
+
+  /** A quiet line under what was said before, as a read again is drawn:
+      what happened to the session before this run. While what was said
+      before is on its way, the line waits to go under it; otherwise it
+      goes at the end, above where this run began when that line is
+      already drawn there. */
+  lineUnderEarlier(text: string) {
+    if (this.earlier === "loading") {
+      this.#underEarlier = text;
+      return;
+    }
+    const last = this.entries[this.entries.length - 1]?.key ?? null;
+    const line = this.#push({ kind: "reread", key: "", text });
+    if (this.began !== null && this.began.after === last) this.began = { ...this.began, after: line.key };
+  }
+
+  /** Places the line waiting to go under what was said before, if one
+      is: whether one was. */
+  #placeUnderEarlier(): boolean {
+    if (this.#underEarlier === null) return false;
+    this.#push({ kind: "reread", key: "", text: this.#underEarlier });
+    this.#underEarlier = null;
+    return true;
   }
 
   /** The kept team lines the thread does not draw yet, oldest first. */
@@ -889,7 +917,8 @@ export class Conversation {
    * run has a time. A turn left open by what was read is this run's,
    * which the session's own events and snapshot settle, unless all of it
    * is from before, or the thread already has a turn running: then it is
-   * over, and with all of it from before its calls with no finish failed.
+   * over, and with all of it from before its calls with no finish failed,
+   * unless a line waits to go under it saying why it stopped.
    * The kept team lines go where they stood: each before the first of the
    * main thread's events after it, else after all that was read.
    */
@@ -921,6 +950,9 @@ export class Conversation {
       }
     }
     for (; line < lines.length; line++) this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
+    // A line that says why the conversation stopped says what became of
+    // the turn it cut short: its calls stopped, not failed.
+    const said = this.#placeUnderEarlier();
     this.#laying = false;
     this.#layingIn = null;
     this.stoppedAt = stoppedAt;
@@ -931,7 +963,7 @@ export class Conversation {
     this.current = running;
     if (left !== null) {
       const over = run !== null && run.since === null;
-      if (over || running !== null || later.length > 0) this.#endRead(left, over);
+      if (over || running !== null || later.length > 0) this.#endRead(left, !over ? null : said ? "stopped" : "failed");
       else this.current = left;
     }
     if (run !== null && run.since !== null) {
@@ -947,9 +979,10 @@ export class Conversation {
   }
 
   /** Ends a turn that was read with no end: its blocks are whole, and
-      with `failed` its calls with no finish failed, as the core says of a
-      live session's when its turn ends. */
-  #endRead(id: number, failed: boolean) {
+      its calls with no finish `failed`, as the core says of a live
+      session's when its turn ends, or `stopped` with it, as the end of a
+      session nobody heard leaves them. */
+  #endRead(id: number, calls: "failed" | "stopped" | null) {
     const turn = this.turns[id];
     if (turn === undefined) return;
     turn.endedAt = turn.endedAt ?? turn.startedAt;
@@ -959,9 +992,9 @@ export class Conversation {
       if (entry.kind !== "agent" || entry.turn !== id) continue;
       for (const part of entry.parts) {
         if ((part.kind === "text" || part.kind === "thinking") && !part.done) part.done = true;
-        if (failed && part.kind === "tool" && !part.done) {
+        if (calls !== null && part.kind === "tool" && !part.done) {
           part.done = true;
-          part.error = true;
+          part.error = calls === "failed";
           part.result = part.output;
           part.inputDone = true;
         }

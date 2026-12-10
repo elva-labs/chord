@@ -1,21 +1,25 @@
-import type { HarnessId } from "$lib/core";
+import { core, type HarnessId } from "$lib/core";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
 import { pendingMove, recordMove } from "$lib/sessionMoves.svelte";
 import { cameBackOver, carryOver, workOver } from "$lib/conductor.svelte";
 import { handleOf, keptHandle, reattach } from "$lib/integrated.svelte";
+import { stoppedForRestart } from "$lib/reconnect.svelte";
 import { pluginStarted, pluginStartOf, type PluginStart } from "$lib/pluginStarts.svelte";
 import {
   activeSession,
+  byKey,
   forProject,
   knownActive,
+  midTurn,
   reopened,
   restoredOnScreen,
   sessions,
   takeUpTerminal,
   takingUpPty,
   unprompted,
+  wake,
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
@@ -47,6 +51,16 @@ import {
  * A row comes back unread if it was unread at the quit, with the line under
  * its name, as the sessions keep it by id; the one the restore puts on
  * screen is not read by being put there.
+ *
+ * A session here that ran as Chord quit, or as it closed without quitting,
+ * is taken up again by itself when the app starts, as Resume would, where
+ * a row left at rest waits to be selected. Its thread says it stopped for
+ * the restart, or for the update where the app came back on another
+ * version, and a row whose turn the quit cut short says so until it is
+ * opened. Its shells are not started again. A window reloaded while the
+ * app runs takes up what the core still runs instead, and starts nothing.
+ * While the app ends, the record stays as it was when the end began, as
+ * the sessions it stops end.
  */
 
 const KEY = "chord.open";
@@ -120,6 +134,11 @@ interface Open {
   /** The pty of a terminal session on another machine, which runs on
       there after the app ends and is shown again when it opens. */
   pty?: string;
+  /** A session here ran: the next start of the app takes it up again by
+      itself. A record from before says nothing, which reads as not. */
+  ran?: boolean;
+  /** Its turn was under way, which the app's end cuts short. */
+  cut?: boolean;
 }
 
 const isPluginStart = (start: unknown): start is PluginStart => {
@@ -234,6 +253,8 @@ function isOpenEntry(entry: unknown): entry is Open {
     plugin,
     active,
     pty,
+    ran,
+    cut,
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
@@ -254,25 +275,29 @@ function isOpenEntry(entry: unknown): entry is Open {
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
     (pty === undefined || (typeof pty === "string" && pty.startsWith(`ssh://`))) &&
+    (ran === undefined || typeof ran === "boolean") &&
+    (cut === undefined || typeof cut === "boolean") &&
     (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))
   );
 }
 
-/** What was on record at the last quit. A corrupt record is nothing open. */
-function read(): { open: Open[]; active: string | null } {
+/** What was on record at the last quit, with the version of the app
+    that wrote it where it said. A corrupt record is nothing open. */
+function read(): { open: Open[]; active: string | null; version: string | null } {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw === null) return { open: [], active: null };
+    if (raw === null) return { open: [], active: null, version: null };
     const stored: unknown = JSON.parse(raw);
     if (typeof stored !== "object" || stored === null)
-      return { open: [], active: null };
-    const { open, active } = stored as Record<string, unknown>;
+      return { open: [], active: null, version: null };
+    const { open, active, version } = stored as Record<string, unknown>;
     return {
       open: Array.isArray(open) ? open.filter(isOpenEntry) : [],
       active: typeof active === "string" ? active : null,
+      version: typeof version === "string" ? version : null,
     };
   } catch {
-    return { open: [], active: null };
+    return { open: [], active: null, version: null };
   }
 }
 
@@ -280,12 +305,46 @@ function read(): { open: Open[]; active: string | null } {
     of its own, what waits on the user in each row: a version before writes
     the record without it, which tells the next start that what is kept of
     the rows' waiting is older than the rows. */
-function write(open: Open[], active: string | null) {
+function write(open: Open[], active: string | null, version: string | null) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ open, active, waiting: true }));
+    localStorage.setItem(KEY, JSON.stringify({ open, active, waiting: true, ...(version === null ? {} : { version }) }));
   } catch {
     // Non-fatal: the sessions do not come back after a restart.
   }
+}
+
+/** Where this window keeps that the app has started it before, which a
+    reload of the window keeps and a start of the app does not. */
+const STARTED_KEY = "chord.started";
+
+/** Whether this is the app's start rather than a reload of its window,
+    which the next call no longer is. */
+function appStarting(): boolean {
+  try {
+    const first = sessionStorage.getItem(STARTED_KEY) === null;
+    sessionStorage.setItem(STARTED_KEY, "1");
+    return first;
+  } catch {
+    return false;
+  }
+}
+
+/** The app is ending: the sessions it stops end with it, and the record
+    keeps them as they were. */
+let ending = false;
+
+export function appEnding() {
+  ending = true;
+}
+
+/** The app's version, once the core says it. */
+const app = $state<{ version: string | null }>({ version: null });
+
+/** Whether a row on record ran here, so the next start takes it up. */
+function ranHere(session: Session): { ran?: true; cut?: true } {
+  if (hostOf(session.project) !== null) return {};
+  if (session.status !== "starting" && session.status !== "running") return {};
+  return midTurn(session) ? { ran: true, cut: true } : { ran: true };
 }
 
 /** Whether the window has settled on what is on screen as it starts: the
@@ -320,7 +379,35 @@ export function reopen(
   /** The chats folder once it is known, which is the same. */
   chatsFolder: Promise<string | null> | null = null,
 ): () => void {
-  const { open, active } = read();
+  const { open, active, version: was } = read();
+  ending = false;
+  const starting = appStarting();
+  const version = Promise.resolve()
+    .then(() => core().aboutInfo())
+    .then(
+      (about) => {
+        app.version = about.version;
+        return about.version;
+      },
+      () => null,
+    );
+  // The version it came back on, where it changed since the quit.
+  const to = version.then((now) => (was !== null && now !== null && now !== was ? now : null));
+  // A session here that ran as the app quit is taken up again as Resume
+  // would, once nothing runs of it any more: after a reload what the core
+  // still runs is taken up instead, and nothing is started.
+  const takeUp = (row: Session, entry: Open, attached: Promise<unknown> | null) => {
+    if (!starting || entry.ran !== true || hostOf(entry.project) !== null) return;
+    void Promise.all([attached, to]).then(([how, version]) => {
+      if (how !== null && how !== "gone") return;
+      // The row on screen may have started meanwhile, as it would have
+      // anyway; one closed or ended meanwhile is left as it is.
+      const now = byKey(row.key);
+      if (now === null || (now.status !== "dormant" && now.status !== "starting" && now.status !== "running")) return;
+      stoppedForRestart(row.key, version, entry.cut === true, row.kind === "integrated");
+      wake(row.key);
+    });
+  };
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.
   carryOver(open.filter((entry): entry is Open & { id: string } => entry.id !== null));
@@ -360,10 +447,11 @@ export function reopen(
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
-    if (row.kind === "integrated" && entry.handle)
-      void reattach(row.key, entry.handle, entry.spoken ?? true);
+    const attached =
+      row.kind === "integrated" && entry.handle ? reattach(row.key, entry.handle, entry.spoken ?? true) : null;
     // A terminal on another machine ran on there: it is shown again.
     if (row.kind === "terminal" && entry.pty !== undefined) takeUpTerminal(row.key, entry.pty);
+    takeUp(row, entry, attached);
   };
   // A shell on another machine ran on there too, beside the session it was
   // opened by where that came back, else as its project's own.
@@ -427,6 +515,8 @@ export function reopen(
 
   const stop = $effect.root(() => {
     $effect(() => {
+      const version = app.version;
+      if (ending) return;
       const shown = activeSession()?.id ?? null;
       // While the session on screen at the quit waits for its machine and
       // nothing has been chosen since, it stays the one on record.
@@ -450,6 +540,7 @@ export function reopen(
             ...movesOf(session),
             ...pluginOf(session),
             ...ptyOf(session),
+            ...ranHere(session),
             ...(session.kind === "integrated"
               ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
               : {}),
@@ -457,6 +548,7 @@ export function reopen(
           ...held,
         ],
         kept ? active : shown,
+        version,
       );
       writeShells([...keptShells(), ...heldShells]);
     });

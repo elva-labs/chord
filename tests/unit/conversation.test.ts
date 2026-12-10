@@ -808,6 +808,36 @@ describe("what a conversation said before, read back", () => {
     expect(conversation.working).toBe(false);
   });
 
+  it("puts a line under what was said before, above where this run began, whether it was read yet or not", () => {
+    const text = (conversation: Conversation) =>
+      conversation.entries.flatMap((one) => (one.kind === "reread" ? [one.text] : []));
+    // On its way: the line waits, and goes under what is read.
+    const loading = new Conversation(() => 99_000);
+    loading.earlier = "loading";
+    loading.beganAbove(7_000);
+    loading.lineUnderEarlier("Stopped for the restart");
+    expect(loading.entries).toEqual([]);
+    loading.lay({ items: turn(1_000, "one", { open: true }), cut: false }, { at: null, since: null });
+    expect(outline(loading.entries)).toEqual(["you:one", "agent:1:tool", "reread:Stopped for the restart"]);
+    expect(loading.began).toEqual({ after: loading.entries.at(-1)!.key, at: 7_000 });
+    expect(loading.current).toBeNull();
+    // The call the turn was on stopped with it rather than failed.
+    expect(loading.call("c-one")).toMatchObject({ done: true, error: false });
+    // Read already, with this run's line under it: the line goes above it.
+    const read = new Conversation(() => 99_000);
+    read.lay({ items: turn(1_000, "one"), cut: false }, null);
+    read.beganHere(7_000);
+    read.lineUnderEarlier("Stopped for the restart");
+    expect(read.began).toEqual({ after: read.entries.at(-1)!.key, at: 7_000 });
+    expect(text(read)).toEqual(["Stopped for the restart"]);
+    // Not read: the line stands at the top.
+    const unread = new Conversation(() => 99_000);
+    unread.earlier = "loading";
+    unread.lineUnderEarlier("Stopped for the restart");
+    unread.unread(null);
+    expect(text(unread)).toEqual(["Stopped for the restart"]);
+  });
+
   it("draws no line for a run whose earlier messages were not read", () => {
     const conversation = new Conversation(() => 99_000);
     conversation.beganAbove(7_000);

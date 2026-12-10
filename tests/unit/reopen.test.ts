@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import { reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { appEnding, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
+import { updateNote } from "$lib/reconnect.svelte";
 import {
   activeSession,
   byKey,
@@ -54,6 +56,9 @@ const snapshots = vi.hoisted(() => ({
   answer: (): Promise<never> => Promise.reject(new Error("no such session")),
 }));
 
+/** The version the core says the app is. */
+const app = vi.hoisted(() => ({ version: "0.9.4" }));
+
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
     longer runs. */
@@ -87,6 +92,7 @@ vi.mock("$lib/core", () => ({
       }
       return { path, name: path, repository: path, isGit: true };
     },
+    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64" }),
     transcripts: async () => [],
     transcriptsMany: async (projects: string[]) => projects.map(() => []),
   }),
@@ -205,6 +211,7 @@ describe("keeping the record", () => {
       model: "opus",
       account: null,
       kind: "terminal",
+      ran: true,
     });
   });
 
@@ -1084,5 +1091,109 @@ describe("an Antigravity CLI session, which has an id only once prompted", () =>
     started(row.key, "pty-codex", null);
     flushSync();
     expect(record().open).toEqual([]);
+  });
+});
+
+describe("after the app restarts", () => {
+  const entry = (project: string, id: string, more: object = {}) => ({
+    project,
+    id,
+    agent: "claude-code",
+    startIn: null,
+    model: null,
+    ...more,
+  });
+
+  function onRecord(open: object[], active: string | null, version = "0.9.4") {
+    localStorage.setItem(KEY, JSON.stringify({ open, active, version }));
+  }
+
+  /** The thread's quiet lines, in order. */
+  const lines = (key: string) =>
+    conversationOf(key).entries.flatMap((one) => (one.kind === "reread" ? [one.text] : []));
+
+  beforeEach(() => {
+    resetIntegrated();
+    sessionStorage.clear();
+    app.version = "0.9.4";
+  });
+
+  it("records which sessions here ran and which were on a turn, and not those at rest or on another machine", () => {
+    stop = reopen();
+    live(A, "idle");
+    const busy = live(A, "busy");
+    busy.working = true;
+    const waiting = live(B, "waiting");
+    waiting.needs = "permission";
+    const there = create("ssh://ada@box/home/ada/api", "far");
+      started(there.key, "ssh://ada@box#pty-1", "far");
+    flushSync();
+    const by = Object.fromEntries(
+      (record().open as unknown as { id: string; ran?: boolean; cut?: boolean }[]).map((one) => [one.id, one]),
+    );
+    expect([by.idle.ran, by.idle.cut]).toEqual([true, undefined]);
+    expect([by.busy.ran, by.busy.cut]).toEqual([true, true]);
+    expect([by.waiting.ran, by.waiting.cut]).toEqual([true, true]);
+    expect(by.far?.ran).toBeUndefined();
+  });
+
+  it("keeps the record as it was once the app ends, while the sessions it stops end", () => {
+    stop = reopen();
+    live(A, "one");
+    flushSync();
+    appEnding();
+    ended({ id: "pty-one", code: 0, clean: true });
+    flushSync();
+    expect(record().open.map((one) => one.id)).toEqual(["one"]);
+  });
+
+  it("starts each session here that ran, and leaves the ones at rest to be selected", async () => {
+    onRecord([entry(A, "ran", { ran: true }), entry(A, "rest"), entry(B, "cut", { ran: true, cut: true })], null);
+    stop = reopen();
+    const [ran, rest] = forProject(A);
+    const [cut] = forProject(B);
+    await vi.waitFor(() => expect(ran.status).toBe("starting"));
+    await vi.waitFor(() => expect(cut.status).toBe("starting"));
+    expect(rest.status).toBe("dormant");
+    expect(updateNote(cut.key)).toBe("Stopped for the restart");
+    expect(updateNote(ran.key)).toBeNull();
+  });
+
+  it("takes a conversation up again with a line in its thread, once the core says it runs it no longer", async () => {
+    onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true, cut: true })], null);
+    stop = reopen();
+    const [talk] = forProject(A);
+    await vi.waitFor(() => expect(talk.status).toBe("starting"));
+    await vi.waitFor(() => expect(lines(talk.key)).toEqual(["Stopped for the restart"]));
+    expect(updateNote(talk.key)).toBe("Stopped for the restart");
+  });
+
+  it("says the update where the app came back on another version", async () => {
+    app.version = "0.9.5";
+    onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true, cut: true })], null);
+    stop = reopen();
+    const [talk] = forProject(A);
+    await vi.waitFor(() => expect(lines(talk.key)).toEqual(["Stopped for the update · restarted with Chord 0.9.5"]));
+    expect(updateNote(talk.key)).toBe("Stopped for the update");
+    flushSync();
+    expect((JSON.parse(localStorage.getItem(KEY)!) as { version: string }).version).toBe("0.9.5");
+  });
+
+  it("starts nothing when only the window was reloaded", async () => {
+    sessionStorage.setItem("chord.started", "1");
+    onRecord([entry(A, "ran", { ran: true })], null);
+    stop = reopen();
+    const [ran] = forProject(A);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(ran.status).toBe("dormant");
+  });
+
+  it("leaves a session on another machine to its daemon", async () => {
+    onRecord([entry("ssh://ada@box/home/ada/api", "far", { ran: true })], null);
+    workspace.open.push(repo("ssh://ada@box/home/ada/api"));
+    stop = reopen();
+    const [far] = forProject("ssh://ada@box/home/ada/api");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(far.status).toBe("dormant");
   });
 });
