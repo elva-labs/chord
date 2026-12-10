@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
-import { appEnding, reopen, settleWhen, startup } from "$lib/reopen.svelte";
+import { appEnding, decided, newerVersion, reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import { conversationOf, resetIntegrated } from "$lib/integrated.svelte";
 import { updateNote } from "$lib/reconnect.svelte";
 import {
@@ -57,7 +57,7 @@ const snapshots = vi.hoisted(() => ({
 }));
 
 /** The version the core says the app is. */
-const app = vi.hoisted(() => ({ version: "0.9.4" }));
+const app = vi.hoisted(() => ({ version: "0.9.4", run: "run-1" }));
 
 const spawned: SpawnOptions[] = [];
 /** The ptys on other machines taken up again, and the ones a machine no
@@ -92,7 +92,7 @@ vi.mock("$lib/core", () => ({
       }
       return { path, name: path, repository: path, isGit: true };
     },
-    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64" }),
+    aboutInfo: async () => ({ version: app.version, os: "macOS", arch: "arm64", run: app.run }),
     transcripts: async () => [],
     transcriptsMany: async (projects: string[]) => projects.map(() => []),
   }),
@@ -1104,18 +1104,29 @@ describe("after the app restarts", () => {
     ...more,
   });
 
-  function onRecord(open: object[], active: string | null, version = "0.9.4") {
-    localStorage.setItem(KEY, JSON.stringify({ open, active, version }));
+  /** The record as the app left it, under a run of the app before this
+      one unless it says. */
+  function onRecord(open: object[], active: string | null, version = "0.9.4", run = "run-before") {
+    localStorage.setItem(KEY, JSON.stringify({ open, active, version, run }));
   }
 
   /** The thread's quiet lines, in order. */
   const lines = (key: string) =>
     conversationOf(key).entries.flatMap((one) => (one.kind === "reread" ? [one.text] : []));
 
+  /** What the record says ran, by id. */
+  const ranOnRecord = () =>
+    Object.fromEntries(
+      (record().open as unknown as { id: string; ran?: boolean; cut?: boolean }[]).map((one) => [
+        one.id,
+        [one.ran, one.cut],
+      ]),
+    );
+
   beforeEach(() => {
     resetIntegrated();
-    sessionStorage.clear();
     app.version = "0.9.4";
+    app.run = "run-now";
   });
 
   it("records which sessions here ran and which were on a turn, and not those at rest or on another machine", () => {
@@ -1126,15 +1137,38 @@ describe("after the app restarts", () => {
     const waiting = live(B, "waiting");
     waiting.needs = "permission";
     const there = create("ssh://ada@box/home/ada/api", "far");
-      started(there.key, "ssh://ada@box#pty-1", "far");
+    started(there.key, "ssh://ada@box#pty-1", "far");
     flushSync();
-    const by = Object.fromEntries(
-      (record().open as unknown as { id: string; ran?: boolean; cut?: boolean }[]).map((one) => [one.id, one]),
-    );
-    expect([by.idle.ran, by.idle.cut]).toEqual([true, undefined]);
-    expect([by.busy.ran, by.busy.cut]).toEqual([true, true]);
-    expect([by.waiting.ran, by.waiting.cut]).toEqual([true, true]);
-    expect(by.far?.ran).toBeUndefined();
+    const by = ranOnRecord();
+    expect(by.idle).toEqual([true, undefined]);
+    expect(by.busy).toEqual([true, true]);
+    expect(by.waiting).toEqual([true, true]);
+    expect(by.far).toEqual([undefined, undefined]);
+  });
+
+  it("records a session ended before the quit as not running", () => {
+    stop = reopen();
+    live(A, "done");
+    flushSync();
+    expect(ranOnRecord().done).toEqual([true, undefined]);
+    ended({ id: "pty-done", code: 0, clean: true });
+    flushSync();
+    expect(ranOnRecord().done?.[0]).toBeUndefined();
+  });
+
+  it("records a running session with no id yet as having nothing to take up", () => {
+    stop = reopen();
+    const fresh = create(A, null, "antigravity" as HarnessId);
+    started(fresh.key, "pty-agy", null);
+    flushSync();
+    expect(record().open).toEqual([expect.objectContaining({ id: null })]);
+    expect((record().open as unknown as { ran?: boolean }[]).map((one) => one.ran)).toEqual([undefined]);
+  });
+
+  it("writes the core's run on the record once it is known", async () => {
+    stop = reopen();
+    live(A, "one");
+    await vi.waitFor(() => expect((record() as unknown as { run?: string }).run).toBe("run-now"));
   });
 
   it("keeps the record as it was once the app ends, while the sessions it stops end", () => {
@@ -1152,40 +1186,131 @@ describe("after the app restarts", () => {
     stop = reopen();
     const [ran, rest] = forProject(A);
     const [cut] = forProject(B);
-    await vi.waitFor(() => expect(ran.status).toBe("starting"));
-    await vi.waitFor(() => expect(cut.status).toBe("starting"));
+    await decided();
+    expect(ran.status).toBe("starting");
+    expect(cut.status).toBe("starting");
     expect(rest.status).toBe("dormant");
     expect(updateNote(cut.key)).toBe("Stopped for the restart");
     expect(updateNote(ran.key)).toBeNull();
+  });
+
+  it("starts the one on screen first, then the rest a few at a time as each comes up", async () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    onRecord(
+      ids.map((id) => entry(A, id, { ran: true })),
+      "e",
+    );
+    stop = reopen();
+    const rows = forProject(A);
+    const shown = rows.find((row) => row.id === "e")!;
+    expect(activeSession()?.key).toBe(shown.key);
+    await decided();
+    const starting = () => rows.filter((row) => row.status === "starting").map((row) => row.id);
+    // The one on screen does not wait its turn behind the rest.
+    expect(starting()).toEqual(["a", "b", "c", "e"]);
+    rows[0].status = "running";
+    flushSync();
+    await vi.waitFor(() => expect(starting()).toEqual(["b", "c", "e"]));
+    shown.status = "running";
+    flushSync();
+    await vi.waitFor(() => expect(starting()).toEqual(["b", "c", "d"]));
+  });
+
+  it("goes on to the next where one is slow to come up", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      onRecord(
+        ["a", "b", "c", "d"].map((id) => entry(A, id, { ran: true })),
+        null,
+      );
+      stop = reopen();
+      const rows = forProject(A);
+      await decided();
+      expect(rows[3].status).toBe("dormant");
+      vi.advanceTimersByTime(10_000);
+      expect(rows[3].status).toBe("starting");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps on record what ran until it is taken up, so another end before then loses nothing", async () => {
+    snapshots.answer = () => Promise.reject(new Error("Reconnecting to the core."));
+    onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true, cut: true })], null);
+    stop = reopen();
+    const [talk] = forProject(A);
+    await decided();
+    flushSync();
+    expect(talk.status).toBe("dormant");
+    expect(ranOnRecord().talk).toEqual([true, true]);
   });
 
   it("takes a conversation up again with a line in its thread, once the core says it runs it no longer", async () => {
     onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true, cut: true })], null);
     stop = reopen();
     const [talk] = forProject(A);
-    await vi.waitFor(() => expect(talk.status).toBe("starting"));
-    await vi.waitFor(() => expect(lines(talk.key)).toEqual(["Stopped for the restart"]));
+    await decided();
+    expect(talk.status).toBe("starting");
+    expect(lines(talk.key)).toEqual(["Stopped for the restart"]);
     expect(updateNote(talk.key)).toBe("Stopped for the restart");
   });
 
-  it("says the update where the app came back on another version", async () => {
+  it("says the update where the app came back on a newer version", async () => {
     app.version = "0.9.5";
     onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true, cut: true })], null);
     stop = reopen();
     const [talk] = forProject(A);
-    await vi.waitFor(() => expect(lines(talk.key)).toEqual(["Stopped for the update · restarted with Chord 0.9.5"]));
+    await decided();
+    expect(lines(talk.key)).toEqual(["Stopped for the update · restarted with Chord 0.9.5"]);
     expect(updateNote(talk.key)).toBe("Stopped for the update");
     flushSync();
     expect((JSON.parse(localStorage.getItem(KEY)!) as { version: string }).version).toBe("0.9.5");
   });
 
-  it("starts nothing when only the window was reloaded", async () => {
-    sessionStorage.setItem("chord.started", "1");
+  it("says the restart where the app came back on an older version", async () => {
+    app.version = "1.0.0";
+    onRecord([entry(A, "talk", { kind: "integrated", handle: "h-talk", ran: true })], null, "1.0.1-beta.2");
+    stop = reopen();
+    const [talk] = forProject(A);
+    await decided();
+    expect(lines(talk.key)).toEqual(["Stopped for the restart"]);
+  });
+
+  it("tells a newer version from an older one, a release after its pre-releases", () => {
+    expect(newerVersion("0.9.4", "0.9.5")).toBe("0.9.5");
+    expect(newerVersion("0.9.10", "0.9.9")).toBeNull();
+    expect(newerVersion("1.0.0-beta.4", "1.0.0")).toBe("1.0.0");
+    expect(newerVersion("1.0.0", "1.0.0-beta.4")).toBeNull();
+    expect(newerVersion("1.0.0-beta.4", "1.0.0-beta.10")).toBe("1.0.0-beta.10");
+    expect(newerVersion("0.9.4", "0.9.4")).toBeNull();
+    expect(newerVersion(null, "0.9.4")).toBeNull();
+  });
+
+  it("starts nothing when only the window was reloaded, and no longer keeps the claim", async () => {
+    onRecord([entry(A, "ran", { ran: true })], null, "0.9.4", "run-now");
+    stop = reopen();
+    const [ran] = forProject(A);
+    await decided();
+    flushSync();
+    expect(ran.status).toBe("dormant");
+    expect(ranOnRecord().ran).toEqual([undefined, undefined]);
+  });
+
+  it("starts nothing where the core does not say its run", async () => {
+    app.run = "";
     onRecord([entry(A, "ran", { ran: true })], null);
     stop = reopen();
     const [ran] = forProject(A);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await decided();
     expect(ran.status).toBe("dormant");
+  });
+
+  it("does not start a row that had nothing to resume", async () => {
+    onRecord([entry(A, null as unknown as string, { ran: true })], null);
+    stop = reopen();
+    const [fresh] = forProject(A);
+    await decided();
+    expect(fresh.status).toBe("dormant");
   });
 
   it("leaves a session on another machine to its daemon", async () => {
@@ -1193,7 +1318,7 @@ describe("after the app restarts", () => {
     workspace.open.push(repo("ssh://ada@box/home/ada/api"));
     stop = reopen();
     const [far] = forProject("ssh://ada@box/home/ada/api");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await decided();
     expect(far.status).toBe("dormant");
   });
 });

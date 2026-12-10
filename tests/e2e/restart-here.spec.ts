@@ -42,8 +42,10 @@ async function quitWith(page: Page, version = "1.0.0-test") {
   const items = Object.fromEntries(Object.entries(said).map(([id, words]) => [id, transcript(at, words)]));
   await page.addInitScript(
     ({ project, version, items }) => {
-      // Only the app's start brings them back, not a reload of its window.
-      if (sessionStorage.getItem("chord.started") !== null) return;
+      // The record as the app left it, before this run of it: a reload
+      // reads what this run wrote since.
+      if (sessionStorage.getItem("test.quit") !== null) return;
+      sessionStorage.setItem("test.quit", "1");
       const row = (id: string, more: object) => ({
         project,
         id,
@@ -80,9 +82,9 @@ test.describe("after Chord restarts here", () => {
     await quitWith(page);
     await page.goto("/");
 
-    // Both that ran are resumed; the one at rest is not.
-    await expect.poll(() => resumed(page)).toEqual(expect.arrayContaining(["auth", "docs"]));
-    expect(await resumed(page)).not.toContain("rest");
+    // Both that ran are resumed, each once, the one on screen too; the
+    // one at rest is not.
+    await expect.poll(async () => (await resumed(page)).sort()).toEqual(["auth", "docs"]);
 
     // On screen: what it said before, the line, then where this run began.
     const shown = thread(page);
@@ -112,5 +114,44 @@ test.describe("after Chord restarts here", () => {
     await page.goto("/");
     await expect(thread(page).getByTestId("read-again")).toHaveText("Stopped for the update · restarted with Chord 1.0.0-test");
     await expect(page.getByTestId("session-away")).toHaveText(["Stopped for the update", "Stopped for the update"]);
+  });
+
+  test("a reload of the window starts nothing again", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] }, keepIntegrated: true });
+    await quitWith(page);
+    await page.goto("/");
+    await expect.poll(async () => (await resumed(page)).sort()).toEqual(["auth", "docs"]);
+    await expect(thread(page).getByTestId("read-again")).toHaveText("Stopped for the restart");
+
+    await page.reload();
+    // Taken up where the core still runs them, not started again.
+    await expect(thread(page).getByTestId("user-message").first()).toBeVisible();
+    await expect(page.getByTestId("composer-input").filter({ visible: true })).toBeEditable();
+    expect(await resumed(page)).toEqual([]);
+  });
+
+  test("keeps on record what ran as the app ends, while the sessions it stops end", async ({ page }) => {
+    await installFakeCore(page, { open: [PROJECT], settings: { integrated: ["claude-code"] } });
+    await quitWith(page);
+    await page.goto("/");
+    await expect.poll(async () => (await resumed(page)).sort()).toEqual(["auth", "docs"]);
+    const ran = () =>
+      page.evaluate(() =>
+        (JSON.parse(localStorage.getItem("chord.open")!) as { open: { id: string; ran?: boolean }[] }).open
+          .filter((one) => one.ran === true)
+          .map((one) => one.id)
+          .sort(),
+      );
+    await expect.poll(ran).toEqual(["auth", "docs"]);
+
+    // The app ends: it says so, then stops each session.
+    await page.evaluate(() => {
+      (window as unknown as { __appEnding: () => void }).__appEnding();
+      const fake = (window as unknown as { __integrated: { end(id: string): void } }).__integrated;
+      fake.end("int-1");
+      fake.end("int-2");
+    });
+    await expect(page.getByTestId("session-ended").filter({ visible: true })).toBeVisible();
+    expect(await ran()).toEqual(["auth", "docs"]);
   });
 });

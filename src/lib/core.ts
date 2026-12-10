@@ -298,6 +298,8 @@ export interface AboutInfo {
   commit: string | null;
   /** The system's version, as `27.2`, when it can be read. */
   osVersion: string | null;
+  /** This run of the app, the same for every call until it quits. */
+  run: string;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -5214,7 +5216,7 @@ const detachedCore: Core = {
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
   },
   async pickProject() {
     return null;

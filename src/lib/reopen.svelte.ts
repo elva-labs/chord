@@ -1,3 +1,4 @@
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { core, type HarnessId } from "$lib/core";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
@@ -52,13 +53,14 @@ import {
  * its name, as the sessions keep it by id; the one the restore puts on
  * screen is not read by being put there.
  *
- * A session here that ran as Chord quit, or as it closed without quitting,
- * is taken up again by itself when the app starts, as Resume would, where
- * a row left at rest waits to be selected. Its thread says it stopped for
- * the restart, or for the update where the app came back on another
- * version, and a row whose turn the quit cut short says so until it is
- * opened. Its shells are not started again. A window reloaded while the
- * app runs takes up what the core still runs instead, and starts nothing.
+ * A session here that ran when the app quit or stopped unexpectedly is
+ * taken up again by itself when the app starts, as Resume would, where a
+ * row left at rest waits to be selected: the one on screen first, then the
+ * rest a few at a time. Its thread says it stopped for the restart, or for
+ * the update where the app came back on a newer version, and a row whose
+ * turn the quit cut short says so until it is opened. Its shells are not
+ * started again. A window reloaded while the app runs takes up what the
+ * core still runs instead, and starts nothing.
  * While the app ends, the record stays as it was when the end began, as
  * the sessions it stops end.
  */
@@ -281,23 +283,31 @@ function isOpenEntry(entry: unknown): entry is Open {
   );
 }
 
-/** What was on record at the last quit, with the version of the app
-    that wrote it where it said. A corrupt record is nothing open. */
-function read(): { open: Open[]; active: string | null; version: string | null } {
+/** The app as it wrote the record: its version and its run, where the
+    record says them. */
+interface Writer {
+  version: string | null;
+  run: string | null;
+}
+
+/** What was on record at the last quit, with the app that wrote it. A
+    corrupt record is nothing open. */
+function read(): { open: Open[]; active: string | null } & Writer {
+  const none = { open: [], active: null, version: null, run: null };
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw === null) return { open: [], active: null, version: null };
+    if (raw === null) return none;
     const stored: unknown = JSON.parse(raw);
-    if (typeof stored !== "object" || stored === null)
-      return { open: [], active: null, version: null };
-    const { open, active, version } = stored as Record<string, unknown>;
+    if (typeof stored !== "object" || stored === null) return none;
+    const { open, active, version, run } = stored as Record<string, unknown>;
     return {
       open: Array.isArray(open) ? open.filter(isOpenEntry) : [],
       active: typeof active === "string" ? active : null,
       version: typeof version === "string" ? version : null,
+      run: typeof run === "string" ? run : null,
     };
   } catch {
-    return { open: [], active: null, version: null };
+    return none;
   }
 }
 
@@ -305,27 +315,20 @@ function read(): { open: Open[]; active: string | null; version: string | null }
     of its own, what waits on the user in each row: a version before writes
     the record without it, which tells the next start that what is kept of
     the rows' waiting is older than the rows. */
-function write(open: Open[], active: string | null, version: string | null) {
+function write(open: Open[], active: string | null, { version, run }: Writer) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ open, active, waiting: true, ...(version === null ? {} : { version }) }));
+    localStorage.setItem(
+      KEY,
+      JSON.stringify({
+        open,
+        active,
+        waiting: true,
+        ...(version === null ? {} : { version }),
+        ...(run === null ? {} : { run }),
+      }),
+    );
   } catch {
     // Non-fatal: the sessions do not come back after a restart.
-  }
-}
-
-/** Where this window keeps that the app has started it before, which a
-    reload of the window keeps and a start of the app does not. */
-const STARTED_KEY = "chord.started";
-
-/** Whether this is the app's start rather than a reload of its window,
-    which the next call no longer is. */
-function appStarting(): boolean {
-  try {
-    const first = sessionStorage.getItem(STARTED_KEY) === null;
-    sessionStorage.setItem(STARTED_KEY, "1");
-    return first;
-  } catch {
-    return false;
   }
 }
 
@@ -337,15 +340,61 @@ export function appEnding() {
   ending = true;
 }
 
-/** The app's version, once the core says it. */
-const app = $state<{ version: string | null }>({ version: null });
+/** The app's version and run, once the core says them. */
+const app = $state<{ version: string | null; run: string | null }>({ version: null, run: null });
 
-/** Whether a row on record ran here, so the next start takes it up. */
+/** What the record said ran of the rows this start takes up and has not
+    yet: they stay on record as running until each is started or let be,
+    so an app that ends again meanwhile takes them up on its next start. */
+const owed = new SvelteMap<string, { ran?: true; cut?: true }>();
+
+/** Whether a row on record ran here, so the next start takes it up. One
+    with no id has nothing to resume. */
 function ranHere(session: Session): { ran?: true; cut?: true } {
-  if (hostOf(session.project) !== null) return {};
+  if (hostOf(session.project) !== null || session.id === null) return {};
+  if (session.status === "dormant") return owed.get(session.key) ?? {};
   if (session.status !== "starting" && session.status !== "running") return {};
   return midTurn(session) ? { ran: true, cut: true } : { ran: true };
 }
+
+/** The version the app came back on where it is newer than `was`, or null
+    for the same version or an older one, as a release taking over from a
+    pre-release of the next. */
+export function newerVersion(was: string | null, now: string | null): string | null {
+  if (was === null || now === null || was === now) return null;
+  const parts = (version: string) => {
+    const [main, pre] = version.split("-", 2) as [string, string | undefined];
+    return { main: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
+  };
+  const a = parts(was);
+  const b = parts(now);
+  for (let i = 0; i < Math.max(a.main.length, b.main.length); i++) {
+    const diff = (b.main[i] ?? 0) - (a.main[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? now : null;
+  }
+  // The same release: a pre-release comes before the release itself.
+  if (a.pre === undefined) return null;
+  if (b.pre === undefined) return now;
+  return b.pre.localeCompare(a.pre, undefined, { numeric: true }) > 0 ? now : null;
+}
+
+/** Each row the start may take up, settled once it is known whether it
+    is taken up. */
+let deciding: Promise<void>[] = [];
+
+/** Settles once the start has decided, for each row on record that ran,
+    whether it is taken up. */
+export function decided(): Promise<void> {
+  return Promise.all(deciding).then(() => {});
+}
+
+/** How many sessions the start takes up at once, after the one on screen:
+    the next starts as one of them is up. */
+const AT_ONCE = 3;
+
+/** How long a session taken up holds its place before the next starts
+    anyway, where it is slow to come up. */
+const HOLD_MS = 10_000;
 
 /** Whether the window has settled on what is on screen as it starts: the
     projects on this machine are back, with the sessions that were open in
@@ -379,34 +428,69 @@ export function reopen(
   /** The chats folder once it is known, which is the same. */
   chatsFolder: Promise<string | null> | null = null,
 ): () => void {
-  const { open, active, version: was } = read();
+  const { open, active, version: was, run: wrote } = read();
   ending = false;
-  const starting = appStarting();
-  const version = Promise.resolve()
+  owed.clear();
+  deciding = [];
+  // The app started since the record was written where the core's run is
+  // another; a reload of the window finds its own. Where the core does not
+  // say, nothing is started.
+  const about = Promise.resolve()
     .then(() => core().aboutInfo())
     .then(
-      (about) => {
-        app.version = about.version;
-        return about.version;
+      ({ version, run }) => {
+        app.version = version;
+        app.run = run === "" ? null : run;
+        return { to: newerVersion(was, version), starting: app.run !== null && app.run !== wrote };
       },
-      () => null,
+      () => ({ to: null, starting: false }),
     );
-  // The version it came back on, where it changed since the quit.
-  const to = version.then((now) => (was !== null && now !== null && now !== was ? now : null));
+  // Taken up a few at a time, the next as one is up. The one on screen
+  // does not wait its turn.
+  type Owed = { key: string; to: string | null; cut: boolean };
+  const queue: Owed[] = [];
+  const up = new SvelteSet<string>();
+  const begin = (one: Owed) => {
+    owed.delete(one.key);
+    const row = byKey(one.key);
+    // The row on screen may have started meanwhile, as it would have
+    // anyway; one closed or ended meanwhile is left as it is.
+    if (row === null || (row.status !== "dormant" && row.status !== "starting" && row.status !== "running")) return;
+    stoppedForRestart(row.key, one.to, one.cut, row.kind === "integrated");
+    wake(row.key);
+    if (byKey(one.key)?.status !== "starting") return;
+    up.add(one.key);
+    timers.push(setTimeout(() => done(one.key), HOLD_MS));
+  };
+  const next = () => {
+    while (!stopped && up.size < AT_ONCE && queue.length > 0) begin(queue.shift()!);
+  };
+  const done = (key: string) => {
+    if (up.delete(key)) next();
+  };
+  const timers: ReturnType<typeof setTimeout>[] = [];
   // A session here that ran as the app quit is taken up again as Resume
   // would, once nothing runs of it any more: after a reload what the core
   // still runs is taken up instead, and nothing is started.
   const takeUp = (row: Session, entry: Open, attached: Promise<unknown> | null) => {
-    if (!starting || entry.ran !== true || hostOf(entry.project) !== null) return;
-    void Promise.all([attached, to]).then(([how, version]) => {
-      if (how !== null && how !== "gone") return;
-      // The row on screen may have started meanwhile, as it would have
-      // anyway; one closed or ended meanwhile is left as it is.
-      const now = byKey(row.key);
-      if (now === null || (now.status !== "dormant" && now.status !== "starting" && now.status !== "running")) return;
-      stoppedForRestart(row.key, version, entry.cut === true, row.kind === "integrated");
-      wake(row.key);
+    if (entry.ran !== true || entry.id === null || hostOf(entry.project) !== null) return;
+    owed.set(row.key, entry.cut === true ? { ran: true, cut: true } : { ran: true });
+    const decision = Promise.all([attached, about]).then(([how, { to, starting }]) => {
+      if (stopped) return;
+      // The core could not say: the row stays owed, for the next start.
+      if (how === "failed") return;
+      if (!starting || (how !== null && how !== "gone")) {
+        owed.delete(row.key);
+        return;
+      }
+      const one = { key: row.key, to, cut: entry.cut === true };
+      if (activeSession()?.key === row.key) begin(one);
+      else {
+        queue.push(one);
+        next();
+      }
     });
+    deciding.push(decision);
   };
   // What an earlier version kept of an open session's starts under the
   // folder it called from is that session's from here.
@@ -514,8 +598,16 @@ export function reopen(
   }
 
   const stop = $effect.root(() => {
+    // A session taken up is up once it no longer starts, and the next
+    // starts in its place.
     $effect(() => {
-      const version = app.version;
+      const settled = [...up].filter((key) => byKey(key)?.status !== "starting");
+      if (settled.length > 0) queueMicrotask(() => settled.forEach(done));
+    });
+    $effect(() => {
+      // Until the core says its run, the record keeps the run it was
+      // written under, so a reload meanwhile is not taken for a start.
+      const writer = { version: app.version, run: app.run ?? wrote };
       if (ending) return;
       const shown = activeSession()?.id ?? null;
       // While the session on screen at the quit waits for its machine and
@@ -548,13 +640,14 @@ export function reopen(
           ...held,
         ],
         kept ? active : shown,
-        version,
+        writer,
       );
       writeShells([...keptShells(), ...heldShells]);
     });
   });
   return () => {
     stopped = true;
+    for (const timer of timers) clearTimeout(timer);
     stop();
   };
 }
