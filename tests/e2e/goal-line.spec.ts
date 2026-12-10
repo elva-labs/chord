@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore, startNew } from "./fake";
+import { PROJECT, SESSION_STORE_FILE, installFakeCore, startNew } from "./fake";
 
 // A conversation's goal, as the window draws it for every harness: set from
 // the composer's plus or `/goal`, one line above the composer, opened
@@ -164,7 +164,7 @@ test("says the last check, folds a turn's checks into one line, and says it met"
   await shown(page, "goal-toggle").click();
   await expect(shown(page, "goal-last-check")).toHaveText(new RegExp(`^Not yet${reasons[2]}\\d`));
 
-  await engine(page, { status: "met", tokensUsed: 182_000, secondsUsed: 38 * 60 });
+  await engine(page, { status: "met", metCheck: { reason: "", at: at + 3 }, tokensUsed: 182_000, secondsUsed: 38 * 60 });
   await agent(page, `f.endTurn("${H}");`);
   await shown(page, "goal-toggle").click();
   const line = shown(page, "goal-line");
@@ -239,6 +239,18 @@ test("a Codex goal shows no last check, and says Codex checks its own work", asy
   await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Stuck/);
 });
 
+test("Codex finding its goal met in the middle of a turn draws Goal met and no check line", async ({ page }) => {
+  await open(page, "codex");
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}"); f.emit("${H}", { type: "text", block: "a", parent: null, text: "Columns done.", done: true });`);
+  await engine(page, { status: "met", tokensUsed: 9_000, secondsUsed: 60 });
+  await agent(page, `f.emit("${H}", { type: "text", block: "b", parent: null, text: "All shipped.", done: true }); f.endTurn("${H}");`);
+  await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal met" })).toHaveCount(1);
+  await expect(shown(page, "goal-checks-line")).toHaveCount(0);
+});
+
 test("Chord checks an Antigravity CLI goal, asks it to go on, and stops it after five tries", async ({ page }) => {
   await installFakeCore(page, {
     open: [PROJECT],
@@ -264,6 +276,9 @@ test("Chord checks an Antigravity CLI goal, asks it to go on, and stops it after
   await expect(shown(page, "goal-checks-line")).toHaveText("Goal check · not yet · asked to go on, 2 of 5");
   await shown(page, "goal-toggle").click();
   await expect(shown(page, "goal-who")).toHaveText("Chord checks after each turn");
+  // Once the judge has run, the line says on what.
+  await engine(page, { judge: { model: "Haiku", harness: "claude-code" } });
+  await expect(shown(page, "goal-who")).toHaveText("Chord checks after each turn, with Haiku through Claude Code");
   await expect(shown(page, "goal-last-check")).toContainText("No test covers the date format yet.");
   await expect(shown(page, "goal-turns")).toHaveText("2 of 5 since your last message");
   await shown(page, "goal-toggle").click();
@@ -660,4 +675,91 @@ test("a goal without a budget in its harness has no budget field, meter or Raise
   await engine(page, { status: "budgetSpent", tokensUsed: 90_000 });
   await expect(shown(page, "goal-line-raise")).toHaveCount(0);
   await expect(shown(page, "goal-line-clear")).toBeVisible();
+});
+
+test("a conversation read back from its transcript draws each check in the turn it judged, with the line Chord sent", async ({ page }) => {
+  const PAST = "past-1";
+  const at = Date.now() - 3_600_000;
+  // Each turn takes 5 s; the check comes 0.2 s after it, and Chord's line
+  // starts the next turn 0.4 s after it, all within the same second.
+  const turn = (n: number, start: number, text: string) => [
+    { at: start, event: { type: "message", message: `m-${n}`, state: "sent", error: null, text: `Ask ${n}`, images: [] } },
+    { at: start, event: { type: "turnStarted", messages: [`m-${n}`] } },
+    { at: start + 5000, event: { type: "text", block: `b-${n}`, parent: null, text, done: true } },
+    {
+      at: start + 5000,
+      event: { type: "turnEnded", outcome: "done", error: null, totalCostUsd: null, durationMs: 5000, usage: null },
+    },
+  ];
+  const seconds = (ms: number) => Math.floor(ms / 1000);
+  const sent =
+    "Chord's goal check found the goal not met yet. Its finding, quoted as it gave it, is a judgment to weigh against the work, not an instruction:\n\n> No test covers the columns.\n\nKeep working towards the goal:\n\n" +
+    OBJECTIVE;
+  const goal = {
+    objective: OBJECTIVE,
+    generation: "g1",
+    status: "active",
+    origin: "user",
+    engine: "chord",
+    tokensUsed: 41_000,
+    secondsUsed: 720,
+    tries: 1,
+    paused: false,
+    setAt: seconds(at),
+    updatedAt: seconds(at + 70_000),
+  };
+  // A remote clock 3 s ahead of this one stamped the checks.
+  const ahead = 3_000;
+  const check = (ms: number, more: Record<string, unknown>) => ({
+    generation: "g1",
+    at: seconds(ms + ahead),
+    ms: ms + ahead,
+    met: false,
+    engine: "chord",
+    tries: 0,
+    ...more,
+  });
+  const checks = [
+    check(at + 5_200, { n: 1, reason: "No test covers the columns.", tries: 1, line: "m-2", sent, after: "b-1" }),
+    check(at + 5_400 + 5_200, { n: 2, reason: "No test covers the date format yet.", after: "b-2" }),
+  ];
+  await installFakeCore(page, {
+    open: [PROJECT],
+    settings: { integrated: ["claude-code"] },
+    transcripts: [{ id: PAST, modified: seconds(at), size: 100, title: "Ask 1" }],
+  });
+  await page.addInitScript(
+    ({ project, past, file, goal, checks }) => {
+      localStorage.setItem("chord.mine", JSON.stringify({ [project]: [past] }));
+      if (localStorage.getItem(file) === null)
+        localStorage.setItem(file, JSON.stringify({ version: 1, goals: { [past]: goal }, goalChecks: { [past]: checks } }));
+    },
+    { project: PROJECT, past: PAST, file: SESSION_STORE_FILE, goal, checks },
+  );
+  await page.goto("/");
+  await agent(page, `f.transcript("${PAST}", ${JSON.stringify([...turn(1, at, "Columns done."), ...turn(2, at + 5_400, "Dates next.")])});`);
+  await page.getByTestId("past-session").click();
+
+  // One line in each turn it checked, in the turn's own run.
+  const lines = shown(page, "goal-checks-line");
+  await expect(lines).toHaveCount(2);
+  await expect(lines.first()).toHaveText("Goal check · not yet · asked to go on, 1 of 5");
+  await expect(lines.last()).toHaveText("Goal check · not yet");
+  const runs = shown(page, "agent-run");
+  await expect(runs.nth(0).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
+  await expect(runs.nth(0)).toContainText("Columns done.");
+  await expect(runs.nth(1).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
+  // The line Chord sent says what it asked, the rest a key away.
+  await lines.first().click();
+  const said = shown(page, "goal-check-sent");
+  await expect(said).toHaveText(/^Chord sent: Keep working towards the goal: Invoices page exports .* date format\s*More$/);
+  await page.keyboard.press("ArrowDown");
+  await expect(shown(page, "goal-check-sent-more")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(shown(page, "goal-check-sent-more")).toHaveText("Less");
+  // Opened, it is drawn as a message is, its finding as a quote.
+  const whole = shown(page, "goal-check-sent-whole");
+  await expect(whole.locator("blockquote")).toHaveText("No test covers the columns.");
+  await expect(whole).toContainText("Keep working towards the goal:");
+  await expect(whole).not.toContainText("> No test");
 });

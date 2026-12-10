@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use crate::adapter::{prepare_process, process, CODEX_HOME_VAR};
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
-use crate::judge::{RunCtx, Runner};
+use crate::judge::{Ran, RunCtx, Runner};
 use crate::short_lived::{Gone, Line, ShortLived};
 
 /// How long an account's catalog is kept before it is read again.
@@ -477,13 +477,18 @@ impl Runner for CodexJudge {
         policy: &str,
         prompt: &str,
         schema: &str,
-    ) -> Result<Value, String> {
+    ) -> Result<Ran, String> {
         let binary =
             find_on_path(ctx.vars, &CODEX_HARNESS.binary).ok_or("Codex is not on the PATH")?;
         let catalog = (self.catalog)(ctx)
             .map_err(|error| format!("Codex's models could not be read: {error}"))?;
         let entry = pick(ctx.models, &catalog)?;
         let model = entry["slug"].as_str().unwrap_or_default().to_string();
+        let named = entry["display_name"]
+            .as_str()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&model)
+            .to_string();
         let files = Files::new(ctx.folder)?;
         let (schema_file, catalog_file, answer_file) = (
             files.0.join("schema.json"),
@@ -517,7 +522,10 @@ impl Runner for CodexJudge {
             }
         }
         match std::fs::read_to_string(&answer_file) {
-            Ok(message) if !message.trim().is_empty() => answer_of(&message),
+            Ok(message) if !message.trim().is_empty() => answer_of(&message).map(|answer| Ran {
+                answer,
+                model: named,
+            }),
             _ => Err(said.unwrap_or_else(|| "Codex ended before it answered".into())),
         }
     }
@@ -704,7 +712,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             answer,
-            json!({"verdict": "impossible", "reason": "needs a key"})
+            Ran {
+                answer: json!({"verdict": "impossible", "reason": "needs a key"}),
+                model: "mini-1".into(),
+            }
         );
         let read =
             |end: &str| std::fs::read_to_string(format!("{}.{end}", seen.display())).unwrap();
