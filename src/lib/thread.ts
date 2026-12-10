@@ -136,10 +136,11 @@ export function startsSession(call: ToolCall): boolean {
 }
 
 /** A stretch of work in one line: how long, and what came of it. While it
-    runs, how long so far. */
+    runs, how long so far. Work done in a review says it reviewed. */
 export function workSummary(
   parts: (ToolCall | TextPart)[],
   now: number,
+  review = false,
 ): { running: boolean; head: string; detail: string } {
   const running = parts.some((part) => !part.done);
   const from = Math.min(...parts.map((part) => part.at));
@@ -201,8 +202,8 @@ export function workSummary(
       ? "Thinking"
       : `Thought for ${span(to - from)}`
     : running
-      ? `Working for ${span(to - from)}`
-      : `Worked for ${span(to - from)}`;
+      ? `${review ? "Reviewing" : "Working"} for ${span(to - from)}`
+      : `${review ? "Reviewed" : "Worked"} for ${span(to - from)}`;
   return { running, head, detail: said.join(", ") };
 }
 
@@ -470,6 +471,19 @@ function workbenchPhrase(
     }
     case "styles_write":
       return say("Writing Chord's stylesheet", "Wrote Chord's stylesheet", "write Chord's stylesheet");
+    case "harness_save": {
+      const manifest = (input as Record<string, unknown> | null)?.manifest;
+      const id = field(manifest, "id");
+      const changing = field(input, "replaces") !== null;
+      if (id === null) {
+        return changing
+          ? say("Changing a harness", "Changed a harness", "change a harness")
+          : say("Adding a harness", "Added a harness", "add a harness");
+      }
+      return changing
+        ? name("Changing the harness", "Changed the harness", "change the harness", shown(id))
+        : name("Adding the harness", "Added the harness", "add the harness", shown(id));
+    }
     case "git_status":
       return say("Checking the git status", "Checked the git status", "check the git status");
     case "git_log":
@@ -634,7 +648,8 @@ function runningWait(parts: Part[]): ToolCall | null {
 }
 
 /** What the agent is doing now, in a few words, or null when what it is
-    doing is in sight: text streaming in, or nothing at all. */
+    doing is in sight: text streaming in, or nothing at all. A review with
+    no step running says it reviews. */
 export function nowDoing(conversation: Conversation, parts: Part[]): string | null {
   if (conversation.open.length > 0) return "Waiting for your answer";
   if (conversation.interrupting) return "Stopping";
@@ -661,7 +676,7 @@ export function nowDoing(conversation: Conversation, parts: Part[]): string | nu
     return `Waiting on ${plural(subagents, "subagent")} to report`;
   if (turn === null && conversation.waiting.some((message) => message.state === "sent"))
     return "Starting";
-  return "Working";
+  return conversation.reviewing !== null ? "Reviewing" : "Working";
 }
 
 /** How a thread ends a sentence about earlier messages it could not draw:

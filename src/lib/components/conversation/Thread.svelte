@@ -21,6 +21,8 @@
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
   import Started from "./Started.svelte";
+  import ReviewCard from "./ReviewCard.svelte";
+  import type { ReviewTarget } from "$lib/core";
   import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
 
   /**
@@ -123,6 +125,14 @@
     /** The goal's lines: each change of it after the entry it followed, and
         its checks of a turn as one line at the turn's end. */
     goalLines?: GoalItem[];
+    /** What a review's card offers: writing a message asking to fix what
+        it found into the composer, and opening the changes it looked at,
+        for a review whose target the viewer shows. Absent where a thread
+        offers neither. */
+    reviews?: {
+      fix: (target: string) => void;
+      changes: (asked: ReviewTarget | null, target: string) => (() => void) | null;
+    };
   }
 
   let {
@@ -146,7 +156,29 @@
     onRun,
     agentSettings,
     goalLines = [],
+    reviews,
   }: Props = $props();
+
+  type ReviewEntry = Extract<Entry, { kind: "review" }>;
+  /** Each turn's review, by the turn. */
+  let reviewOf = $derived(
+    new Map(
+      conversation.entries.flatMap((entry) => (entry.kind === "review" ? [[entry.turn, entry] as const] : [])),
+    ),
+  );
+  /** A review the user stopped: its turn ended interrupted before the
+      agent wrote it. */
+  function stopped(review: ReviewEntry): boolean {
+    return review.review === null && conversation.turns[review.turn]?.outcome === "interrupted";
+  }
+  /** Whether a stopped review's line stands under its started line, as no
+      run of its turn draws anything to stand under. */
+  function stoppedUnderStart(review: ReviewEntry): boolean {
+    return (
+      stopped(review) &&
+      !conversation.entries.some((entry) => entry.kind === "agent" && entry.turn === review.turn && visible(entry))
+    );
+  }
 
   /** The goal's checks of each turn, by the agent entry they end. */
   let goalChecks = $derived(
@@ -670,6 +702,11 @@
     if (entry.kind !== "agent") return true;
     if (entry.parts.some(drawnPart) || entry.key === liveKey) return true;
     const turn = conversation.turns[entry.turn];
+    const review = reviewOf.get(entry.turn);
+    // A review's run draws its card, and a stopped review says so on a
+    // line of its own.
+    if (review !== undefined && lastOfTurn.has(entry.key))
+      return review.review !== null || turn?.outcome === "failed";
     return lastOfTurn.has(entry.key) && (turn?.outcome === "interrupted" || turn?.outcome === "failed");
   }
 
@@ -1334,6 +1371,7 @@
         {@const live = entry.key === liveKey}
         {@const doing = live ? nowDoing(conversation, entry.parts) : null}
         {@const as = workedAs.get(entry.turn)}
+        {@const review = lastOfTurn.has(entry.key) ? reviewOf.get(entry.turn) : undefined}
         <article class="msg agent" data-testid="agent-run" data-turn={entry.turn} data-copy-host="message">
           <header class="who" title={entry.at === null ? undefined : exactTime(entry.at)}>
             {#if entry.at !== null}<time class="said-at" datetime={new Date(entry.at).toISOString()}>{exactTime(entry.at)}</time>{/if}<i class="mark"></i>{#if as !== undefined}<b data-testid="agent-run-as"><Plain text={as} /></b><span
@@ -1343,13 +1381,24 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts parts={entry.parts} {root} onrun={onRun} />
+          <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} />
           <Started ids={startedIds(entry.parts)} />
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}
             <p class="now" data-testid="now"><span class="caret"></span><Plain text={doing} /></p>
           {/if}
-          {#if lastOfTurn.has(entry.key) && turn?.outcome === "interrupted"}
+          {#if review !== undefined && review.review !== null}
+            <ReviewCard
+              target={review.target}
+              review={review.review}
+              at={review.reviewedAt}
+              onfix={reviews === undefined ? undefined : () => reviews.fix(review.target)}
+              onchanges={reviews?.changes(review.asked, review.target) ?? undefined}
+            />
+          {/if}
+          {#if review !== undefined && turn?.outcome === "interrupted"}
+            <!-- A stopped review says so under the run, on a line of its own. -->
+          {:else if lastOfTurn.has(entry.key) && turn?.outcome === "interrupted"}
             <p class="outcome" data-testid="turn-outcome">Interrupted</p>
           {:else if lastOfTurn.has(entry.key) && turn?.outcome === "failed" && turn.limit !== null}
             <p class="outcome" data-testid="turn-outcome">Stopped at the usage limit</p>
@@ -1359,6 +1408,14 @@
             </p>
           {/if}
         </article>
+        {#if review !== undefined && stopped(review)}{@render reviewStopped(review)}{/if}
+      {:else if entry.kind === "review"}
+        <div class="divider goal review" title="Review started: {entry.target}" data-testid="review-started">
+          <Icon name="review" size={13} /><span><b>Review started</b>{#if entry.target !== ""}{" · "}<Plain
+                text={entry.target}
+              />{/if}</span><time class="num tm" datetime={new Date(entry.at).toISOString()}>{clock(entry.at)}</time>
+        </div>
+        {#if stoppedUnderStart(entry)}{@render reviewStopped(entry)}{/if}
       {:else if entry.kind === "command"}
         {@const command = conversation.commands[entry.command]}
         {#if command !== undefined}
@@ -1440,6 +1497,17 @@
   </button>
 {/if}
 </div>
+
+<!-- A review the user stopped, in the warm tone, when its turn ended. -->
+{#snippet reviewStopped(review: ReviewEntry)}
+  {@const at = conversation.turns[review.turn]?.endedAt ?? null}
+  <div class="divider goal w review-stopped" data-testid="review-stopped">
+    <Icon name="review-stop" size={13} /><span><b>Review stopped</b></span>{#if at !== null}<time
+        class="num tm"
+        datetime={new Date(at).toISOString()}>{clock(at)}</time
+      >{/if}
+  </div>
+{/snippet}
 
 {#snippet goalLine(line: GoalLine)}
   {@const tone = line.line === "met" ? "ok" : line.line === "stuck" || line.line === "stopped" || line.line === "budgetSpent" ? "w" : ""}
@@ -2419,6 +2487,20 @@
   .divider.goal.w :global(svg),
   .divider.goal.w b {
     color: var(--dormant);
+  }
+
+  /* A review's start keeps to one line, a long target cut short, its
+     time whole. */
+  .divider.review span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .divider.review .tm {
+    flex: none;
+    white-space: nowrap;
   }
 
   /* The goal's checks in a turn: one quiet line, opened on its checks. */

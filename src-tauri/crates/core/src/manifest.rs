@@ -36,7 +36,7 @@ use crate::models::ModelEntry;
 pub const FOLDER: &str = "harnesses";
 
 /// The extension a manifest's file has.
-const EXTENSION: &str = "toml";
+pub(crate) const EXTENSION: &str = "toml";
 
 /// The file under Chord's own folder that holds which manifests are on.
 /// It is kept outside the manifests' folder, so what arrives in that folder
@@ -44,7 +44,7 @@ const EXTENSION: &str = "toml";
 pub const SWITCHES: &str = "harness-switches.json";
 
 /// The largest manifest read. A manifest is a few dozen lines.
-const LARGEST: u64 = 64 * 1024;
+pub(crate) const LARGEST: u64 = 64 * 1024;
 
 /// The placeholders an argument template takes, each in the templates for
 /// one value.
@@ -157,7 +157,7 @@ fn escaped(text: &str) -> String {
 
 /// `text` from the file as an error quotes it: in backticks, which the
 /// settings draw as code, with each hidden character written as its code.
-fn code(text: &str) -> String {
+pub(crate) fn code(text: &str) -> String {
     format!("`{}`", escaped(text).replace('`', "'"))
 }
 
@@ -540,6 +540,12 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
     if !is_id(&id) {
         return Err(format!(
             "the id {} is not lowercase letters and digits in words joined by dashes",
+            code(&id)
+        ));
+    }
+    if is_device(&id) {
+        return Err(format!(
+            "the id {} is a name Windows keeps for a device, so its file cannot be written there; pick another",
             code(&id)
         ));
     }
@@ -1052,6 +1058,17 @@ fn is_id(id: &str) -> bool {
         })
 }
 
+/// Whether `id` is a name Windows keeps for a device, which opens the
+/// device for a file of that name whatever its extension.
+fn is_device(id: &str) -> bool {
+    matches!(id, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| {
+            id.strip_prefix(prefix).is_some_and(|digit| {
+                digit.len() == 1 && digit != "0" && digit.as_bytes()[0].is_ascii_digit()
+            })
+        })
+}
+
 /// Whether `binary` is a program's name a shell reads as one plain word:
 /// letters, digits and `._+-`, not beginning with `-`.
 fn is_program_name(binary: &str) -> bool {
@@ -1347,7 +1364,7 @@ pub fn found(home: &Path) -> Vec<Found> {
 }
 
 /// One manifest file, read.
-fn read_one(path: &Path) -> Found {
+pub(crate) fn read_one(path: &Path) -> Found {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1378,7 +1395,7 @@ fn read_one(path: &Path) -> Found {
 }
 
 /// The hash a switch keeps of a manifest's bytes.
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -1407,7 +1424,7 @@ pub fn switches(home: &Path) -> Switches {
 }
 
 /// Whether the switches turn on the manifest `found` as its bytes are now.
-fn is_on(switches: &Switches, found: &Found) -> bool {
+pub(crate) fn is_on(switches: &Switches, found: &Found) -> bool {
     let Ok(manifest) = &found.manifest else {
         return false;
     };
@@ -1445,12 +1462,17 @@ pub fn set(home: &Path, file: &str, on: bool, hash: Option<&str>) -> Result<(), 
             switches.on.remove(stem);
         }
     }
+    save_switches(home, &switches)
+}
+
+/// Writes the switches on the machine whose home is `home`.
+pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), String> {
     let path = switches_path(home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
     }
-    let text = serde_json::to_string_pretty(&switches).map_err(|error| error.to_string())?;
+    let text = serde_json::to_string_pretty(switches).map_err(|error| error.to_string())?;
     crate::hook::write_whole(&path, &format!("{text}\n"))
 }
 
@@ -1575,7 +1597,7 @@ pub fn list(
 
 /// The arguments a terminal template of `manifest` adds to a start, as the
 /// settings show them, where it has the template.
-fn template(
+pub(crate) fn template(
     manifest: Option<&Manifest>,
     pick: impl Fn(&Terminal) -> &Option<Vec<String>>,
 ) -> Option<String> {
@@ -1584,7 +1606,11 @@ fn template(
 
 /// Why a manifest that reads adds no harness: a built-in harness has its
 /// id, or another file gives the same id.
-fn taken(registry: &crate::adapter::Registry, manifest: &Manifest, files: usize) -> Option<String> {
+pub(crate) fn taken(
+    registry: &crate::adapter::Registry,
+    manifest: &Manifest,
+    files: usize,
+) -> Option<String> {
     if let Some(harness) = registry
         .adapter_for(&manifest.id)
         .filter(|harness| harness.source().is_none())
