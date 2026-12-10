@@ -1665,8 +1665,9 @@ reaches the command in one of three ways the call names:
   and `sudo -A` ask the helper. The helper fetches the value from the core
   over a socket in a private folder of that run, showing a token made for
   that run, which the command's environment holds. The core answers only a
-  process under the run's own shell, only a prompt that asks for a password
-  or a passphrase, and only once: every ask after the value was given is
+  process under the run's own shell, pinned as the channel's callers are,
+  that writes its question within five seconds, only a prompt that asks
+  for a password or a passphrase, and only once: every ask after the value was given is
   refused. A question about an unknown host key is refused rather than
   answered with the password, so ssh refuses a host that is not yet in
   `known_hosts`; connect to it once in a terminal first. The value is not
@@ -1702,19 +1703,36 @@ other processes of the same user can read that environment.
 Secret calls do not go through the request log the other tools write to,
 which any process of the user can write. Each core listens on a channel of
 its own, a socket in a private folder on macOS and Linux and a named pipe
-on Windows, and the agent's tool server reaches the core that started its
-harness there. The core asks the operating system which process called,
-and acts only for the session whose harness that process descends from;
-the call cannot name another session. So the agent of another session, a
-session an agent started, and any other process of the user can neither
-ask for nor use a session's secrets, nor put a card in front of the user. A
-secret call written to the request log is refused. What this does not
-cover: any process under the session's own harness, such as a command its
-agent runs, acts for that session; a process that can debug or inject code
-into the harness or the core can do whatever they can; and the machine's
-administrator can read any process's memory. On another machine, a process
-of the user that reaches the daemon's own socket can drive the sessions
-there as the window does.
+open to the user alone on Windows, and the agent's tool server reaches the
+core that started its harness there. The tool server uses a channel only
+where the process listening on it is the one the channel is named for. The
+core asks the operating system which process called, and works out the
+session as it takes the connection, before it reads any of the call: the
+session whose harness that process descends from. It pins the process, so
+that a pid that has come to name another process by then is refused: by
+the pid version in the caller's audit token on macOS, a pidfd on Linux
+(the process's start time on kernels before 6.5), and a handle to the
+process on Windows. The call must be written whole within five seconds, and
+it cannot name another session. So the agent of another session, a session
+an agent started, and any other process of the user can neither ask for
+nor use a session's secrets directly, nor put a card in front of the user.
+A secret call written to the request log is refused.
+
+That is isolation against calling the secrets, not against an agent being
+driven or a file it runs being changed. Any process under the session's
+own harness acts for that session: a command its agent runs, and anything
+the harness runs on its own, such as Claude Code hooks, a repository's git
+hooks or `direnv`, so a process that can write those files can get code
+under another session's harness. The request log still takes a message
+from any process holding a session's token, and tokens are in
+`~/.chord/sessions.json`, so a process of the user can type into a session
+an agent started, as its parent would, and ask that agent to use its
+secrets. A process that can debug or inject code into the harness or the
+core can do whatever they can, and the machine's administrator can read any
+process's memory. On another machine, a process of the user that reaches
+the daemon's own socket can drive the sessions there as the window does;
+that includes testing guesses of a value against a session's secrets, as
+the composer's check does, as often as it likes.
 
 The value is never written to disk: not to the request log, not to an
 answer, the session store, a synced record or a carried conversation. The
@@ -1725,7 +1743,13 @@ command's environment, and those copies are not cleared. Values are not
 locked in memory, so the system may write them to swap or a crash dump. A value the user pastes or types into the composer of a
 session that holds it is swapped for `{{secret:NAME}}` before it is sent,
 and a line under the draft says so; the placeholder is drawn as a lock with
-the name, and the agent reads it as a secret the session holds.
+the name, and the agent reads it as a secret the session holds. The core
+checks every message before it goes. What is typed while it checks stays in
+the field as the next message. Where the check is not answered within five
+seconds, or fails, the message is not sent, stays in the field, and a line
+under it says so. Only a core on another machine too old to know secrets
+lets a message go unchecked, and only to a session the window knows holds
+none.
 
 A secret lasts until the user forgets it, the session ends, or Chord quits.
 A session's process ending drops its secrets after half a minute unless the
