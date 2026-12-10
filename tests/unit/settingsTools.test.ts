@@ -18,6 +18,8 @@ const manifestCalls: { call: string; args: unknown[] }[] = [];
 let refuseManifest: string | null = null;
 /** The file a change finds in the folder, and whether it is on. */
 let manifestThere: { text: string; on: boolean } | null = null;
+/** The commands past the three a session starts with, none of them set. */
+const NO_OTHERS = { model: null, effort: null, mode: null, prompt: null, version: null, signIn: null, signInBrowser: null, status: null, hooksFile: null, env: null };
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -48,14 +50,14 @@ vi.mock("$lib/core", () => ({
         hash: `h-${text.length}`,
         product: "Kestrel Code",
         binary: "kestrel",
-        commands: { conversation: "kestrel acp", terminal: "kestrel", resume: `kestrel ${String(fields.resume ?? "--resume")} {session}` },
+        commands: { ...NO_OTHERS, conversation: "kestrel acp", terminal: "kestrel", resume: `kestrel ${String(fields.resume ?? "--resume")} {session}` },
         previous:
           replaces === null || manifestThere === null
             ? null
             : {
                 text: manifestThere.text,
                 hash: "h-old",
-                commands: { conversation: "kestrel acp", terminal: "kestrel", resume: "kestrel --resume {session}" },
+                commands: { ...NO_OTHERS, conversation: "kestrel acp", terminal: "kestrel", resume: "kestrel --resume {session}" },
                 on: manifestThere.on,
               },
       };

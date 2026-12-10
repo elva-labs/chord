@@ -242,13 +242,24 @@ export interface SetupCheck {
   install: { command: string | null; link: string };
 }
 
-/** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
-/** The commands a harness starts a session with, as the settings show
-    them. */
+/** What a harness runs, as the Setup tab's row shows it: the commands it
+    starts a session with, then the arguments a start adds, its checks and
+    sign-in commands, its hooks file and what its conversation sets in the
+    environment, where it has each. */
 export interface ManifestCommands {
   conversation: string | null;
   terminal: string;
   resume: string | null;
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  prompt: string | null;
+  version: string | null;
+  signIn: string | null;
+  signInBrowser: string | null;
+  status: string | null;
+  hooksFile: string | null;
+  env: string | null;
 }
 
 /** A manifest an agent asked to save, checked by the core with the
@@ -274,6 +285,7 @@ export interface ManifestChecked {
   } | null;
 }
 
+/** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
 export interface ManifestHarness {
   /** The file's name in the folder. */
   file: string;

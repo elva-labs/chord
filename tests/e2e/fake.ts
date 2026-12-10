@@ -1399,6 +1399,7 @@ export async function installFakeCore(
           const w = window as unknown as {
             __manifests?: { file: string; on: boolean }[];
             __manifestTexts?: Record<string, string>;
+            __manifestFields?: Record<string, Record<string, unknown>>;
             __manifestRefusal?: string;
           };
           if (w.__manifestRefusal) throw new Error(w.__manifestRefusal);
@@ -1412,15 +1413,30 @@ export async function installFakeCore(
             throw new Error(`${file} is not in /Users/me/.chord/harnesses, so there is nothing to change; leave out replaces to add it`);
           }
           const binary = String(fields.binary ?? "");
-          const shown = (args: unknown) =>
-            [binary, ...((args as string[] | undefined) ?? [])].join(" ");
-          const terminal = (fields.terminal ?? {}) as Record<string, unknown>;
-          const conversation = fields.conversation as Record<string, unknown> | undefined;
-          const commands = {
-            conversation: conversation ? shown(conversation.args) : null,
-            terminal: shown(terminal.new),
-            resume: terminal.resume ? shown(terminal.resume) : null,
+          // What a manifest's keys run, as the core's check shows them.
+          const commandsOf = (keys: Record<string, unknown>) => {
+            const shown = (args: unknown) =>
+              [binary, ...((args as string[] | undefined) ?? [])].join(" ");
+            const added = (args: unknown) => (args ? (args as string[]).join(" ") : null);
+            const terminal = (keys.terminal ?? {}) as Record<string, unknown>;
+            const conversation = keys.conversation as Record<string, unknown> | undefined;
+            return {
+              conversation: conversation ? shown(conversation.args) : null,
+              terminal: shown(terminal.new),
+              resume: terminal.resume ? shown(terminal.resume) : null,
+              model: added(terminal.model),
+              effort: added(terminal.effort),
+              mode: added(terminal.mode),
+              prompt: added(terminal.prompt),
+              version: `${binary} --version`,
+              signIn: binary,
+              signInBrowser: null,
+              status: null,
+              hooksFile: null,
+              env: null,
+            };
           };
+          const commands = commandsOf(fields);
           const lines = (object: Record<string, unknown>) =>
             Object.entries(object)
               .filter(([, value]) => typeof value !== "object" || Array.isArray(value))
@@ -1431,6 +1447,7 @@ export async function installFakeCore(
           const verb = replaces === null ? "Added" : "Changed";
           const text = [`# ${verb} by an agent in Chord on ${today}, allowed by you.`, ...lines(fields), ...tables].join("\n") + "\n";
           const old = w.__manifestTexts?.[file];
+          const oldFields = w.__manifestFields?.[file];
           return {
             file,
             folder: "/Users/me/.chord/harnesses",
@@ -1446,7 +1463,9 @@ export async function installFakeCore(
                 : {
                     text: old ?? "",
                     hash: "h-old",
-                    commands: { conversation: commands.conversation, terminal: commands.terminal, resume: `${binary} --resume {session}` },
+                    commands: oldFields
+                      ? commandsOf(oldFields)
+                      : { ...commands, resume: `${binary} --resume {session}` },
                     on: there?.on ?? false,
                   },
           };

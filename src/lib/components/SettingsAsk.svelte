@@ -63,21 +63,34 @@
   ];
 
   /** The commands a harness starts a session with, by the settings'
-      labels, each with what it was where a change moves it. */
+      labels, each with what it was where a change moves it; then, on a
+      change, everything else it runs whose value the change moves, by
+      the Setup row's labels. */
   function runsOf(shown: HarnessShown): { label: string; now: string; was: string | null }[] {
     const now = shown.checked.commands;
     const before = shown.checked.previous?.commands ?? null;
-    const row = (label: string, pick: (commands: ManifestCommands) => string | null) => {
+    const row = (label: string, pick: (commands: ManifestCommands) => string | null, always: boolean) => {
       const command = pick(now);
       const was = before === null ? null : pick(before);
-      return command === null && was === null
+      const moved = before !== null && was !== command;
+      return (command === null && was === null) || (!always && !moved)
         ? []
-        : [{ label, now: command ?? "none", was: before === null || was === command ? null : (was ?? "none") }];
+        : [{ label, now: command ?? "none", was: moved ? (was ?? "none") : null }];
     };
     return [
-      ...row("In Chord", (commands) => commands.conversation),
-      ...row("In a terminal", (commands) => commands.terminal),
-      ...row("Resume", (commands) => commands.resume),
+      ...row("In Chord", (commands) => commands.conversation, true),
+      ...row("In a terminal", (commands) => commands.terminal, true),
+      ...row("Resume", (commands) => commands.resume, true),
+      ...row("Model", (commands) => commands.model, false),
+      ...row("Effort", (commands) => commands.effort, false),
+      ...row("Mode", (commands) => commands.mode, false),
+      ...row("Prompt", (commands) => commands.prompt, false),
+      ...row("Version", (commands) => commands.version, false),
+      ...row("Sign in", (commands) => commands.signIn, false),
+      ...row("Sign in (browser)", (commands) => commands.signInBrowser, false),
+      ...row("Status", (commands) => commands.status, false),
+      ...row("Hooks file", (commands) => commands.hooksFile, false),
+      ...row("Env", (commands) => commands.env, false),
     ];
   }
 
@@ -161,13 +174,21 @@
                 ? ""
                 : `, ${changed} ${changed === 1 ? "line" : "lines"} changed`}
             </p>
-            <pre class="file" data-testid="settings-ask-harness-text" use:toFirstChange>{#each shown.lines as line, at (at)}<span
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <pre
+              class="file"
+              tabindex="0"
+              role="region"
+              aria-label="The whole file"
+              data-testid="settings-ask-harness-text"
+              use:toFirstChange>{#each shown.lines as line, at (at)}<span
                   class="line"
                   data-kind={line.kind}
                   data-line={line.new ?? line.old}
                   >{#if shown.checked.previous !== null}<span class="mark" aria-hidden="true"
                       >{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span
-                    >{/if}{line.text}</span
+                    >{#if line.kind !== "ctx"}<span class="sr">{line.kind === "add" ? "added " : "removed "}</span
+                      >{/if}{/if}{line.text}</span
                 >{/each}</pre>
             <p class="off" data-testid="settings-ask-harness-off">
               {#if shown.checked.previous === null}
