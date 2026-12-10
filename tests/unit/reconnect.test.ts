@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const calls: string[] = [];
 const handles: Record<string, string> = {};
+/** The handles rows were kept under while their machine was out of reach
+    or refused this app. */
+const keptHandles: Record<string, string> = {};
+/** What the machine runs as the restart question asks it, and whether a
+    restart is refused. */
+const there: { running: unknown[]; restartFails: boolean } = { running: [], restartFails: false };
 /** Where the app says each machine stands as the window starts. */
 const standing: unknown[] = [];
 /** What the window listens with, and the app's answer when a test holds it. */
@@ -16,7 +22,11 @@ vi.mock("$lib/core", () => ({
     remoteRetry: async (host: string) => void calls.push(`retry ${host}`),
     remoteDisconnect: async (host: string) => void calls.push(`disconnect ${host}`),
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),
-    remoteRestart: async (host: string) => void calls.push(`restart ${host}`),
+    remoteRestart: async (host: string) => {
+      calls.push(`restart ${host}`);
+      if (there.restartFails) throw new Error(`${host} is not connected.`);
+    },
+    remoteRunning: async () => there.running,
     gitStatus: async () => [],
     projectInfo: async (path: string) => ({ path, name: "demo", repository: path, isGit: true }),
     remoteStates: async () => listening.seed ?? standing,
@@ -31,6 +41,11 @@ vi.mock("$lib/core", () => ({
 
 vi.mock("$lib/integrated.svelte", () => ({
   handleOf: (key: string) => handles[key] ?? null,
+  keptHandle: (key: string) => keptHandles[key] ?? null,
+  dropKept: (key: string) => {
+    calls.push(`unkept ${key}`);
+    delete keptHandles[key];
+  },
   readAgain: async (key: string, handle: string, line: string | null) => {
     calls.push(`read ${key} ${handle} ${line ?? "-"}`);
     return "up";
@@ -50,6 +65,7 @@ import {
   offTurns,
   offWord,
   restartQuestion,
+  RESTART_HOLD,
   shellClosedNote,
   updateNote,
   whatRuns,
@@ -115,6 +131,9 @@ beforeEach(() => {
   listening.state = null;
   listening.seed = null;
   for (const key of Object.keys(handles)) delete handles[key];
+  for (const key of Object.keys(keptHandles)) delete keptHandles[key];
+  there.running = [];
+  there.restartFails = false;
   now = 1_000_000;
   resetReconnect(() => now);
   resetMachines();
@@ -456,6 +475,122 @@ describe("restarting a machine for an update", () => {
     expect(updateNote("b")).toBeNull();
     expect(awayNote("t")).toBe("Stopped for the update");
     expect(shellClosedNote(shell.key, PROJECT)).toBe("Closed for the update on box.");
+  });
+
+  it("takes up the rows kept while the machine refused this app, too, once a restart brings it back", async () => {
+    heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon", running: { integrated: 2, ptys: 0 } });
+    sessions.all = [row("a"), row("b")];
+    keptHandles.a = `ssh://${HOST}#int-1`;
+    keptHandles.b = `ssh://${HOST}#int-2`;
+    dropped({ tries: 1, trying: false, nextIn: 20_000 });
+    askRestart(HOST);
+    await answerRestart(true);
+    heard({ version: "0.9.4", restarted: true });
+    heardState({
+      host: HOST,
+      state: "connected",
+      resumed: false,
+      sessions: { integrated: [], stopped: [] },
+      ended: [],
+    });
+    const line = "Stopped for the update · restarted on box with Chord 0.9.4";
+    expect(calls).toEqual([
+      `restart ${HOST}`,
+      "unkept a",
+      `line a ${line}`,
+      "resume a",
+      "unkept b",
+      `line b ${line}`,
+      "resume b",
+      `retake ${HOST}`,
+    ]);
+  });
+
+  it("leaves a kept row the new daemon still runs to be taken up as kept", async () => {
+    heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon" });
+    sessions.all = [row("a")];
+    keptHandles.a = `ssh://${HOST}#int-1`;
+    dropped({ tries: 1, trying: false, nextIn: 20_000 });
+    askRestart(HOST);
+    await answerRestart(true);
+    heardState({
+      host: HOST,
+      state: "connected",
+      resumed: false,
+      sessions: { integrated: [{ id: `ssh://${HOST}#int-1`, sessionId: "s-1" }], stopped: [] },
+      ended: [],
+    } as Parameters<typeof heardState>[0]);
+    expect(calls).toEqual([`restart ${HOST}`, `retake ${HOST}`]);
+  });
+
+  it("ends the restart when the machine is let go of", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    askRestart(HOST);
+    await answerRestart(true);
+    expect(machines.restarting[HOST]).toBeDefined();
+    heardState({ host: HOST, state: "disconnected" });
+    expect(machines.restarting[HOST]).toBeUndefined();
+    expect(offWord("disconnected", PROJECT)).not.toBe("Restarting");
+  });
+
+  it("ends the restart when the opening that asked for it is still refused, and not on an earlier try's", async () => {
+    heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon" });
+    sessions.all = [row("a")];
+    dropped({ tries: 1, trying: false, nextIn: 20_000 });
+    askRestart(HOST);
+    await answerRestart(true);
+    heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon", restarted: false });
+    expect(machines.restarting[HOST]).toBeDefined();
+    heard({ version: "0.8.2", waiting: null, refused: "daemon", restarted: true });
+    expect(machines.restarting[HOST]).toBeUndefined();
+  });
+
+  it("ends the restart when the app refuses it", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    there.restartFails = true;
+    askRestart(HOST);
+    await answerRestart(true);
+    expect(machines.restarting[HOST]).toBeUndefined();
+    expect(offFor(PROJECT)).toBeNull();
+  });
+
+  it("ends the restart once the core stops asking for it", async () => {
+    vi.useFakeTimers();
+    try {
+      heard({ waiting: "0.9.4" });
+      sessions.all = [row("a")];
+      askRestart(HOST);
+      await answerRestart(true);
+      vi.advanceTimersByTime(RESTART_HOLD - 1);
+      expect(machines.restarting[HOST]).toBeDefined();
+      vi.advanceTimersByTime(1);
+      expect(machines.restarting[HOST]).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts what the machine runs that this window does not show", async () => {
+    projects();
+    heard({ waiting: "0.9.4", running: { integrated: 1, ptys: 0 } });
+    sessions.all = [row("a")];
+    there.running = [{}, {}, {}];
+    askRestart(HOST);
+    expect(restartQuestion(HOST).fact).toBe("This stops 1 session there, in api.");
+    await vi.waitFor(() => expect(machines.askedThere).toBe(3));
+    expect(restartQuestion(HOST).fact).toBe("This stops 1 session there, in api, and 2 more this window does not show.");
+  });
+
+  it("says what runs there where this window shows nothing of it", async () => {
+    heard({ waiting: "0.9.4", running: { integrated: 0, ptys: 0 } });
+    there.running = [{}, {}];
+    askRestart(HOST);
+    await vi.waitFor(() => expect(machines.askedThere).toBe(2));
+    expect(restartQuestion(HOST).fact).toBe(
+      "This stops 2 sessions and terminals there that this window does not show.",
+    );
   });
 
   it("goes back to the usual words for a machine that drops without a restart", () => {

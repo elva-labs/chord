@@ -31,6 +31,7 @@ import {
   reply,
   resetIntegrated,
   resume,
+  updateLine,
   resumeWhole,
   run,
   send,
@@ -2906,6 +2907,37 @@ describe("a session read again when its machine is back", () => {
     expect(conversationOf(key).working).toBe(false);
     expect(byKey(key)!.working).toBe(false);
     expect(handleOf(key)).toBeNull();
+  });
+});
+
+describe("conversations taken up after their machine restarted", () => {
+  it("one whose start fails shows its error under the update line, and the other resumes", async () => {
+    const one = await started({ prompt: "Count the files" });
+    const two = await started({ prompt: "List the tests" });
+    const line = "Stopped for the update · restarted on lab with Chord 0.9.4";
+    for (const key of [one.key, two.key]) {
+      endedAway(key);
+      updateLine(key, line);
+    }
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: (options: never) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const plain = seam.integratedStart;
+    let starts = 0;
+    seam.integratedStart = async (options: never) => {
+      starts += 1;
+      if (starts === 1) throw "claude was not found on the PATH there";
+      return plain(options);
+    };
+    await resume(one.key);
+    await resume(two.key);
+    await settled();
+    const failed = byKey(one.key)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("claude was not found on the PATH there");
+    const lines = conversationOf(one.key).entries.filter((entry) => entry.kind === "reread");
+    expect(lines.map((entry) => (entry as { text: string }).text)).toContain(line);
+    expect(byKey(two.key)!.status).toBe("running");
+    expect(handleOf(two.key)).not.toBeNull();
   });
 });
 
