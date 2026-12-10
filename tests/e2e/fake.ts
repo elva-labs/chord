@@ -2534,6 +2534,7 @@ export async function installFakeCore(
           Object.assign(held, {
             atLimit: false,
             allowed: (held.allowed ?? 0) + 1,
+            allowedAt: allowance.at,
             allowances: [...(held.allowances ?? []), allowance],
             reason: `the user allowed ${held.gate.who} a ${nth} round on the ${held.gate.when}`,
           });

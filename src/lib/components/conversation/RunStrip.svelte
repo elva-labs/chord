@@ -851,11 +851,11 @@
           <b>{reviewed(shown)}</b>
           <span>· {at(verdict.at)}</span>
         </p>
-        {@const allowance = shown.allowances?.at(-1)}
+        {@const allowedAt = shown.allowedAt === undefined ? shown.allowances?.at(-1)?.at : shown.allowedAt}
         {@const round = allowedRound(shown)}
-        {#if allowance !== undefined && round !== null}
+        {#if allowedAt != null && round !== null}
           <p class="note plain" data-testid="gate-record-allowed">
-            <b>You allowed a {ordinal(round)} round, {at(allowance.at)}.</b>
+            <b>You allowed a {ordinal(round)} round, {at(allowedAt)}.</b>
             It asked for changes {times(round - 1)} before it.
           </p>
         {/if}

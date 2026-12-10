@@ -2412,6 +2412,9 @@ export interface RunGateState {
       the folder it allowed most in. A core from before allowances sends
       none. */
   allowed?: number;
+  /** When the latest of the allowances that count in `allowed` was
+      given, null while none counts. A core from before sends none. */
+  allowedAt?: number | null;
   /** The user's allowances of another round, the earliest first. */
   allowances?: RunAllowance[];
   /** The line that says why it stands as it does. */

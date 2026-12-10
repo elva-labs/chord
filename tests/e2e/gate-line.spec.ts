@@ -797,7 +797,12 @@ test("a gate's row at its limit offers another round, and says the round allowed
       asks: 3,
       atLimit: false,
       allowed: 1,
-      allowances: [{ gate: 2, folder: "/projects/demo", at: 1_790_000_600 }],
+      // The round that counts here, and a later one given elsewhere.
+      allowedAt: 1_790_000_600,
+      allowances: [
+        { gate: 2, folder: "/projects/demo", at: 1_790_000_600 },
+        { gate: 2, folder: "/projects/other", at: 1_790_011_400 },
+      ],
       reason: "Reviewer approved the change",
       verdict: { ...VERDICT, id: "v4", gate: 2, plan: null, approved: true, findings: "Every resource has the tag now.", at: 1_790_000_900 },
     },
@@ -809,6 +814,12 @@ test("a gate's row at its limit offers another round, and says the round allowed
   const note = page.getByTestId("gate-record-allowed");
   await expect(note).toContainText("You allowed a 4th round,");
   await expect(note).toContainText("It asked for changes 3 times before it.");
+  // It names when the round that counts was allowed, not the gate's last allowance.
+  const [counts, later] = await page.evaluate(() =>
+    [1_790_000_600, 1_790_011_400].map((at) => new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })),
+  );
+  await expect(note.locator("b")).toHaveText(`You allowed a 4th round, ${counts}.`);
+  expect(counts).not.toBe(later);
   // The note stands between what was reviewed and the verdict.
   const what = note.locator("xpath=preceding-sibling::p[1]");
   const [h, n, t, v] = [
