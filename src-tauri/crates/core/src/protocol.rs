@@ -507,6 +507,12 @@ struct IntegratedRewindParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedReviewParams {
+    id: String,
+    target: crate::integrated::ReviewTarget,
+}
+
+#[derive(Deserialize)]
 struct IntegratedCompactParams {
     id: String,
     #[serde(default)]
@@ -864,6 +870,19 @@ struct FileParams {
 }
 
 #[derive(Deserialize)]
+struct RangeParams {
+    root: PathBuf,
+    range: crate::git::Range,
+}
+
+#[derive(Deserialize)]
+struct RangeFileParams {
+    root: PathBuf,
+    range: crate::git::Range,
+    file: String,
+}
+
+#[derive(Deserialize)]
 struct FileWriteParams {
     root: PathBuf,
     file: String,
@@ -930,6 +949,37 @@ pub struct ManifestSwitchParams {
     pub hash: Option<String>,
 }
 
+/// A manifest an agent asked to save, as its keys, the file a change
+/// replaces, and the day it is written on.
+#[derive(Debug, Deserialize)]
+pub struct ManifestCheckParams {
+    pub fields: Value,
+    #[serde(default)]
+    pub replaces: Option<String>,
+    pub today: String,
+}
+
+/// A checked manifest to write: its file, its text and the hash of it, and
+/// for a change the hash of the file it replaces.
+#[derive(Debug, Deserialize)]
+pub struct ManifestWriteParams {
+    pub file: String,
+    pub text: String,
+    pub hash: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
+/// A written manifest to take back: its file, the hash of what was
+/// written, and the text it had before, for a change.
+#[derive(Debug, Deserialize)]
+pub struct ManifestUndoParams {
+    pub file: String,
+    pub hash: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
 /// Runs one request against the core. A pty started here gets its output
 /// from `make_output`, given the new pty's id.
 pub fn dispatch(
@@ -954,6 +1004,18 @@ pub fn dispatch(
         "manifest_harness_set" => {
             let p: ManifestSwitchParams = parse(params)?;
             value(core.manifest_harness_set(&p.file, p.on, p.hash.as_deref())?)
+        }
+        "manifest_check" => {
+            let p: ManifestCheckParams = parse(params)?;
+            value(core.manifest_check(&p.fields, p.replaces.as_deref(), &p.today)?)
+        }
+        "manifest_write" => {
+            let p: ManifestWriteParams = parse(params)?;
+            value(core.manifest_write(&p.file, &p.text, &p.hash, p.previous.as_deref())?)
+        }
+        "manifest_undo" => {
+            let p: ManifestUndoParams = parse(params)?;
+            value(core.manifest_undo(&p.file, &p.hash, p.previous.as_deref())?)
         }
         "setup_checks" => {
             let fresh = params
@@ -1073,6 +1135,11 @@ pub fn dispatch(
         "integrated_compact" => {
             let p: IntegratedCompactParams = parse(params)?;
             core.integrated_compact(&p.id, p.instructions.as_deref())?;
+            Ok(Value::Null)
+        }
+        "integrated_review" => {
+            let p: IntegratedReviewParams = parse(params)?;
+            core.integrated_review(&p.id, p.target)?;
             Ok(Value::Null)
         }
         "integrated_sign_in" => {
@@ -1249,6 +1316,10 @@ pub fn dispatch(
             let p: RootParams = parse(params)?;
             value(core.git_status(&p.root)?)
         }
+        "git_review_targets" => {
+            let p: RootParams = parse(params)?;
+            value(core.git_review_targets(&p.root)?)
+        }
         "git_files" => {
             let p: RootParams = parse(params)?;
             value(core.git_files(&p.root)?)
@@ -1260,6 +1331,14 @@ pub fn dispatch(
         "git_diff" => {
             let p: FileParams = parse(params)?;
             value(core.git_diff(&p.root, &p.file)?)
+        }
+        "git_range_status" => {
+            let p: RangeParams = parse(params)?;
+            value(core.git_range_status(&p.root, &p.range)?)
+        }
+        "git_range_diff" => {
+            let p: RangeFileParams = parse(params)?;
+            value(core.git_range_diff(&p.root, &p.range, &p.file)?)
         }
         "git_content" => {
             let p: FileParams = parse(params)?;
@@ -1592,6 +1671,53 @@ mod tests {
 
     fn no_output(_: &str) -> Output {
         Box::new(|_| true)
+    }
+
+    #[test]
+    fn a_manifest_an_agent_saves_is_checked_written_off_and_taken_back() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifest-save");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let fields = json!({
+            "id": "wren",
+            "product": "Wren CLI",
+            "binary": "wren",
+            "docs": "https://example.test/wren",
+            "terminal": { "new": ["--session", "{session}"] }
+        });
+        let checked = dispatch(
+            &core,
+            "manifest_check",
+            json!({ "fields": fields, "today": "2026-12-10" }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(checked["file"], "wren.toml");
+        assert_eq!(checked["commands"]["terminal"], "wren --session {session}");
+        assert_eq!(checked["previous"], Value::Null);
+        dispatch(
+            &core,
+            "manifest_write",
+            json!({ "file": "wren.toml", "text": checked["text"], "hash": checked["hash"] }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["file"], "wren.toml");
+        assert_eq!(listed[0]["on"], false);
+        dispatch(
+            &core,
+            "manifest_undo",
+            json!({ "file": "wren.toml", "hash": checked["hash"] }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[test]

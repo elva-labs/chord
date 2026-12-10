@@ -379,6 +379,68 @@ fn how_each_turn_ended_and_one_still_running() {
 }
 
 #[test]
+fn a_review_reads_back_as_its_start_and_for_a_turn_done_its_review_without_its_echo() {
+    let entered = |id: &str, target: &str, at: u64| json!({ "type": "enteredReviewMode", "id": id, "review": target, "startedAtMs": at, "completedAtMs": at });
+    let exited = |id: &str, review: &str, at: u64| json!({ "type": "exitedReviewMode", "id": id, "review": review, "startedAtMs": at, "completedAtMs": at });
+    let (history, _) = read_all(vec![(
+        "thread/turns/list",
+        page(
+            vec![
+                turn(
+                    "t2",
+                    "interrupted",
+                    2_000,
+                    vec![
+                        entered("e2", "changes against 'main'", 2_000_000),
+                        exited("x2", "Reviewer failed to output a response.", 2_000_500),
+                        agent("a3", "Review was interrupted. Please re-run /review and wait for it to complete.", 2_000_600),
+                    ],
+                ),
+                turn(
+                    "t1",
+                    "completed",
+                    1_000,
+                    vec![
+                        entered("e1", "current changes", 1_000_000),
+                        agent("a1", "Looking.", 1_000_100),
+                        exited("x1", "No issues found.", 1_000_900),
+                        agent("a2", "No issues found.", 1_000_950),
+                    ],
+                ),
+            ],
+            None,
+        ),
+    )]);
+    let events: Vec<Value> = history
+        .items
+        .iter()
+        .map(|said| serde_json::to_value(&said.event).unwrap())
+        .map(|mut event| {
+            if event["type"] == "turnEnded" {
+                event = json!({ "type": "turnEnded", "outcome": event["outcome"] });
+            }
+            if event["type"] == "text" {
+                event = json!({ "type": "text", "text": event["text"] });
+            }
+            event
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            json!({ "type": "turnStarted", "messages": [] }),
+            json!({ "type": "reviewStarted", "target": "current changes" }),
+            json!({ "type": "text", "text": "Looking." }),
+            json!({ "type": "reviewed", "review": "No issues found." }),
+            json!({ "type": "turnEnded", "outcome": "done" }),
+            json!({ "type": "turnStarted", "messages": [] }),
+            json!({ "type": "reviewStarted", "target": "changes against 'main'" }),
+            json!({ "type": "turnEnded", "outcome": "interrupted" }),
+        ]
+    );
+}
+
+#[test]
 fn a_turn_answers_the_message_before_the_agent_s_first_word_and_takes_the_rest() {
     let (history, _) = read_all(vec![(
         "thread/turns/list",

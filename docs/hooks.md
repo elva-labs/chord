@@ -215,8 +215,9 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
   sessions the caller started and no others;
 - `projects`, which lists the open projects' paths and names;
 - `settings`, which reads Chord's settings;
-- `settings_change`, `theme_save` and `styles_write`, for which the window
-  shows the change and asks the user every time before making it.
+- `settings_change`, `theme_save`, `styles_write` and `harness_save`, for
+  which the window shows the change and asks the user every time before
+  making it.
 - `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, which write and read
   the [team's run](teams.md#the-runs-tools) the caller is in, listed only
   to the run's sessions.

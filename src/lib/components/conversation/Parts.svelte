@@ -20,9 +20,11 @@
     /** Runs a command the agent wrote in its text for the user to run.
         Its thinking and its plan, and a subagent's text, get no Run. */
     onrun?: (command: string) => void;
+    /** The parts are a review's. */
+    review?: boolean;
   }
 
-  let { parts, root, nested = false, onrun }: Props = $props();
+  let { parts, root, nested = false, onrun, review = false }: Props = $props();
 
   let drawn = $derived(segments(parts));
 
@@ -44,7 +46,7 @@
         <Markdown text={segment.part.text} />
       </div>
     {:else if segment.kind === "work"}
-      <WorkFold parts={segment.parts} {root} />
+      <WorkFold parts={segment.parts} {root} {review} />
     {:else if segment.kind === "plan"}
       <div class="plan" data-testid="plan" data-find="plan-{segment.part.at}">
         <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>
