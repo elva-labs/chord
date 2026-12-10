@@ -5523,8 +5523,8 @@ fn a_goal_the_store_cannot_keep_leaves_codex_with_the_goal_kept() {
 
 const FORKED_FROM: &str = "019a0000-0000-7000-8000-0000000000aa";
 
-/// A fork is a thread of its own, which Codex names, made on the session's
-/// own connection from the thread forked, keeping its turns as far as the
+/// A fork is a thread of its own, which Codex names, made by the fork's own
+/// app-server from the thread forked, keeping its turns as far as the
 /// one given, without them in the answer.
 #[test]
 fn a_fork_is_a_thread_codex_makes_from_the_one_forked() {

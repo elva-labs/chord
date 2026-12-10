@@ -32,9 +32,9 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
 }
 
 /// Why a conversation of a harness that forks only at its end cannot fork
-/// from before a message.
-pub(crate) fn cannot_fork_at(agent: &str) -> String {
-    format!("{agent} forks a conversation only from its end")
+/// from before a message, by the harness's product.
+pub(crate) fn cannot_fork_at(product: &str) -> String {
+    format!("{product} forks a conversation only from its end")
 }
 
 /// Why a conversation the harness keeps nothing of yet cannot fork.
@@ -209,7 +209,7 @@ pub trait Records: Send + Sync {
     ) -> Result<Option<String>, String> {
         match message {
             None => Ok(None),
-            Some(_) => Err(cannot_fork_at(&ctx.harness.id)),
+            Some(_) => Err(cannot_fork_at(&ctx.harness.product)),
         }
     }
 

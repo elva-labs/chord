@@ -258,6 +258,18 @@ struct Run {
     compaction: Option<crate::integrated::Compaction>,
     /// The conversation a fresh one forks from, on its first start only.
     fork: Option<Fork>,
+    /// Where a fork that has said nothing yet was forked from. It goes to
+    /// the session store with the fork's first message, as a harness keeps
+    /// nothing of a fork until then.
+    unsaid_fork: Option<UnsaidFork>,
+}
+
+/// Where a fork was forked from, until its first message.
+#[derive(Debug, Clone)]
+struct UnsaidFork {
+    from: String,
+    at: u64,
+    message: Option<String>,
 }
 
 /// A conversation a run forks from: its id, and the point the fork goes on
@@ -2128,6 +2140,7 @@ impl Core {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
         if let Some(from) = fork {
             return self.start_fork(run, &from);
@@ -2201,16 +2214,16 @@ impl Core {
         crate::integrated::rest(&self.integrated, &from.run)?;
         let parent = self.run(&from.run)?;
         let session = crate::integrated::conversation(&self.integrated, &from.run)?;
-        let caps = self
+        let adapter = self
             .registry
             .adapter_for(&parent.agent)
-            .map(|adapter| adapter.caps())
             .ok_or_else(|| format!("no adapter for {}", parent.agent))?;
+        let (caps, product) = (adapter.caps(), adapter.describe().product.to_string());
         if !caps.forks {
-            return Err(format!("{} cannot fork a conversation", parent.agent));
+            return Err(format!("{product} cannot fork a conversation"));
         }
         if from.message.is_some() && !caps.forks_at_message {
-            return Err(crate::records::cannot_fork_at(&parent.agent));
+            return Err(crate::records::cannot_fork_at(&product));
         }
         let at = match self.records(&parent.agent, parent.config_dir.as_deref()) {
             Some((records, ctx)) => records.fork_at(
@@ -2220,9 +2233,7 @@ impl Core {
                 &session,
                 from.message.as_deref(),
             )?,
-            None if from.message.is_some() => {
-                return Err(crate::records::cannot_fork_at(&parent.agent))
-            }
+            None if from.message.is_some() => return Err(crate::records::cannot_fork_at(&product)),
             None => None,
         };
         let settings = crate::integrated::settings(&self.integrated, &from.run)?;
@@ -2249,23 +2260,52 @@ impl Core {
                 return Err(why);
             }
         };
-        // A store not handed over yet keeps nothing; the fork runs all the
-        // same.
-        if let Ok(store) = self.session_store() {
-            let _ = store.update(
-                &crate::session_store::Change::Fork {
-                    id: forked.clone(),
-                    from: session,
-                    at: crate::notes::now() as u64 * 1000,
-                    message: from.message.clone(),
-                },
-                None,
-            );
+        if let Some(run) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(&started.id)
+        {
+            run.unsaid_fork = Some(UnsaidFork {
+                from: session,
+                at: crate::notes::now() as u64 * 1000,
+                message: from.message.clone(),
+            });
         }
         Ok(crate::integrated::Started {
             session_id: Some(forked),
             ..started
         })
+    }
+
+    /// Keeps where the fork `id` runs was forked from in the session store,
+    /// once something is said in it, where it has said nothing before. A
+    /// store not handed over yet keeps nothing; the fork runs all the same.
+    fn fork_said(&self, id: &str) {
+        let Some(unsaid) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_mut(id)
+            .and_then(|run| run.unsaid_fork.take())
+        else {
+            return;
+        };
+        let (Ok(forked), Ok(store)) = (
+            crate::integrated::conversation(&self.integrated, id),
+            self.session_store(),
+        ) else {
+            return;
+        };
+        let _ = store.update(
+            &crate::session_store::Change::Fork {
+                id: forked,
+                from: unsaid.from,
+                at: unsaid.at,
+                message: unsaid.message,
+            },
+            None,
+        );
     }
 
     /// Starts an integrated session as `run` says, from the entry `at` of a
@@ -3017,10 +3057,19 @@ impl Core {
         answering: &[String],
     ) -> Result<(), String> {
         if answering.is_empty() {
-            crate::integrated::send(&self.integrated, id, message, text, images)
+            crate::integrated::send(&self.integrated, id, message, text, images)?;
         } else {
-            crate::integrated::reply_in_chat(&self.integrated, id, answering, message, text, images)
+            crate::integrated::reply_in_chat(
+                &self.integrated,
+                id,
+                answering,
+                message,
+                text,
+                images,
+            )?;
         }
+        self.fork_said(id);
+        Ok(())
     }
 
     /// Stops the turn that is running. Queued messages stay queued.
@@ -3046,7 +3095,9 @@ impl Core {
         text: &str,
         offered: bool,
     ) -> Result<(), String> {
-        crate::integrated::run(&self.integrated, id, command, text, offered)
+        crate::integrated::run(&self.integrated, id, command, text, offered)?;
+        self.fork_said(id);
+        Ok(())
     }
 
     /// Stops the user's command that runs.
@@ -3091,8 +3142,9 @@ impl Core {
             &self.integrated,
             id,
             &crate::integrated::Control::Review { target },
-        )
-        .map(|_| ())
+        )?;
+        self.fork_said(id);
+        Ok(())
     }
 
     /// Starts signing in to an MCP server the session's agent uses, for an
@@ -5789,6 +5841,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: Some(compaction),
             fork: None,
+            unsaid_fork: None,
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
         let snapshot = core.integrated_snapshot(&started.id).unwrap();
@@ -6289,6 +6342,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
         let again = |session: Option<&str>, at: Option<&str>| Again {
             session: session.map(str::to_string),
@@ -6362,6 +6416,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
         let told = |run: &mut Run| {
             core.tell_lead(run).unwrap();
@@ -6490,6 +6545,7 @@ pub(crate) mod tests {
             compaction: None,
             account: None,
             fork: None,
+            unsaid_fork: None,
         };
         crate::run::plan(home.path(), "lead", "Fix it.", &[]).unwrap();
         // Work the session did as an agent, one commit and one file not
@@ -6635,6 +6691,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
         // The window reads the teams a start finds.
         let names: Vec<String> = core
@@ -6860,6 +6917,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
 
         // Picks the first usable model for claude-code (skipping codex),
@@ -8016,6 +8074,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
 
         core.runs
@@ -8135,15 +8194,153 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         };
         core.runs.lock().unwrap().insert(started.id.clone(), run);
-        assert_eq!(fork(None).unwrap_err(), "fixed cannot fork a conversation");
+        assert_eq!(fork(None).unwrap_err(), "Fixed cannot fork a conversation");
         assert_eq!(
             fork(Some("m-1")).unwrap_err(),
-            "fixed cannot fork a conversation"
+            "Fixed cannot fork a conversation"
         );
         assert_eq!(core.integrated.ids(), vec![started.id.clone()]);
         crate::integrated::stop(&core.integrated, &started.id).unwrap();
+    }
+
+    /// A harness that forks, on an agent that makes its own ids.
+    #[cfg(unix)]
+    struct Forking;
+    #[cfg(unix)]
+    const FORKING_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("forking"),
+        product: Cow::Borrowed("Forking"),
+        caps: adapter::Caps {
+            integrated: true,
+            mints_own_id: true,
+            forks: true,
+            ..adapter::Caps::NONE
+        },
+        ..FIXED_HARNESS
+    };
+
+    #[cfg(unix)]
+    impl adapter::Harness for Forking {
+        fn describe(&self) -> &adapter::Description {
+            &FORKING_HARNESS
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+            Some(&crate::integrated::tests::Minting)
+        }
+    }
+
+    /// A fork answers the conversation it is on once ready, and is kept in
+    /// the session store with where it came from only once something is
+    /// said in it, as a harness keeps nothing of a fork before.
+    #[cfg(unix)]
+    #[test]
+    fn a_fork_is_kept_with_where_it_came_from_once_it_says_something() {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new("api-fork-kept");
+        registry.register(std::sync::Arc::new(Forking)).unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        let store = core.session_store().unwrap();
+        store
+            .hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let start = |fork: Option<ForkFrom>| {
+            core.integrated_start(
+                "forking",
+                &project,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                false,
+                false,
+                LastChosen::default(),
+                None,
+                None,
+                None,
+                fork,
+            )
+        };
+        let parent = start(None).unwrap();
+        crate::integrated::tests::ready(&core.integrated, &parent.id, "s-1");
+        // The fork waits on its agent to be ready, which another thread
+        // says once the fork's run is there.
+        let sessions = Arc::clone(&core.integrated);
+        let first = parent.id.clone();
+        let readies = std::thread::spawn(move || {
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                if let Some(id) = sessions.ids().into_iter().find(|id| *id != first) {
+                    crate::integrated::tests::ready(&sessions, &id, "s-2");
+                    return;
+                }
+                assert!(std::time::Instant::now() < by, "the fork did not start");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        });
+        let forked = start(Some(ForkFrom {
+            run: parent.id.clone(),
+            message: None,
+        }))
+        .unwrap();
+        readies.join().unwrap();
+        assert_eq!(forked.session_id.as_deref(), Some("s-2"));
+        assert!(store.get().unwrap().data.forks.is_empty());
+        core.integrated_send(
+            &forked.id,
+            "00000000-0000-4000-8000-000000000001",
+            "Go on",
+            &[],
+            &[],
+        )
+        .unwrap();
+        let kept = store.get().unwrap().data.forks;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept["s-2"].from, "s-1");
+        assert_eq!(kept["s-2"].message, None);
+        // A second message keeps it as it is.
+        core.integrated_send(
+            &forked.id,
+            "00000000-0000-4000-8000-000000000002",
+            "And on",
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(store.get().unwrap().data.forks, kept);
+        crate::integrated::stop(&core.integrated, &forked.id).unwrap();
+        crate::integrated::stop(&core.integrated, &parent.id).unwrap();
     }
 
     #[test]
@@ -11781,6 +11978,7 @@ pub(crate) mod tests {
             undo: None,
             compaction: None,
             fork: None,
+            unsaid_fork: None,
         }
     }
 
