@@ -1,6 +1,6 @@
 <script lang="ts">
   import OffWord from "$lib/components/OffWord.svelte";
-  import { offFor, offWord } from "$lib/reconnect.svelte";
+  import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
   import AccountOffer from "$lib/components/AccountOffer.svelte";
   import WorkflowTagButton from "$lib/components/WorkflowTagButton.svelte";
@@ -278,7 +278,7 @@
     <!-- Its machine is out of reach: said beside the title, not over the
          conversation. -->
     <span class="off-head"
-      ><OffWord turning={off === "reconnecting"} text={offWord(off)} testid="pane-off" /></span
+      ><OffWord turning={offTurns(off, current?.project)} text={offWord(off, current?.project)} testid="pane-off" /></span
     >
   {/if}
 {/snippet}

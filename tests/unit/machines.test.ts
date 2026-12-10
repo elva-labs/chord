@@ -1,0 +1,173 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { RemoteDaemon } from "$lib/core";
+
+const calls: string[] = [];
+/** What the app heard before the window started, and the window's ear. */
+const app: { before: RemoteDaemon[] | Promise<RemoteDaemon[]>; hear: ((seen: RemoteDaemon) => void) | null } = {
+  before: [],
+  hear: null,
+};
+
+vi.mock("$lib/core", () => ({
+  core: () => ({
+    remoteRetire: async (host: string) => {
+      calls.push(`retire ${host}`);
+      return true;
+    },
+    remoteDaemons: async () => app.before,
+    onRemoteDaemon: async (handler: (seen: RemoteDaemon) => void) => {
+      app.hear = handler;
+      return () => {};
+    },
+    aboutInfo: async () => ({ version: "0.9.4", os: "macOS", arch: "arm64", commit: null, osVersion: null }),
+  }),
+}));
+
+import {
+  followMachines,
+  heardDaemon,
+  machines,
+  putAway,
+  putToastAway,
+  resetMachines,
+  retireIdle,
+  stateOf,
+  toastKey,
+  updateCommand,
+} from "$lib/machines.svelte";
+import { sessions, type Session } from "$lib/sessions.svelte";
+
+const HOST = "ada@box";
+
+function seen(extra: Partial<RemoteDaemon> = {}): RemoteDaemon {
+  return {
+    host: HOST,
+    version: "0.9.3",
+    waiting: null,
+    installed: null,
+    refused: null,
+    running: null,
+    at: 1_000,
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  calls.length = 0;
+  app.before = [];
+  app.hear = null;
+  localStorage.clear();
+  resetMachines();
+});
+
+describe("where a machine's Chord stands", () => {
+  it("reads each state from what the hello heard", () => {
+    expect(stateOf(HOST)).toBeNull();
+    heardDaemon(seen());
+    expect(stateOf(HOST)).toBe("current");
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    expect(stateOf(HOST)).toBe("waiting");
+    heardDaemon(seen({ version: "0.8.2", waiting: "0.9.4", refused: "daemon" }));
+    expect(stateOf(HOST)).toBe("restart");
+    heardDaemon(seen({ version: "0.8.2", refused: "daemon" }));
+    expect(stateOf(HOST)).toBe("update");
+    heardDaemon(seen({ version: "1.0.0", refused: "app" }));
+    expect(stateOf(HOST)).toBe("newer");
+  });
+
+  it("names Homebrew's command where Homebrew put the daemon, the install line otherwise", () => {
+    heardDaemon(seen({ installed: "brew" }));
+    expect(updateCommand(HOST)).toBe("brew upgrade chord-remote");
+    heardDaemon(seen());
+    expect(updateCommand(HOST)).toBe(
+      "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
+    );
+  });
+});
+
+describe("a machine's toast", () => {
+  it("stays put away across what the same hello says again, as a reconnect does", () => {
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    expect(putAway(HOST)).toBe(false);
+    putToastAway(HOST);
+    expect(putAway(HOST)).toBe(true);
+    heardDaemon(seen({ waiting: "0.9.4", at: 2_000 }));
+    expect(putAway(HOST)).toBe(true);
+  });
+
+  it("comes back when what it says changes", () => {
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    putToastAway(HOST);
+    heardDaemon(seen({ waiting: "0.9.5" }));
+    expect(putAway(HOST)).toBe(false);
+    putToastAway(HOST);
+    heardDaemon(seen({ waiting: "0.9.5", refused: "daemon" }));
+    expect(putAway(HOST)).toBe(false);
+  });
+
+  it("has nothing to say for a machine up to date", () => {
+    heardDaemon(seen());
+    expect(toastKey(HOST)).toBeNull();
+    putToastAway(HOST);
+    expect(machines.putAway).toEqual({});
+  });
+});
+
+describe("what a machine was last seen with", () => {
+  it("is kept across app starts", async () => {
+    heardDaemon(seen({ version: "0.9.4", at: 5_000 }));
+    resetMachines();
+    const stop = await followMachines(() => false);
+    expect(machines.seen[HOST]).toEqual({ version: "0.9.4", at: 5_000 });
+    expect(machines.heard[HOST]).toBeUndefined();
+    stop();
+  });
+});
+
+describe("following the machines", () => {
+  it("takes what the app heard before the window, then what it hears, and this app's version", async () => {
+    let answer: (all: RemoteDaemon[]) => void = () => {};
+    app.before = new Promise((resolve) => (answer = resolve));
+    const following = followMachines(() => false);
+    await vi.waitFor(() => expect(app.hear).not.toBeNull());
+    app.hear!(seen({ version: "0.9.4", at: 3_000 }));
+    answer([seen({ version: "0.9.3", waiting: "0.9.4", at: 2_000 })]);
+    const stop = await following;
+    expect(machines.heard[HOST].version).toBe("0.9.4");
+    await vi.waitFor(() => expect(machines.app).toBe("0.9.4"));
+    stop();
+  });
+});
+
+describe("an update that goes in by itself", () => {
+  it("asks an idle machine to step aside once for each waiting build", () => {
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    retireIdle(() => false);
+    expect(calls).toEqual([]);
+    retireIdle(() => true);
+    retireIdle(() => true);
+    expect(calls).toEqual([`retire ${HOST}`]);
+    heardDaemon(seen({ waiting: "0.9.5" }));
+    retireIdle(() => true);
+    expect(calls).toEqual([`retire ${HOST}`, `retire ${HOST}`]);
+  });
+
+  it("leaves a machine with nothing waiting, or one being restarted, alone", () => {
+    heardDaemon(seen());
+    retireIdle(() => true);
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    machines.restarting[HOST] = { to: "0.9.4", sessions: 0, shells: 0, busy: [] };
+    retireIdle(() => true);
+    expect(calls).toEqual([]);
+  });
+
+  it("asks as soon as the last thing there ends", async () => {
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    sessions.all = [{ key: "a" } as Session];
+    const stop = await followMachines(() => sessions.all.length === 0);
+    expect(calls).toEqual([]);
+    sessions.all = [];
+    await vi.waitFor(() => expect(calls).toEqual([`retire ${HOST}`]));
+    stop();
+  });
+});

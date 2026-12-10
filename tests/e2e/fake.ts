@@ -201,7 +201,28 @@ export const dropped = (host: string, more: Record<string, unknown> = {}) => ({
   ...more,
 });
 
-/** What the window asked of the machines: retry, disconnect, stop. */
+/** Tells the window what an opening of a machine heard of its daemon, as
+    the app does on each hello, accepted or refused. */
+export async function tellDaemon(page: Page, seen: Record<string, unknown>) {
+  await page.evaluate((heard) => {
+    (window as unknown as { __remoteDaemon: (seen: unknown) => void }).__remoteDaemon(heard);
+  }, daemonSeen(seen));
+}
+
+/** What a hello heard: a daemon at a version, with what waits there and
+    which side it refused, if any. */
+export const daemonSeen = (seen: Record<string, unknown>) => ({
+  version: "1.0.0-test",
+  waiting: null,
+  installed: null,
+  refused: null,
+  running: null,
+  at: Date.now(),
+  ...seen,
+});
+
+/** What the window asked of the machines: retry, disconnect, stop,
+    restart, retire. */
 export const remoteCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { __remoteCalls?: string[] }).__remoteCalls ?? []);
 
@@ -2562,8 +2583,12 @@ export async function installFakeCore(
         },
 
         // Two ways in: `lab`, which the user's own ssh setup reaches, and a
-        // token from a machine's `chord-remote connect`.
-        remoteHosts: async () => ({ configured: ["lab", "work"], saved: [] }),
+        // token from a machine's `chord-remote connect`, and the machines a
+        // test paired before the window loaded, in `fake.savedHosts`.
+        remoteHosts: async () => ({
+          configured: ["lab", "work"],
+          saved: JSON.parse(localStorage.getItem("fake.savedHosts") ?? "[]"),
+        }),
         remoteConnect: async (target: string) => {
           if (!remotes.reachable.has(target)) {
             throw new Error(
@@ -2573,6 +2598,14 @@ export async function installFakeCore(
           return { host: target, version: "0.1.0" };
         },
         remotePair: async (token: string) => {
+          // A machine whose Chord is too old for this app: its daemon
+          // refuses the hello, and the app says what it heard first.
+          const old = (window as unknown as { __pairTooOld?: Record<string, unknown> }).__pairTooOld;
+          if (old !== undefined) {
+            const heard = (window as unknown as { __remoteDaemon?: (seen: unknown) => void }).__remoteDaemon;
+            heard?.({ waiting: null, installed: null, running: null, refused: "daemon", at: Date.now(), ...old });
+            throw new Error(`${old.host}: the daemon speaks protocol 1, this app 2 to 3`);
+          }
           if (token !== "awb1.demo")
             throw new Error("the token is not whole; copy all of it");
           remotes.reachable.add("ada@lab.example");
@@ -2609,6 +2642,32 @@ export async function installFakeCore(
             nextIn: null,
             offline: false,
           });
+        },
+        // A restart drops the connection, as the app's does, and the test
+        // brings the host back; a retire steps aside where `__retires` says.
+        remoteRestart: async (host: string) => {
+          remoteCalls().push(`restart ${host}`);
+          remoteState()?.({
+            host,
+            state: "reconnecting",
+            kept: true,
+            tries: 0,
+            trying: true,
+            nextIn: null,
+            offline: false,
+            reason: "restarting",
+          });
+        },
+        remoteRetire: async (host: string) => {
+          remoteCalls().push(`retire ${host}`);
+          return (window as unknown as { __retires?: boolean }).__retires === true;
+        },
+        // What each machine's daemon said this run, for a window loaded
+        // after: a test puts it in `fake.remoteDaemons` before it loads.
+        remoteDaemons: async () => JSON.parse(localStorage.getItem("fake.remoteDaemons") ?? "[]"),
+        onRemoteDaemon: async (handler: (seen: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__remoteDaemon = handler;
+          return () => {};
         },
         remoteStopSessions: async (host: string) => {
           remoteCalls().push(`stop ${host}`);

@@ -1,0 +1,186 @@
+/**
+ * The Chord each machine runs, as the window hears it on every opening of
+ * a machine's connection, and what the window says of it.
+ *
+ * A newer build put on a machine waits there while the daemon at the
+ * older one runs sessions; the two still speak, so the window only says it
+ * once, in a toast, and in Settings. A daemon too old for this app, or one
+ * newer than it, refuses the hello: its sessions keep running there, but
+ * this window cannot use them until one side is updated. Each toast shows
+ * once per app start for a machine and comes back only when what it says
+ * changes. The version each machine was last seen with is kept across app
+ * starts, for Settings.
+ */
+
+import { core, type RemoteDaemon } from "$lib/core";
+
+/** Where a machine's Chord stands against this app. */
+export type MachineState =
+  /** A newer build waits there while the daemon runs sessions. */
+  | "waiting"
+  /** The daemon is too old for this app, and a newer build waits there:
+      a restart starts it. */
+  | "restart"
+  /** The daemon is too old for this app, and nothing newer is there. */
+  | "update"
+  /** The daemon is newer than this app. */
+  | "newer"
+  | "current";
+
+/** What a machine was last seen with. */
+export interface Seen {
+  version: string;
+  at: number;
+}
+
+/** A machine the window asked to restart, until it is back. */
+export interface Restarting {
+  /** The build it comes back on. */
+  to: string;
+  /** What stops there, as the window counted it. */
+  sessions: number;
+  shells: number;
+  /** The conversations whose turn was running or waiting on the user. */
+  busy: string[];
+}
+
+const SEEN_KEY = "chord.machines.seen";
+
+export const machines = $state({
+  /** What the latest opening of each machine heard this run, by host. */
+  heard: {} as Record<string, RemoteDaemon>,
+  /** This app's own version, once read. */
+  app: null as string | null,
+  /** What each machine was last seen with, across app starts, by host. */
+  seen: {} as Record<string, Seen>,
+  /** The machines the window asked to restart, by host. */
+  restarting: {} as Record<string, Restarting>,
+  /** The toasts put away, by host: what each said as it was. */
+  putAway: {} as Record<string, string>,
+  /** The machine whose restart is asked about, while the question is up. */
+  asking: null as string | null,
+  /** The newer build each machine was asked to step aside for, by host. */
+  retired: {} as Record<string, string>,
+});
+
+/** Where a machine's Chord stands, or null for one not heard this run. */
+export function stateOf(host: string): MachineState | null {
+  const heard = machines.heard[host];
+  if (heard === undefined) return null;
+  if (heard.refused === "app") return "newer";
+  if (heard.refused === "daemon") return heard.waiting === null ? "update" : "restart";
+  return heard.waiting === null ? "current" : "waiting";
+}
+
+/** Whether the window asked the machine to restart and it is not back. */
+export function restartingOn(host: string | null): boolean {
+  return host !== null && machines.restarting[host] !== undefined;
+}
+
+/** What a toast for the machine says, as a key: the state and the
+    versions, so it comes back only when one of them changes. */
+export function toastKey(host: string): string | null {
+  const heard = machines.heard[host];
+  const state = stateOf(host);
+  if (heard === undefined || state === null || state === "current") return null;
+  return `${state}:${heard.version}:${heard.waiting ?? ""}`;
+}
+
+/** Whether the machine's toast was put away as it is now. */
+export function putAway(host: string): boolean {
+  const key = toastKey(host);
+  return key !== null && machines.putAway[host] === key;
+}
+
+/** Later: the toast goes until what it says changes or the app starts
+    again. */
+export function putToastAway(host: string) {
+  const key = toastKey(host);
+  if (key !== null) machines.putAway[host] = key;
+}
+
+/** The command that updates Chord on a machine, run there. */
+export function updateCommand(host: string): string {
+  return machines.heard[host]?.installed === "brew"
+    ? "brew upgrade chord-remote"
+    : "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh";
+}
+
+/** What an opening of a machine heard of its daemon. */
+export function heardDaemon(seen: RemoteDaemon) {
+  machines.heard[seen.host] = seen;
+  machines.seen[seen.host] = { version: seen.version, at: seen.at };
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(machines.seen));
+  } catch {
+    // Settings then say what this run heard, and nothing of the last.
+  }
+}
+
+function readSeen(): Record<string, Seen> {
+  try {
+    const kept = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") as unknown;
+    if (kept === null || typeof kept !== "object" || Array.isArray(kept)) return {};
+    const out: Record<string, Seen> = {};
+    for (const [host, one] of Object.entries(kept as Record<string, Partial<Seen>>))
+      if (typeof one?.version === "string" && typeof one.at === "number") out[host] = { version: one.version, at: one.at };
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Asks a machine with a newer build waiting to step aside for it, once
+    for each build, where `idle` says nothing runs there for this window.
+    The daemon steps aside only where it runs nothing itself. */
+export function retireIdle(idle: (host: string) => boolean) {
+  for (const [host, heard] of Object.entries(machines.heard)) {
+    if (stateOf(host) !== "waiting" || heard.waiting === null) continue;
+    if (machines.retired[host] === heard.waiting || restartingOn(host) || !idle(host)) continue;
+    machines.retired[host] = heard.waiting;
+    void core()
+      .remoteRetire(host)
+      .catch(() => false);
+  }
+}
+
+/** Listens for as long as the window is open: what each opening hears,
+    what was heard before the window started, and this app's version.
+    `idle` says whether this window counts nothing running on a connected
+    machine, where a waiting build goes in by itself. */
+export async function followMachines(idle: (host: string) => boolean): Promise<() => void> {
+  machines.seen = { ...readSeen(), ...machines.seen };
+  // What is heard before the app says what it heard is newer, so it is
+  // taken in after.
+  let early: RemoteDaemon[] | null = [];
+  const off = await core().onRemoteDaemon((seen) => (early === null ? heardDaemon(seen) : early.push(seen)));
+  const before = await core()
+    .remoteDaemons()
+    .catch(() => []);
+  for (const seen of before) heardDaemon(seen);
+  const held = early;
+  early = null;
+  for (const seen of held) heardDaemon(seen);
+  void core()
+    .aboutInfo()
+    .then((info) => (machines.app = info.version))
+    .catch(() => {});
+  const stop = $effect.root(() => {
+    $effect(() => retireIdle(idle));
+  });
+  return () => {
+    off();
+    stop();
+  };
+}
+
+/** Test seam. */
+export function resetMachines() {
+  machines.heard = {};
+  machines.app = null;
+  machines.seen = {};
+  machines.restarting = {};
+  machines.putAway = {};
+  machines.asking = null;
+  machines.retired = {};
+}

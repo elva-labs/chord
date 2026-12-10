@@ -16,6 +16,7 @@ vi.mock("$lib/core", () => ({
     remoteRetry: async (host: string) => void calls.push(`retry ${host}`),
     remoteDisconnect: async (host: string) => void calls.push(`disconnect ${host}`),
     remoteStopSessions: async (host: string) => void calls.push(`stop ${host}`),
+    remoteRestart: async (host: string) => void calls.push(`restart ${host}`),
     gitStatus: async () => [],
     projectInfo: async (path: string) => ({ path, name: "demo", repository: path, isGit: true }),
     remoteStates: async () => listening.seed ?? standing,
@@ -35,11 +36,23 @@ vi.mock("$lib/integrated.svelte", () => ({
     return "up";
   },
   endedAway: (key: string) => void calls.push(`ended ${key}`),
+  resume: async (key: string) => void calls.push(`resume ${key}`),
+  updateLine: (key: string, text: string) => void calls.push(`line ${key} ${text}`),
   retakeConversations: (host: string) => void calls.push(`retake ${host}`),
 }));
 
 import {
+  answerRestart,
+  askRestart,
   askStopSessions,
+  blockedFoot,
+  idleOn,
+  offTurns,
+  offWord,
+  restartQuestion,
+  shellClosedNote,
+  updateNote,
+  whatRuns,
   awayFoot,
   awayNote,
   composerOff,
@@ -61,6 +74,8 @@ import {
 import { sessions, type Session } from "$lib/sessions.svelte";
 import { create, reset as resetShells, started, terminals } from "$lib/terminals.svelte";
 import { workspace } from "$lib/workspace.svelte";
+import { heardDaemon, machines, resetMachines } from "$lib/machines.svelte";
+import type { RemoteDaemon } from "$lib/core";
 
 const HOST = "ada@box";
 const PROJECT = `ssh://${HOST}/home/ada/api`;
@@ -102,6 +117,7 @@ beforeEach(() => {
   for (const key of Object.keys(handles)) delete handles[key];
   now = 1_000_000;
   resetReconnect(() => now);
+  resetMachines();
   resetShells();
   sessions.all = [];
   sessions.active = null;
@@ -329,5 +345,186 @@ describe("stopping a machine's sessions", () => {
     askStopSessions(HOST);
     expect(reconnect.stopping).toBeNull();
     expect(calls).toEqual([`stop ${HOST}`]);
+  });
+});
+
+/** What a hello to box heard. */
+function heard(extra: Partial<RemoteDaemon> = {}) {
+  heardDaemon({
+    host: HOST,
+    version: "0.9.3",
+    waiting: null,
+    installed: null,
+    refused: null,
+    running: null,
+    at: now,
+    ...extra,
+  });
+}
+
+function projects() {
+  workspace.open = [
+    { path: PROJECT, name: "api" },
+    { path: `ssh://${HOST}/home/ada/web`, name: "web" },
+  ] as (typeof workspace.open)[number][];
+}
+
+describe("restarting a machine for an update", () => {
+  it("counts what stops and where, and what comes back", () => {
+    projects();
+    heard({ waiting: "0.9.4" });
+    sessions.all = [
+      row("a", { working: true }),
+      row("b", { needs: "permission" }),
+      row("c", { project: `ssh://${HOST}/home/ada/web` }),
+    ];
+    const shell = create({ project: PROJECT, session: null });
+    started(shell.key, `ssh://${HOST}#pty-1`);
+    expect(whatRuns(HOST)).toBe("3 sessions and 1 shell in api and web");
+    expect(restartQuestion(HOST)).toEqual({
+      title: "Restart Chord on box for the update?",
+      fact: "This stops 3 sessions and 1 shell there, in api and web. 1 is working and 1 is waiting on you; a running turn stops where it is.",
+      after: "The sessions come back on 0.9.4 with their conversations. The shells close.",
+    });
+  });
+
+  it("asks first, and restarts only on yes", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    askRestart(HOST);
+    expect(machines.asking).toBe(HOST);
+    await answerRestart(false);
+    expect(calls).toEqual([]);
+    expect(offFor(PROJECT)).toBeNull();
+    askRestart(HOST);
+    await answerRestart(true);
+    expect(calls).toEqual([`restart ${HOST}`]);
+    expect(machines.asking).toBeNull();
+  });
+
+  it("says Restarting from the moment it is asked until the machine is back", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    askRestart(HOST);
+    await answerRestart(true);
+    expect(offFor(PROJECT)).toBe("reconnecting");
+    expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
+    expect(offTurns("reconnecting", PROJECT)).toBe(true);
+    expect(composerOff(PROJECT)).toBe("Restarting Chord on box. You can write once it is back.");
+    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("Restarting Chord on box. This shell closes.");
+    dropped({ reason: "restarting" });
+    expect(reachOf(PROJECT)).toBeNull();
+    expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
+  });
+
+  it("takes each conversation up again once back, with a line, and says what stopped for it", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [
+      row("a", { working: true }),
+      row("b"),
+      row("done", { status: "exited" }),
+      row("t", { kind: "terminal", ptyId: `ssh://${HOST}#pty-4` }),
+    ];
+    handles.a = `ssh://${HOST}#int-1`;
+    handles.b = `ssh://${HOST}#int-2`;
+    const shell = create({ project: PROJECT, session: null });
+    started(shell.key, `ssh://${HOST}#pty-5`);
+    askRestart(HOST);
+    await answerRestart(true);
+    dropped({ reason: "restarting" });
+    heard({ version: "0.9.4" });
+    heardState({
+      host: HOST,
+      state: "connected",
+      resumed: false,
+      sessions: { integrated: [], stopped: [] },
+      ended: [`ssh://${HOST}#pty-4`, `ssh://${HOST}#pty-5`],
+    });
+    const line = "Stopped for the update · restarted on box with Chord 0.9.4";
+    expect(calls).toEqual([
+      `restart ${HOST}`,
+      "ended a",
+      `line a ${line}`,
+      "resume a",
+      "ended b",
+      `line b ${line}`,
+      "resume b",
+      `retake ${HOST}`,
+    ]);
+    expect(offFor(PROJECT)).toBeNull();
+    expect(updateNote("a")).toBe("Stopped for the update");
+    expect(updateNote("b")).toBeNull();
+    expect(awayNote("t")).toBe("Stopped for the update");
+    expect(shellClosedNote(shell.key, PROJECT)).toBe("Closed for the update on box.");
+  });
+
+  it("goes back to the usual words for a machine that drops without a restart", () => {
+    sessions.all = [row("a")];
+    handles.a = `ssh://${HOST}#int-1`;
+    dropped();
+    heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+    expect(awayNote("a")).toBe("Ended while disconnected");
+    expect(calls).not.toContain("resume a");
+  });
+});
+
+describe("a machine this app cannot use", () => {
+  it("says it needs a restart where a newer build waits there, not turning, with nothing under its projects", () => {
+    heard({ version: "0.8.2", waiting: "0.9.4", refused: "daemon", running: { integrated: 3, ptys: 3 } });
+    dropped({ tries: 1, trying: false, nextIn: 20_000 });
+    expect(offWord("reconnecting", PROJECT)).toBe("Needs a restart");
+    expect(offTurns("reconnecting", PROJECT)).toBe(false);
+    expect(reachOf(PROJECT)).toBeNull();
+    expect(blockedFoot(PROJECT)).toEqual({
+      host: HOST,
+      text: "Chord on box is too old for this app.",
+      more: "This session keeps running there. Restart Chord on box to use it here.",
+      action: "restart",
+    });
+    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("Chord on box is too old for this app. Typing is off.");
+    expect(whatRuns(HOST)).toBe("3 sessions and 3 terminals");
+  });
+
+  it("says it needs an update where nothing newer is there", () => {
+    heard({ version: "0.8.2", refused: "daemon" });
+    dropped({ tries: 1, trying: false });
+    expect(offWord("reconnecting", PROJECT)).toBe("Needs an update");
+    expect(blockedFoot(PROJECT)).toMatchObject({
+      more: "This session keeps running there. Update Chord on box to use it here.",
+      action: "show",
+    });
+  });
+
+  it("says this app needs updating for a machine newer than it", () => {
+    heard({ version: "1.0.0", refused: "app" });
+    dropped({ tries: 1, trying: false });
+    expect(offWord("reconnecting", PROJECT)).toBe("Needs this app updated");
+    expect(blockedFoot(PROJECT)).toEqual({
+      host: HOST,
+      text: "box runs a newer Chord than this app.",
+      more: "This session keeps running there. Update Chord here to use it.",
+      action: null,
+    });
+    expect(terminalOff(`ssh://${HOST}#pty-3`)).toBe("box runs a newer Chord than this app. Typing is off.");
+  });
+
+  it("is not blocked once it took a hello again", () => {
+    heard({ version: "0.8.2", refused: "daemon" });
+    dropped({ tries: 1, trying: false });
+    heard({ version: "0.9.4" });
+    heardState({ host: HOST, state: "connected", resumed: true, ended: [] });
+    expect(blockedFoot(PROJECT)).toBeNull();
+    expect(offFor(PROJECT)).toBeNull();
+  });
+});
+
+describe("an idle machine", () => {
+  it("is idle only while connected and running nothing for this window", () => {
+    expect(idleOn(HOST)).toBe(true);
+    sessions.all = [row("a")];
+    expect(idleOn(HOST)).toBe(false);
+    sessions.all = [];
+    dropped();
+    expect(idleOn(HOST)).toBe(false);
   });
 });

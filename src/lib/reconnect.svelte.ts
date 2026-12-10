@@ -10,18 +10,25 @@
  * it is back the daemon sends what was missed, and the window carries on;
  * where it cannot, each session on screen is read again, and those that
  * ended meanwhile say so. A machine let go of stays dimmed, with Connect.
+ *
+ * A machine whose Chord this app cannot speak to stays dimmed too, saying
+ * which side needs updating, with no line under its projects. A machine the
+ * user asked to restart for an update says Restarting while it is away,
+ * and once it is back each conversation that ran there is taken up again
+ * on the new build, and what ended says it stopped for the update.
  */
 
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
 import { activeSession, ended as sessionEnded, retakeTerminals, sessions } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
-import { endedAway, handleOf, readAgain, retakeConversations } from "$lib/integrated.svelte";
+import { endedAway, handleOf, readAgain, resume, retakeConversations, updateLine } from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
-import { refreshProject, workspace } from "$lib/workspace.svelte";
+import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { hostOf, machineName } from "$lib/remote.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
 import { othersNamed, othersOn } from "$lib/computers.svelte";
+import { machines, restartingOn, stateOf, type MachineState } from "$lib/machines.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -41,7 +48,7 @@ export type Standing =
   | { state: "disconnected" };
 
 /** Why a session's row ended while its machine was away from the window. */
-export type Away = { why: "away" } | { why: "idle"; limit: number };
+export type Away = { why: "away" } | { why: "idle"; limit: number } | { why: "update" };
 
 export const reconnect = $state({
   /** By `user@host`. */
@@ -56,6 +63,9 @@ export const reconnect = $state({
   /** The host whose sessions the user asked to stop, while the question
       is up. */
   stopping: null as string | null,
+  /** Shells that closed as their machine restarted for an update, by
+      shell key. */
+  closed: {} as Record<string, true>,
 });
 
 let clock: () => number = Date.now;
@@ -78,15 +88,51 @@ function ptyHost(id: string): string | null {
   return hash === -1 ? null : id.slice("ssh://".length, hash);
 }
 
-/** Whether what lives at a path or a pty id is out of reach for now. */
-export function offFor(path: string | null | undefined): "reconnecting" | "disconnected" | null {
-  return standingOf(path)?.state ?? null;
+/** The host of a path or a pty id, or null for one here. */
+function hostAt(path: string | null | undefined): string | null {
+  if (path === null || path === undefined) return null;
+  return hostOf(path) ?? ptyHost(path);
 }
 
+/** Whether what lives at a path or a pty id is out of reach for now. A
+    machine the window asked to restart is, from the moment it asked. */
+export function offFor(path: string | null | undefined): "reconnecting" | "disconnected" | null {
+  const off = standingOf(path)?.state ?? null;
+  if (off === null && restartingOn(hostAt(path))) return "reconnecting";
+  return off;
+}
+
+/** Why a machine that is away cannot be used from this app, where its
+    hello was refused: which side needs updating. Null for any other. */
+export function blockedOn(host: string | null): Exclude<MachineState, "waiting" | "current"> | null {
+  if (host === null || restartingOn(host)) return null;
+  if (reconnect.hosts[host]?.state !== "reconnecting") return null;
+  const state = stateOf(host);
+  return state === "restart" || state === "update" || state === "newer" ? state : null;
+}
+
+/** What a blocked machine's rows say. */
+const BLOCKED_WORD = {
+  restart: "Needs a restart",
+  update: "Needs an update",
+  newer: "Needs this app updated",
+} as const;
+
 /** The word beside a session's title, and the second line of its row, for
-    a session out of reach. */
-export function offWord(off: "reconnecting" | "disconnected"): string {
+    a session out of reach: Restarting for a machine the user asked to
+    restart, and what is needed for one this app cannot use. */
+export function offWord(off: "reconnecting" | "disconnected", path?: string | null): string {
+  const host = hostAt(path);
+  if (off === "reconnecting" && restartingOn(host)) return "Restarting";
+  const blocked = blockedOn(host);
+  if (blocked !== null) return BLOCKED_WORD[blocked];
   return off === "reconnecting" ? "Reconnecting" : "Disconnected";
+}
+
+/** Whether the word turns: while the app tries the machine again, not
+    while it waits on an update. */
+export function offTurns(off: "reconnecting" | "disconnected" | null, path?: string | null): boolean {
+  return off === "reconnecting" && blockedOn(hostAt(path)) === null;
 }
 
 /** What the composer says in place of its prompt while it is off. */
@@ -95,9 +141,41 @@ export function composerOff(path: string): string | null {
   const host = hostOf(path);
   if (off === null || host === null) return null;
   const name = machineName(host);
+  if (off === "reconnecting" && restartingOn(host)) return `Restarting Chord on ${name}. You can write once it is back.`;
+  const blocked = blockedOn(host);
+  if (blocked !== null) return blockedFoot(path)?.text ?? null;
   return off === "reconnecting"
     ? `Reconnecting to ${name}. You can write once it is back.`
     : `Disconnected from ${name}. Connect to write here.`;
+}
+
+/** What an opened session on a machine this app cannot use says in place
+    of its composer: why, what keeps running, and the one thing to do. */
+export interface BlockedFoot {
+  host: string;
+  text: string;
+  more: string;
+  action: "restart" | "show" | null;
+}
+
+export function blockedFoot(path: string): BlockedFoot | null {
+  const host = hostOf(path);
+  const blocked = blockedOn(host);
+  if (host === null || blocked === null) return null;
+  const name = machineName(host);
+  if (blocked === "newer")
+    return {
+      host,
+      text: `${name} runs a newer Chord than this app.`,
+      more: "This session keeps running there. Update Chord here to use it.",
+      action: null,
+    };
+  return {
+    host,
+    text: `Chord on ${name} is too old for this app.`,
+    more: `This session keeps running there. ${blocked === "restart" ? "Restart" : "Update"} Chord on ${name} to use it here.`,
+    action: blocked === "restart" ? "restart" : "show",
+  };
 }
 
 /** What a terminal of a machine out of reach says along its foot. */
@@ -107,6 +185,10 @@ export function terminalOff(ptyId: string | null): string | null {
   const off = offFor(ptyId);
   if (off === null || host === null) return null;
   const name = machineName(host);
+  if (off === "reconnecting" && restartingOn(host)) return `Restarting Chord on ${name}. This shell closes.`;
+  const blocked = blockedOn(host);
+  if (blocked === "newer") return `${name} runs a newer Chord than this app. Typing is off.`;
+  if (blocked !== null) return `Chord on ${name} is too old for this app. Typing is off.`;
   return off === "reconnecting"
     ? `Reconnecting to ${name}. Typing is off until it is back.`
     : `Disconnected from ${name}. Typing is off.`;
@@ -131,7 +213,7 @@ export function reachOf(path: string): Reach | null {
   const host = hostOf(path);
   if (host === null) return null;
   const standing = reconnect.hosts[host];
-  if (standing === undefined) return null;
+  if (standing === undefined || restartingOn(host) || blockedOn(host) !== null) return null;
   const name = machineName(host);
   if (standing.state === "disconnected")
     return {
@@ -162,6 +244,7 @@ export function reachOf(path: string): Reach | null {
 export function awayNote(key: string): string | null {
   const away = reconnect.away[key];
   if (away === undefined) return null;
+  if (away.why === "update") return "Stopped for the update";
   return away.why === "away" ? "Ended while disconnected" : `Stopped after ${hours(away.limit)} idle`;
 }
 
@@ -172,6 +255,7 @@ export function awayFoot(key: string, path: string): string | null {
   const host = hostOf(path);
   if (away === undefined || host === null) return null;
   const name = machineName(host);
+  if (away.why === "update") return `Stopped on ${name} for the update.`;
   return away.why === "away"
     ? `Ended on ${name} while Chord was away.`
     : `Stopped on ${name} after ${hours(away.limit)} with no window open.`;
@@ -242,6 +326,129 @@ export async function stopSessions(stop: boolean) {
 /** A count and its noun. */
 function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/** "api", "api and web", "api, web and site". */
+function listed(names: string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** What runs on a machine and in which of its projects, as a sentence
+    says them: "4 sessions and 2 shells", "api and web". Null where this
+    window counts nothing and the machine said nothing either; a machine
+    this app cannot use counts what its daemon said it runs. */
+export function runningOn(host: string): { what: string; where: string | null } | null {
+  const counts = onHost(host);
+  const parts = [
+    counts.sessions > 0 ? counted(counts.sessions, "session", "sessions") : null,
+    counts.shells > 0 ? counted(counts.shells, "shell", "shells") : null,
+  ].filter((part) => part !== null);
+  if (parts.length === 0) {
+    const running = machines.heard[host]?.running ?? null;
+    if (running === null) return null;
+    const told = [
+      running.integrated > 0 ? counted(running.integrated, "session", "sessions") : null,
+      running.ptys > 0 ? counted(running.ptys, "terminal", "terminals") : null,
+    ].filter((part) => part !== null);
+    return told.length === 0 ? null : { what: told.join(" and "), where: null };
+  }
+  const mine = (path: string) => hostOf(path) === host;
+  const paths = new Set([
+    ...sessions.all
+      .filter((session) => mine(session.project) && (session.status === "running" || session.status === "starting"))
+      .map((session) => session.project),
+    ...terminals.all.filter((shell) => mine(shell.project) && shell.ptyId !== null).map((shell) => shell.project),
+  ]);
+  const ordered = [
+    ...workspace.open.map((project) => project.path).filter((path) => paths.has(path)),
+    ...[...paths].filter((path) => !workspace.open.some((project) => project.path === path)),
+  ];
+  const where = listed(ordered.map(projectLabel));
+  return { what: parts.join(" and "), where: where === "" ? null : where };
+}
+
+/** What runs on a machine in one phrase: "4 sessions and 2 shells in api
+    and web", or null. */
+export function whatRuns(host: string): string | null {
+  const runs = runningOn(host);
+  if (runs === null) return null;
+  return runs.where === null ? runs.what : `${runs.what} in ${runs.where}`;
+}
+
+/** Whether a machine is connected and this window counts nothing running
+    there, where a waiting build goes in by itself. */
+export function idleOn(host: string): boolean {
+  if (reconnect.hosts[host] !== undefined) return false;
+  const counts = onHost(host);
+  return counts.sessions === 0 && counts.shells === 0;
+}
+
+/** Asks first whether to restart a machine's Chord on the newer build. */
+export function askRestart(host: string) {
+  machines.asking = host;
+}
+
+/** The restart question's title, what stops, and what comes back. */
+export function restartQuestion(host: string): { title: string; fact: string; after: string } {
+  const name = machineName(host);
+  const to = machines.heard[host]?.waiting ?? null;
+  const counts = onHost(host);
+  const runs = runningOn(host);
+  const facts: string[] = [
+    runs === null
+      ? "Nothing runs there now."
+      : `This stops ${runs.what} there${runs.where === null ? "" : `, in ${runs.where}`}.`,
+  ];
+  const doing = [
+    counts.working > 0 ? `${counts.working} ${counts.working === 1 ? "is" : "are"} working` : null,
+    counts.waiting > 0 ? `${counts.waiting} ${counts.waiting === 1 ? "is" : "are"} waiting on you` : null,
+  ].filter((part) => part !== null);
+  if (doing.length > 0) facts.push(`${doing.join(" and ")}; a running turn stops where it is.`);
+  const others = othersOn(host);
+  if (others.length > 0 && runs !== null)
+    facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following them too.`);
+  const after = [
+    counts.sessions > 0
+      ? `The sessions come back${to === null ? "" : ` on ${to}`} with their conversations.`
+      : null,
+    counts.shells > 0 ? "The shells close." : null,
+  ].filter((part) => part !== null);
+  return {
+    title: `Restart Chord on ${name} for the update?`,
+    fact: facts.join(" "),
+    after: after.join(" "),
+  };
+}
+
+/** The restart question was answered. Yes stops everything on the
+    machine and starts the newer build there. */
+export async function answerRestart(yes: boolean) {
+  const host = machines.asking;
+  machines.asking = null;
+  if (!yes || host === null) return;
+  const counts = onHost(host);
+  const heard = machines.heard[host];
+  const busy = sessions.all
+    .filter(
+      (session) =>
+        hostOf(session.project) === host &&
+        session.kind === "integrated" &&
+        (session.status === "running" || session.status === "starting") &&
+        (session.working || session.needs !== null),
+    )
+    .map((session) => session.key);
+  machines.restarting[host] = {
+    to: heard?.waiting ?? heard?.version ?? "",
+    sessions: counts.sessions,
+    shells: counts.shells,
+    busy,
+  };
+  try {
+    await core().remoteRestart(host);
+  } catch {
+    delete machines.restarting[host];
+  }
 }
 
 /** The menu item's line under Stop sessions. */
@@ -318,12 +525,18 @@ export function heardState(news: RemoteState) {
 function back(news: Extract<RemoteState, { state: "connected" }>) {
   const host = news.host;
   const on = (path: string) => hostOf(path) === host;
+  const restarted = machines.restarting[host];
+  delete machines.restarting[host];
+  const why: Away = restarted === undefined ? { why: "away" } : { why: "update" };
   for (const id of news.ended) {
     const row = sessions.all.find((session) => session.ptyId === id);
-    if (row !== undefined) reconnect.away[row.key] = { why: "away" };
+    if (row !== undefined) reconnect.away[row.key] = why;
+    const shell = terminals.all.find((one) => one.ptyId === id);
+    if (shell !== undefined && restarted !== undefined) reconnect.closed[shell.key] = true;
     if (!sessionEnded({ id, code: null, clean: false })) shellEnded({ id, code: null, clean: false });
   }
-  if (!news.resumed) {
+  if (restarted !== undefined) takeUpAfterRestart(host, restarted, news);
+  else if (!news.resumed) {
     const running = new Map((news.sessions?.integrated ?? []).map((entry) => [entry.id, entry]));
     const stopped = new Map((news.sessions?.stopped ?? []).map((entry) => [entry.id, entry]));
     const shown = activeSession()?.key ?? null;
@@ -343,6 +556,39 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   retake(host);
   for (const project of workspace.open) if (on(project.path)) void refreshProject(project.path);
   if (workspace.active !== null && on(workspace.active)) void refreshFiles();
+}
+
+/** After a restart the window asked for: each conversation that ran on
+    the machine is taken up again on the new build as Resume would, with a
+    line in its thread. One that runs there still is read again. */
+function takeUpAfterRestart(host: string, restarted: { to: string; busy: string[] }, news: Extract<RemoteState, { state: "connected" }>) {
+  const running = new Set((news.sessions?.integrated ?? []).map((entry) => entry.id));
+  const line = `Stopped for the update · restarted on ${machineName(host)} with Chord ${restarted.to}`;
+  for (const session of sessions.all) {
+    if (session.kind !== "integrated" || hostOf(session.project) !== host) continue;
+    const handle = handleOf(session.key);
+    if (handle === null) continue;
+    if (running.has(handle)) {
+      void readAgain(session.key, handle, null);
+      continue;
+    }
+    endedAway(session.key);
+    updateLine(session.key, line);
+    if (restarted.busy.includes(session.key)) reconnect.away[session.key] = { why: "update" };
+    void resume(session.key);
+  }
+}
+
+/** A row that stopped for an update says so until it is opened. */
+export function updateNote(key: string): string | null {
+  return reconnect.away[key]?.why === "update" ? "Stopped for the update" : null;
+}
+
+/** A shell that closed for an update says so where it was. */
+export function shellClosedNote(key: string, path: string): string | null {
+  const host = hostOf(path);
+  if (host === null || reconnect.closed[key] !== true) return null;
+  return `Closed for the update on ${machineName(host)}.`;
 }
 
 /** Takes up what was kept on a machine and could not be shown while it
@@ -415,7 +661,21 @@ export async function followReconnect(): Promise<() => void> {
   const held = early;
   early = null;
   for (const news of held) heardState(news);
+  // A row that stopped for an update has said so once it is opened: the
+  // one on screen as it stopped says so until another is opened first.
+  let shownBefore: string | null = sessions.active;
+  const stopSeen = $effect.root(() => {
+    $effect(() => {
+      const shown = activeSession();
+      const key = shown?.key ?? null;
+      if (key === shownBefore) return;
+      shownBefore = key;
+      if (shown === null || reconnect.away[shown.key]?.why !== "update") return;
+      if (shown.status === "running" || shown.status === "starting") delete reconnect.away[shown.key];
+    });
+  });
   return () => {
+    stopSeen();
     for (const off of offs) off();
     if (ticker !== null) clearInterval(ticker);
     ticker = null;
@@ -431,5 +691,6 @@ export function resetReconnect(now: () => number = Date.now) {
   reconnect.away = {};
   reconnect.truncated = {};
   reconnect.stopping = null;
+  reconnect.closed = {};
   reconnect.now = now();
 }

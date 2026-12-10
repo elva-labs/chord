@@ -7,7 +7,8 @@
  * The composer's agent list opens them on a new agent, on the Agents tab,
  * "Check setup" in the palette opens them on the Setup tab, and the
  * status bar's account mark on the Chord account tab; a session card
- * that needs an agent account on the Agent accounts tab.
+ * that needs an agent account on the Agent accounts tab; a machine's
+ * update toast or a session's foot on the Remote machines tab.
  */
 export const settings = $state({
   open: false,
@@ -19,6 +20,8 @@ export const settings = $state({
   chordAccount: false,
   /** The settings open on the Agent accounts tab. */
   accounts: false,
+  /** The settings open on the Remote machines tab. */
+  machines: false,
 });
 
 export function openSettings() {
@@ -42,6 +45,11 @@ export function openChordAccount() {
 
 export function openAgentAccounts() {
   settings.accounts = true;
+  settings.open = true;
+}
+
+export function openRemoteMachines() {
+  settings.machines = true;
   settings.open = true;
 }
 

@@ -1828,6 +1828,12 @@ export async function readAgain(key: string, handle: string, line: string | null
   return how;
 }
 
+/** A quiet line at the end of a conversation's thread: why it stopped
+    before it was taken up again. */
+export function updateLine(key: string, text: string) {
+  links.get(key)?.conversation.lineAtEnd(text);
+}
+
 /** A session ended on its machine while the window was away from it. */
 export function endedAway(key: string) {
   const link = links.get(key);

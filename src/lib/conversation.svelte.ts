@@ -1362,6 +1362,12 @@ export class Conversation {
     this.entries = [...this.entries.slice(0, at), line, ...this.entries.slice(at)];
   }
 
+  /** A quiet line at the end of the thread, as a read again is drawn:
+      what happened to the session between two runs. */
+  lineAtEnd(text: string) {
+    this.#push({ kind: "reread", key: "", text });
+  }
+
   #push(entry: Entry): Entry {
     entry.key = `e${++this.#entryCount}`;
     this.entries.push(entry);

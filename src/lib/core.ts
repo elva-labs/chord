@@ -1947,6 +1947,26 @@ export type RemoteState =
       ended: string[];
     };
 
+/** What an opening of a host heard of the daemon there, accepted or
+    refused, as `remote_daemon` says it. */
+export interface RemoteDaemon {
+  host: string;
+  /** The daemon's own build. */
+  version: string;
+  /** A newer build on the machine's disk, which the daemon there, busy
+      with sessions, has not stepped aside for; or null. */
+  waiting: string | null;
+  /** How the daemon was put there: `brew` for Homebrew, else null. */
+  installed: "brew" | null;
+  /** The side to update where the two speak nothing in common: the
+      daemon, too old for this app, or this app, too old for it. */
+  refused: "daemon" | "app" | null;
+  /** What a daemon that refused runs, where a newer build waits. */
+  running: { integrated: number; ptys: number } | null;
+  /** When, in milliseconds since the epoch. */
+  at: number;
+}
+
 /** The size a terminal on a machine runs at, and the computer whose
     window it is sized for. */
 export interface PtySize {
@@ -4460,6 +4480,18 @@ export interface Core {
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
+  /** Starts the daemon on a host again on the newer build the machine
+      has: every session and terminal there stops, and the window hears
+      the host lost and back. */
+  remoteRestart(host: string): Promise<void>;
+  /** Asks the daemon on a connected host to step aside for the newer
+      build there, where it runs nothing. Says whether it did. */
+  remoteRetire(host: string): Promise<boolean>;
+  /** What the latest opening of each host heard of its daemon this run,
+      for a window that starts later. */
+  remoteDaemons(): Promise<RemoteDaemon[]>;
+  /** What each opening of a host heard of its daemon. */
+  onRemoteDaemon(handler: (seen: RemoteDaemon) => void): Promise<() => void>;
   /** Where each host that is not connected stands, as `remote_state`
       last said, for a window that starts while one is away. */
   remoteStates(): Promise<RemoteState[]>;
@@ -5123,6 +5155,12 @@ const tauriCore: Core = {
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteRestart: (host) => invoke<void>("remote_restart", { host }),
+  remoteRetire: (host) => invoke<boolean>("remote_retire", { host }),
+  remoteDaemons: () => invoke<RemoteDaemon[]>("remote_daemons"),
+  async onRemoteDaemon(handler) {
+    return listen<RemoteDaemon>("remote_daemon", (event) => handler(event.payload));
+  },
   remoteStates: () => invoke<RemoteState[]>("remote_states"),
   async onRemoteState(handler) {
     return listen<RemoteState>("remote_state", (event) => handler(event.payload));
@@ -5861,6 +5899,16 @@ const detachedCore: Core = {
   async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
+  async remoteRestart() {},
+  async remoteRetire() {
+    return false;
+  },
+  async remoteDaemons() {
+    return [];
+  },
+  async onRemoteDaemon() {
+    return () => {};
+  },
   async remoteStates() {
     return [];
   },

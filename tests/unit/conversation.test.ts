@@ -1313,4 +1313,11 @@ describe("a conversation read again from its machine", () => {
     conversation.readAgainAt(3, "Read again from box");
     expect(outline(conversation.entries).at(-1)).toBe("reread:Read again from box");
   });
+
+  it("says at its end why it stopped before it was taken up again", () => {
+    const { conversation, send } = played();
+    send(M1, "first");
+    conversation.lineAtEnd("Stopped for the update");
+    expect(outline(conversation.entries).at(-1)).toBe("reread:Stopped for the update");
+  });
 });
