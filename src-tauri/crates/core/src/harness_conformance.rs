@@ -574,6 +574,7 @@ fn stand_in(harness: &dyn Harness) -> Option<StandIn> {
 
 /// Lays the session's conversation under `home` for a harness that refuses
 /// to resume a conversation it does not have on disk.
+#[cfg(unix)]
 fn conversation_on_disk(harness: &dyn Harness, home: &std::path::Path) {
     if harness.id() == crate::antigravity::ANTIGRAVITY_HARNESS.id {
         crate::antigravity::store_conversation(home, SESSION);

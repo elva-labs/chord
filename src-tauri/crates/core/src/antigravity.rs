@@ -833,7 +833,7 @@ fn conversations_dir(ctx: &LaunchCtx) -> Option<PathBuf> {
 
 /// Lays an empty stored conversation `id` under `home`, as Antigravity CLI
 /// keeps one, so a resume of it there is not refused.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn store_conversation(home: &Path, id: &str) {
     let conversations = home
         .join(ANTIGRAVITY_DIR)
