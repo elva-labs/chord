@@ -2273,7 +2273,7 @@ fn a_codex_thread_taken_back_elsewhere_says_what_it_costs_before_it_goes_on() {
     )
     .unwrap();
     assert!(
-        revision.contains(&format!("\"cwd\":\"{here_src}\"")),
+        revision.contains(&format!("\"cwd\":{here_json}")),
         "{revision}"
     );
     assert!(two.here.inner().slot().costs.is_empty());
