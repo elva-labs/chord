@@ -30,7 +30,7 @@ describe("a plugin's mark", () => {
     markChanged(mark());
     markChanged(mark({ count: 3, state: "failed" }));
     expect(marksOf("tok-a")).toEqual([
-      { plugin: "src-1/github", icon: "pull-request", count: 3, state: "failed", label: null },
+      { plugin: "src-1/github", icon: "pull-request", count: 3, state: "failed", label: null, word: null },
     ]);
     expect(marksOf("tok-b")).toEqual([]);
   });
@@ -59,6 +59,18 @@ describe("a plugin's mark", () => {
     expect(markLabel(marksOf("tok-a")[0])).toBe("github: 2");
     markChanged(mark({ label: "", count: null }));
     expect(markLabel(marksOf("tok-a")[0])).toBe("github");
+  });
+
+  it("carries a word in place of the count, and says it when it has no words of its own", () => {
+    markChanged(mark({ icon: "watch", word: "check failed", state: "failed" }));
+    expect(marksOf("tok-a")[0]).toMatchObject({ icon: "watch", word: "check failed" });
+    expect(markLabel(marksOf("tok-a")[0])).toBe("github: check failed");
+    markChanged(mark({ icon: "watch", word: "check failed", label: "Watching #42: a check failed, test" }));
+    expect(markLabel(marksOf("tok-a")[0])).toBe("Watching #42: a check failed, test");
+    // A core that predates the word leaves it out.
+    const { word: _, ...older } = mark();
+    markChanged(older as PluginMarkEvent);
+    expect(marksOf("tok-a")[0].word).toBeNull();
   });
 
   it("draws two at most, the ones that need the user first, in the plugins' order", () => {

@@ -3,7 +3,7 @@
   import { tick, untrack } from "svelte";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
-  import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown } from "$lib/instructions";
+  import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { leftOutOf, sessionName, timeOf, type Sender } from "$lib/senders.svelte";
@@ -306,7 +306,7 @@
     const before = ahead(text);
     const led = agentAt(before.rest);
     return {
-      text: led?.rest ?? before.rest,
+      text: withoutPluginLead(led?.rest ?? before.rest),
       instructions: null,
       reports: null,
       filesBack: null,

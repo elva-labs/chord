@@ -55,6 +55,9 @@ pub const PLUGIN_START: &str = "plugin_start";
 /// The event a line a plugin sends to a session it started is told by.
 pub const PLUGIN_SEND: &str = "plugin_send";
 
+/// The event a line a plugin tells a session it heard from is told by.
+pub const PLUGIN_TELL: &str = "plugin_tell";
+
 /// The event told when an enabled plugin comes to listen for commands, or
 /// the last one stops, so the hooks are brought up to date at once.
 pub const PLUGIN_HEARS: &str = "plugin_hears";
@@ -92,6 +95,14 @@ pub struct Declared {
     /// Not the shell commands of `commands`: these are the user's to pick.
     #[serde(default)]
     pub palette: Vec<String>,
+    /// Which sessions the plugin may write a line to unasked: `heard`, the
+    /// ones it heard from, or none.
+    #[serde(default)]
+    pub tells: Option<String>,
+    /// What the plugin writes to those sessions, in its own words, for the
+    /// settings row and the question asked when it is turned on.
+    #[serde(default)]
+    pub tells_why: Option<String>,
 }
 
 impl Declared {
@@ -111,6 +122,8 @@ impl Declared {
             view: None,
             commands: Vec::new(),
             palette: Vec::new(),
+            tells: None,
+            tells_why: None,
         }
     }
 }
@@ -246,6 +259,33 @@ pub struct Action {
     pub label: String,
     #[serde(default)]
     pub input: Option<Vec<Field>>,
+    /// What the dialog that asks for the fields is titled, in place of the
+    /// label.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// What the dialog's button says, in place of Run.
+    #[serde(default)]
+    pub run: Option<String>,
+    /// A line the dialog says under its title.
+    #[serde(default)]
+    pub help: Option<String>,
+}
+
+/// The most an action's dialog title may hold, in characters.
+const ACTION_TITLE_MOST: usize = 60;
+
+/// The most an action's button label may hold, in characters.
+const ACTION_RUN_MOST: usize = 24;
+
+/// The most an action's line of help may hold, in characters.
+const ACTION_HELP_MOST: usize = 200;
+
+/// A plugin's words on one line, or None when nothing is left of them or
+/// they run past `most` characters.
+fn short_line(words: Option<String>, most: usize) -> Option<String> {
+    words
+        .map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|words| !words.is_empty() && words.chars().count() <= most)
 }
 
 /// A line of a section, as the tree draws it.
@@ -377,11 +417,24 @@ pub struct MarkEvent {
     pub state: Option<String>,
     /// What the mark stands for, in words.
     pub label: Option<String>,
+    /// A word or two drawn after the icon in place of the count.
+    pub word: Option<String>,
 }
 
 /// The icons a mark may carry. The window draws each; a plugin naming
 /// another gets the last, a plain dot.
-pub const ICONS: [&str; 6] = ["pull-request", "branch", "issue", "check", "comment", "dot"];
+pub const ICONS: [&str; 7] = [
+    "pull-request",
+    "branch",
+    "issue",
+    "check",
+    "comment",
+    "watch",
+    "dot",
+];
+
+/// The most a mark's word may hold, in characters.
+const WORD_MOST: usize = 16;
 
 /// A web address a plugin opens in the user's browser.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -433,6 +486,25 @@ pub struct SendAsk {
 /// What came of a plugin's line to a session, as the window says and the
 /// plugin hears it.
 pub const SENT: [&str; 3] = ["delivered", "gone", "refused"];
+
+/// A line a plugin tells a session it heard from, unasked, as told to the
+/// window, which says what came of it with [`Plugins::told`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TellAsk {
+    pub source: String,
+    pub plugin: String,
+    /// The project the session was heard in.
+    pub project: String,
+    pub request: String,
+    /// The agent's id of the session, as the plugin names it.
+    pub session: String,
+    pub text: String,
+}
+
+/// What came of a plugin's tell, as the window says and the plugin hears
+/// it. `held` is not the last word: a later one says `delivered` or
+/// `dropped`.
+pub const TOLD: [&str; 6] = ["delivered", "held", "dropped", "away", "gone", "refused"];
 
 /// A plugin's notification that names no session, for the window to
 /// show as the plugin's. A click on it opens the plugin's page, which is
@@ -508,6 +580,11 @@ struct StoredSource {
     /// plugin is built once per commit of its source.
     #[serde(default)]
     built: HashMap<String, String>,
+    /// The plugins the user turned on while their manifest declared
+    /// `tells`, by name. One that comes to declare it later is turned off
+    /// until the user turns it on again.
+    #[serde(default)]
+    tells: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -537,6 +614,8 @@ struct Running {
     commands: Vec<String>,
     /// The ids of the palette commands its manifest declares.
     palette: Vec<String>,
+    /// Whether its manifest declares `tells`, which the user allowed.
+    tells: bool,
 }
 
 /// How many lines of a plugin's error output are kept for its row.
@@ -652,6 +731,69 @@ const OWNED_BYTES: u64 = 1024 * 1024;
 /// How long a plugin's line waits for the window to say what came of it,
 /// which a window loaded afresh meanwhile never does.
 const SENDING_MOST: Duration = Duration::from_secs(60);
+
+/// What a manifest's `tells` may say: `heard`, the sessions the plugin
+/// heard from.
+const TELLS: [&str; 1] = ["heard"];
+
+/// The most a manifest's `tells_why` may hold, in characters.
+const TELLS_WHY_MOST: usize = 80;
+
+/// The most sessions a plugin is kept having heard from: the ones it heard
+/// from last.
+const HEARD_MOST: usize = 300;
+
+/// The most the record of the sessions plugins heard from may hold on
+/// disk, in bytes. A record over it is read as none.
+const HEARD_BYTES: u64 = 1024 * 1024;
+
+/// Where the sessions plugins heard from are kept, beside the sources.
+const HEARD_FILE: &str = "heard.json";
+
+/// The most lines a plugin may tell one session in any `TELL_SPAN`.
+const TELL_MOST: usize = 12;
+
+/// The span `TELL_MOST` counts over.
+const TELL_SPAN: Duration = Duration::from_secs(60 * 60);
+
+/// The least time between two lines a plugin tells one session.
+const TELL_GAP: Duration = Duration::from_secs(10);
+
+/// How long a line the window holds for a busy terminal waits for its last
+/// word.
+const HELD_MOST: Duration = Duration::from_secs(60 * 60);
+
+/// The most an id a plugin gives its tell may hold, in bytes.
+const TELL_ID_MOST: usize = 128;
+
+/// A session a plugin heard from: it was told a command the session ran,
+/// the session called one of its tools, or the user ran one of its actions
+/// on the session's section. The agent's id, the project it was heard in,
+/// and when, in milliseconds since the epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Heard {
+    id: String,
+    project: String,
+    at: u64,
+}
+
+/// One plugin's sessions heard from, as kept on disk.
+#[derive(Debug, Serialize, Deserialize)]
+struct HeardRecord {
+    plugin: Key,
+    sessions: Vec<Heard>,
+}
+
+/// A plugin's tell on its way to a session, until the window says what
+/// came of it: the plugin, the id it gave, the session it named, when it
+/// went or was last held, and whether the window holds it.
+struct Telling {
+    plugin: Key,
+    id: String,
+    session: String,
+    sent: Instant,
+    held: bool,
+}
 
 /// The ways a plugin may answer something the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -837,6 +979,15 @@ struct Inner {
     /// The lines plugins sent to sessions, by request, until the window
     /// says what came of each.
     sending: Mutex<HashMap<String, Sending>>,
+    /// The sessions each plugin that declares `tells` heard from, on disk,
+    /// until its source is removed or added afresh.
+    heard_from: Mutex<HashMap<Key, Vec<Heard>>>,
+    /// The lines plugins told sessions, by request, until the window says
+    /// the last of what came of each.
+    telling: Mutex<HashMap<String, Telling>>,
+    /// When each plugin told each session a line, the ones within
+    /// `TELL_SPAN`, by plugin and the agent's id.
+    told_at: Mutex<HashMap<(Key, String), VecDeque<Instant>>>,
     /// The mark each plugin last put on a session's row.
     marks: Mutex<HashMap<MarkKey, MarkEvent>>,
     /// Where the build of a plugin with no process has got to: building,
@@ -1082,6 +1233,36 @@ pub fn read_manifest(
                 "plugin {name}: at most {PALETTE_MOST} palette commands are declared"
             ));
         }
+        let tells = table
+            .get("tells")
+            .map(|item| {
+                item.as_str()
+                    .filter(|tells| TELLS.contains(tells))
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("plugin {name}: tells must be heard"))
+            })
+            .transpose()?;
+        let tells_why = table
+            .get("tells_why")
+            .map(|item| {
+                item.as_str()
+                    .map(str::trim)
+                    .filter(|why| {
+                        !why.is_empty()
+                            && why.chars().count() <= TELLS_WHY_MOST
+                            && !why.chars().any(unseen)
+                    })
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        format!(
+                            "plugin {name}: tells_why must be one line of at most {TELLS_WHY_MOST} characters"
+                        )
+                    })
+            })
+            .transpose()?;
+        if tells_why.is_some() && tells.is_none() {
+            return Err(format!("plugin {name}: tells_why needs tells"));
+        }
         declared.push(Declared {
             name,
             path: relative,
@@ -1094,6 +1275,8 @@ pub fn read_manifest(
             view,
             commands,
             palette,
+            tells,
+            tells_why,
         });
     }
     if declared.is_empty() {
@@ -1310,6 +1493,71 @@ fn read_owned(root: &Path, stored: &Stored) -> HashMap<String, Owned> {
     read
 }
 
+/// Keeps the sessions plugins heard from.
+fn write_heard(root: &Path, heard: &HashMap<Key, Vec<Heard>>) {
+    let kept: Vec<HeardRecord> = heard
+        .iter()
+        .filter(|(_, sessions)| !sessions.is_empty())
+        .map(|(plugin, sessions)| HeardRecord {
+            plugin: plugin.clone(),
+            sessions: sessions.clone(),
+        })
+        .collect();
+    let Ok(text) = serde_json::to_string(&kept) else {
+        return;
+    };
+    // Non-fatal: the plugins may tell the sessions until the app quits.
+    if std::fs::create_dir_all(root).is_ok() {
+        let _ = std::fs::write(root.join(HEARD_FILE), text);
+    }
+}
+
+/// Keeps the `HEARD_MOST` a plugin heard from last.
+fn keep_heard(sessions: &mut Vec<Heard>) {
+    if sessions.len() > HEARD_MOST {
+        sessions.sort_by_key(|heard| std::cmp::Reverse(heard.at));
+        sessions.truncate(HEARD_MOST);
+    }
+}
+
+/// The sessions plugins heard from, as kept, of the sources still
+/// installed: each plugin's `HEARD_MOST` heard from last, each with a full
+/// path for its project. A record that does not read, or holds more than
+/// `HEARD_BYTES`, is none.
+fn read_heard(root: &Path, stored: &Stored) -> HashMap<Key, Vec<Heard>> {
+    use std::io::Read;
+    let mut text = String::new();
+    let size = std::fs::File::open(root.join(HEARD_FILE))
+        .and_then(|file| file.take(HEARD_BYTES + 1).read_to_string(&mut text));
+    let read: Vec<HeardRecord> = match size {
+        Ok(size) if size as u64 <= HEARD_BYTES => serde_json::from_str(&text).unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let mut heard: HashMap<Key, Vec<Heard>> = HashMap::new();
+    for record in read {
+        if !stored
+            .sources
+            .iter()
+            .any(|source| source.id == record.plugin.0)
+        {
+            continue;
+        }
+        let sessions = heard.entry(record.plugin).or_default();
+        for one in record.sessions {
+            if !one.id.is_empty()
+                && one.id.len() <= REF_MOST
+                && Path::new(&one.project).is_absolute()
+                && !sessions.iter().any(|kept| kept.id == one.id)
+            {
+                sessions.push(one);
+            }
+        }
+        keep_heard(sessions);
+    }
+    heard.retain(|_, sessions| !sessions.is_empty());
+    heard
+}
+
 impl Plugins {
     /// The sources' directory is under the app's own in the home.
     pub fn new(home: &Path, sink: Arc<dyn Sink>) -> Self {
@@ -1326,6 +1574,7 @@ impl Plugins {
             .unwrap_or_default();
         move_to_current_addresses(&root, &mut stored, &known);
         let owned = read_owned(&root, &stored);
+        let heard_from = read_heard(&root, &stored);
         Self {
             inner: Arc::new(Inner {
                 home: home.to_path_buf(),
@@ -1344,6 +1593,9 @@ impl Plugins {
                 acts: Mutex::new(HashMap::new()),
                 owned: Mutex::new(owned),
                 sending: Mutex::new(HashMap::new()),
+                heard_from: Mutex::new(heard_from),
+                telling: Mutex::new(HashMap::new()),
+                told_at: Mutex::new(HashMap::new()),
                 marks: Mutex::new(HashMap::new()),
                 building: Mutex::new(HashMap::new()),
                 starting: Mutex::new(()),
@@ -1551,6 +1803,12 @@ impl Plugins {
     /// window refused or one that failed, is the plugin's no longer, and
     /// so is one whose session's row was closed for good. The plugin hears
     /// nothing of it.
+    /// What came of a line a plugin told a session, as the window tells
+    /// it: the plugin hears it.
+    pub fn told(&self, request: &str, outcome: &str) {
+        self.inner.told(request, outcome);
+    }
+
     pub fn start_settled(&self, request: &str, started: bool) {
         self.inner.start_settled(request, started);
     }
@@ -2047,6 +2305,9 @@ fn checked_action(mut action: Action) -> Option<Action> {
     action.input = action
         .input
         .map(|fields| fields.into_iter().filter(sound_field).collect());
+    action.title = short_line(action.title, ACTION_TITLE_MOST);
+    action.run = short_line(action.run, ACTION_RUN_MOST);
+    action.help = short_line(action.help, ACTION_HELP_MOST);
     Some(action)
 }
 
@@ -2326,6 +2587,7 @@ impl Inner {
             reference: reference.map(str::to_string),
             enabled: Vec::new(),
             built: HashMap::new(),
+            tells: Vec::new(),
         };
         let dir = self.dir_of(&source);
         if kind == "git" {
@@ -2364,6 +2626,7 @@ impl Inner {
                 write_owned(&self.root, &owned);
             }
         }
+        self.forget_heard(&id);
         Ok(self.describe(&source))
     }
 
@@ -2405,6 +2668,7 @@ impl Inner {
             owned.retain(|_, owned| owned.plugin.0 != source.id);
             write_owned(&self.root, &owned);
         }
+        self.forget_heard(&source.id);
         if source.kind == "git" {
             let _ = std::fs::remove_dir_all(self.root.join(&source.id));
         }
@@ -2471,6 +2735,16 @@ impl Inner {
     }
 
     fn enable(self: &Arc<Self>, id: &str, name: &str, on: bool) -> Result<SourceInfo, String> {
+        // Turned on, it is allowed what its manifest declares now: telling
+        // sessions too, where it declares that. Read before the lock, as
+        // the manifest is a file of the source's.
+        let tells = on
+            && self.stored_source(id).is_ok_and(|source| {
+                read_manifest(&self.dir_of(&source), &Self::vars()).is_ok_and(|list| {
+                    list.iter()
+                        .any(|declared| declared.name == name && declared.tells.is_some())
+                })
+            });
         let source = {
             let mut stored = self.stored.lock().expect("plugins lock");
             let Some(source) = stored.sources.iter_mut().find(|s| s.id == id) else {
@@ -2485,6 +2759,12 @@ impl Inner {
             }
             if !on {
                 source.enabled.retain(|n| n != name);
+            }
+            if tells && !source.tells.iter().any(|n| n == name) {
+                source.tells.push(name.to_string());
+            }
+            if on && !tells {
+                source.tells.retain(|n| n != name);
             }
             let source = source.clone();
             self.save(&stored)?;
@@ -2688,6 +2968,31 @@ impl Inner {
             );
             return;
         };
+        // A plugin that has come to declare `tells` since it was turned on
+        // is not given it unasked: it is turned off, for the user to turn
+        // on again with the question that says so.
+        if declared.tells.is_some() && !source.tells.iter().any(|n| n == name) {
+            let turned_off = {
+                let mut stored = self.stored.lock().expect("plugins lock");
+                stored
+                    .sources
+                    .iter_mut()
+                    .find(|s| s.id == source.id)
+                    .map(|s| s.enabled.retain(|n| n != name))
+                    .is_some()
+                    && self.save(&stored).is_ok()
+            };
+            if turned_off {
+                self.tell(
+                    &source.id,
+                    name,
+                    State::Off,
+                    Some("asks to write to sessions now; turn it on to allow it".to_string()),
+                    None,
+                );
+            }
+            return;
+        }
         if !declared.build.is_empty() && self.needs_build(source, name) {
             self.building
                 .lock()
@@ -2814,6 +3119,7 @@ impl Inner {
                     complained,
                     commands: declared.commands.clone(),
                     palette: declared.palette.clone(),
+                    tells: declared.tells.is_some(),
                 },
             );
             // A process that is still going when the next one takes its
@@ -3153,6 +3459,12 @@ impl Inner {
             .session
             .as_deref()
             .and_then(|token| self.session_of(token));
+        if let Some(session) = &session {
+            let key: Key = (request.source.clone(), request.plugin.clone());
+            if let Some((_, project)) = self.place_of(session) {
+                self.hear_from_if_told(&key, session, &project);
+            }
+        }
         let message = serde_json::json!({
             "type": "tool",
             "id": request.id,
@@ -3307,6 +3619,7 @@ impl Inner {
             "open_url" => self.open_url(source_id, name, message),
             "start" => self.start_asked(source_id, name, message),
             "send" => self.send_asked(source_id, name, message),
+            "tell" => self.tell_asked(source_id, name, message),
             _ => {}
         }
     }
@@ -3363,6 +3676,9 @@ impl Inner {
                 .as_ref()
                 .and_then(|_| text("label"))
                 .map(|label| crate::show::one_line(&label)),
+            word: icon
+                .as_ref()
+                .and_then(|_| short_line(text("word"), WORD_MOST)),
             icon,
         };
         {
@@ -3393,6 +3709,7 @@ impl Inner {
                     count: None,
                     state: None,
                     label: None,
+                    word: None,
                     ..mark
                 },
             );
@@ -3648,6 +3965,227 @@ impl Inner {
                 "type": "sent",
                 "answers": sending.answers,
                 "session": sending.session,
+                "outcome": outcome,
+            }),
+        );
+    }
+
+    /// The plugin heard from a session: kept among its `HEARD_MOST`, on
+    /// disk, as the one heard from last.
+    fn hear_from(&self, plugin: &Key, session: &str, project: &str) {
+        if session.is_empty() || session.len() > REF_MOST || !Path::new(project).is_absolute() {
+            return;
+        }
+        let mut heard = self.heard_from.lock().expect("plugins lock");
+        let sessions = heard.entry(plugin.clone()).or_default();
+        sessions.retain(|one| one.id != session);
+        sessions.push(Heard {
+            id: session.to_string(),
+            project: project.to_string(),
+            at: epoch_ms(),
+        });
+        keep_heard(sessions);
+        write_heard(&self.root, &heard);
+    }
+
+    /// The same, for a plugin running now that declares `tells`: a plugin
+    /// without it keeps no record of who called it.
+    fn hear_from_if_told(&self, plugin: &Key, session: &str, project: &str) {
+        let tells = self
+            .running
+            .lock()
+            .expect("plugins lock")
+            .get(plugin)
+            .is_some_and(|live| live.tells);
+        if tells {
+            self.hear_from(plugin, session, project);
+        }
+    }
+
+    /// A source removed or added afresh: its plugins heard from no one.
+    fn forget_heard(&self, source_id: &str) {
+        let mut heard = self.heard_from.lock().expect("plugins lock");
+        let had = heard.len();
+        heard.retain(|plugin, _| plugin.0 != source_id);
+        if heard.len() != had {
+            write_heard(&self.root, &heard);
+        }
+        drop(heard);
+        self.told_at
+            .lock()
+            .expect("plugins lock")
+            .retain(|(plugin, _), _| plugin.0 != source_id);
+    }
+
+    /// Whether a plugin may tell a session a line now, by `TELL_MOST` and
+    /// `TELL_GAP`, and if it may, counts it.
+    fn may_tell(&self, plugin: &Key, session: &str, now: Instant) -> bool {
+        let mut told_at = self.told_at.lock().expect("plugins lock");
+        told_at.retain(|_, times| {
+            while times
+                .front()
+                .is_some_and(|at| now.duration_since(*at) >= TELL_SPAN)
+            {
+                times.pop_front();
+            }
+            !times.is_empty()
+        });
+        let times = told_at
+            .entry((plugin.clone(), session.to_string()))
+            .or_default();
+        if times.len() >= TELL_MOST
+            || times
+                .back()
+                .is_some_and(|at| now.duration_since(*at) < TELL_GAP)
+        {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    /// One `tell` line from a plugin: a line for a session it heard from,
+    /// unasked. Only a plugin whose manifest declares `tells`, which the
+    /// user allowed by turning it on, tells anything, and only a session in
+    /// its record of the ones it heard from; any other is answered `gone`,
+    /// so the plugin learns nothing it did not know. A line that is empty,
+    /// over its size or begins as a command is `refused`, and so is one
+    /// past `TELL_MOST` in `TELL_SPAN` or within `TELL_GAP` of the last.
+    /// The window delivers the rest, and the plugin hears what came of
+    /// each as a `told` line under the id it gave.
+    fn tell_asked(&self, source_id: &str, name: &str, message: &serde_json::Value) {
+        let text = |key: &str| {
+            message
+                .get(key)
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let (Some(id), Some(session)) = (text("id"), text("session")) else {
+            return;
+        };
+        if id.len() > TELL_ID_MOST || session.len() > REF_MOST {
+            return;
+        }
+        let key: Key = (source_id.to_string(), name.to_string());
+        let answer = |outcome: &str| {
+            let _ = self.send(
+                source_id,
+                name,
+                &serde_json::json!({
+                    "type": "told",
+                    "id": id,
+                    "session": session,
+                    "outcome": outcome,
+                }),
+            );
+        };
+        let tells = self
+            .running
+            .lock()
+            .expect("plugins lock")
+            .get(&key)
+            .is_some_and(|live| live.tells);
+        let project = tells
+            .then(|| {
+                self.heard_from
+                    .lock()
+                    .expect("plugins lock")
+                    .get(&key)
+                    .and_then(|sessions| sessions.iter().find(|one| one.id == session))
+                    .map(|one| one.project.clone())
+            })
+            .flatten();
+        let Some(project) = project else {
+            answer("gone");
+            return;
+        };
+        let line = match text("text") {
+            Some(line)
+                if line.len() <= LINE_MOST && !line.starts_with('/') && !line.starts_with('!') =>
+            {
+                line
+            }
+            _ => {
+                answer("refused");
+                return;
+            }
+        };
+        let now = Instant::now();
+        if !self.may_tell(&key, session, now) {
+            answer("refused");
+            return;
+        }
+        let request = uuid::Uuid::new_v4().to_string();
+        {
+            let mut telling = self.telling.lock().expect("plugins lock");
+            telling.retain(|_, waiting| {
+                now.duration_since(waiting.sent)
+                    < if waiting.held {
+                        HELD_MOST
+                    } else {
+                        SENDING_MOST
+                    }
+            });
+            telling.insert(
+                request.clone(),
+                Telling {
+                    plugin: key,
+                    id: id.to_string(),
+                    session: session.to_string(),
+                    sent: now,
+                    held: false,
+                },
+            );
+        }
+        crate::events::emit(
+            &self.sink,
+            PLUGIN_TELL,
+            &TellAsk {
+                source: source_id.to_string(),
+                plugin: name.to_string(),
+                project,
+                request,
+                session: session.to_string(),
+                text: line.to_string(),
+            },
+        );
+    }
+
+    /// What came of a plugin's tell, as the window says it. `held` keeps
+    /// the request for the word that follows it; any other is the last.
+    fn told(&self, request: &str, outcome: &str) {
+        if !TOLD.contains(&outcome) {
+            return;
+        }
+        let said = {
+            let mut telling = self.telling.lock().expect("plugins lock");
+            if outcome == "held" {
+                telling.get_mut(request).map(|waiting| {
+                    waiting.held = true;
+                    waiting.sent = Instant::now();
+                    (
+                        waiting.plugin.clone(),
+                        waiting.id.clone(),
+                        waiting.session.clone(),
+                    )
+                })
+            } else {
+                telling
+                    .remove(request)
+                    .map(|waiting| (waiting.plugin, waiting.id, waiting.session))
+            }
+        };
+        let Some(((source_id, name), id, session)) = said else {
+            return;
+        };
+        let _ = self.send(
+            &source_id,
+            &name,
+            &serde_json::json!({
+                "type": "told",
+                "id": id,
+                "session": session,
                 "outcome": outcome,
             }),
         );
@@ -4243,10 +4781,11 @@ impl Inner {
         });
         // The window names a session by its token; the plugin hears the
         // agent's id, as its session lines give it.
+        let key: Key = (source_id.to_string(), name.to_string());
         if let Some(session) = session.and_then(|token| self.session_of(token)) {
+            self.hear_from_if_told(&key, &session, project);
             message["session"] = serde_json::Value::String(session);
         }
-        let key: Key = (source_id.to_string(), name.to_string());
         self.pending
             .lock()
             .expect("plugins lock")
@@ -4568,16 +5107,17 @@ impl Inner {
             (session, pty.project.clone(), cwd)
         };
         let parts = command_parts(ran.command);
-        let listening: Vec<(Arc<Mutex<ChildStdin>>, Vec<usize>)> = {
+        let listening: Vec<(Key, bool, Arc<Mutex<ChildStdin>>, Vec<usize>)> = {
             let running = self.running.lock().expect("plugins lock");
             running
-                .values()
-                .filter(|live| matches!(live.state, State::Starting | State::Running))
-                .filter_map(|live| {
+                .iter()
+                .filter(|(_, live)| matches!(live.state, State::Starting | State::Running))
+                .filter_map(|(key, live)| {
                     let heard: Vec<usize> = (0..parts.len())
                         .filter(|at| runs(&parts[*at], &live.commands))
                         .collect();
-                    (!heard.is_empty()).then(|| (Arc::clone(&live.stdin), heard))
+                    (!heard.is_empty())
+                        .then(|| (key.clone(), live.tells, Arc::clone(&live.stdin), heard))
                 })
                 .collect()
         };
@@ -4595,7 +5135,10 @@ impl Inner {
             }
             told.push_back(key);
         }
-        for (stdin, heard) in listening {
+        for (key, tells, stdin, heard) in listening {
+            if tells {
+                self.hear_from(&key, &session, &project);
+            }
             for at in heard {
                 let output = output_of(&parts, at, ran.output).map(output_end);
                 let message = serde_json::json!({
@@ -7825,6 +8368,7 @@ run = ["sh", "main.sh"]
                 reference: None,
                 enabled: Vec::new(),
                 built: HashMap::new(),
+                tells: Vec::new(),
             }],
         };
         write_state(&root, &installed).unwrap();
@@ -8449,5 +8993,407 @@ run = ["sh", "main.sh"]
         for line in &told {
             assert!(!line.to_string().contains("secret"), "{line}");
         }
+    }
+
+    /// A plugin that tells sessions: once it hears a command, it tells a
+    /// session it never heard from, lines that are a command or too long,
+    /// one as it should and one too soon after; once called or acted on, it
+    /// tells the session that did. It writes down every line it hears.
+    #[cfg(unix)]
+    const TELLS_SCRIPT: &str = r#"#!/bin/sh
+echo '{"type":"hello","name":"watch","version":"1.0.0"}'
+long=$(printf '%5000s' '' | tr ' ' x)
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> received.txt
+  case "$line" in
+    *'"type":"stop"'*) exit 0;;
+    *'"type":"command"'*)
+      echo '{"type":"tell","id":"t-other","session":"s-9","text":"Not heard from"}'
+      echo '{"type":"tell","id":"t-slash","session":"s-1","text":"/compact"}'
+      printf '{"type":"tell","id":"t-long","session":"s-1","text":"%s"}\n' "$long"
+      echo '{"type":"tell","id":"t-1","session":"s-1","text":"  #42 in o/r: a check failed  "}'
+      echo '{"type":"tell","id":"t-2","session":"s-1","text":"Too soon"}'
+      ;;
+    *'"type":"tool"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+      printf '{"type":"result","id":"%s","content":"watching"}\n' "$id"
+      echo '{"type":"tell","id":"t-tool","session":"s-3","text":"Called"}'
+      ;;
+    *'"type":"action"'*)
+      id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+      printf '{"type":"result","id":"%s"}\n' "$id"
+      echo '{"type":"tell","id":"t-action","session":"s-2","text":"Acted on"}'
+      ;;
+  esac
+done
+"#;
+
+    /// A plugin that hears commands without declaring `tells`, and tells
+    /// the session anyway.
+    #[cfg(unix)]
+    const UNTOLD_SCRIPT: &str = r#"#!/bin/sh
+echo '{"type":"hello","name":"plain","version":"1.0.0"}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> received.txt
+  case "$line" in
+    *'"type":"stop"'*) exit 0;;
+    *'"type":"command"'*)
+      echo '{"type":"tell","id":"t-plain","session":"s-1","text":"Not allowed"}'
+      ;;
+  esac
+done
+"#;
+
+    #[test]
+    fn reads_whether_a_plugin_tells_sessions_and_in_what_words() {
+        let manifest = |extra: &str| {
+            format!(
+                "[[plugin]]\nname = \"github\"\npath = \"github\"\nrun = [\"sh\", \"main.sh\"]\n{extra}\n"
+            )
+        };
+        let read = |extra: &str| {
+            let dir = source_with(&manifest(extra), "tells-manifest");
+            read_manifest(&dir, &vars())
+        };
+        let plain = read("").unwrap();
+        assert_eq!(plain[0].tells, None);
+        assert_eq!(plain[0].tells_why, None);
+        let told = read(
+            "tells = \"heard\"\ntells_why = \"  Writes to those sessions when a pull request they watch changes \"",
+        )
+        .unwrap();
+        assert_eq!(told[0].tells.as_deref(), Some("heard"));
+        assert_eq!(
+            told[0].tells_why.as_deref(),
+            Some("Writes to those sessions when a pull request they watch changes")
+        );
+        for wrong in [
+            "tells = \"all\"",
+            "tells = true",
+            "tells_why = \"Says why\"",
+            "tells = \"heard\"\ntells_why = \"\"",
+            "tells = \"heard\"\ntells_why = \"two\\nlines\"",
+        ] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+        let long = format!("tells = \"heard\"\ntells_why = \"{}\"", "w".repeat(81));
+        assert!(read(&long).is_err());
+        let most = format!("tells = \"heard\"\ntells_why = \"{}\"", "w".repeat(80));
+        assert!(read(&most).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_tells_only_the_sessions_it_heard_from_within_its_bounds() {
+        let home = Scratch::absent("plugins-tells-home");
+        let dir = source_with(
+            r#"
+[[plugin]]
+name = "watch"
+path = "github"
+run = ["sh", "main.sh"]
+tools = ["watch"]
+commands = ["gh pr create"]
+tells = "heard"
+tells_why = "Writes to those sessions when a pull request they watch changes"
+
+[[plugin]]
+name = "plain"
+path = "plain"
+run = ["sh", "main.sh"]
+commands = ["gh pr create"]
+"#,
+            "tells",
+        );
+        std::fs::write(dir.join("github/main.sh"), TELLS_SCRIPT).unwrap();
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        std::fs::write(dir.join("plain/main.sh"), UNTOLD_SCRIPT).unwrap();
+        let lines = |plugin: &str| -> Vec<serde_json::Value> {
+            std::fs::read_to_string(dir.join(plugin).join("received.txt"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect()
+        };
+        let told = |plugin: &str, id: &str| -> Vec<String> {
+            lines(plugin)
+                .into_iter()
+                .filter(|line| line["type"] == "told" && line["id"] == id)
+                .map(|line| line["outcome"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            for _ in 0..50 {
+                if ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("waited for {what}: watch heard {:?}", lines("github"));
+        };
+        let recorder = Arc::new(Recorder::default());
+        let tells = || -> Vec<serde_json::Value> {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(event, _)| event == PLUGIN_TELL)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        };
+        let plugins = plugins_at(&home, recorder.clone());
+        plugins.set_projects(vec!["/p".to_string()]);
+        for (pty, session, token) in [
+            ("pty-1", "s-1", "t-1"),
+            ("pty-2", "s-2", "t-2"),
+            ("pty-3", "s-3", "t-3"),
+        ] {
+            plugins.session_started(pty, started(Some(session), Some(token), "/p"));
+        }
+        let added = plugins.add(dir.to_string_lossy().as_ref(), None).unwrap();
+        plugins.enable(&added.id, "watch", true).unwrap();
+        plugins.enable(&added.id, "plain", true).unwrap();
+        wait("both greet", &|| {
+            lines("github").iter().any(|line| line["type"] == "session")
+                && lines("plain").iter().any(|line| line["type"] == "session")
+        });
+
+        // A command heard is the session heard from, for the plugin that
+        // tells; the one that does not declare it tells no one.
+        plugins.command_ran(Ran {
+            pty: Some("pty-1"),
+            session: None,
+            call: "call-1",
+            command: "gh pr create --fill",
+            cwd: None,
+            ok: true,
+            output: "https://github.com/o/r/pull/42\n",
+            truncated: false,
+        });
+        wait("the bounds' answers", &|| {
+            !told("github", "t-2").is_empty() && !told("plain", "t-plain").is_empty()
+        });
+        assert_eq!(told("github", "t-other"), vec!["gone"]);
+        assert_eq!(told("github", "t-slash"), vec!["refused"]);
+        assert_eq!(told("github", "t-long"), vec!["refused"]);
+        assert_eq!(told("github", "t-2"), vec!["refused"], "within the gap");
+        assert_eq!(told("plain", "t-plain"), vec!["gone"]);
+        assert!(told("github", "t-1").is_empty(), "the window has not said");
+        let asked = tells();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0]["source"], added.id);
+        assert_eq!(asked[0]["plugin"], "watch");
+        assert_eq!(asked[0]["project"], "/p");
+        assert_eq!(asked[0]["session"], "s-1");
+        assert_eq!(asked[0]["text"], "#42 in o/r: a check failed");
+        let request = asked[0]["request"].as_str().unwrap().to_string();
+
+        // Held, then the last word; nothing after it, and nothing for an
+        // outcome no one knows.
+        plugins.told(&request, "held");
+        wait("held", &|| told("github", "t-1") == vec!["held"]);
+        plugins.told(&request, "whatever");
+        plugins.told(&request, "delivered");
+        wait("delivered", &|| told("github", "t-1").len() == 2);
+        plugins.told(&request, "dropped");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(told("github", "t-1"), vec!["held", "delivered"]);
+
+        // A session that called one of its tools is heard from, and so is
+        // one whose section the user acted on.
+        plugins.call(ToolRequest {
+            id: "call-tool".to_string(),
+            source: added.id.clone(),
+            plugin: "watch".to_string(),
+            tool: "watch".to_string(),
+            arguments: serde_json::json!({}),
+            cwd: "/p".to_string(),
+            session: Some("t-3".to_string()),
+        });
+        plugins
+            .action(
+                &added.id,
+                "watch",
+                "pulls",
+                "watch",
+                Some("42"),
+                &serde_json::json!({}),
+                "/p",
+                Some("t-2"),
+            )
+            .unwrap();
+        wait("the tool's and the action's tells", &|| tells().len() == 3);
+        let sessions: Vec<_> = tells()
+            .iter()
+            .map(|tell| tell["session"].as_str().unwrap().to_string())
+            .collect();
+        assert!(sessions.contains(&"s-3".to_string()), "{sessions:?}");
+        assert!(sessions.contains(&"s-2".to_string()), "{sessions:?}");
+
+        // The record outlasts a restart, for the plugin that tells alone.
+        let again = plugins_at(&home, Arc::new(Recorder::default()));
+        let mut kept: Vec<String> = again
+            .inner
+            .heard_from
+            .lock()
+            .unwrap()
+            .get(&(added.id.clone(), "watch".to_string()))
+            .map(|sessions| sessions.iter().map(|one| one.id.clone()).collect())
+            .unwrap_or_default();
+        kept.sort();
+        assert_eq!(kept, vec!["s-1", "s-2", "s-3"]);
+        assert!(!again
+            .inner
+            .heard_from
+            .lock()
+            .unwrap()
+            .contains_key(&(added.id.clone(), "plain".to_string())));
+
+        // Turned off and on, it still heard from them; removed, from none.
+        plugins.enable(&added.id, "watch", false).unwrap();
+        plugins.enable(&added.id, "watch", true).unwrap();
+        assert!(plugins
+            .inner
+            .heard_from
+            .lock()
+            .unwrap()
+            .contains_key(&(added.id.clone(), "watch".to_string())));
+        plugins.remove(&added.id).unwrap();
+        assert!(plugins.inner.heard_from.lock().unwrap().is_empty());
+        let on_disk = std::fs::read_to_string(crate::home::dir(&home).join("plugins").join(HEARD_FILE))
+            .unwrap();
+        assert_eq!(on_disk, "[]");
+    }
+
+    #[test]
+    fn a_plugin_tells_a_session_twelve_lines_an_hour_ten_seconds_apart() {
+        let home = Scratch::absent("plugins-tell-rate-home");
+        let plugins = plugins_at(&home, Arc::new(Recorder::default()));
+        let key: Key = ("src".to_string(), "watch".to_string());
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        assert!(plugins.inner.may_tell(&key, "s-1", at(0)));
+        assert!(!plugins.inner.may_tell(&key, "s-1", at(9)), "within the gap");
+        // Another session, and another plugin, count apart.
+        assert!(plugins.inner.may_tell(&key, "s-2", at(9)));
+        let other: Key = ("src".to_string(), "other".to_string());
+        assert!(plugins.inner.may_tell(&other, "s-1", at(9)));
+        for n in 1..TELL_MOST as u64 {
+            assert!(plugins.inner.may_tell(&key, "s-1", at(n * 10)), "line {n}");
+        }
+        assert!(!plugins.inner.may_tell(&key, "s-1", at(TELL_MOST as u64 * 10)));
+        // An hour after the first, its place is free again.
+        assert!(plugins.inner.may_tell(&key, "s-1", at(60 * 60)));
+        assert!(!plugins.inner.may_tell(&key, "s-1", at(60 * 60 + 5)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plugin_that_comes_to_tell_sessions_is_turned_off_until_turned_on_again() {
+        let home = Scratch::absent("plugins-tells-consent-home");
+        let manifest = |extra: &str| {
+            format!("[[plugin]]\nname = \"watch\"\npath = \"github\"\nrun = [\"sh\", \"main.sh\"]\n{extra}\n")
+        };
+        let dir = source_with(&manifest(""), "tells-consent");
+        std::fs::write(dir.join("github/main.sh"), RECORDS).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let plugins = plugins_at(&home, recorder.clone());
+        let added = plugins.add(dir.to_string_lossy().as_ref(), None).unwrap();
+        plugins.enable(&added.id, "watch", true).unwrap();
+        let stored = || plugins.inner.stored_source(&added.id).unwrap();
+        assert!(stored().enabled.contains(&"watch".to_string()));
+        assert!(stored().tells.is_empty());
+
+        std::fs::write(dir.join(MANIFEST), manifest("tells = \"heard\"")).unwrap();
+        plugins.update(&added.id).unwrap();
+        assert!(!stored().enabled.contains(&"watch".to_string()));
+        let last = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(event, _)| event == PLUGIN_STATE)
+            .map(|(_, payload)| payload.clone())
+            .unwrap();
+        assert_eq!(last["state"], "off");
+        assert!(last["detail"].as_str().unwrap().contains("turn it on"));
+
+        // Turned on by the user, it is allowed to and runs.
+        plugins.enable(&added.id, "watch", true).unwrap();
+        assert!(stored().enabled.contains(&"watch".to_string()));
+        assert_eq!(stored().tells, vec!["watch".to_string()]);
+        assert!(plugins
+            .inner
+            .running
+            .lock()
+            .unwrap()
+            .get(&(added.id.clone(), "watch".to_string()))
+            .is_some_and(|live| live.tells));
+        plugins.remove(&added.id).unwrap();
+    }
+
+    #[test]
+    fn an_action_names_its_dialog_and_a_mark_says_a_word() {
+        let action = |extra: serde_json::Value| {
+            let mut value = serde_json::json!({ "id": "watch", "label": "Watch" });
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            checked_action(serde_json::from_value(value).unwrap()).unwrap()
+        };
+        let named = action(serde_json::json!({
+            "title": "  Watch   #42 ",
+            "run": "Watch",
+            "help": "Told when checks, reviews or comments\nneed the session.",
+        }));
+        assert_eq!(named.title.as_deref(), Some("Watch #42"));
+        assert_eq!(named.run.as_deref(), Some("Watch"));
+        assert_eq!(
+            named.help.as_deref(),
+            Some("Told when checks, reviews or comments need the session.")
+        );
+        let over = action(serde_json::json!({
+            "title": "t".repeat(ACTION_TITLE_MOST + 1),
+            "run": "r".repeat(ACTION_RUN_MOST + 1),
+            "help": "h".repeat(ACTION_HELP_MOST + 1),
+        }));
+        assert_eq!((over.title, over.run, over.help), (None, None, None));
+        let plain = action(serde_json::json!({}));
+        assert_eq!((plain.title, plain.run, plain.help), (None, None, None));
+
+        let home = Scratch::absent("plugins-mark-word-home");
+        let recorder = Arc::new(Recorder::default());
+        let plugins = plugins_at(&home, recorder.clone());
+        plugins.session_started("pty-1", started(Some("s-1"), Some("t-1"), "/p"));
+        let marks = || -> Vec<serde_json::Value> {
+            recorder
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(event, _)| event == PLUGIN_MARK)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        };
+        plugins.inner.marked(
+            "src",
+            "github",
+            &serde_json::json!({ "session": "s-1", "icon": "watch", "state": "failed", "word": " check   failed ", "count": 2 }),
+        );
+        plugins.inner.marked(
+            "src",
+            "github",
+            &serde_json::json!({ "session": "s-1", "icon": "watch", "word": "w".repeat(WORD_MOST + 1) }),
+        );
+        let told = marks();
+        assert_eq!(told[0]["icon"], "watch");
+        assert_eq!(told[0]["word"], "check failed");
+        assert_eq!(told[1]["word"], serde_json::Value::Null);
+        plugins.inner.marked("src", "github", &serde_json::json!({ "session": "s-1" }));
+        assert_eq!(marks()[2]["icon"], serde_json::Value::Null);
+        assert_eq!(marks()[2]["word"], serde_json::Value::Null);
     }
 }

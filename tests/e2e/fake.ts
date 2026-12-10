@@ -1889,6 +1889,10 @@ export async function installFakeCore(
                 tools: ["pr", "checks"],
                 sections: ["Pull request"],
                 commands: ["gh pr create", "gh pr merge"],
+                // A source with "tells" in its address writes to sessions.
+                ...(location.includes("tells")
+                  ? { tells: "heard", tellsWhy: "Writes to those sessions when a pull request they watch changes" }
+                  : {}),
                 view: "wide",
                 enabled: false,
                 state: "off",
@@ -2017,6 +2021,15 @@ export async function installFakeCore(
         pluginSent: async (project: string, request: string, outcome: string) => {
           const w = window as unknown as { __pluginSent?: unknown[] };
           (w.__pluginSent ??= []).push({ project, request, outcome });
+        },
+        onPluginTell: async (handler: (event: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__pluginTell = handler;
+          return () => {};
+        },
+        // Every outcome of a plugin's tell, for a test to read back.
+        pluginTold: async (project: string, request: string, outcome: string) => {
+          const w = window as unknown as { __pluginTold?: unknown[] };
+          (w.__pluginTold ??= []).push({ project, request, outcome });
         },
         // How each plugin's start came out, for a test to read back.
         pluginStartSettled: async (project: string, request: string, started: boolean) => {

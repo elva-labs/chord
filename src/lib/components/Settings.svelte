@@ -53,6 +53,7 @@
     stateLabel,
     summary,
     listensFor,
+    tellsFor,
     trust,
     trusted,
     updateSource,
@@ -341,15 +342,21 @@
       void enablePlugin(id, name, false);
       return;
     }
-    if (trusted(id, name)) {
+    if (trusted(id, name, tells(id, name))) {
       void start(id, name);
       return;
     }
     asking = { id, name };
   }
 
+  /** Whether the plugin's manifest declares that it tells sessions. */
+  function tells(id: string, name: string): boolean {
+    const plugin = plugins.sources.find((s) => s.id === id)?.plugins.find((p) => p.name === name);
+    return (plugin?.tells ?? null) !== null;
+  }
+
   function agree(id: string, name: string) {
-    trust(id, name);
+    trust(id, name, tells(id, name));
     asking = null;
     void start(id, name);
   }
@@ -360,6 +367,12 @@
     const source = plugins.sources.find((s) => s.id === id);
     if (source !== undefined && !fetched(source) && !(await fetchSource(id)))
       return;
+    // A plugin whose manifest, read only now, says it tells sessions is
+    // asked about with that before it is turned on.
+    if (tells(id, name) && !trusted(id, name, true)) {
+      asking = { id, name };
+      return;
+    }
     await enablePlugin(id, name, true);
   }
 
@@ -1456,6 +1469,7 @@
                     {#each source.plugins as plugin (plugin.name)}
                       {@const state = rowState(source, plugin)}
                       {@const hears = listensFor(plugin)}
+                      {@const writes = tellsFor(plugin)}
                       <div class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
                         <div class="s-name">
                           <span class="plugin-name" id="plugin-{source.id}-{plugin.name}"
@@ -1465,6 +1479,9 @@
                           {#if plugin.description}<span class="plugin-desc">{plugin.description}</span>{/if}
                           {#if hears !== null}
                             <span class="plugin-meta" data-testid="plugin-listens">{hears}</span>
+                          {/if}
+                          {#if writes !== null}
+                            <span class="plugin-meta" data-testid="plugin-tells">{writes}</span>
                           {/if}
                           {#if state}
                             <span class="plugin-meta" data-testid="plugin-state">{state}</span>
@@ -1493,8 +1510,19 @@
                               {plugin.name} is fetched from <code>{lastSegment(source.location)}</code> and runs with
                               your privileges: {plugin.description}
                             {/if}
-                            Turn it on?
+                            {#if writes === null || !fetched(source)}Turn it on?{/if}
                           </p>
+                          {#if writes !== null && fetched(source)}
+                            <p data-testid="plugin-ask-tells">
+                              It may also write to the sessions it heard from: those that ran one of the commands it
+                              hears, called one of its tools, or whose section you ran one of its actions on. It can put
+                              a line in such a session's conversation, shown as the {plugin.name} plugin's and sent to
+                              the agent as your message would be, and a session put away is resumed with it. It never
+                              starts a session or brings one on screen this way.{#if plugin.tellsWhy}
+                                It says: {plugin.tellsWhy.replace(/\.$/, "")}.{/if}
+                              Turn it on?
+                            </p>
+                          {/if}
                           <div class="s-line">
                             <button
                               class="s-btn pri"

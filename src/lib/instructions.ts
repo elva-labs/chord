@@ -143,6 +143,21 @@ export function carriedBy<T>(text: string, images: readonly T[]): { text: string
   });
 }
 
+/** What a line a plugin tells a session goes to the agent behind, so the
+    agent reads it as the plugin's and not the user's. A plugin's name is
+    lowercase letters, digits, - and _. */
+export function pluginLead(plugin: string): string {
+  return `From the ${plugin} plugin, not the user: `;
+}
+
+const PLUGIN_LEAD = /^From the [a-z0-9_-]+ plugin, not the user: /;
+
+/** A plugin's words without the lead a tell went behind, which the thread
+    says in the message's header instead. */
+export function withoutPluginLead(text: string): string {
+  return text.replace(PLUGIN_LEAD, "");
+}
+
 /** What the workbench put ahead of whoever's words a message holds: the
     briefing a fresh conversation went on with, and the note on the user's
     unanswered messages, with how many messages and images it carried;

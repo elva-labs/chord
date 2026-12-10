@@ -437,6 +437,47 @@ test.describe("the hooks notice", () => {
 // Plugin sources: the ones the app offers, and the ones added by URL,
 // listed with their plugins off, turned on after the question, and removed.
 test.describe("plugins", () => {
+  test("says a plugin writes to sessions, in its row and in the question that turns it on", async ({ page }) => {
+    await page.keyboard.press(`${MOD}+,`);
+    await page.getByTestId("settings-tab-plugins").click();
+    await page.getByTestId("plugin-add-source").click();
+    await page.getByTestId("plugin-location").fill("https://example.com/good-tells.git");
+    await page.getByTestId("plugin-add").click();
+    const source = page.locator('[data-testid="plugin-source"][data-source="src-1"]');
+    const row = source.getByTestId("plugin-row");
+    await expect(source.getByTestId("plugin-tells")).toHaveText(
+      "Writes to those sessions when a pull request they watch changes",
+    );
+    // Under what it hears, one line each, inside the row.
+    const hears = (await source.getByTestId("plugin-listens").boundingBox())!;
+    const tells = (await source.getByTestId("plugin-tells").boundingBox())!;
+    const box = (await row.boundingBox())!;
+    expect(tells.y).toBeGreaterThanOrEqual(hears.y + hears.height - 1);
+    expect(tells.y + tells.height).toBeLessThanOrEqual(box.y + box.height + 1);
+
+    await row.getByTestId("plugin").click();
+    const ask = source.getByTestId("plugin-ask");
+    await expect(ask.getByTestId("plugin-ask-tells")).toContainText(
+      "It may also write to the sessions it heard from: those that ran one of the commands it hears, called one of its tools, or whose section you ran one of its actions on.",
+    );
+    await expect(ask.getByTestId("plugin-ask-tells")).toContainText("It never starts a session or brings one on screen this way.");
+    await expect(ask.getByTestId("plugin-ask-tells")).toContainText(
+      "It says: Writes to those sessions when a pull request they watch changes. Turn it on?",
+    );
+    // The question is asked once, at its end.
+    await expect(ask).toContainText("Turn it on?");
+    expect((await ask.textContent())!.match(/Turn it on\?/g)).toHaveLength(1);
+    await page.getByTestId("plugin-agree").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "true");
+
+    // Trusted before it came to write, it is asked again.
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "false");
+    await page.evaluate(() => localStorage.setItem("chord.plugins.trusted", JSON.stringify(["src-1/github"])));
+    await row.getByTestId("plugin").click();
+    await expect(ask.getByTestId("plugin-ask-tells")).toBeVisible();
+  });
+
   test("adds a source, turns a plugin on after the question, and removes it", async ({
     page,
   }) => {

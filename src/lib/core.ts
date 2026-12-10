@@ -1543,6 +1543,11 @@ export interface PluginInfo {
   /** The ids of the commands the plugin may put in the command palette,
       which are the user's to pick and not shell commands. */
   palette: string[];
+  /** Which sessions the plugin may write a line to unasked: `heard`, the
+      ones it heard from. A core that predates it leaves it out. */
+  tells?: "heard" | null;
+  /** What it writes to them, in the plugin's own words. */
+  tellsWhy?: string | null;
   enabled: boolean;
   state: "off" | "building" | "starting" | "running" | "stopped" | "failed";
   detail: string | null;
@@ -1594,6 +1599,13 @@ export interface PluginAction {
   id: string;
   label: string;
   input: PluginField[] | null;
+  /** The dialog's title in place of the label. A core that predates it
+      leaves it out, as it does `run` and `help`. */
+  title?: string | null;
+  /** The dialog's button in place of Run. */
+  run?: string | null;
+  /** A line the dialog says under its title. */
+  help?: string | null;
 }
 
 /** A line in a plugin's section: what it is, how it is doing, and what can
@@ -1704,6 +1716,7 @@ export type PluginMarkIcon =
   | "issue"
   | "check"
   | "comment"
+  | "watch"
   | "dot";
 
 /** A plugin's mark on a session's row, or its mark gone when the icon is
@@ -1719,6 +1732,9 @@ export interface PluginMarkEvent {
   state: "ok" | "busy" | "waiting" | "failed" | null;
   /** What the mark stands for, said on hover and to a screen reader. */
   label: string | null;
+  /** A word or two drawn after the icon in place of the count. A core
+      that predates it leaves it out. */
+  word?: string | null;
 }
 
 /** Whether an enabled plugin listens for commands, told when it changes. */
@@ -1769,6 +1785,24 @@ export interface PluginSendEvent {
 /** What came of a plugin's line: the session has it, the session can no
     longer come back to have it, or the window would not give it. */
 export type PluginSentOutcome = "delivered" | "gone" | "refused";
+
+/** A plugin tells a session it heard from a line, unasked. `session` is
+    the agent's id the plugin names it by, and `project` where it was
+    heard; what came of it goes back with `pluginTold` under `request`. */
+export interface PluginTellEvent {
+  source: string;
+  plugin: string;
+  project: string;
+  request: string;
+  session: string;
+  text: string;
+}
+
+/** What came of a plugin's tell: the session has it, sent or queued; the
+    window holds it for a busy terminal, and says `delivered` or `dropped`
+    later; the session cannot take it now; it will not come back; or the
+    window would not give it. */
+export type PluginToldOutcome = "delivered" | "held" | "dropped" | "away" | "gone" | "refused";
 
 /** A plugin's own page for a project, as the changes pane's viewer shows
     it. The width says how much room it wants; no html at all means the
@@ -3894,6 +3928,10 @@ export interface Core {
   onPluginSend(handler: (event: PluginSendEvent) => void): Promise<() => void>;
   /** Tells the plugin what came of its line. */
   pluginSent(project: string, request: string, outcome: PluginSentOutcome): Promise<void>;
+  /** A plugin tells a session it heard from a line. */
+  onPluginTell(handler: (event: PluginTellEvent) => void): Promise<() => void>;
+  /** Tells the plugin what came of its tell. */
+  pluginTold(project: string, request: string, outcome: PluginToldOutcome): Promise<void>;
   /** Tells the core whether a plugin's start began a session, so it keeps
       the request only for one that did. The plugin hears nothing of it. */
   pluginStartSettled(project: string, request: string, started: boolean): Promise<void>;
@@ -4792,6 +4830,13 @@ const tauriCore: Core = {
   },
   pluginSent: (project, request, outcome) =>
     invoke<void>("plugin_sent", { project, request, outcome }),
+  async onPluginTell(handler) {
+    return listen<PluginTellEvent>("plugin_tell", (event) =>
+      handler(event.payload),
+    );
+  },
+  pluginTold: (project, request, outcome) =>
+    invoke<void>("plugin_told", { project, request, outcome }),
   pluginStartSettled: (project, request, started) =>
     invoke<void>("plugin_start_settled", { project, request, started }),
 
@@ -5408,6 +5453,10 @@ const detachedCore: Core = {
     return () => {};
   },
   async pluginSent() {},
+  async onPluginTell() {
+    return () => {};
+  },
+  async pluginTold() {},
   async pluginStartSettled() {},
   async ptyCwd() {
     return null;

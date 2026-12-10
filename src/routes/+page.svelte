@@ -86,7 +86,7 @@
   import { paletteChanged as pluginPaletteChanged } from "$lib/pluginPalette.svelte";
   import { markChanged } from "$lib/pluginMarks.svelte";
   import { dataArrived as pluginViewData, pluginNotified, viewChanged as pluginViewChanged } from "$lib/pluginView.svelte";
-  import { pluginSendAsked, pluginStartAsked, takeDownCardsOf } from "$lib/pluginSessions.svelte";
+  import { pluginSendAsked, pluginStartAsked, pluginTellAsked, takeDownCardsOf } from "$lib/pluginSessions.svelte";
   import { loadMedia, presented } from "$lib/media.svelte";
   import {
     activeTab as browserTab,
@@ -333,6 +333,11 @@
       .then((unlisten) => offs.push(unlisten));
     core()
       .onPluginSend((event) => void pluginSendAsked(event))
+      .then((unlisten) => offs.push(unlisten));
+    // A tell the core passes only from a plugin the user allowed to, to a
+    // session it heard from.
+    core()
+      .onPluginTell((event) => void pluginTellAsked(event))
       .then((unlisten) => offs.push(unlisten));
     core()
       .onPluginHears(() => void hearsChanged(hookedProjects()))

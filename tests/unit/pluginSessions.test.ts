@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { flushSync } from "svelte";
 import { render } from "@testing-library/svelte";
-import type { InstalledAgent, PluginSendEvent, PluginSentOutcome, PluginStartEvent, PluginStateEvent } from "$lib/core";
+import type {
+  InstalledAgent,
+  PluginSendEvent,
+  PluginSentOutcome,
+  PluginStartEvent,
+  PluginStateEvent,
+  PluginTellEvent,
+  PluginToldOutcome,
+} from "$lib/core";
 import {
   conductor,
   once,
@@ -14,13 +22,21 @@ import {
 } from "$lib/conductor.svelte";
 import { handleOf, launch, listenIntegrated, resetIntegrated } from "$lib/integrated.svelte";
 import { modelToStart, resetLastChosen } from "$lib/lastChosen.svelte";
-import { pluginSendAsked, pluginStartAsked, PROMPT_MOST, startRefusal, takeDownCardsOf, TEXT_MOST } from "$lib/pluginSessions.svelte";
+import {
+  pluginSendAsked,
+  pluginStartAsked,
+  pluginTellAsked,
+  PROMPT_MOST,
+  startRefusal,
+  takeDownCardsOf,
+  TEXT_MOST,
+} from "$lib/pluginSessions.svelte";
 import { pluginMark, pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
 import { chordAccount } from "$lib/chordAccount.svelte";
 import { resetSenders, senderOf } from "$lib/senders.svelte";
 import { agentByTitle, removeAgent, reset as resetAgents, saveAgent } from "$lib/agents.svelte";
-import { agentNote } from "$lib/instructions";
+import { agentNote, pluginLead, withoutPluginLead } from "$lib/instructions";
 import { agentOfRow, agentStartsAt, forgetAgentRow, lastAgent, lastPick } from "$lib/sessionAgents.svelte";
 import { resetSessionKinds, setKind } from "$lib/sessionKind.svelte";
 import { applyDetect, resetHarnesses } from "$lib/harness.svelte";
@@ -31,6 +47,7 @@ import {
   drafting,
   ended,
   forProject,
+  reopened,
   reset as resetSessions,
   sessions,
   started,
@@ -55,6 +72,7 @@ let stop = () => {};
 const written: [string, string][] = [];
 const worktrees: [string, string][] = [];
 const sent: { project: string; request: string; outcome: PluginSentOutcome }[] = [];
+const toldBack: { project: string; request: string; outcome: PluginToldOutcome }[] = [];
 const settledStarts: { project: string; request: string; started: boolean }[] = [];
 let standing: string[] = [];
 let installedHere: InstalledAgent[] = [];
@@ -135,6 +153,7 @@ beforeEach(async () => {
   written.length = 0;
   worktrees.length = 0;
   sent.length = 0;
+  toldBack.length = 0;
   settledStarts.length = 0;
   standing = [];
   installedHere = [];
@@ -166,6 +185,9 @@ beforeEach(async () => {
     setWindowTitle: async () => {},
     pluginSent: async (project: string, request: string, outcome: PluginSentOutcome) => {
       sent.push({ project, request, outcome });
+    },
+    pluginTold: async (project: string, request: string, outcome: PluginToldOutcome) => {
+      toldBack.push({ project, request, outcome });
     },
     pluginStartSettled: async (project: string, request: string, started: boolean) => {
       settledStarts.push({ project, request, started });
@@ -956,5 +978,160 @@ describe("a plugin's line", () => {
   it("marks the plugin's lines under no session's token", () => {
     expect(pluginMark("local", "github")).toMatch(/^plugin:/);
     expect(senderOf({ id: "none" })).toBeNull();
+  });
+});
+
+describe("a plugin's tell", () => {
+  const tell = (extra: Partial<PluginTellEvent> = {}): PluginTellEvent => ({
+    source: "local",
+    plugin: "github",
+    project: A,
+    request: "tell-1",
+    session: "sid-7",
+    text: "#42 in o/r: a check failed, test.",
+    ...extra,
+  });
+  const LEAD = "From the github plugin, not the user: ";
+  const outcomes = (request: string) => toldBack.filter((one) => one.request === request).map((one) => one.outcome);
+
+  /** A terminal session the user started, up and at rest after a turn,
+      and another row on screen. */
+  function userTerminal(id = "sid-7"): Session {
+    const row = create(A, null, "claude-code", null, null, null, null);
+    started(row.key, `pty-${id}`, id);
+    flushSync();
+    byKey(row.key)!.turnEnd = "done";
+    const shown = create(A, null, "claude-code", null, null, null, null);
+    sessions.active = shown.key;
+    return byKey(row.key)!;
+  }
+
+  it("types into an idle terminal behind the plugin's lead and leaves the window where it was", async () => {
+    const row = userTerminal();
+    const shown = sessions.active;
+    expect(await pluginTellAsked(tell({ text: "#42: a check failed\nRead it with gh" }))).toBe("delivered");
+    expect(written.map(([, data]) => data)).toEqual([`${LEAD}#42: a check failed Read it with gh`, "\r"]);
+    expect(written[0][0]).toBe(row.ptyId);
+    expect(sessions.active).toBe(shown);
+    expect(toldBack).toEqual([{ project: A, request: "tell-1", outcome: "delivered" }]);
+  });
+
+  it("holds a line for a busy terminal and types it once the terminal is idle", async () => {
+    const row = userTerminal();
+    row.turnEnd = null;
+    row.working = true;
+    expect(await pluginTellAsked(tell())).toBe("held");
+    expect(written).toHaveLength(0);
+    expect(outcomes("tell-1")).toEqual(["held"]);
+    const busy = byKey(row.key)!;
+    busy.working = false;
+    busy.turnEnd = "done";
+    flushSync();
+    await until(() => outcomes("tell-1").length === 2);
+    expect(outcomes("tell-1")).toEqual(["held", "delivered"]);
+    expect(written.map(([, data]) => data)).toEqual([`${LEAD}#42 in o/r: a check failed, test.`, "\r"]);
+  });
+
+  it("holds only the newest line from a plugin, and drops the one it replaced", async () => {
+    const row = userTerminal();
+    row.turnEnd = null;
+    expect(await pluginTellAsked(tell())).toBe("held");
+    expect(await pluginTellAsked(tell({ request: "tell-2", text: "#42 in o/r: Maria approved." }))).toBe("held");
+    await until(() => outcomes("tell-1").length === 2);
+    expect(outcomes("tell-1")).toEqual(["held", "dropped"]);
+    byKey(row.key)!.turnEnd = "done";
+    flushSync();
+    await until(() => outcomes("tell-2").length === 2);
+    expect(outcomes("tell-2")).toEqual(["held", "delivered"]);
+    expect(written.map(([, data]) => data)).toEqual([`${LEAD}#42 in o/r: Maria approved.`, "\r"]);
+  });
+
+  it("drops a held line when the session ends first", async () => {
+    const row = userTerminal();
+    row.turnEnd = null;
+    expect(await pluginTellAsked(tell())).toBe("held");
+    ended({ id: row.ptyId!, code: 0, clean: true });
+    flushSync();
+    await until(() => outcomes("tell-1").length === 2);
+    expect(outcomes("tell-1")).toEqual(["held", "dropped"]);
+    expect(written).toHaveLength(0);
+  });
+
+  it("resumes a terminal put away with the line, without bringing it on screen", async () => {
+    const row = userTerminal();
+    const shown = sessions.active;
+    row.status = "dormant";
+    row.ptyId = null;
+    expect(await pluginTellAsked(tell())).toBe("delivered");
+    const woken = byKey(row.key)!;
+    expect(woken.status).toBe("starting");
+    expect(woken.prompt).toBe(`${LEAD}#42 in o/r: a check failed, test.`);
+    expect(sessions.active).toBe(shown);
+  });
+
+  it("resumes a conversation put away and sends it the line once it is up, as the plugin's", async () => {
+    setKind("claude-code", "integrated");
+    const row = reopened(A, "sid-rested", "claude-code", null, null, null, "integrated", null, false);
+    expect(row.status).toBe("dormant");
+    const shown = create(A, null, "claude-code", null, null, null, null);
+    sessions.active = shown.key;
+    const telling = pluginTellAsked(tell({ session: "sid-rested" }));
+    await until(() => byKey(row.key)!.status === "starting");
+    // Every session that has started stays mounted, which launches it.
+    await launch(row.key);
+    expect(await telling).toBe("delivered");
+    const last = fake.calls.filter((call) => call.method === "send").at(-1)!;
+    expect(last.method === "send" && last.text).toBe(`${LEAD}#42 in o/r: a check failed, test.`);
+    expect(last.method === "send" && senderOf({ id: last.message })).toMatchObject({ plugin: true });
+    expect(sessions.active).toBe(shown.key);
+  });
+
+  it.each([
+    ["a slash command", "/compact"],
+    ["a shell line", "!rm -rf ."],
+    ["no words", "  "],
+  ])("refuses %s", async (_, text) => {
+    userTerminal();
+    expect(await pluginTellAsked(tell({ text }))).toBe("refused");
+    expect(written).toHaveLength(0);
+  });
+
+  it("refuses a line past its cap", async () => {
+    userTerminal();
+    expect(await pluginTellAsked(tell({ text: "x".repeat(TEXT_MOST + 1) }))).toBe("refused");
+  });
+
+  it("answers gone for a session with no row here, one in another project, and one that ended", async () => {
+    const row = userTerminal();
+    expect(await pluginTellAsked(tell({ session: "sid-nowhere" }))).toBe("gone");
+    expect(await pluginTellAsked(tell({ project: B }))).toBe("gone");
+    ended({ id: row.ptyId!, code: 0, clean: true });
+    expect(await pluginTellAsked(tell())).toBe("gone");
+    expect(written).toHaveLength(0);
+  });
+
+  it("sends an integrated session the text whole behind the lead, as the plugin's, queued while it works", async () => {
+    setKind("claude-code", "integrated");
+    const row = create(A, null, "claude-code", null, null, null, null);
+    await launch(row.key);
+    await until(() => handleOf(row.key) !== null && byKey(row.key)?.status === "running");
+    const shown = create(A, null, "claude-code", null, null, null, null);
+    sessions.active = shown.key;
+    byKey(row.key)!.working = true;
+    const id = byKey(row.key)!.id!;
+    const before = fake.calls.filter((call) => call.method === "send").length;
+    expect(await pluginTellAsked(tell({ session: id, text: "#42 in o/r: merged.\nThe watch has ended." }))).toBe("delivered");
+    const sends = fake.calls.filter((call) => call.method === "send");
+    expect(sends).toHaveLength(before + 1);
+    const last = sends.at(-1)!;
+    expect(last.method === "send" && last.text).toBe(`${LEAD}#42 in o/r: merged.\nThe watch has ended.`);
+    expect(last.method === "send" && senderOf({ id: last.message })).toMatchObject({ plugin: true, name: "the github plugin" });
+    expect(sessions.active).toBe(shown.key);
+  });
+
+  it("leads with the plugin's name, which the thread takes off again", () => {
+    expect(pluginLead("github")).toBe(LEAD);
+    expect(withoutPluginLead(`${LEAD}#42 merged.`)).toBe("#42 merged.");
+    expect(withoutPluginLead("From Chord, not the user: kept")).toBe("From Chord, not the user: kept");
   });
 });

@@ -1470,6 +1470,11 @@ pub fn dispatch(
             core.plugin_sent(&p.request, &p.outcome)?;
             Ok(Value::Null)
         }
+        "plugin_told" => {
+            let p: PluginSentParams = parse(params)?;
+            core.plugin_told(&p.request, &p.outcome)?;
+            Ok(Value::Null)
+        }
         "plugin_start_settled" => {
             let p: PluginStartSettledParams = parse(params)?;
             core.plugin_start_settled(&p.request, p.started)?;

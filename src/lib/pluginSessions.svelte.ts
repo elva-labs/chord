@@ -1,14 +1,24 @@
 /**
- * What a plugin asks of sessions: to start one, and to send a line to one
- * it started. The core lets each through only in answer to something the
- * user did in the plugin, once and within its time, and for a send only to
- * a session of the plugin's own start; the window starts nothing the user
- * has not said yes to on the conductor's card, and sends nothing a session
- * could take as a command or as an answer to what it asks.
+ * What a plugin asks of sessions: to start one, to send a line to one it
+ * started, and to tell one it heard from. The core lets a start or a send
+ * through only in answer to something the user did in the plugin, once
+ * and within its time, and a send only to a session of the plugin's own
+ * start; a tell only from a plugin the user allowed to, to a session it
+ * heard from, and no more often than its bound. The window starts nothing
+ * the user has not said yes to on the conductor's card, and sends nothing
+ * a session could take as a command or as an answer to what it asks.
  */
 
 import { heldHere } from "$lib/movedAway.svelte";
-import { core, type PluginSendEvent, type PluginSentOutcome, type PluginStartEvent, type PluginStateEvent } from "$lib/core";
+import {
+  core,
+  type PluginSendEvent,
+  type PluginSentOutcome,
+  type PluginStartEvent,
+  type PluginStateEvent,
+  type PluginTellEvent,
+  type PluginToldOutcome,
+} from "$lib/core";
 import { accountToStart, dirsOf } from "$lib/accounts.svelte";
 import { agentByKey, agentByTitle, loadInstalled, type Agent } from "$lib/agents.svelte";
 import {
@@ -26,7 +36,7 @@ import {
   worktreeName,
 } from "$lib/conductor.svelte";
 import { say } from "$lib/flash.svelte";
-import { agentNote, holdsAgentNote, holdsUnansweredNote } from "$lib/instructions";
+import { agentNote, holdsAgentNote, holdsUnansweredNote, pluginLead } from "$lib/instructions";
 import { wentOnFrom } from "$lib/goingOn.svelte";
 import { send as sendIntegrated, takesMessage } from "$lib/integrated.svelte";
 import { choose, modelToStart } from "$lib/lastChosen.svelte";
@@ -290,4 +300,165 @@ async function deliver(event: PluginSendEvent): Promise<PluginSentOutcome> {
   }
   goTo(up.key);
   return "delivered";
+}
+
+/** How long a line held for a busy terminal waits for it to be idle. */
+export const HELD_MOST = 60 * 60_000;
+
+/** The row of the session a tell names: one in the project it was heard
+    in that runs under that id, or under the id of a conversation that went
+    on from it. */
+function heardRow(event: PluginTellEvent): Session | null {
+  return sessions.all.find((row) => row.project === event.project && namedBy(row, event.session)) ?? null;
+}
+
+/** The line each plugin holds for each busy terminal, by the row's key and
+    the plugin: the newest only. A newer one, or the end of the wait, says
+    what came of it. */
+const holding = new Map<string, { request: string; later: (outcome: PluginToldOutcome) => void }>();
+
+/** Settles once the row is idle, gone or over, or once `most` has passed.
+    The test runs whenever anything it read changes. */
+function whenIdle(key: string, most: number): Promise<"idle" | "over" | "late"> {
+  return new Promise((resolve) => {
+    let done = false;
+    let stop: (() => void) | null = null;
+    const timer = setTimeout(() => settle("late"), most);
+    function settle(how: "idle" | "over" | "late") {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      // Torn down after the effect that is settling has finished running.
+      void Promise.resolve().then(() => stop?.());
+      resolve(how);
+    }
+    stop = $effect.root(() => {
+      $effect(() => {
+        const row = byKey(key);
+        if (row === null || OVER.has(row.status)) settle("over");
+        else if (idle(row)) settle("idle");
+      });
+    });
+  });
+}
+
+/** Types a plugin's line into a terminal while it is idle, else holds
+    it, in place of any the plugin held for it, and types it once the
+    terminal is idle. Typed at once is `delivered`; held is `held`, and
+    what came of it is told with `later`: `delivered` once typed, `dropped`
+    once replaced, or once the session ended or `HELD_MOST` passed first. */
+async function typeOrHold(
+  key: string,
+  event: PluginTellEvent,
+  line: string,
+  later: (outcome: PluginToldOutcome) => void,
+): Promise<PluginToldOutcome> {
+  const slot = `${key}\n${event.source}/${event.plugin}`;
+  holding.get(slot)?.later("dropped");
+  const mine = { request: event.request, later };
+  holding.set(slot, mine);
+  const current = () => holding.get(slot) === mine;
+  const typed = async (): Promise<boolean> => {
+    const row = byKey(key);
+    if (row === null || row.ptyId === null || !idle(row)) return false;
+    try {
+      await typeLine(key, row.ptyId, line, () => {
+        const now = byKey(key);
+        return !current() || now === null || !idle(now);
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await typed()) {
+    if (current()) holding.delete(slot);
+    return "delivered";
+  }
+  if (!current()) return "dropped";
+  const until = Date.now() + HELD_MOST;
+  void (async () => {
+    for (;;) {
+      const how = await whenIdle(key, Math.max(0, until - Date.now()));
+      if (!current()) return;
+      if (how !== "idle") break;
+      if (await typed()) {
+        if (current()) holding.delete(slot);
+        later("delivered");
+        return;
+      }
+      // It stopped being idle first: the line waits on.
+      if (!current()) return;
+    }
+    holding.delete(slot);
+    later("dropped");
+  })();
+  return "held";
+}
+
+/**
+ * A plugin tells a session it heard from a line, unasked. The line goes
+ * as the plugin's, behind a lead that tells the agent so, and the window
+ * stays where it is: nothing comes on screen. A session at rest is sent it
+ * as a turn and one at work has it queued, as a message of the user's
+ * would be; one put away is resumed with it. A terminal is typed it while
+ * idle, and while busy the window holds the newest line from the plugin
+ * and types it once idle. Nothing goes that could be a command. The plugin
+ * hears what came of it, and of a held line twice.
+ */
+export async function pluginTellAsked(event: PluginTellEvent): Promise<PluginToldOutcome> {
+  const later = (outcome: PluginToldOutcome) => void told(event, outcome);
+  const outcome = await tell(event, later);
+  await told(event, outcome);
+  return outcome;
+}
+
+async function told(event: PluginTellEvent, outcome: PluginToldOutcome) {
+  try {
+    await core().pluginTold(event.project, event.request, outcome);
+  } catch {
+    // A plugin that stopped meanwhile hears nothing.
+  }
+}
+
+async function tell(event: PluginTellEvent, later: (outcome: PluginToldOutcome) => void): Promise<PluginToldOutcome> {
+  const line = oneLine(event.text);
+  if (line === "" || bytes(event.text) > TEXT_MOST) return "refused";
+  if (commandLed(line) || commandLed(event.text)) return "refused";
+  if (holdsAgentNote(event.text) || holdsUnansweredNote(event.text)) return "refused";
+  const row = heardRow(event);
+  if (row === null || OVER.has(row.status)) return "gone";
+  if (reopeningRow(row.key) || heldHere(row) !== null) return "away";
+  const lead = pluginLead(event.plugin);
+
+  if (row.status === "dormant") {
+    if (row.id === null) return "gone";
+    if (row.startIn !== null && !(await treeStands(row.project, row.startIn))) return "gone";
+    const now = byKey(row.key);
+    if (now === null || now.status !== "dormant") return "away";
+    // A terminal is resumed with the line as what it goes on with, as a
+    // send's is; a conversation is resumed and then sent it, so the thread
+    // shows it as the plugin's.
+    if (now.kind !== "integrated") {
+      now.prompt = `${lead}${line}`;
+      now.engaged = true;
+      wake(now.key);
+      return "delivered";
+    }
+    wake(now.key);
+  }
+  const now = byKey(row.key);
+  if (now === null) return "gone";
+  if (now.status === "starting" && (await cameUp(now.key)) !== null) return "away";
+  const up = byKey(row.key);
+  if (up === null || up.status !== "running") return "away";
+  if (up.kind === "integrated") {
+    if (!takesMessage(up.key)) return "away";
+    if (sendIntegrated(up.key, `${lead}${event.text}`, [], pluginMark(event.source, event.plugin)) === null)
+      return "refused";
+    up.turnEnd = null;
+    return "delivered";
+  }
+  if (up.ptyId === null) return "away";
+  return typeOrHold(up.key, event, `${lead}${line}`, later);
 }

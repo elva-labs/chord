@@ -699,6 +699,13 @@ impl Core {
         Ok(())
     }
 
+    /// What came of a line a plugin told a session, as the window tells
+    /// it: the plugin hears it.
+    pub fn plugin_told(&self, request: &str, outcome: &str) -> Result<(), String> {
+        self.plugins()?.told(request, outcome);
+        Ok(())
+    }
+
     /// How a plugin's start came out, as the window tells it: the core
     /// keeps the request only for a session that started. The plugin is
     /// told nothing.

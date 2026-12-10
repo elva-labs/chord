@@ -83,6 +83,7 @@ plugin_remove
 plugin_sent
 plugin_sources
 plugin_start_settled
+plugin_told
 plugin_update
 plugin_view_message
 project_info

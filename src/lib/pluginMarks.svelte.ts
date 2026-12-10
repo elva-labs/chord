@@ -1,6 +1,6 @@
 /**
  * The marks plugins put on session rows: an icon from a fixed set, a count
- * and how it is doing. A plugin has at most one mark on a session, and
+ * or a word, and how it is doing. A plugin has at most one mark on a session, and
  * sends it whole whenever it changes; a mark with no icon is the plugin
  * taking its mark away, which is also what the core sends when the plugin
  * stops or the session ends.
@@ -16,6 +16,8 @@ export interface PluginMark {
   count: number | null;
   state: "ok" | "busy" | "waiting" | "failed" | null;
   label: string | null;
+  /** A word or two drawn after the icon in place of the count. */
+  word: string | null;
 }
 
 export const pluginMarks = $state({
@@ -36,6 +38,7 @@ export function markChanged(event: PluginMarkEvent) {
       count: event.count,
       state: event.state,
       label: event.label,
+      word: event.word ?? null,
     });
   marks.sort((a, b) => a.plugin.localeCompare(b.plugin));
   if (marks.length === 0) delete pluginMarks.bySession[event.session];
@@ -70,6 +73,7 @@ export function shownMarks(marks: PluginMark[]): PluginMark[] {
 export function markLabel(mark: PluginMark): string {
   if (mark.label !== null && mark.label !== "") return mark.label;
   const name = mark.plugin.slice(mark.plugin.lastIndexOf("/") + 1);
+  if (mark.word !== null) return `${name}: ${mark.word}`;
   return mark.count === null ? name : `${name}: ${mark.count}`;
 }
 
