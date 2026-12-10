@@ -720,8 +720,10 @@ mod tests {
             })
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+        // A limit reached before the command wrote its pid ended it before
+        // it started anything to wait with.
         until("what the command started is still running", || {
-            gone(&dir.join("pid"))
+            !wrote_pid(&dir) || gone(&dir.join("pid"))
         });
     }
 
