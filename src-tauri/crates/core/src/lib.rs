@@ -78,6 +78,7 @@ pub mod client;
 pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;
+mod codex_elicitation;
 pub mod codex_harness;
 pub mod codex_history;
 pub mod codex_install;

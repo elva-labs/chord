@@ -100,6 +100,10 @@
     onGoBack?: ((message: Message) => void) | null;
     /** Undoes going back, from the line that marks it. */
     onUndo?: () => void;
+    /** Signs in again to the MCP server named, from the note that says it
+        needs it. None where the browser it would open is not the one the
+        agent signs in from: the note then says how to sign in there. */
+    onSignIn?: ((server: string) => void) | null;
     /** What the user's commands can do: be stopped while they run, taken
         back while they wait, and put back in the composer when they never
         reached the agent. Absent where a thread offers none of it. */
@@ -137,6 +141,7 @@
     marked = null,
     onGoBack = null,
     onUndo,
+    onSignIn = null,
     commands,
     onRun,
     agentSettings,
@@ -650,7 +655,7 @@
   let endedWith = $derived.by(() => {
     if (conversation.ended === null) return null;
     const last = conversation.entries[conversation.entries.length - 1];
-    return last?.kind === "note" && last.tone === "error" ? last.key : null;
+    return last?.kind === "note" && last.tone === "error" && last.signIn === undefined ? last.key : null;
   });
 
   function visible(entry: Entry): boolean {
@@ -1353,8 +1358,24 @@
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
-        <p class="note {entry.tone}" data-testid="note" data-find={entry.key}>
-          <Icon name={entry.tone === "info" ? "info" : "warn"} size={13} /><Plain text={entry.text} />
+        {@const signIn = entry.signIn ?? null}
+        <p class="note {entry.tone}" data-testid="note" data-find={entry.key} data-sign-in={signIn?.state}>
+          {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
+              name={entry.tone === "info" ? "info" : "warn"}
+              size={13}
+            />{/if}<span><Plain text={entry.text} />{#if signIn !== null && onSignIn === null && signIn.state !== "done" && signIn.state !== "signingIn"}{" "}{#if signIn.login !== null}Run <code class="login">{signIn.login}</code> in a terminal
+              on the machine {agent} runs on.{:else}Sign in to it from a terminal on the machine {agent} runs
+              on.{/if}{/if}</span
+          >
+          {#if signIn !== null && onSignIn !== null && (signIn.state === "needed" || signIn.state === "failed")}
+            <button
+              class="act"
+              tabindex="-1"
+              data-thread-item
+              onclick={() => onSignIn?.(signIn.server)}
+              data-testid="sign-in">{signIn.state === "failed" ? "Try again" : "Sign in"}</button
+            >
+          {/if}
         </p>
       {:else if entry.kind === "rewound"}
         <div class="divider" data-testid="rewound">
@@ -2230,6 +2251,63 @@
 
   .note.warning {
     color: var(--ink-2);
+  }
+
+  /* The command that signs in again from a terminal, for a session that
+     runs on another machine. */
+  .note .login {
+    font-family: var(--mono);
+    color: var(--ink);
+    user-select: all;
+  }
+
+  /* The way to sign in again, on the note that says it is needed. */
+  .note .act {
+    flex: none;
+    height: 24px;
+    margin-left: 2px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: inherit;
+    font-size: var(--conv-meta);
+    font-weight: 500;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .note .act:hover {
+    background: var(--surface-2);
+  }
+
+  .note .act:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* A turning ring while the browser has the sign-in. */
+  .note .spin {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink-3);
+    border-top-color: transparent;
+    animation: note-turn 0.9s linear infinite;
+  }
+
+  @keyframes note-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .note .spin {
+      animation: none;
+    }
   }
 
   .note.error {

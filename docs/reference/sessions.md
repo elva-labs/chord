@@ -1067,7 +1067,29 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question is
+where it takes them; a secret answer is typed hidden. A form an MCP
+server asks a Codex session to fill in docks as a question with one part
+per field, each saying which server asks, and the first what for: text and
+numbers are typed, yes or no and a list of values are picked. A part says
+what its field takes where the form sets it: a number's range, how long
+text may be, how many picks, or a format such as a date or an email
+address. A field's chip shows its title cut to 28 characters, and the
+question reads it whole. An answer the form does not take, such as a word
+where it wants a number, or text that is plainly not the date asked for,
+shows why under the question, which stays open. Skip declines the form. A form
+of a kind the dock cannot show is declined with a note in the conversation
+that says so. An MCP server that asks a Codex session's user to open a page
+docks with its words, the address whole and the host it goes to: Open page
+opens it in the browser and lets the server go on, and Skip turns it down.
+A message the user sends meanwhile leaves the page unopened and goes into
+the turn.
+A Codex MCP server that needs signing in again says so in a note with a
+Sign in button, which opens the server's sign-in page in the browser; the
+note then says it is signing in, and once that ends, that it is done or
+why it failed, with Try again. A session on another machine has no button,
+since the sign-in page would answer there: the note gives the command to
+run in a terminal on that machine, such as `codex mcp login linear`, the
+name quoted where a shell needs it. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the
