@@ -357,6 +357,44 @@ pub struct SettingsRequest {
     pub session: Option<String>,
 }
 
+/// The tools a session asks the user for a secret with and runs a command
+/// with one. The core that runs the session answers both: it holds the
+/// values, and only names cross the log.
+pub const SECRET_TOOLS: &[&str] = &["secret_ask", "secret_run"];
+
+/// A call the agent made on one of the [`SECRET_TOOLS`]. Its arguments
+/// carry names only, never a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequest {
+    /// What the answer file is named after, unique to this call.
+    pub id: String,
+    /// One of [`SECRET_TOOLS`].
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    /// Where the calling agent runs, which is where a command runs.
+    pub cwd: String,
+    /// The token of the calling session, which the secrets are held under.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+/// The tool server stopped waiting on a secret call: an ask that ran out
+/// of time or a call the agent gave up on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretCancel {
+    pub id: String,
+}
+
+/// A secret call or the end of one, as the core is handed it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SecretCall {
+    Request(SecretRequest),
+    Cancel(String),
+}
+
 /// The agent gave up on a conductor call, so the window need not answer it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,6 +431,8 @@ pub enum Request {
     Browser(BrowserRequest),
     Settings(SettingsRequest),
     Run(RunChanged),
+    Secret(SecretRequest),
+    SecretCancel(SecretCancel),
 }
 
 /// What a plugin answered a tool call with: the text for the agent, or
@@ -629,6 +669,21 @@ pub fn classify(line: &str) -> Option<Request> {
             }
             Some(Request::Run(changed))
         }
+        Request::Secret(secret) => {
+            if !valid_id(&secret.id)
+                || !SECRET_TOOLS.contains(&secret.tool.as_str())
+                || secret.cwd.is_empty()
+            {
+                return None;
+            }
+            Some(Request::Secret(secret))
+        }
+        Request::SecretCancel(cancel) => {
+            if !valid_id(&cancel.id) {
+                return None;
+            }
+            Some(Request::SecretCancel(cancel))
+        }
     }
 }
 
@@ -651,17 +706,20 @@ pub fn append(home: &Path, request: &Request) -> Result<(), String> {
     file.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Watches the request log for the life of the core. Three kinds are not
+/// Watches the request log for the life of the core. Four kinds are not
 /// plain events: a plugin's tool call goes to `on_tool`, which hands it to
 /// the plugin that owns the tool, a call on a conductor's tool goes to
-/// `on_conduct`, which asks whoever owns the sessions, and a call on a
-/// browser tool goes to `on_browser`, which asks whoever owns the browser.
+/// `on_conduct`, which asks whoever owns the sessions, a call on a
+/// browser tool goes to `on_browser`, which asks whoever owns the browser,
+/// and a secret call or its end goes to `on_secret`, which the core that
+/// holds the secrets answers.
 pub fn watch(
     sink: Arc<dyn Sink>,
     path: PathBuf,
     on_tool: impl Fn(ToolRequest) + Send + Sync + 'static,
     on_conduct: impl Fn(ConductRequest) + Send + Sync + 'static,
     on_browser: impl Fn(BrowserRequest) + Send + Sync + 'static,
+    on_secret: impl Fn(SecretCall) + Send + Sync + 'static,
 ) -> Result<(), String> {
     activity::watch_log(sink, path, ROTATE_AT, move |line| {
         classify(line).and_then(|request| match request {
@@ -704,6 +762,14 @@ pub fn watch(
             Request::Run(changed) => serde_json::to_value(changed)
                 .ok()
                 .map(|value| (RUN_CHANGED.to_string(), value)),
+            Request::Secret(secret) => {
+                on_secret(SecretCall::Request(secret));
+                None
+            }
+            Request::SecretCancel(cancel) => {
+                on_secret(SecretCall::Cancel(cancel.id));
+                None
+            }
         })
     })
 }
@@ -823,7 +889,9 @@ mod tests {
             | Request::ConductCancel(_)
             | Request::Browser(_)
             | Request::Settings(_)
-            | Request::Run(_) => None,
+            | Request::Run(_)
+            | Request::Secret(_)
+            | Request::SecretCancel(_) => None,
         }
     }
 
@@ -1107,6 +1175,7 @@ mod tests {
             |_| {},
             |_| {},
             |_| {},
+            |_| {},
         )
         .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1135,6 +1204,76 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_call_is_read_with_its_names_only_and_a_bad_one_is_dropped() {
+        let Some(Request::Secret(request)) = classify(
+            r#"{"kind":"secret","id":"k-1","tool":"secret_ask","arguments":{"name":"DB_PASSWORD","why":"x"},"cwd":"/p","session":"a-1"}"#,
+        ) else {
+            panic!("not a secret call");
+        };
+        assert_eq!(request.tool, "secret_ask");
+        assert_eq!(request.arguments["name"], "DB_PASSWORD");
+        assert_eq!(request.session.as_deref(), Some("a-1"));
+        assert!(
+            classify(r#"{"kind":"secret","id":"k-1","tool":"secret_run","cwd":"/p"}"#).is_some()
+        );
+        assert!(classify(r#"{"kind":"secret","id":"k-1","tool":"show","cwd":"/p"}"#).is_none());
+        assert!(
+            classify(r#"{"kind":"secret","id":"../k","tool":"secret_ask","cwd":"/p"}"#).is_none()
+        );
+        assert!(classify(r#"{"kind":"secret","id":"k-1","tool":"secret_ask","cwd":""}"#).is_none());
+        assert_eq!(
+            classify(r#"{"kind":"secretCancel","id":"k-1"}"#),
+            Some(Request::SecretCancel(SecretCancel { id: "k-1".into() }))
+        );
+        assert!(classify(r#"{"kind":"secretCancel","id":"../k"}"#).is_none());
+    }
+
+    #[test]
+    fn a_secret_call_goes_to_the_core_and_never_to_the_window() {
+        use crate::events::testing::Recorder;
+        let home = Scratch::absent("show-secret-call");
+        let recorder = Arc::new(Recorder::default());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&calls);
+        watch(
+            recorder.clone(),
+            requests_path(&home),
+            |_| {},
+            |_| {},
+            |_| {},
+            move |call| heard.lock().unwrap().push(call),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let request = SecretRequest {
+            id: "k-1".into(),
+            tool: "secret_ask".into(),
+            arguments: serde_json::json!({ "name": "DB_PASSWORD", "why": "x" }),
+            cwd: "/p".into(),
+            session: Some("a-1".into()),
+        };
+        append(&home, &Request::Secret(request.clone())).unwrap();
+        append(
+            &home,
+            &Request::SecretCancel(SecretCancel { id: "k-1".into() }),
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while calls.lock().unwrap().len() < 2 {
+            assert!(std::time::Instant::now() < until, "no secret call");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                SecretCall::Request(request),
+                SecretCall::Cancel("k-1".into())
+            ]
+        );
+        assert!(recorder.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_cancelled_conduct_call_reaches_the_window_as_an_event() {
         use crate::events::testing::Recorder;
         let home = Scratch::absent("show-cancel-event");
@@ -1142,6 +1281,7 @@ mod tests {
         watch(
             recorder.clone(),
             requests_path(&home),
+            |_| {},
             |_| {},
             |_| {},
             |_| {},

@@ -102,6 +102,10 @@ refresh_limits
 run_end
 run_state
 run_waive
+secret_forget
+secret_give
+secret_names
+secret_swap
 session_store_get
 session_store_hand_over
 session_store_update

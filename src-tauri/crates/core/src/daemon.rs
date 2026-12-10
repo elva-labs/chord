@@ -92,7 +92,7 @@ const FRONT_TRIES: usize = 3;
 
 /// The longest a socket's path may be here: macOS allows 104 bytes with
 /// the closing nul, Linux 108.
-const SOCKET_PATH_MOST: usize = 100;
+pub(crate) const SOCKET_PATH_MOST: usize = 100;
 
 /// The log is moved aside once it passes this, keeping one earlier log.
 const LOG_MOST: u64 = 1024 * 1024;
@@ -193,7 +193,7 @@ impl Record {
     }
 }
 
-fn own_uid() -> u32 {
+pub(crate) fn own_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
@@ -201,7 +201,7 @@ fn own_uid() -> u32 {
 /// Makes `path` a folder only the user can enter, or checks that it is
 /// one: a folder, not a symlink, owned by the user. Its mode is narrowed to
 /// `0700` where it is wider.
-fn private_folder(path: &Path) -> Result<(), String> {
+pub(crate) fn private_folder(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not make {}: {e}", parent.display()))?;

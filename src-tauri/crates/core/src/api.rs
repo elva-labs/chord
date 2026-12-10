@@ -130,6 +130,9 @@ pub struct Core {
     plugins: Option<crate::plugins::Plugins>,
     /// None without a home directory, for the same reason.
     settings: Option<Arc<crate::settings::Store>>,
+    /// The secrets the sessions here were given, none without a home
+    /// directory, where no tool server reaches the core.
+    secrets: Option<Arc<crate::secrets::Secrets>>,
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
@@ -296,6 +299,8 @@ type Followed = HashMap<(String, String), Option<(String, Option<String>)>>;
 struct Overheard {
     inner: Arc<dyn Sink>,
     plugins: crate::plugins::Plugins,
+    /// The secrets the sessions hold, which go when a terminal session ends.
+    secrets: Arc<crate::secrets::Secrets>,
     /// The shell commands integrated sessions are running.
     commands: Mutex<Followed>,
     #[cfg(all(
@@ -381,6 +386,7 @@ impl Sink for Overheard {
             pty::SESSION_ENDED => {
                 if let Some(id) = text("id") {
                     self.plugins.session_ended(id);
+                    self.secrets.ended(id);
                 }
             }
             crate::integrated::INTEGRATED_EVENT => self.integrated(&payload),
@@ -474,10 +480,14 @@ impl Core {
         ))]
         let tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>> =
             Arc::new(std::sync::OnceLock::new());
-        let sink: Arc<dyn Sink> = match plugins.clone() {
-            Some(plugins) => Arc::new(Overheard {
+        let secrets = home
+            .as_deref()
+            .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
+        let sink: Arc<dyn Sink> = match plugins.clone().zip(secrets.clone()) {
+            Some((plugins, secrets)) => Arc::new(Overheard {
                 inner: sink,
                 plugins,
+                secrets,
                 commands: Mutex::new(HashMap::new()),
                 #[cfg(all(
                     any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -543,6 +553,7 @@ impl Core {
             sink,
             plugins,
             settings,
+            secrets,
             session_store,
             goal_lanes,
             goal_loop,
@@ -1540,6 +1551,7 @@ impl Core {
                 let sink = Arc::clone(&self.sink);
                 let browser_sink = Arc::clone(&self.sink);
                 let deadlines = Arc::clone(&self.deadlines);
+                let secrets = self.secrets.clone();
                 crate::show::watch(
                     Arc::clone(&self.sink),
                     crate::show::requests_path(home),
@@ -1554,6 +1566,14 @@ impl Core {
                     },
                     move |request| {
                         events::emit(&browser_sink, crate::show::BROWSER_REQUEST, &request)
+                    },
+                    // A secret call is the core's own: it holds the values.
+                    move |call| {
+                        let Some(secrets) = &secrets else { return };
+                        match call {
+                            crate::show::SecretCall::Request(request) => secrets.request(request),
+                            crate::show::SecretCall::Cancel(id) => secrets.cancel(&id),
+                        }
                     },
                 )?;
                 // A prompt hook asks the window only while this core says it
@@ -1797,6 +1817,9 @@ impl Core {
             output,
             files,
         )?;
+        if let (Some(secrets), Some(token)) = (&self.secrets, token) {
+            secrets.bind(&pty_id, token);
+        }
         if let Some(plugins) = &self.plugins {
             // A worktree the app made is one of its own, under the project's
             // worktrees and named for its branch.
@@ -2356,6 +2379,7 @@ impl Core {
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
+        let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         crate::integrated::start(
             sink,
             Arc::clone(&self.integrated),
@@ -2365,6 +2389,9 @@ impl Core {
                 runs.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .insert(started.id.clone(), kept);
+                if let (Some(secrets), Some(token)) = (&binding, &named) {
+                    secrets.bind(&started.id, token);
+                }
                 // The harness's id, once it gives one, names the member
                 // its holds and verdicts are looked up by. The member is
                 // recorded already, so a failure here leaves it without.
@@ -2398,6 +2425,9 @@ impl Core {
                 gone.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .remove(id);
+                if let Some(secrets) = &unbinding {
+                    secrets.ended(id);
+                }
                 if let Some(plugins) = ending {
                     plugins.session_ended(id);
                 }
@@ -4075,6 +4105,46 @@ impl Core {
         crate::show::write_answer(home, id, &crate::show::Answer { content, error })
     }
 
+    /// The secrets the sessions here hold, for tests that ask as an agent
+    /// does.
+    #[cfg(test)]
+    pub(crate) fn secrets_here(&self) -> &Arc<crate::secrets::Secrets> {
+        self.secrets.as_ref().expect("a home directory")
+    }
+
+    fn secrets(&self) -> Result<&Arc<crate::secrets::Secrets>, String> {
+        self.secrets
+            .as_ref()
+            .ok_or_else(|| "no home directory".to_string())
+    }
+
+    /// The user's answer to the secret ask `id`: the value, or None where
+    /// they did not give it. See [`crate::secrets::Secrets::give`].
+    pub fn secret_give(&self, id: &str, value: Option<String>) -> Result<(), String> {
+        self.secrets()?.give(id, value.map(zeroize::Zeroizing::new))
+    }
+
+    /// Drops the secret `session` holds as `name`. See
+    /// [`crate::secrets::Secrets::forget`].
+    pub fn secret_forget(&self, session: &str, name: &str) -> Result<(), String> {
+        self.secrets()?.forget(session, name);
+        Ok(())
+    }
+
+    /// The names of the secrets each session here holds.
+    pub fn secret_names(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+        Ok(self.secrets()?.names())
+    }
+
+    /// `text` with every value `session` holds put as its placeholder.
+    pub fn secret_swap(
+        &self,
+        session: &str,
+        text: &str,
+    ) -> Result<crate::secrets::Swapped, String> {
+        Ok(self.secrets()?.swap(session, text))
+    }
+
     /// The folder named `orchestrator` under the workbench's home. Nothing
     /// makes it or starts a session in it: the window lists it while it
     /// holds past sessions, and one resumed there is a session like any
@@ -4670,6 +4740,7 @@ pub(crate) mod tests {
             home: Some(home.to_path_buf()),
             plugins: None,
             settings: None,
+            secrets: None,
             session_store: None,
             goal_lanes,
             goal_loop,
