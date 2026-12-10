@@ -37,7 +37,7 @@ Plain shells under the panes. <kbd>Cmd</kbd><kbd>J</kbd> shows and hides the pan
 
 ## The field above the tree
 
-The field at the top of the changes pane narrows the tree to matching paths. <kbd>Cmd</kbd><kbd>F</kbd> filters files, and <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> searches inside them. A folder you open or close yourself stays that way, through restarts too. See [the field above the tree](reference/layout.md#the-field-above-the-tree).
+The field at the top of the changes pane narrows the tree to matching paths. <kbd>Cmd</kbd><kbd>F</kbd> filters files, and <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> searches inside them. A folder you open or close yourself stays that way, through restarts too, and keeps what was open inside it when closed. A folder with more than 200 changes beneath it, such as thousands of new files, waits to be opened, and Collapse all folders in the command palette closes them all. See [the field above the tree](reference/layout.md#the-field-above-the-tree).
 
 ## Under the tree
 

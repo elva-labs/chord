@@ -597,7 +597,13 @@ nothing but one more folder collapses into a single row.
 
 A folder is open by default when something beneath it changed. Widening the
 scope on a real repository adds hundreds of paths, and this keeps the
-handful the agent touched in view. A folder you open or close yourself
+handful the agent touched in view. A folder holding more than 200 changes,
+such as a folder of thousands of new files nobody has committed, stays
+closed by default, and so does every folder inside it: opening it shows its
+own entries, one level. Closing a folder keeps what was open inside it, so
+it opens again as it was. Collapse all folders, in the command palette,
+closes every folder of the tree, those open by default too, and forgets
+what was open inside them. A folder you open or close yourself
 stays that way until you change it: a closed folder that gains a change
 stays closed, drawn as bright as any folder holding a change, and the
 choice holds through a reload, a switch to another session or project, and
@@ -609,7 +615,10 @@ again starts the 30 days over. A chain
 collapsed into one row keeps its fold when the tree later shows its
 folders apart.
 
-Every row is one height. A folder is drawn in the accent, open while it is
+Every row is one height, and the tree draws only the rows in view and a
+few either side of them, so a tree of many thousands of files with every
+folder open lays out, paints and scrolls as cheaply as a short one. A
+folder is drawn in the accent, open while it is
 open, and a folder with no change beneath it a step fainter; a file's icon
 says its kind: text, code, a hidden file or any other. A changed file ends
 its row with the lines added and removed and its status letter, in a column

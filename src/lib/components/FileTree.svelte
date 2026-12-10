@@ -111,6 +111,47 @@
 
   let rows = $derived(flatten(buildTree(visible()), isOpen));
 
+  /** Rows drawn beyond each end of the view, so a scroll of a few rows
+      finds them drawn. */
+  const OVERSCAN = 20;
+  /** A row's height and the tree's padding above its first row, read from
+      the page once a row is drawn; every row is the one height. */
+  let rowHeight = $state(18);
+  let padTop = $state(6);
+  let scrollTop = $state(0);
+  let viewHeight = $state(typeof window === "undefined" ? 800 : window.innerHeight);
+
+  /** The rows drawn: those in view and a few either side. The rest are
+      spacers of their height, so a tree of thousands of rows lays out and
+      paints what is on screen and no more. */
+  let start = $derived(Math.max(0, Math.floor((scrollTop - padTop) / rowHeight) - OVERSCAN));
+  let end = $derived(
+    Math.min(rows.length, Math.ceil((scrollTop - padTop + viewHeight) / rowHeight) + OVERSCAN),
+  );
+  let drawn = $derived(rows.slice(start, end));
+
+  /** Reads the row height and padding from the page, after a look or a
+      stylesheet may have changed them. */
+  function measureRows() {
+    if (!root) return;
+    const pad = parseFloat(getComputedStyle(root).paddingTop) || 0;
+    if (pad !== padTop) padTop = pad;
+    const one = root.querySelector<HTMLElement>(".row[role='treeitem']");
+    const height = one === null ? 0 : parseFloat(getComputedStyle(one).height);
+    if (height > 0 && height !== rowHeight) rowHeight = height;
+    if (root.clientHeight > 0 && root.clientHeight !== viewHeight) viewHeight = root.clientHeight;
+  }
+
+  /** Scrolls the tree just enough to show a row of it, drawn or not. */
+  function reveal(index: number) {
+    if (!root || index < 0 || index >= rows.length) return;
+    const top = padTop + index * rowHeight;
+    const bottom = top + rowHeight;
+    if (top < root.scrollTop) root.scrollTop = top;
+    else if (bottom > root.scrollTop + root.clientHeight) root.scrollTop = bottom - root.clientHeight;
+    scrollTop = root.scrollTop;
+  }
+
   // Roving focus lives on the tree, not on every row: one tab stop, and arrow
   // keys move a cursor within it. That is what makes a few hundred rows
   // navigable without tabbing through all of them.
@@ -120,7 +161,11 @@
     const selected = files.selected;
     if (selected === null) return;
     const at = rows.findIndex((row) => row.node.path === selected);
-    if (at !== -1) cursor = at;
+    if (at === -1) return;
+    cursor = at;
+    // A file chosen elsewhere, by a search hit or the agent, is brought
+    // into view.
+    untrack(() => reveal(at));
   });
 
   let total = $derived(rows.length + (beyond?.ids.length ?? 0));
@@ -337,6 +382,7 @@
       row, the step each level in takes, and their change stat. */
   function recut() {
     if (!root) return;
+    measureRows();
     const first = root.querySelector<HTMLElement>(".row > .name[data-path]");
     if (first === null) {
       if (cuts.size > 0) cuts = new Map();
@@ -367,7 +413,7 @@
 
     const next = new Map<string, string>();
     const unsure: { node: TreeNode; room: number }[] = [];
-    for (const row of rows) {
+    for (const row of drawn) {
       const node = row.node;
       if (field?.rename === node.path) continue;
       let room = NaN;
@@ -421,7 +467,7 @@
   // tree's width or a font that has arrived changes what fits.
   $effect(() => {
     // Unsaved edits give a row its letter's column, taking it from the name.
-    for (const row of rows) if (!row.node.dir) unsaved?.(row.node.path);
+    for (const row of drawn) if (!row.node.dir) unsaved?.(row.node.path);
     field?.rename;
     untrack(recutLater);
   });
@@ -435,12 +481,15 @@
     untrack(() => {
       forget();
       recutLater();
+      requestAnimationFrame(measureRows);
     });
   });
 
   onMount(() => {
     let wide = root.clientWidth;
+    measureRows();
     const resized = new ResizeObserver(() => {
+      viewHeight = root.clientHeight || viewHeight;
       if (root.clientWidth === wide) return;
       wide = root.clientWidth;
       recutLater();
@@ -463,6 +512,13 @@
     return beyond?.ids[index - rows.length];
   }
 
+  /** The cursor's element, for the tree's active descendant: none while
+      its row is scrolled out of the drawn ones. */
+  function activeId(): string | undefined {
+    if (cursor < rows.length && (cursor < start || cursor >= end)) return undefined;
+    return idAt(cursor);
+  }
+
   function activate(node: TreeNode) {
     if (node.dir) toggleDir(node);
     else onOpen(node.path);
@@ -470,6 +526,10 @@
 
   function moveTo(index: number) {
     cursor = Math.max(0, Math.min(index, total - 1));
+    if (cursor < rows.length) {
+      reveal(cursor);
+      return;
+    }
     const id = idAt(cursor);
     if (id !== undefined) document.getElementById(id)?.scrollIntoView({ block: "nearest" });
   }
@@ -561,11 +621,12 @@
   class="tree no-select"
   role="tree"
   aria-label="Files"
-  aria-activedescendant={idAt(cursor)}
+  aria-activedescendant={activeId()}
   aria-owns={beyond?.ids.join(" ")}
   tabindex="0"
   bind:this={root}
   onkeydown={onKeydown}
+  onscroll={() => (scrollTop = root.scrollTop)}
   onclick={(e) => {
     if (e.target === e.currentTarget) onBlank?.();
   }}
@@ -610,7 +671,9 @@
       </p>
     {/if}
   {/snippet}
-  {#each rows as row, index (row.node.path)}
+  <div class="spacer" style:height="{start * rowHeight}px" aria-hidden="true"></div>
+  {#each drawn as row, at (row.node.path)}
+    {@const index = start + at}
     {@const node = row.node}
     {@const renaming = field !== null && field.rename === node.path}
     {@const status = node.entry?.status ?? null}
@@ -645,7 +708,7 @@
       style:--depth={row.depth}
       style:order={orderOf(index)}
       onclick={() => {
-        cursor = rows.indexOf(row);
+        cursor = index;
         touched = true;
         activate(node);
       }}
@@ -721,6 +784,12 @@
       </p>
     {/if}
   {/each}
+  <div
+    class="spacer"
+    style:height="{(rows.length - end) * rowHeight}px"
+    style:order={orderOf(rows.length)}
+    aria-hidden="true"
+  ></div>
   <!-- The field for a new file or folder, and a folder shown before it
        exists, are drawn once for the naming and set among the rows by
        their order, so rows coming and going around them, as the agent adds
@@ -765,6 +834,11 @@
 
   .tree:focus-visible {
     outline: none;
+  }
+
+  /* The height of the rows not drawn, above and below the ones that are. */
+  .spacer {
+    flex: none;
   }
 
   /* Every row one height, in five columns: the chevron, the icon, the

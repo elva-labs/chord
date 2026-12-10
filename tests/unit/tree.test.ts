@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTree, flatten, parentOf } from "$lib/tree";
+import { buildTree, flatten, OPEN_AT_MOST, parentOf } from "$lib/tree";
 import type { FileEntry } from "$lib/files.svelte";
 
 const file = (path: string, status: FileEntry["status"] = null): FileEntry => ({ path, status });
@@ -113,6 +113,27 @@ describe("flatten", () => {
     const rows = flatten(buildTree(many), openAll);
     expect(rows.filter((r) => !r.node.dir)).toHaveLength(400);
     expect(rows.filter((r) => r.node.dir)).toHaveLength(21);
+  });
+});
+
+describe("folders open of themselves", () => {
+  it("are those holding a change, short of a flood of them in it or around it", () => {
+    const flood = Array.from({ length: OPEN_AT_MOST + 1 }, (_, i) =>
+      file(`shots/set${i % 3}/frame${i}.png`, "A"),
+    );
+    const tree = buildTree([file("src/lib/a.ts", "M"), file("docs/b.md"), ...flood]);
+    const byPath = new Map(flatten(tree, openAll).map((row) => [row.node.path, row.node]));
+    expect(byPath.get("src/lib")?.opens).toBe(true);
+    expect(byPath.get("docs")?.opens).toBe(false);
+    expect(byPath.get("shots")?.opens).toBe(false);
+    // Each holds fewer than the most, but the folder around it holds more.
+    expect(byPath.get("shots/set0")?.changes).toBeLessThan(OPEN_AT_MOST);
+    expect(byPath.get("shots/set0")?.opens).toBe(false);
+  });
+
+  it("are found over a tree of thousands, which flattens whole", () => {
+    const many = Array.from({ length: 12_000 }, (_, i) => file(`a/b${i % 40}/c${i % 7}/f${i}.png`, "A"));
+    expect(flatten(buildTree(many), openAll)).toHaveLength(12_000 + 1 + 40 + 40 * 7);
   });
 });
 

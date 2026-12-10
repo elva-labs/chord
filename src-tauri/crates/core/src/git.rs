@@ -123,11 +123,22 @@ pub fn status(root: &Path) -> Result<Vec<ChangedFile>, String> {
             .map(|(path, _)| path.as_str()),
     );
 
+    let untracked: Vec<&str> = changed
+        .iter()
+        .filter(|(_, status)| *status == Status::WT_NEW)
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let untracked: HashMap<String, (u32, u32, bool)> = untracked
+        .iter()
+        .map(|path| path.to_string())
+        .zip(untracked_counts_all(&repo, &untracked))
+        .collect();
+
     let mut files: Vec<ChangedFile> = changed
         .into_iter()
         .map(|(path, status)| {
             let (add, del, binary) = if status == Status::WT_NEW {
-                untracked_counts(&repo, &path)
+                untracked.get(&path).copied().unwrap_or_default()
             } else {
                 counts.get(&path).copied().unwrap_or_default()
             };
@@ -208,6 +219,46 @@ const BINARY_PROBE: usize = 8000;
 
 /// The size over which libgit2 calls a file binary without reading it.
 const MAX_TEXT: u64 = 512 * 1024 * 1024;
+
+/// Fewer untracked files than this are counted on the calling thread.
+const COUNT_ALONE: usize = 64;
+
+/// The counts of `untracked_counts` for each of `paths`, in order. A folder
+/// of thousands of new files is counted across threads, each with its own
+/// handle on the repository, since every file is opened and read.
+fn untracked_counts_all(repo: &Repository, paths: &[&str]) -> Vec<(u32, u32, bool)> {
+    let workdir = repo.workdir().map(Path::to_path_buf);
+    let threads = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .min(8);
+    let Some(workdir) = workdir.filter(|_| paths.len() > COUNT_ALONE && threads > 1) else {
+        return paths
+            .iter()
+            .map(|path| untracked_counts(repo, path))
+            .collect();
+    };
+    let share = paths.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = paths
+            .chunks(share)
+            .map(|part| {
+                let workdir = &workdir;
+                scope.spawn(move || match Repository::open(workdir) {
+                    Ok(own) => part
+                        .iter()
+                        .map(|path| untracked_counts(&own, path))
+                        .collect::<Vec<_>>(),
+                    Err(_) => vec![(0, 0, false); part.len()],
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("counting thread"))
+            .collect()
+    })
+}
 
 /// Lines and binary-ness of a file git does not track, all of which is added
 /// lines, counted the way git counts them. Only the start of a binary file is
@@ -1712,6 +1763,38 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path, "new.txt");
         assert_eq!(files[0].status, "A");
+    }
+
+    #[test]
+    fn counts_a_folder_of_hundreds_of_new_files_each_as_its_own() {
+        let dir = repo("untracked-many");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        let many = COUNT_ALONE * 5 + 3;
+        for at in 0..many {
+            let name = format!("shots/set{}/frame{at:04}.txt", at % 7);
+            write(&dir, &name, &"line\n".repeat(at % 11 + 1));
+        }
+        write(&dir, "shots/picture.png", "\u{0}\u{0}binary");
+
+        let files = status(&dir).unwrap();
+        assert_eq!(files.len(), many + 1);
+        for file in &files {
+            assert_eq!(file.status, "A", "{}", file.path);
+            if file.path == "shots/picture.png" {
+                assert!(file.binary);
+                continue;
+            }
+            let at: usize = file.path[file.path.len() - 8..file.path.len() - 4]
+                .parse()
+                .unwrap();
+            assert_eq!(
+                (file.add, file.del, file.binary),
+                ((at % 11 + 1) as u32, 0, false),
+                "{}",
+                file.path
+            );
+        }
     }
 
     #[test]

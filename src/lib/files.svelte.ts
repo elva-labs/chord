@@ -10,6 +10,7 @@ import {
 } from "$lib/browser.svelte";
 import { enterReview, exitReview, layout, togglePane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
+import { OPEN_AT_MOST } from "$lib/tree";
 import { pathOn } from "$lib/remote.svelte";
 import { watchRoot, workspace } from "$lib/workspace.svelte";
 
@@ -136,9 +137,13 @@ export const files = $state({
   /**
    * Folders you opened and folders you closed, kept for the project and saved
    * with it. A folder with no entry in either falls back to the default: open
-   * when something beneath it changed. That way widening the scope to
-   * hundreds of files does not bury the handful the agent touched, and a
+   * when something beneath it changed, unless it or a folder it is in holds
+   * more changes than the tree opens of itself (`OPEN_AT_MOST`). That way
+   * widening the scope to hundreds of files does not bury the handful the
+   * agent touched, a folder of thousands of new files stays one row, and a
    * folder you chose stays as you chose it whatever changes inside it.
+   * Closing a folder keeps the choices made inside it, so it opens again as
+   * it was.
    */
   expanded: new SvelteSet<string>(),
   collapsed: new SvelteSet<string>(),
@@ -772,7 +777,7 @@ export function toggleScope() {
 
 /** A folder row of the tree: its path, and the chain of folders it stands
     for when the tree compressed several into it. */
-type Folder = { path: string; hasChange: boolean; chain?: string[] };
+type Folder = { path: string; hasChange: boolean; opens?: boolean; chain?: string[] };
 
 function members(node: Folder): string[] {
   return node.chain ?? [node.path];
@@ -786,7 +791,7 @@ export function isOpen(node: Folder): boolean {
   if (paths.some((path) => files.lent.has(path))) return true;
   if (paths.some((path) => files.collapsed.has(path))) return false;
   if (paths.some((path) => files.expanded.has(path))) return true;
-  return node.hasChange;
+  return node.opens ?? node.hasChange;
 }
 
 /** Folds or opens a folder as you asked, and keeps that for the project.
@@ -799,6 +804,27 @@ export function toggleDir(node: Folder) {
     files.expanded.delete(path);
     files.collapsed.delete(path);
     (next ? files.expanded : files.collapsed).add(path);
+  }
+  saveFolds();
+}
+
+/** Closes every folder of the tree: the ones you opened, the ones on the
+    way to the selected file, and the ones open of themselves for what
+    changed beneath them. */
+export function collapseAll() {
+  files.lent.clear();
+  files.expanded.clear();
+  const counts = new Map<string, number>();
+  for (const file of listed()) {
+    if (file.status === null) continue;
+    for (const folder of ancestors(file.path)) counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  // A folder holding more than the tree opens of itself is closed already,
+  // and so is every folder in it.
+  for (const [folder, count] of counts) {
+    if (count > OPEN_AT_MOST) continue;
+    if (ancestors(folder).some((outer) => (counts.get(outer) ?? 0) > OPEN_AT_MOST)) continue;
+    files.collapsed.add(folder);
   }
   saveFolds();
 }
