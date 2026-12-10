@@ -3733,18 +3733,22 @@ fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another(
     write(&trees[0], "src/a.rs", "// first\n");
     asked_in(home.path(), &trees[0]).unwrap();
     given_in(home.path(), Some(&trees[0])).unwrap();
-    // B's asks, all after A's approval, carry to A once B is gone.
+    // A's work set aside, so the gate judges C alone.
+    git(&trees[0], &["clean", "-fdq"]);
+    // B's asks, all after A's approval, carry to A and C once B is gone.
     for round in 1..=ROUNDS {
         write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
         asked_in(home.path(), &trees[1]).unwrap();
     }
-    // C's approval came after them, so they count there no more.
-    write(&trees[2], "src/c.rs", "// c\n");
-    given_in(home.path(), Some(&trees[2])).unwrap();
     git(
         &dir,
         &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
     );
+    // C's approval, in a round the user allowed there, came once they
+    // counted there, so they count there no more.
+    write(&trees[2], "src/c.rs", "// c\n");
+    allowed(home.path(), 1).unwrap();
+    given_in(home.path(), Some(&trees[2])).unwrap();
     write(&trees[2], "src/c.rs", "// moved\n");
     write(&trees[0], "src/a.rs", "// renamed\n");
     let gate = change_gate(home.path());
@@ -4464,7 +4468,6 @@ fn a_gate_waived_at_its_limit_counts_its_rounds_anew_on_the_next_change() {
     let gate = reviewer(home.path());
     assert_eq!(gate.standing, Standing::Waived);
     assert_eq!(gate.asks, ROUNDS, "the rounds that led to the waiver");
-    a_second_later(home.path());
 
     write(&dir, "src/main.rs", "// after the waiver\n");
     let gate = reviewer(home.path());
@@ -4537,7 +4540,6 @@ fn a_plan_gate_counts_its_rounds_anew_once_a_waiver_lapses() {
     assert!(gate().at_limit);
     waived(home.path(), id, "Fine for now.").unwrap();
     assert_eq!((gate().standing, gate().asks), (Standing::Waived, ROUNDS));
-    a_second_later(home.path());
     plan(home.path(), "lead", "Add a login and a logout.", &[]).unwrap();
     let now = gate();
     assert_eq!(
@@ -4560,7 +4562,6 @@ fn asks_before_a_pass_carry_to_no_other_place() {
     }
     allowed(home.path(), 1).unwrap();
     waived(home.path(), 1, "Good enough.").unwrap();
-    a_second_later(home.path());
     write(&trees[0], "src/a.rs", "// after\n");
     write(&trees[1], "src/b.rs", "// b\n");
     git(
@@ -4577,19 +4578,96 @@ fn asks_before_a_pass_carry_to_no_other_place() {
     let _ = std::fs::remove_dir_all(&trees[1]);
 }
 
-/// Moves the verdicts, waivers and allowances given so far a second
-/// back, so those given next read as later, as they are where a person
-/// waits between them.
-fn a_second_later(home: &Path) {
-    let runs = Runs::open(home).unwrap();
-    for table in ["verdicts", "waived", "allowed_rounds"] {
-        runs.conn
-            .execute(
-                &format!("UPDATE {table} SET at = at - 1 WHERE lead = 'lead'"),
-                [],
-            )
-            .unwrap();
+#[test]
+fn moving_work_into_a_place_approved_while_its_own_place_was_judged_keeps_its_rounds() {
+    let (home, dir) = started("pass-escape", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
     }
+    write(&trees[0], "src/a.rs", "// a\n");
+    let gate = change_gate(home.path());
+    assert!(!gate.at_limit, "A goes on while B waits for the user");
+    // The approval of A covered A's work alone: B was judged on its own.
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "B's rounds came with its work, so the user decides"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
+fn an_earlier_waiver_of_a_place_still_starts_its_rounds_over_after_a_later_one() {
+    let (home, dir) = started("pass-earlier", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let p = developers(home.path(), &dir, &["p"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&p, "src/p.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &p).unwrap();
+    }
+    waived(home.path(), 1, "Good enough.").unwrap();
+    // P's work handed over: nothing changed there any longer.
+    git(&p, &["clean", "-fdq"]);
+    let q = developers(home.path(), &dir, &["q"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&q, "src/q.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &q).unwrap();
+    }
+    waived(home.path(), 1, "Q good enough.").unwrap();
+    write(&p, "src/p2.rs", "// next change in P\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Waiting, 0, false), (Standing::Waiting, 0, false)]
+    );
+    assert!(!gate.at_limit);
+    let _ = std::fs::remove_dir_all(&q);
+    let _ = std::fs::remove_dir_all(&p);
+}
+
+#[test]
+fn a_pass_an_earlier_chord_recorded_none_of_is_placed_by_its_time() {
+    let (home, dir) = started("pass-unrecorded", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let a = developers(home.path(), &dir, &["a"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&a, "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &a).unwrap();
+    }
+    waived(home.path(), 1, "Good enough.").unwrap();
+    let runs = Runs::open(home.path()).unwrap();
+    runs.conn.execute("DELETE FROM passes", []).unwrap();
+    // Its asks a second before it, as where a person waits between them.
+    runs.conn
+        .execute("UPDATE verdicts SET at = at - 1", [])
+        .unwrap();
+    let gate = change_gate(home.path());
+    assert_eq!(gate.standing, Standing::Waived);
+    assert_eq!(
+        gate.asks, ROUNDS,
+        "the waiver stands, so it shows its rounds"
+    );
+    write(&a, "src/a.rs", "// next\n");
+    let gate = change_gate(home.path());
+    assert_eq!((gate.asks, gate.at_limit), (0, false));
+    let _ = std::fs::remove_dir_all(&a);
 }
 
 #[test]
@@ -5040,7 +5118,7 @@ fn another_round_is_refused_when_the_work_moved_or_the_window_says_nothing_it_sh
 #[test]
 fn an_allowance_stands_when_the_change_moves_after_it() {
     let (home, dir) = at_the_limit("allow-moves");
-    allowed(home.path(), 1).unwrap();
+    let allowance = allowed(home.path(), 1).unwrap().remove(0);
     write(
         &dir,
         "src/main.rs",
@@ -5051,14 +5129,15 @@ fn an_allowance_stands_when_the_change_moves_after_it() {
         !gate.at_limit,
         "the round reads the change as it comes to be"
     );
-    assert_eq!(gate.allowed, 1);
+    assert_eq!((gate.allowed, gate.allowed_at), (1, Some(allowance.at)));
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     // An approval in the allowed round that goes out of date is asked
-    // again without the user, while the raised limit is not reached.
+    // again without the user, its rounds started over.
     write(&dir, "src/main.rs", "// a later change\n");
     let gate = reviewer(home.path());
     assert_eq!(gate.standing, Standing::OutOfDate);
     assert!(!gate.at_limit);
+    assert_eq!((gate.asks, gate.allowed, gate.allowed_at), (0, 0, None));
     given(home.path(), "rev", When::Change, true, "", None).unwrap();
     assert_eq!(reviewer(home.path()).standing, Standing::Approved);
 }
