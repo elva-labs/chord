@@ -13,6 +13,8 @@ runs in; the [settings](reference/settings.md#agents) keep them.
 
 This page describes the contract a harness keeps, for someone adding a
 built-in one, and then what the three built-in harnesses do within it.
+A harness can also be added from a manifest file without a build;
+[Grok Build](grok.md) is given as one.
 
 ## The contract
 

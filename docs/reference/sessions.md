@@ -1067,7 +1067,12 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A form an MCP
+where it takes them; a secret answer is typed hidden. A question that may
+be left blank says Optional after its words, and Send is offered once every
+question not so marked is answered; until then Send says which are left.
+A question left blank shows as Left blank in the conversation. A lone
+question that may be left blank is answered with Send rather than by its
+pick, and its one pick is taken back by picking it again. A form an MCP
 server asks a Codex session to fill in docks as a question with one part
 per field, each saying which server asks, and the first what for: text and
 numbers are typed, yes or no and a list of values are picked. A part says
