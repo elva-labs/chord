@@ -227,6 +227,10 @@ pub struct Conversation {
     /// The mode that never edits the project, which reading only is held
     /// by. None holds it by refusing every edit the agent asks about.
     pub reads_only_mode: Option<String>,
+    /// Whether the agent offers its modes over ACP. One that offers none
+    /// is taken to run in the asks-first mode, which its arguments must
+    /// hold it in, and a conversation of it is put in no other.
+    pub modes: bool,
     pub env: Vec<(String, String)>,
 }
 
@@ -388,6 +392,7 @@ impl Manifest {
             profiles: ProfileWords::NONE,
             agent_alias: false,
             goal_check: Cow::Borrowed(""),
+            goal_met_checked: false,
             modes: Cow::Owned(self.modes.iter().map(Mode::described).collect()),
         }
     }
@@ -708,6 +713,7 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 "busy",
                 "compact",
                 "reads_only_mode",
+                "modes",
                 "env",
             ])?;
             match table.required_str("protocol")?.as_str() {
@@ -770,6 +776,7 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 steers,
                 compact: table.str("compact")?,
                 reads_only_mode: table.str("reads_only_mode")?,
+                modes: table.bool("modes")?.unwrap_or(true),
                 env,
             })
         }
@@ -1004,6 +1011,13 @@ fn check_modes(
     }
     if let Some(mode) = conversation.and_then(|conversation| conversation.reads_only_mode.as_ref())
     {
+        if conversation.is_some_and(|conversation| !conversation.modes) {
+            return Err(format!(
+                "{} is set, but {} is false, so the agent could not be put in it",
+                code("conversation.reads_only_mode"),
+                code("conversation.modes")
+            ));
+        }
         if !modes.iter().any(|known| &known.id == mode) {
             return Err(format!(
                 "{} is {}, which is not among the modes",

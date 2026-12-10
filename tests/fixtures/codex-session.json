@@ -148,6 +148,7 @@
       {
         "header": "Go",
         "multiple": false,
+        "optional": false,
         "options": [
           {
             "description": null,

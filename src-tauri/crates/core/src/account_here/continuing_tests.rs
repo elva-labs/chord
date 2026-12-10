@@ -99,6 +99,15 @@ struct Carrier {
     fail_unplace: AtomicBool,
     unplaced: AtomicU64,
     target: Mutex<Option<Target>>,
+    /// The folders it was asked whether a conversation goes on in.
+    asked_in: Mutex<Vec<PathBuf>>,
+    /// What it says stops a placing here, asked before anything moves.
+    not_ready: Mutex<Option<String>>,
+    /// What it says stops a placing here once the carried conversation is
+    /// known.
+    not_ready_carried: Mutex<Option<String>>,
+    /// How many placings it kept for good.
+    kept: AtomicU64,
 }
 
 impl Harness for Carrier {
@@ -152,6 +161,29 @@ impl Carry for Carrier {
     fn can_place(&self, _: &Version, _: &Version) -> CanPlace {
         CanPlace::Yes
     }
+    /// Like a harness that keeps a conversation to one folder, one whose
+    /// handle names `only` goes on in that folder alone.
+    fn goes_on_in(&self, conversation: &Conversation, folder: &Path) -> Result<(), String> {
+        self.asked_in.lock().unwrap().push(folder.to_path_buf());
+        match conversation.data()["only"].as_str() {
+            Some(only) if Path::new(only) != folder => Err(format!(
+                "It keeps working in {only}. Go on from its notes instead."
+            )),
+            _ => Ok(()),
+        }
+    }
+    fn ready_here(
+        &self,
+        _: &CarryCtx,
+        _: &Conversation,
+        carried: Option<&Carried>,
+    ) -> Result<(), String> {
+        let refusal = match carried {
+            None => self.not_ready.lock().unwrap().clone(),
+            Some(_) => self.not_ready_carried.lock().unwrap().clone(),
+        };
+        refusal.map_or(Ok(()), Err)
+    }
     fn take_out(&self, _: &CarryCtx, _: &Conversation) -> Result<TakenOut, CarryError> {
         Err(CarryError::NotFound("nothing here".into()))
     }
@@ -187,6 +219,10 @@ impl Carry for Carrier {
         self.unplaced.fetch_add(1, Ordering::SeqCst);
         let _ = fs::remove_dir_all(&self.placed);
         Ok(())
+    }
+    fn keep(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), CarryError> {
+        self.kept.fetch_add(1, Ordering::SeqCst);
+        ctx.discard_receipt(placed)
     }
 }
 
@@ -402,6 +438,10 @@ impl Two {
             fail_unplace: AtomicBool::new(false),
             unplaced: AtomicU64::new(0),
             target: Mutex::new(None),
+            asked_in: Mutex::new(Vec::new()),
+            not_ready: Mutex::new(None),
+            not_ready_carried: Mutex::new(None),
+            kept: AtomicU64::new(0),
         });
         let codex = Arc::new(CodexCarrier {
             description: {
@@ -520,6 +560,12 @@ impl Two {
     /// Machine `a` publishes the session, its conversation and, when
     /// `snapshot`, its work; this machine reads them.
     fn publish(&self, snapshot: bool) {
+        self.publish_bound(snapshot, None);
+    }
+
+    /// Publishes the session as [`Self::publish`] does, its conversation
+    /// going on only in `only` when given.
+    fn publish_bound(&self, snapshot: bool, only: Option<&Path>) {
         let files = self._a_home.join("conversation");
         fs::create_dir_all(&files).unwrap();
         fs::write(files.join("session.jsonl"), b"{\"turn\":1}\n{\"turn\":2}\n").unwrap();
@@ -536,7 +582,13 @@ impl Two {
             HARNESS,
             "c0ffee",
             &taken,
-            &Conversation::new(1, json!({ "id": "c0ffee" })),
+            &Conversation::new(
+                1,
+                match only {
+                    Some(only) => json!({ "id": "c0ffee", "only": only.to_string_lossy() }),
+                    None => json!({ "id": "c0ffee" }),
+                },
+            ),
             &Version::new("1.0.0"),
         );
     }
@@ -741,6 +793,7 @@ fn kinds(checks: &ContinueChecks) -> Vec<(&'static str, Level)> {
                 Check::NoProject => "no-project",
                 Check::NoHarness { .. } => "no-harness",
                 Check::CannotCarry { .. } => "cannot-carry",
+                Check::NotReadyHere { .. } => "not-ready",
                 Check::NoAccount { .. } => "no-account",
                 Check::NoConversation => "no-conversation",
                 Check::Version { .. } => "version",
@@ -813,6 +866,115 @@ fn checks_refuse_without_the_project_and_send_a_changed_checkout_to_a_worktree()
         .continue_checks(TOKEN, &two.folders(), None, Some("nobody"))
         .unwrap();
     assert!(kinds(&unknown).contains(&("no-account", Level::Refuse)));
+}
+
+#[test]
+fn a_conversation_kept_to_another_folder_is_refused_as_one_its_harness_cannot_carry() {
+    let two = Two::new("checks-bound");
+    two.publish_bound(true, Some(Path::new("/nowhere/project")));
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    assert!(kinds(&checks).contains(&("cannot-carry", Level::Refuse)));
+    let line = checks
+        .lines
+        .iter()
+        .find(|l| matches!(l.check, Check::CannotCarry { .. }))
+        .unwrap();
+    assert_eq!(
+        line.check,
+        Check::CannotCarry {
+            harness: HARNESS.into()
+        }
+    );
+    assert_eq!(
+        line.text,
+        "It keeps working in /nowhere/project. Go on from its notes instead."
+    );
+
+    // Asked about the folder it would go on in here, in this checkout.
+    let asked = two
+        .carrier
+        .asked_in
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    let repo = dunce::canonicalize(&two.repo).unwrap();
+    assert!(
+        dunce::canonicalize(&asked).unwrap().starts_with(&repo),
+        "{asked:?}"
+    );
+
+    // Bound to that folder, nothing refuses.
+    two.publish_bound(true, Some(&asked));
+    let checks = two.checks(None);
+    assert!(checks.can_continue, "{:?}", checks.lines);
+    assert!(!kinds(&checks)
+        .iter()
+        .any(|(kind, _)| *kind == "cannot-carry"));
+}
+
+#[test]
+fn what_here_stops_a_placing_is_refused_on_the_card_and_again_before_the_work_moves() {
+    let two = Two::new("checks-not-ready");
+    two.publish(true);
+    *two.carrier.not_ready.lock().unwrap() = Some("Quit it here first.".into());
+    let checks = two.checks(None);
+    assert!(!checks.can_continue);
+    let line = checks
+        .lines
+        .iter()
+        .find(|l| matches!(l.check, Check::NotReadyHere { .. }))
+        .unwrap();
+    assert_eq!(
+        (&line.check, line.level, line.text.as_str()),
+        (
+            &Check::NotReadyHere {
+                harness: HARNESS.into()
+            },
+            Level::Refuse,
+            "Quit it here first."
+        )
+    );
+
+    // What only the carried conversation shows stops the run once it is
+    // fetched, before the work is taken in.
+    *two.carrier.not_ready.lock().unwrap() = None;
+    *two.carrier.not_ready_carried.lock().unwrap() = Some("A newer copy is here.".into());
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Failed { step, reason, .. } = outcome else {
+        panic!("not failed: {outcome:?}");
+    };
+    assert_eq!(step, Step::Conversation);
+    assert_eq!(reason, "A newer copy is here.");
+    assert!(
+        !told.iter().any(|(step, _)| *step == Step::Commits),
+        "{told:?}"
+    );
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    assert!(!two.repo.join("notes.txt").exists());
+    assert!(!two.carrier.placed.exists());
+    assert_eq!(two.home_there(), Some(id(3)));
+}
+
+#[test]
+fn a_folder_the_work_brings_is_the_one_asked_about_before_it_is_laid() {
+    let here = Scratch::new("continue-folder-planned");
+    let origin = Origin {
+        project_root: "/u/sam/chord".into(),
+        folder: "/u/sam/chord/new/sub".into(),
+        home: "/home/sam".into(),
+        platform: Platform::Linux,
+    };
+    let root = dunce::canonicalize(here.path()).unwrap();
+    let (_, planned) = folder_here(&origin, None, &here, &here, &here, false);
+    assert_eq!(planned, root.join("new/sub"));
+    let (_, laid) = folder_here(&origin, None, &here, &here, &here, true);
+    assert_eq!(laid, root, "not there once laid, so the project");
+    let worktree = here.join("worktrees/feature");
+    let (_, planned) = folder_here(&origin, None, &worktree, &worktree, &worktree, false);
+    assert_eq!(planned, root.join("worktrees/feature/new/sub"));
 }
 
 #[test]
@@ -889,6 +1051,7 @@ fn continuing_lays_the_work_places_the_conversation_and_claims_the_home() {
         .flat_map(|step| [(*step, StepState::Started), (*step, StepState::Done)])
         .collect();
     assert_eq!(told, expected);
+    assert_eq!(two.carrier.kept.load(Ordering::SeqCst), 1, "kept for good");
 
     // The work: its branch checked out with the commit and the file.
     assert_eq!(git(&two.repo, &["branch", "--show-current"]), "feature");
@@ -2139,6 +2302,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.join("app/src")));
@@ -2153,6 +2317,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(folder, clean(here.join("app")));
 
@@ -2171,6 +2336,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
             &here,
             &here,
             &here,
+            true,
         );
         assert_eq!(folder, clean(here.to_path_buf()), "{there}");
     }
@@ -2183,6 +2349,7 @@ fn a_folder_inside_the_checkout_there_is_the_same_folder_here() {
         &here.join("app"),
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.join("app")));
     assert_eq!(folder, clean(here.join("app/src")));
@@ -2207,6 +2374,7 @@ fn a_folder_linked_out_of_the_checkout_is_the_project() {
         &here,
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.to_path_buf()));
@@ -2218,6 +2386,7 @@ fn a_folder_linked_out_of_the_checkout_is_the_project() {
         &here.join("sub"),
         &here,
         &here,
+        true,
     );
     assert_eq!(project, clean(here.to_path_buf()));
     assert_eq!(folder, clean(here.to_path_buf()));

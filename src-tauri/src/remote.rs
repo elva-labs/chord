@@ -120,8 +120,17 @@ pub fn route(value: &str) -> Route {
 }
 
 /// A path on the host, as the window sees it.
+///
+/// The result always routes to `host` with a path there, whatever the host
+/// sent: a path that does not start with `/` is put under the root, so it
+/// can neither run on into the host's name, as `en/srv` after `box` would
+/// name `boxen`, nor be read as a pty id, as `#pty-1` would.
 pub fn with_host(host: &str, path: &str) -> String {
-    format!("{SCHEME}{host}{path}")
+    if path.is_empty() || path.starts_with('/') {
+        format!("{SCHEME}{host}{path}")
+    } else {
+        format!("{SCHEME}{host}/{path}")
+    }
 }
 
 /// A pty id on the host, as the window sees it.
@@ -284,12 +293,26 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
 /// What a start said of a session or terminal on a remote core, as
 /// `running` lists it and `started` tells it, with the host put back on its
 /// id and on the project its start named.
+///
+/// The host's word is not trusted for where the run is: where its project
+/// is not an absolute path there, the entry says nothing of itself.
 pub fn running_homeward(host: &str, mut entry: Value) -> Value {
     put_back(&mut entry, "id", |id| with_host_id(host, id));
     if let Some(about) = entry.get_mut("about") {
-        put_back(about, "project", |path| with_host(host, path));
+        match about.get("project") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(path)) if is_path_on_host(path) => {
+                put_back(about, "project", |path| with_host(host, path));
+            }
+            Some(_) => *about = Value::Null,
+        }
     }
     entry
+}
+
+/// Whether a path a host names is a project there: an absolute path.
+fn is_path_on_host(path: &str) -> bool {
+    path.starts_with('/')
 }
 
 /// What a window says of a session or terminal it starts on a machine,
@@ -1729,6 +1752,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_running_entry_keeps_its_project_only_where_it_is_a_path_on_that_host() {
+        let entry = |project: Value| json!({"id": "int-4", "about": {"kind": "integrated", "project": project}});
+        let kept = running_homeward("box", entry(json!("/srv/api")));
+        assert_eq!(kept["id"], "ssh://box#int-4");
+        assert_eq!(kept["about"]["project"], "ssh://box/srv/api");
+        // Each would name another host, a pty, or nothing on this one.
+        for crafted in [
+            json!("en/srv/api"),
+            json!(".lan/srv/api"),
+            json!("@other/srv/api"),
+            json!(":2222/srv/api"),
+            json!("#int-9"),
+            json!("ssh://other/srv/api"),
+            json!(""),
+            json!(7),
+        ] {
+            let dropped = running_homeward("box", entry(crafted.clone()));
+            assert_eq!(dropped["about"], Value::Null, "{crafted}");
+            assert_eq!(dropped["id"], "ssh://box#int-4");
+        }
+        let hashed = running_homeward("box", entry(json!("/srv/a#1")));
+        assert_eq!(hashed["about"]["project"], "ssh://box/srv/a#1");
+        assert_eq!(
+            route(hashed["about"]["project"].as_str().unwrap()),
+            Route::Remote {
+                host: "box".into(),
+                rest: "/srv/a#1".into()
+            }
+        );
+        let unsaid = running_homeward("box", json!({"id": "pty-2", "about": {"kind": "shell"}}));
+        assert_eq!(unsaid["about"], json!({"kind": "shell"}));
+    }
+
+    #[test]
     fn a_daemon_that_picks_a_protocol_this_app_speaks_is_connected() {
         let answer = json!({"protocol": PROTOCOL, "version": "9.9.9", "resumed": false});
         assert_eq!(
@@ -1856,6 +1913,106 @@ mod tests {
         assert_eq!(with_host("lab", "/repo"), "ssh://lab/repo");
         assert_eq!(with_host_id("lab", "pty-1"), "ssh://lab#pty-1");
         assert_eq!(route(&with_host("ada@lab", "/r")), route("ssh://ada@lab/r"));
+    }
+
+    /// Paths a host might send that, glued onto its name, would name
+    /// another host or a pty there.
+    const CRAFTED: [&str; 7] = [
+        "en/srv",
+        ".lan/srv",
+        "@other/srv",
+        ":2222/srv",
+        "#pty-9",
+        "ssh://other/srv",
+        "../srv",
+    ];
+
+    fn on_box(value: &Value) {
+        let Some(text) = value.as_str() else {
+            panic!("not a path: {value}");
+        };
+        match route(text) {
+            Route::Remote { host, rest } => {
+                assert_eq!(host, "box", "{text}");
+                assert!(rest.starts_with('/'), "{text}");
+            }
+            Route::Local(_) => panic!("local: {text}"),
+        }
+    }
+
+    #[test]
+    fn a_path_a_host_sends_stays_a_path_on_that_host() {
+        for path in CRAFTED {
+            on_box(&Value::String(with_host("box", path)));
+        }
+        assert_eq!(with_host("box", "en/srv"), "ssh://box/en/srv");
+        assert_eq!(with_host("box", "/srv/a#1"), "ssh://box/srv/a#1");
+        assert_eq!(with_host("box", ""), "ssh://box");
+    }
+
+    #[test]
+    fn every_path_an_event_or_answer_names_stays_on_its_host() {
+        use chord_core::{integrated, plugins, show, watch};
+        for crafted in CRAFTED {
+            let path = json!(crafted);
+            let files = json!([crafted]);
+            let event = homeward(
+                "box",
+                integrated::INTEGRATED_EVENT,
+                json!({"id": "int-1", "type": "rewound", "path": path, "files": files,
+                       "changes": [{"path": path, "to": path}]}),
+            );
+            for found in [
+                &event["path"],
+                &event["files"][0],
+                &event["changes"][0]["path"],
+                &event["changes"][0]["to"],
+            ] {
+                on_box(found);
+            }
+            on_box(&homeward("box", watch::GIT_CHANGED, path.clone()));
+            on_box(&homeward("box", watch::SHOWN_CHANGED, files.clone())[0]);
+            for kind in [show::SHOW_REQUEST, show::DIFF_REQUEST] {
+                let asked = homeward("box", kind, json!({"path": path, "cwd": path}));
+                on_box(&asked["path"]);
+                on_box(&asked["cwd"]);
+            }
+            on_box(&homeward("box", show::TERMINAL_REQUEST, json!({"cwd": path}))["cwd"]);
+            let present = homeward(
+                "box",
+                show::PRESENT_REQUEST,
+                json!({"files": files, "cwd": path}),
+            );
+            on_box(&present["files"][0]);
+            on_box(&present["cwd"]);
+            on_box(&homeward("box", plugins::PLUGIN_START, json!({"project": path}))["project"]);
+            on_box(&files_homeward("box", json!({"files": files}))["files"][0]);
+            let project = project_homeward("box", json!({"path": path, "repository": path}));
+            on_box(&project["path"]);
+            on_box(&project["repository"]);
+            let data = session_store_data_homeward(
+                "box",
+                json!({"mine": {crafted: []}, "tombstones": {crafted: []},
+                       "tokens": {"t": {"project": path}}}),
+            );
+            for map in ["mine", "tombstones"] {
+                let keys: Vec<Value> = data[map]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(|k| json!(k))
+                    .collect();
+                on_box(&keys[0]);
+            }
+            on_box(&data["tokens"]["t"]["project"]);
+            let entry = session_store_entry_homeward(
+                "box",
+                json!({"projects": [crafted], "tombstonedIn": [crafted], "token": {"project": path}}),
+            );
+            on_box(&entry["projects"][0]);
+            on_box(&entry["tombstonedIn"][0]);
+            on_box(&entry["token"]["project"]);
+        }
     }
 
     #[test]

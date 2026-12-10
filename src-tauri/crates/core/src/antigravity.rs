@@ -301,7 +301,7 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 ///
 /// Of the capabilities, `mints_own_id`, `resumable`, `integrated`, `acp`,
 /// `titles`, `turn_models`, `commands`, `compacts_when_asked`,
-/// `lists_models`, `goes_on_from_notes` and `heard` are true, `heard` only off Windows, where Chord installs no
+/// `lists_models`, `goes_on_from_notes`, `carries` and `heard` are true, `heard` only off Windows, where Chord installs no
 /// hooks for it, as [`crate::antigravity_install`] says, and `send_now`
 /// steers. Every other is false, or the side [`Caps::NONE`] takes:
 ///
@@ -341,6 +341,9 @@ pub fn modes_for(permission: ToolPermission) -> &'static [PermissionMode] {
 ///   limits from its `/usage` command. The readable record also says how
 ///   large the context was and when it rested, so a cold and large
 ///   conversation goes on from its notes and `goes_on_from_notes` is true.
+/// - A conversation is carried to another machine and placed there, as
+///   [`crate::antigravity_carry`] says, where it goes on in the folder it
+///   is bound to, so `carries` is true.
 /// - Its agents are read, as [`crate::antigravity_agents::ANTIGRAVITY_AGENTS`] says:
 ///   those of the project's `.agents/agents`, then its own under
 ///   `config/agents` in its folder, for the user to pick one for a session.
@@ -393,6 +396,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
+    goal_met_checked: false,
     caps: Caps {
         mints_own_id: true,
         resumable: true,
@@ -408,6 +412,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
         heard: !cfg!(windows),
         terminal_effort: true,
         goals: Some(crate::goals::GoalEngine::Chord),
+        carries: true,
         ..Caps::NONE
     },
     modes: Cow::Borrowed(ANTIGRAVITY_MODES),
@@ -715,7 +720,20 @@ impl Harness for Antigravity {
         self.command(ctx, vec![], ctx.prompt)
     }
 
+    /// `agy --conversation` given an id it has no conversation of opens a
+    /// new, empty one with only a warning, so a resume whose home is known
+    /// is refused where that home holds no conversation of the id.
     fn resume(&self, ctx: &LaunchCtx, session: &str) -> Result<Surface, String> {
+        if let Some(dir) = conversations_dir(ctx) {
+            if crate::antigravity_index::conversation_stored(&dir, session) != Some(true) {
+                return Err(format!(
+                    "Antigravity CLI has no conversation {session} in {}, so it was not resumed: it would open a new, empty one instead.",
+                    dir.join(crate::antigravity_index::CLI_DIR)
+                        .join("conversations")
+                        .display()
+                ));
+            }
+        }
         let prompt = first_prompt(ctx.instructions, ctx.prompt);
         self.command(
             ctx,
@@ -793,6 +811,37 @@ impl Harness for Antigravity {
     fn limits(&self) -> Option<&dyn crate::limits::Reader> {
         Some(&crate::limits::ANTIGRAVITY_LIMITS)
     }
+
+    fn carry(&self) -> Option<&dyn crate::carry::Carry> {
+        Some(self)
+    }
+}
+
+/// Antigravity CLI's folder under the home a session runs under: the
+/// account's home where it runs under one, else the user's. None where the
+/// start names no home.
+fn conversations_dir(ctx: &LaunchCtx) -> Option<PathBuf> {
+    let home = AntigravityStart::of(ctx.start).home.as_deref()?;
+    let account = ctx
+        .config_dir
+        .filter(|_| ANTIGRAVITY_HARNESS.moves_home())
+        .map(|account| account.to_string_lossy().into_owned());
+    Some(
+        crate::account::run_home(&ANTIGRAVITY_HARNESS, home, account.as_deref())
+            .join(ANTIGRAVITY_DIR),
+    )
+}
+
+/// Lays an empty stored conversation `id` under `home`, as Antigravity CLI
+/// keeps one, so a resume of it there is not refused.
+#[cfg(all(test, unix))]
+pub(crate) fn store_conversation(home: &Path, id: &str) {
+    let conversations = home
+        .join(ANTIGRAVITY_DIR)
+        .join(crate::antigravity_index::CLI_DIR)
+        .join("conversations");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::write(conversations.join(format!("{id}.db")), b"").unwrap();
 }
 
 /// The version `agy --version` prints within `limit`, None where it cannot
