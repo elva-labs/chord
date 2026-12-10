@@ -494,8 +494,9 @@ impl Connection {
 
     /// What the far end's answer to the latest opening's hello said of its
     /// daemon besides the answer, accepted or refused: `waiting`, a newer
-    /// build there that runs once this daemon ends; `running`, what a
-    /// daemon that refused runs; `installed`, how its build was put there.
+    /// build there that runs once this daemon ends; `running`, what the
+    /// daemon runs, said with `waiting`; `installed`, how its build was put
+    /// there.
     pub fn about(&self) -> Option<Value> {
         self.about.lock().expect("about lock").clone()
     }

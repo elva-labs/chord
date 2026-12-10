@@ -885,7 +885,10 @@ fn a_busy_older_daemon_says_an_update_waits_and_a_restart_replaces_it() {
     let answer = front.answer(id);
     assert_eq!(answer["result"]["instance"], first["instance"]);
     assert_eq!(answer["about"]["waiting"], env!("CARGO_PKG_VERSION"));
-    assert!(answer["about"]["running"].is_null());
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 1 })
+    );
     assert!(front.close().success());
 
     let mut front = home.front();

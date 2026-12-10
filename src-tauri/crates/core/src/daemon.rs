@@ -177,9 +177,9 @@ impl Place {
     }
 }
 
-/// The answer to a hello as its line, with `about.installed` saying
-/// `brew` where Homebrew put this build where it runs from, so the desktop
-/// offers Homebrew's command to update it.
+/// The answer to a hello as its line, with `about.installed` saying how
+/// this build was put where it runs from, so the desktop offers the one
+/// command that updates it.
 fn answer_line(message: Message) -> Option<String> {
     let mut line = serde_json::to_value(message).ok()?;
     if let Some(how) = installed() {
@@ -188,14 +188,15 @@ fn answer_line(message: Message) -> Option<String> {
     serde_json::to_string(&line).ok()
 }
 
-/// How this build was put where it runs from, where that is known: `brew`
-/// for Homebrew's.
+/// How this build was put where it runs from, where its path is known:
+/// `brew` for Homebrew's, `script` for the install script's or the
+/// desktop's.
 fn installed() -> Option<&'static str> {
     static HOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     *HOW.get_or_init(|| {
         let exe = std::env::current_exe().ok()?;
         let real = std::fs::canonicalize(&exe).unwrap_or(exe);
-        by_homebrew(&real).then_some("brew")
+        Some(if by_homebrew(&real) { "brew" } else { "script" })
     })
 }
 
@@ -1127,8 +1128,8 @@ pub fn asks_for_daemon(first: &str) -> bool {
 ///
 /// Where the daemon it reaches is older than this build, which is the one
 /// on the disk, the answer is given an `about.waiting` with this build's
-/// version, and where that daemon refused the hello, an `about.running`
-/// with what it runs, so the desktop can say an update waits there. A
+/// version and an `about.running` with what that daemon runs, so the
+/// desktop can say an update waits there and what a restart stops. A
 /// hello with `restart: true` stops such an older daemon and every session
 /// it runs first, as `chord-remote stop` does, and the hello goes to this
 /// build's daemon in its place. A daemon of this build or a newer one is
@@ -1213,13 +1214,11 @@ fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
         _ => json!({}),
     };
     about["waiting"] = json!(env!("CARGO_PKG_VERSION"));
-    if answer.get("error").is_some_and(|error| !error.is_null()) {
-        if let Ok(Some(status)) = ask(place, STATUS) {
-            about["running"] = json!({
-                "integrated": status["integrated"].as_u64().unwrap_or(0),
-                "ptys": status["ptys"].as_u64().unwrap_or(0),
-            });
-        }
+    if let Ok(Some(status)) = ask(place, STATUS) {
+        about["running"] = json!({
+            "integrated": status["integrated"].as_u64().unwrap_or(0),
+            "ptys": status["ptys"].as_u64().unwrap_or(0),
+        });
     }
     answer["about"] = about;
     let Ok(mut told) = serde_json::to_vec(&answer) else {
