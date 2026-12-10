@@ -850,7 +850,7 @@
         {@const allowance = shown.allowances?.at(-1)}
         {@const round = allowedRound(shown)}
         {#if allowance !== undefined && round !== null}
-          <p class="note" data-testid="gate-record-allowed">
+          <p class="note plain" data-testid="gate-record-allowed">
             <b>You allowed a {ordinal(round)} round, {at(allowance.at)}.</b>
             It asked for changes {times(round - 1)} before it.
           </p>
@@ -1541,6 +1541,13 @@
     background: var(--surface-2);
     color: var(--ink-2);
     overflow-wrap: anywhere;
+  }
+
+  /* A round the user allowed is said in a line of its own, not boxed as
+     a waiver or a keep is, since it passes nothing. */
+  .note.plain {
+    padding: 0 0 4px;
+    background: none;
   }
 
   .vd b,
