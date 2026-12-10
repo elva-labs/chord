@@ -129,8 +129,6 @@ describe("another computer's starts", () => {
       const shell = { id: "ssh://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project } };
       expect(adopt(shell)).toBeNull();
     }
-    open.add("/srv/api");
-    expect(adopt(started({ id: "int-4" }, { project: PROJECT }))).toBeNull();
     expect(rows).toHaveLength(0);
     expect(shells).toHaveLength(0);
   });

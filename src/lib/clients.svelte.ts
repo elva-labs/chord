@@ -34,14 +34,15 @@ export function heardClients(news: ClientsNews) {
     row for, in a project it has open, becomes a row taken up from the
     machine; one whose token a row holds is that row's run started again,
     which the row follows. What this window started, and what says nothing
-    of itself, is left alone, and so is a start whose project is on
-    another machine than the run. Says what it did. */
+    of itself, is left alone, and so is a start a machine told of a
+    project on another machine than itself. Says what it did. */
 export function adopt(entry: RunningEntry): "adopted" | "relinked" | null {
   const about = entry.about;
   if (about === null || here(entry.startedBy)) return null;
   const project = about.project;
   if (project === undefined || !isOpen(project)) return null;
-  if (hostOf(project) !== hostOf(entry.id)) return null;
+  const runOn = hostOf(entry.id);
+  if (runOn !== null && runOn !== hostOf(project)) return null;
   if (entry.kind === "integrated") return adoptSession(entry.id, project, about, entry.sessionId ?? null);
   if (about.kind === "shell") return adoptShell(entry.id, project, about);
   if (about.kind === "terminal") return adoptTerminal(entry.id, project, about, entry.sessionId ?? null);
