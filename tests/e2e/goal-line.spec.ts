@@ -164,7 +164,7 @@ test("says the last check, folds a turn's checks into one line, and says it met"
   await shown(page, "goal-toggle").click();
   await expect(shown(page, "goal-last-check")).toHaveText(new RegExp(`^Not yet${reasons[2]}\\d`));
 
-  await engine(page, { status: "met", tokensUsed: 182_000, secondsUsed: 38 * 60 });
+  await engine(page, { status: "met", metCheck: { reason: "", at: at + 3 }, tokensUsed: 182_000, secondsUsed: 38 * 60 });
   await agent(page, `f.endTurn("${H}");`);
   await shown(page, "goal-toggle").click();
   const line = shown(page, "goal-line");
@@ -237,6 +237,18 @@ test("a Codex goal shows no last check, and says Codex checks its own work", asy
   await engine(page, { status: "stuck" });
   await expect(shown(page, "goal-line")).toHaveAttribute("data-state", "stuck");
   await expect(shown(page, "goal-thread-line").last()).toHaveText(/^Stuck/);
+});
+
+test("Codex finding its goal met in the middle of a turn draws Goal met and no check line", async ({ page }) => {
+  await open(page, "codex");
+  await setThroughPlus(page, OBJECTIVE);
+  await shown(page, "composer-input").fill("Add CSV export to the invoices page.");
+  await page.keyboard.press("Enter");
+  await agent(page, `f.startTurn("${H}"); f.emit("${H}", { type: "text", block: "a", parent: null, text: "Columns done.", done: true });`);
+  await engine(page, { status: "met", tokensUsed: 9_000, secondsUsed: 60 });
+  await agent(page, `f.emit("${H}", { type: "text", block: "b", parent: null, text: "All shipped.", done: true }); f.endTurn("${H}");`);
+  await expect(shown(page, "goal-thread-line").filter({ hasText: "Goal met" })).toHaveCount(1);
+  await expect(shown(page, "goal-checks-line")).toHaveCount(0);
 });
 
 test("Chord checks an Antigravity CLI goal, asks it to go on, and stops it after five tries", async ({ page }) => {
@@ -737,11 +749,17 @@ test("a conversation read back from its transcript draws each check in the turn 
   await expect(runs.nth(0).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
   await expect(runs.nth(0)).toContainText("Columns done.");
   await expect(runs.nth(1).locator("[data-testid='goal-checks-line']")).toHaveCount(1);
-  // The line Chord sent says its first sentence, the rest a click away.
+  // The line Chord sent says what it asked, the rest a key away.
   await lines.first().click();
   const said = shown(page, "goal-check-sent");
-  await expect(said).toHaveText(/^Chord sent: Chord's goal check found the goal not met yet\.\s*More$/);
-  await shown(page, "goal-check-sent-more").click();
-  await expect(said).toContainText("Keep working towards the goal:");
+  await expect(said).toHaveText(/^Chord sent: Keep working towards the goal: Invoices page exports .* date format\s*More$/);
+  await page.keyboard.press("ArrowDown");
+  await expect(shown(page, "goal-check-sent-more")).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(shown(page, "goal-check-sent-more")).toHaveText("Less");
+  // Opened, it is drawn as a message is, its finding as a quote.
+  const whole = shown(page, "goal-check-sent-whole");
+  await expect(whole.locator("blockquote")).toHaveText("No test covers the columns.");
+  await expect(whole).toContainText("Keep working towards the goal:");
+  await expect(whole).not.toContainText("> No test");
 });

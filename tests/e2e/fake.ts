@@ -1027,7 +1027,8 @@ export async function installFakeCore(
           const check = next.lastCheck as { reason: string; at: number } | undefined;
           if (check !== undefined && JSON.stringify(check) !== JSON.stringify(kept.lastCheck))
             checks.push({ ...base, at: check.at, met: false, reason: check.reason });
-          if (next.status === "met" && kept.status !== "met") checks.push({ ...base, at: next.updatedAt as number, met: true });
+          const met = next.metCheck as { at: number } | undefined;
+          if (met !== undefined && next.status === "met" && kept.status !== "met") checks.push({ ...base, at: met.at, met: true });
           const last = checks[checks.length - 1];
           if (last !== undefined && !last.met && next.tries > kept.tries) checks[checks.length - 1] = { ...last, tries: next.tries };
         }

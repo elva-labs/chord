@@ -21,7 +21,7 @@
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
   import Started from "./Started.svelte";
-  import { checksSaid, firstSentence, lineSaid, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -1449,16 +1449,19 @@
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
           {#if check.sent !== null}
-            {@const line = firstSentence(check.sent)}
+            {@const line = sentFolded(check.sent)}
             {@const whole = sentOpen.has(`${group.id}:${at}`)}
             <li data-testid="goal-check-sent">
               <span></span><span class="sent"
-                >Chord sent: <q class:whole><Plain text={whole ? check.sent.trim() : line.first} /></q>{#if line.rest !== ""}<button
-                    class="more"
+                >Chord sent{#if !whole}: <q><Plain text={line.folded} /></q>{/if}{#if line.more}<button
+                    class="link"
                     tabindex="-1"
+                    data-thread-item
                     onclick={() => toggleSent(`${group.id}:${at}`)}
                     aria-expanded={whole}
                     data-testid="goal-check-sent-more">{whole ? "Less" : "More"}</button
+                  >{/if}{#if whole}<span class="whole" data-testid="goal-check-sent-whole"
+                    ><Sent text={check.sent.trim()} mentions={[]} find="" /></span
                   >{/if}</span
               >
             </li>
@@ -2424,18 +2427,10 @@
     color: var(--ink-2);
   }
 
-  .chk li .sent q.whole {
-    white-space: pre-wrap;
-  }
-
-  .chk li .sent .more {
-    margin-left: 6px;
-    padding: 0;
-    border: 0;
-    background: none;
-    font: inherit;
-    color: var(--accent);
-    cursor: pointer;
+  .chk li .sent .whole {
+    display: block;
+    margin-top: 3px;
+    color: var(--ink-2);
   }
 
   .divider .undo {

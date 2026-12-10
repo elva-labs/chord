@@ -4956,6 +4956,72 @@ fn codex_goes_on_with_a_goal_by_itself_and_chord_counts_none_of_its_turns_as_tri
 }
 
 #[test]
+fn codex_finding_its_goal_met_in_the_middle_of_a_turn_keeps_no_check() {
+    use crate::goals::GoalStatus;
+    let started = |turn: &str| {
+        notify(
+            "turn/started",
+            &format!(
+                r#"{{"threadId":"{THREAD}","turn":{{"id":"{turn}","status":"inProgress","items":[]}}}}"#
+            ),
+        )
+    };
+    let said = |turn: &str, id: &str, text: &str| {
+        item(
+            "item/completed",
+            turn,
+            &format!(r#"{{"type":"agentMessage","id":"{id}","text":"{text}"}}"#),
+        )
+    };
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&codex_goal("ship", "active", None, (0, 0), (1000, 1000))),
+        "await go".into(),
+        started("goal-1"),
+        said("goal-1", "m1", "Columns done."),
+        done("goal-1", "completed"),
+        started("goal-2"),
+        said("goal-2", "m2", "Dates next."),
+        goal_updated(&codex_goal(
+            "ship",
+            "complete",
+            None,
+            (200, 2),
+            (1000, 1002),
+        )),
+        said("goal-2", "m3", "All shipped."),
+        done("goal-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-met-mid-turn");
+    let h = goal_session(&core, "goal-met-mid-turn", &scenario, |_| {});
+    h.until_type("ready");
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+        .unwrap();
+    std::fs::write(h.dir.join("go"), "").unwrap();
+    let met = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    assert_eq!(met.generation, set.generation);
+    // Codex's "Goal met" line says it: no check line is kept for it.
+    assert_eq!(met.met_check, None);
+    h.until_state("idle");
+    assert!(core
+        .session_store()
+        .unwrap()
+        .goal_checks(THREAD)
+        .unwrap()
+        .is_empty());
+    h.stop();
+}
+
+#[test]
 fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
     let scenario = [
         ready_scenario(),

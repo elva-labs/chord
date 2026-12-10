@@ -316,15 +316,15 @@ impl Checked {
 /// of `goal` as the store writes it in place of `before`: its last check
 /// and its met check, each where it is new to the setting or kept already,
 /// then updated with what came after it, as its tries and the line sent.
+/// A goal met with no met check of its own, as a harness that judges its
+/// own goal reports it, records nothing: its "Goal met" line says it.
 /// Says whether that changed `log`.
 pub fn record_checks(log: &mut Vec<Checked>, before: Option<&Goal>, goal: &Goal) -> bool {
     let base = before.filter(|before| before.generation == goal.generation);
-    let met = (goal.status == GoalStatus::Met).then(|| {
-        goal.met_check.clone().unwrap_or_else(|| GoalCheck {
-            at: goal.updated_at,
-            ..GoalCheck::default()
-        })
-    });
+    let met = goal
+        .met_check
+        .as_ref()
+        .filter(|_| goal.status == GoalStatus::Met);
     let was_met = base.is_some_and(|base| base.status == GoalStatus::Met);
     let mut changed = false;
     for (check, is_met, new) in [
@@ -333,7 +333,7 @@ pub fn record_checks(log: &mut Vec<Checked>, before: Option<&Goal>, goal: &Goal)
             false,
             base.is_none_or(|base| base.last_check != goal.last_check),
         ),
-        (met.as_ref(), true, !was_met),
+        (met, true, !was_met),
     ] {
         let Some(check) = check else {
             continue;
@@ -1927,6 +1927,19 @@ mod tests {
         let mut dropped = Vec::new();
         assert!(!record_checks(&mut dropped, Some(&goal), &goal));
         assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn a_goal_its_harness_reports_met_without_a_check_records_none() {
+        let mut log = Vec::new();
+        let goal = Goal::new("ship", None, GoalEngine::Native, 1).unwrap();
+        let goal = written(&mut log, &goal, |goal| {
+            goal.status = GoalStatus::Met;
+            goal.updated_at = 20;
+        });
+        assert!(log.is_empty());
+        assert!(!record_checks(&mut log, None, &goal));
+        assert!(log.is_empty());
     }
 
     #[test]

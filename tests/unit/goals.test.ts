@@ -200,13 +200,16 @@ describe("the goal's lines in the thread", () => {
     stop();
   });
 
-  it("says the first sentence of the line Chord sent, with the rest apart", () => {
-    expect(goals.firstSentence("Chord's goal check found the goal not met yet. Its finding:\n\n> no tests")).toEqual({
-      first: "Chord's goal check found the goal not met yet.",
-      rest: "Its finding:\n\n> no tests",
+  it("folds the line Chord sent to what it asked", () => {
+    const line =
+      "Chord's goal check found the goal not met yet. Its finding:\n\n> no tests\n\nKeep working towards the goal:\n\nShip the export. Then the docs.";
+    expect(goals.sentFolded(line)).toEqual({ folded: "Keep working towards the goal: Ship the export.", more: true });
+    expect(goals.sentFolded("Keep working towards the goal:\n\nShip it")).toEqual({
+      folded: "Keep working towards the goal: Ship it",
+      more: false,
     });
-    expect(goals.firstSentence("Keep going")).toEqual({ first: "Keep going", rest: "" });
-    expect(goals.firstSentence("Work on v1.2 now\nthen more")).toEqual({ first: "Work on v1.2 now", rest: "then more" });
+    expect(goals.sentFolded("Keep going")).toEqual({ folded: "Keep going", more: false });
+    expect(goals.sentFolded("Work on v1.2 now\nthen more")).toEqual({ folded: "Work on v1.2 now", more: true });
   });
 
   it("says a resume of a stopped goal, and stuck and stopped", () => {

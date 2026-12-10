@@ -267,14 +267,23 @@ export function goalCheckLines(checks: GoalCheckSaid[], entries: Entry[]): GoalC
   return ordered;
 }
 
-/** The first sentence of a line Chord sent, and the rest of it, empty
-    where there is no more. */
-export function firstSentence(text: string): { first: string; rest: string } {
+/** A line Chord sent, folded to what it asked: from "Keep working
+    towards the goal" on, the goal's first sentence; the first sentence of
+    a line without it. `more` says whether the line holds more than that. */
+export function sentFolded(text: string): { folded: string; more: boolean } {
+  const whole = text.trim();
+  const ask = /keep working towards? the goal:?\s*/i.exec(whole);
+  const folded =
+    ask === null ? firstSentence(whole) : `${ask[0].trim()} ${firstSentence(whole.slice(ask.index + ask[0].length))}`.trim();
+  return { folded, more: folded.replace(/\s+/g, " ") !== whole.replace(/\s+/g, " ") };
+}
+
+/** The first sentence or line of `text`. */
+function firstSentence(text: string): string {
   const trimmed = text.trim();
   const end = /[.!?](?=\s|$)|\n/.exec(trimmed);
-  if (end === null) return { first: trimmed, rest: "" };
-  const cut = end[0] === "\n" ? end.index : end.index + 1;
-  return { first: trimmed.slice(0, cut).trim(), rest: trimmed.slice(cut).trim() };
+  if (end === null) return trimmed;
+  return trimmed.slice(0, end[0] === "\n" ? end.index : end.index + 1).trim();
 }
 
 /** Takes the goals of one machine's session store snapshot, and the

@@ -2312,8 +2312,11 @@ The checks made after one turn fold into one quiet line at that turn's
 end, such as "3 goal checks · not yet", which opens on each check's time
 and reason; a met check ends it with "met" in green. Where Chord's judge
 runs the goal the line says "Goal check" and how many of the five tries
-in a row it has asked the agent to go on, and opened, the first sentence
-of the line Chord sent after each check, with More showing the rest.
+in a row it has asked the agent to go on, and opened, after each check,
+what the line Chord sent asked, such as "Chord sent: Keep working towards
+the goal: …", with More showing the whole line as the thread draws a
+message. A goal Codex runs itself has no check line: its Goal met line
+says it.
 
 The store keeps the checks of each conversation's goals, those of a goal
 since set again or cleared too: when each was made, whether it found the
