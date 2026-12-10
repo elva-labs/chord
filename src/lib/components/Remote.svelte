@@ -60,7 +60,7 @@
     remote.error === null
       ? null
       : (Object.values(machines.heard)
-          .filter((heard) => heard.refused === "daemon" && heard.waiting === null && heard.at >= tried - 5_000)
+          .filter((heard) => heard.refused === "daemon" && heard.waiting === null && heard.at >= tried - 1_000)
           .sort((a, b) => b.at - a.at)[0] ?? null),
   );
 
