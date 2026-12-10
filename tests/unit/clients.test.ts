@@ -122,6 +122,27 @@ describe("another computer's starts", () => {
     expect(rows).toHaveLength(0);
   });
 
+  it("are left alone where the project is on another machine than the run", () => {
+    for (const project of ["ssh://boxen/srv/api", "/srv/api", "ssh://other/srv/api"]) {
+      open.add(project);
+      expect(adopt(started({}, { project }))).toBeNull();
+      const shell = { id: "ssh://box#pty-2", kind: "pty" as const, startedBy: studio, about: { kind: "shell" as const, project } };
+      expect(adopt(shell)).toBeNull();
+    }
+    open.add("/srv/api");
+    expect(adopt(started({ id: "int-4" }, { project: PROJECT }))).toBeNull();
+    expect(rows).toHaveLength(0);
+    expect(shells).toHaveLength(0);
+  });
+
+  it("started again on another machine leave the row holding the token alone", () => {
+    adopt(started());
+    open.add("ssh://boxen/srv/api");
+    rows[0].project = "ssh://boxen/srv/api";
+    expect(adopt(started({ id: "ssh://box#int-9" }, { project: "ssh://boxen/srv/api" }))).toBeNull();
+    expect(calls.at(-1)).toBe("reattach k0 ssh://box#int-4");
+  });
+
   it("wait for a conversation id before a row is made", () => {
     expect(adopt(started({ sessionId: null }))).toBeNull();
     expect(adopt(started({ sessionId: null }, { id: "conv-2" }))).toBe("adopted");

@@ -264,12 +264,28 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
 /// What a start said of a session or terminal on a remote core, as
 /// `running` lists it and `started` tells it, with the host put back on its
 /// id and on the project its start named.
+///
+/// The host's word is not trusted for where the run is: a project that is
+/// not an absolute path there could, with the host put on, name another
+/// host or a pty, so the entry then says nothing of itself.
 pub fn running_homeward(host: &str, mut entry: Value) -> Value {
     put_back(&mut entry, "id", |id| with_host_id(host, id));
     if let Some(about) = entry.get_mut("about") {
-        put_back(about, "project", |path| with_host(host, path));
+        match about.get("project") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(path)) if is_path_on_host(path) => {
+                put_back(about, "project", |path| with_host(host, path));
+            }
+            Some(_) => *about = Value::Null,
+        }
     }
     entry
+}
+
+/// Whether a path a host names is one [`with_host`] keeps on that host:
+/// absolute, and with nothing [`route`] would read as the start of a pty id.
+fn is_path_on_host(path: &str) -> bool {
+    path.starts_with('/') && !path.contains('#')
 }
 
 /// What a window says of a session or terminal it starts on a machine,
@@ -1521,6 +1537,32 @@ fn transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_entry_keeps_its_project_only_where_it_is_a_path_on_that_host() {
+        let entry = |project: Value| json!({"id": "int-4", "about": {"kind": "integrated", "project": project}});
+        let kept = running_homeward("box", entry(json!("/srv/api")));
+        assert_eq!(kept["id"], "ssh://box#int-4");
+        assert_eq!(kept["about"]["project"], "ssh://box/srv/api");
+        // Each would name another host, a pty, or nothing on this one.
+        for crafted in [
+            json!("en/srv/api"),
+            json!(".lan/srv/api"),
+            json!("@other/srv/api"),
+            json!(":2222/srv/api"),
+            json!("#int-9"),
+            json!("/srv#int-9"),
+            json!("ssh://other/srv/api"),
+            json!(""),
+            json!(7),
+        ] {
+            let dropped = running_homeward("box", entry(crafted.clone()));
+            assert_eq!(dropped["about"], Value::Null, "{crafted}");
+            assert_eq!(dropped["id"], "ssh://box#int-4");
+        }
+        let unsaid = running_homeward("box", json!({"id": "pty-2", "about": {"kind": "shell"}}));
+        assert_eq!(unsaid["about"], json!({"kind": "shell"}));
+    }
 
     #[test]
     fn a_daemon_that_picks_a_protocol_this_app_speaks_is_connected() {
