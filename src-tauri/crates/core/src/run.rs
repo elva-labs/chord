@@ -62,11 +62,24 @@
 //! own, so a build that knows nothing of what they cover reads a gate
 //! waived since as not waived, and each names the run and the gate it was
 //! given in, so one such a build leaves behind holds no later run. A gate
-//! on the change counts its rounds in each place on its own: one at its limit in
-//! a place waits for the user there and takes no verdict there, and goes
-//! on in the others. A place it judges no more, gone or with nothing
-//! changed, adds its rounds to every place it judges, unless its last
-//! verdict there was an approval or its work is merged.
+//! on the change counts its rounds in each place on its own: one at its
+//! limit in a place waits for the user there and takes no verdict there,
+//! and goes on in the others. A place it judges no more, gone or with
+//! nothing changed, adds its rounds to every place it judges, unless its
+//! last verdict there was an approval or its work is merged.
+//!
+//! Rounds bound one review, not the run: they count from the latest time
+//! the gate let the work through, on the plan or in a place, by an
+//! approval there or the user's waiver of the work there. While that pass
+//! stands, an approval of the work as it is or kept, or a waiver that
+//! covers it, the gate reads the rounds that led to it. Once the work
+//! moves on, the approval out of date or the waiver lapsed, they count
+//! anew, so the next change is reviewed with its rounds unused. A place
+//! judged no more adds only the asks and allowances given since the gate
+//! last let the work through there, and since it last did in the place
+//! they are added to. Only the latest waiver of a gate is kept, so a
+//! place an earlier one let through, which a later one did not name,
+//! counts from its latest approval.
 //!
 //! The user may allow a gate that waits for them another round: on the
 //! plan, or in every place it waits for the user in, each such place
@@ -3044,27 +3057,129 @@ fn judged_places(places: &[Place]) -> Vec<&Place> {
     }
 }
 
-/// How many of a gate's verdicts asked for changes: all of them, or with
-/// a folder, those given on the change there. A verdict that names no
-/// folder counts in every folder.
-fn asks_in(verdicts: &[&Verdict], folder: Option<&Path>) -> u32 {
+/// Where a gate's rounds in a place begin: at the run's start, or after
+/// the latest time the gate let the work through there, by an approval
+/// or a waiver. Verdicts and allowances from before count no more there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Since {
+    Start,
+    /// After the gate's verdict at this index in its verdicts, given at
+    /// `at`.
+    Approval {
+        index: usize,
+        at: i64,
+    },
+    /// After the user's waiver given at `at`.
+    Waiver {
+        at: i64,
+    },
+}
+
+impl Since {
+    /// Whether the gate's verdict at `index` was given since.
+    fn has_verdict(self, index: usize, given: &Verdict) -> bool {
+        match self {
+            Since::Start => true,
+            Since::Approval { index: from, .. } => index > from,
+            Since::Waiver { at } => given.at > at,
+        }
+    }
+
+    /// Whether an allowance was given since.
+    fn has_allowance(self, given: &Allowance) -> bool {
+        match self {
+            Since::Start => true,
+            Since::Approval { at, .. } | Since::Waiver { at } => given.at > at,
+        }
+    }
+}
+
+/// Whether a verdict was given on the plan, or with a folder, in the place
+/// there. A verdict that names no folder is in every folder.
+fn verdict_in(given: &Verdict, folder: Option<&Path>) -> bool {
+    folder.is_none_or(|folder| {
+        given
+            .folder
+            .as_deref()
+            .is_none_or(|given| same(given, folder))
+    })
+}
+
+/// Where the gate's rounds on the plan, or with a folder in the place
+/// there, begin: after the latest approval there, or the user's waiver
+/// where it was given for the work there, whichever came last. A pass
+/// that still stands, by `stands` for an approval and `waived` for the
+/// waiver, ends the rounds that led to it rather than beginning new
+/// ones, so they count from the pass before it: the gate is read as it
+/// was let through until the work moves on.
+fn since(
+    verdicts: &[&Verdict],
+    waiver: Option<&Waiver>,
+    folder: Option<&Path>,
+    stands: impl Fn(&Verdict) -> bool,
+    waived: bool,
+) -> Since {
+    let mut passes: Vec<Since> = verdicts
+        .iter()
+        .enumerate()
+        .filter(|(_, given)| given.approved && verdict_in(given, folder))
+        .map(|(index, given)| Since::Approval {
+            index,
+            at: given.at,
+        })
+        .collect();
+    let waived_here = waiver.filter(|waiver| {
+        waiver
+            .covers
+            .iter()
+            .any(|covered| match (folder, covered.folder.as_deref()) {
+                (None, None) => true,
+                (Some(folder), Some(given)) => same(given, folder),
+                _ => false,
+            })
+    });
+    if let Some(waiver) = waived_here {
+        // A waiver is given while the gate holds, so after the verdicts of
+        // its second.
+        let after = passes.partition_point(|pass| match pass {
+            Since::Approval { at, .. } => *at <= waiver.at,
+            _ => true,
+        });
+        passes.insert(after, Since::Waiver { at: waiver.at });
+    }
+    let last_verdict = verdicts
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, given)| verdict_in(given, folder));
+    let standing = match passes.last() {
+        Some(Since::Waiver { .. }) => waived,
+        Some(Since::Approval { index, .. }) => {
+            last_verdict.is_some_and(|(last, given)| last == *index && stands(given))
+        }
+        _ => false,
+    };
+    if standing {
+        passes.pop();
+    }
+    passes.last().copied().unwrap_or(Since::Start)
+}
+
+/// How many of a gate's verdicts asked for changes since `since`: on the
+/// plan, or with a folder, those given on the change there.
+fn asks_in(verdicts: &[&Verdict], folder: Option<&Path>, since: Since) -> u32 {
     verdicts
         .iter()
-        .filter(|given| !given.approved)
-        .filter(|given| {
-            folder.is_none_or(|folder| {
-                given
-                    .folder
-                    .as_deref()
-                    .is_none_or(|given| same(given, folder))
-            })
+        .enumerate()
+        .filter(|(index, given)| {
+            !given.approved && verdict_in(given, folder) && since.has_verdict(*index, given)
         })
         .count() as u32
 }
 
-/// The grants of a gate's allowances given on the plan, or with a folder,
-/// in the place there.
-fn grants_in(allowances: &[&Allowance], folder: Option<&Path>) -> Vec<i64> {
+/// The grants of a gate's allowances given since `since` on the plan, or
+/// with a folder, in the place there.
+fn grants_in(allowances: &[&Allowance], folder: Option<&Path>, since: Since) -> Vec<i64> {
     allowances
         .iter()
         .filter(|given| match (folder, given.folder.as_deref()) {
@@ -3072,6 +3187,7 @@ fn grants_in(allowances: &[&Allowance], folder: Option<&Path>) -> Vec<i64> {
             (Some(folder), Some(given)) => same(given, folder),
             _ => false,
         })
+        .filter(|given| since.has_allowance(given))
         .map(|given| given.grant)
         .collect()
 }
@@ -3132,28 +3248,50 @@ fn left_folders<'a>(
 }
 
 /// How many times a gate asked for changes, and the grants of the rounds
-/// the user allowed, in folders it judges no more, which count in each
-/// folder it judges; see [`left_folders`].
+/// the user allowed, in folders it judges no more, which count in a
+/// folder it judges whose rounds begin at `since`; see [`left_folders`].
+/// Each counts from the latest time the gate let the work through in its
+/// own folder, and from `since`, so what came before a pass in either
+/// carries nothing.
 fn left_in(
     verdicts: &[&Verdict],
     allowances: &[&Allowance],
+    waiver: Option<&Waiver>,
     judged: &[&Place],
     places: &[Place],
+    since_here: Since,
 ) -> (u32, Vec<i64>) {
     left_folders(verdicts, allowances, judged, places)
         .into_iter()
         .fold((0, Vec::new()), |(asks, mut grants), folder| {
+            let since_there = since(verdicts, waiver, Some(folder), |_| false, false);
             let here = verdicts
                 .iter()
-                .filter(|given| {
+                .enumerate()
+                .filter(|(index, given)| {
                     !given.approved
                         && given
                             .folder
                             .as_deref()
                             .is_some_and(|given| same(given, folder))
+                        && since_there.has_verdict(*index, given)
+                        && since_here.has_verdict(*index, given)
                 })
                 .count() as u32;
-            grants.extend(grants_in(allowances, Some(folder)));
+            grants.extend(
+                grants_in(allowances, Some(folder), since_there)
+                    .into_iter()
+                    .filter(|grant| {
+                        allowances.iter().any(|given| {
+                            given.grant == *grant
+                                && given
+                                    .folder
+                                    .as_deref()
+                                    .is_some_and(|given| same(given, folder))
+                                && since_here.has_allowance(given)
+                        })
+                    }),
+            );
             (asks + here, grants)
         })
 }
@@ -3197,23 +3335,40 @@ fn stand(
     };
     if let Some(waiver) = &waiver {
         if covers(&waiver.covers, gate.when, plan, &judged_places(places)) {
-            let allowed = match gate.when {
-                When::Plan => rounds_allowed(grants_in(allowances, None), &[]),
+            // The rounds that led to the waiver, which stands.
+            let (asks, allowed) = match gate.when {
+                When::Plan => {
+                    let from = since(verdicts, Some(waiver), None, |_| false, true);
+                    (
+                        asks_in(verdicts, None, from),
+                        rounds_allowed(grants_in(allowances, None, from), &[]),
+                    )
+                }
                 When::Change => {
                     let judged = judged_places(places);
-                    let (_, carried) = left_in(verdicts, allowances, &judged, places);
                     judged
                         .iter()
                         .map(|place| {
-                            rounds_allowed(grants_in(allowances, Some(&place.folder)), &carried)
+                            let from =
+                                since(verdicts, Some(waiver), Some(&place.folder), |_| false, true);
+                            let (left, carried) =
+                                left_in(verdicts, allowances, Some(waiver), &judged, places, from);
+                            (
+                                asks_in(verdicts, Some(&place.folder), from) + left,
+                                rounds_allowed(
+                                    grants_in(allowances, Some(&place.folder), from),
+                                    &carried,
+                                ),
+                            )
                         })
-                        .max()
-                        .unwrap_or(0)
+                        .fold((0, 0), |(asks, allowed), (here, allowed_here)| {
+                            (asks.max(here), allowed.max(allowed_here))
+                        })
                 }
             };
             return state(
                 Standing::Waived,
-                asks_in(verdicts, None),
+                asks,
                 allowed,
                 false,
                 format!("the user waived {who}'s gate: {}", waiver.reason),
@@ -3221,7 +3376,16 @@ fn stand(
             );
         }
     }
-    let mut stood = by_verdicts(&gate, verdicts, keeps, allowances, plan, places, state);
+    let mut stood = by_verdicts(
+        &gate,
+        verdicts,
+        keeps,
+        allowances,
+        waiver.as_ref(),
+        plan,
+        places,
+        state,
+    );
     if waiver.is_some() && stood.standing.open() {
         let what = match gate.when {
             When::Plan => "plan",
@@ -3243,12 +3407,15 @@ fn stand(
 }
 
 /// How a gate stands by its verdicts and the lead's keeps of them alone,
-/// its line made by `state`.
+/// its line made by `state`. The waiver given, which does not cover what
+/// the gate judges, says only where its rounds begin.
+#[allow(clippy::too_many_arguments)]
 fn by_verdicts(
     gate: &RunGate,
     verdicts: &[&Verdict],
     keeps: &[&Keep],
     allowances: &[&Allowance],
+    waiver: Option<&Waiver>,
     plan: Option<&Plan>,
     places: &[Place],
     state: impl Fn(Standing, u32, u32, bool, String, Vec<FolderStanding>) -> GateState,
@@ -3263,8 +3430,15 @@ fn by_verdicts(
             .is_none_or(|globs| team::plan_touches(globs, planned) || team::touches(globs, changed))
     };
     if gate.when == When::Plan {
-        let asks = asks_in(verdicts, None);
-        let allowed = rounds_allowed(grants_in(allowances, None), &[]);
+        let from = since(
+            verdicts,
+            waiver,
+            None,
+            |given| plan.is_some_and(|plan| given.on == plan.hash),
+            false,
+        );
+        let asks = asks_in(verdicts, None, from);
+        let allowed = rounds_allowed(grants_in(allowances, None, from), &[]);
         let Some(plan) = plan else {
             return state(
                 Standing::Waiting,
@@ -3306,7 +3480,6 @@ fn by_verdicts(
     }
     let judged = judged_places(places);
     let several = judged.len() > 1;
-    let (left, carried) = left_in(verdicts, allowances, &judged, places);
     let (folders, kept): (Vec<FolderStanding>, Vec<Option<Keep>>) = judged
         .iter()
         .map(|place| {
@@ -3314,8 +3487,24 @@ fn by_verdicts(
             let mut approved_base = None;
             let mut keepable = false;
             let mut at_limit = false;
-            let asks = asks_in(verdicts, Some(&place.folder)) + left;
-            let allowed = rounds_allowed(grants_in(allowances, Some(&place.folder)), &carried);
+            let from = since(
+                verdicts,
+                waiver,
+                Some(&place.folder),
+                |given| {
+                    place.approves(given)
+                        || keeps.iter().any(|keep| {
+                            keep.verdict == given.id
+                                && same(&keep.folder, &place.folder)
+                                && place.holds(&keep.on, keep.base.as_deref())
+                        })
+                },
+                false,
+            );
+            let (left, carried) = left_in(verdicts, allowances, waiver, &judged, places, from);
+            let asks = asks_in(verdicts, Some(&place.folder), from) + left;
+            let allowed =
+                rounds_allowed(grants_in(allowances, Some(&place.folder), from), &carried);
             let of = if several {
                 format!("the change in {}", place.folder.display())
             } else {
