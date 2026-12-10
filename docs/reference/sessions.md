@@ -1476,14 +1476,16 @@ and a message sent meanwhile is not sent.
 A session at rest can also be forked, as [sessions in
 Chord](../integrated.md#forking) describes, where its harness forks: Fork
 in the row's menu, after Reopen in a terminal, and Fork this conversation
-in the palette for the session on screen fork from the end; Fork from
+in the palette for the session on screen, with its harness named beside
+it, fork from the end; Fork from
 here, shown before Go back to here on each of the user's messages but the
 first, and A new session from here, the second of the choices for a
 marked message, keyed 2, fork from before the message. Antigravity CLI
 forks only from the end, so it offers neither of the last two. While a
 turn runs or anything else keeps the session from being at rest, Fork in
 the menu is greyed and says why under it, such as Once the turn ends, and
-the palette and the messages offer none. A session in a terminal shows
+the palette and the messages offer none. So it is, as Once something is
+said, in a conversation that holds no message of the user's yet. A session in a terminal shows
 Fork greyed with its harness's own command under it, as Type /fork in its
 terminal, since Chord forks only the sessions it runs.
 
@@ -1498,10 +1500,14 @@ the time and Go to the original, and the composer takes messages. A fork
 from before a message has that message in its composer to edit, as going
 back leaves it, and the files are left as they are. The original's thread
 gains `Forked here` and the time at the point forked, with Go to the fork.
-Both lines come back after a restart. Where the harness refuses, no row is
-left: the original comes back on screen with a notice above its composer
-saying what the harness said and that the conversation is as it was, with
-Try again and Dismiss.
+The harness keeps nothing of the fork until something is said in it, so
+until then the messages it goes on from offer neither Go back to here nor
+Fork from here, and the fork offers no Fork of its own; from then they are
+the fork's own. Both lines come back after a restart once something was
+said in the fork; a fork closed before that leaves no line in the
+original. Where the fork fails, no row is left: the original comes back on
+screen with a notice above its composer saying Could not fork, why, and
+that the conversation is as it was, with Try again and Dismiss.
 
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,

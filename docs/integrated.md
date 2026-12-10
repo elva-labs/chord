@@ -1195,7 +1195,8 @@ that names the running session to fork, by the id its start answered, and
 the message, if any. It runs on the model, the effort and the mode that
 session runs on now, under its account and in its folder. The start
 answers once the fork is ready, so a harness that refuses fails the start
-with its own words and nothing is left running. A session not at rest, a
+saying why, in Chord's words around any of the harness's own, and nothing
+is left running. A session not at rest, a
 harness that cannot fork, a message for a harness that forks only at the
 end, a conversation the harness keeps nothing of yet, and the first message
 are refused before anything starts. The harness description says whether
@@ -1209,8 +1210,9 @@ transcript of its own. From before a message it resumes at the entry going
 back to that message would start again from. A conversation held at a point
 it went back to forks from that point.
 
-Codex forks on the running session's own connection with `thread/fork`,
-which answers the new thread, and the fork's run takes it up. From before a
+Codex forks in the fork's own run: its app-server, started for the fork,
+is asked with `thread/fork` to fork the original's thread, and answers the
+new thread, which the run takes up. From before a
 message it keeps the turns up to the one before the turn the message began,
 what going back there would keep. Codex will not forget a thread whose
 forks still hold its history. Where Chord has it forget one, as placing a
@@ -1224,8 +1226,11 @@ once it has a turn.
 
 Where each fork came from is kept in the session store: the conversation
 it goes on from, when, and the message it was forked before, if any. The
-core alone writes it, as the fork starts, so both ends know of the fork
-after a restart.
+core alone writes it, with the fork's first message, command or review, so
+both ends know of the fork after a restart. A harness keeps nothing of a
+fork before then, Claude Code no transcript and Antigravity CLI no listed
+conversation, so a fork closed before anything is said in it leaves no
+trace in the original.
 
 ## Account limits
 
