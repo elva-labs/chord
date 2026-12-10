@@ -1,0 +1,79 @@
+# Grok Build, xAI's coding agent and CLI, as a harness Chord runs.
+#
+# Put this file in the harnesses folder under Chord's own folder, then turn
+# it on under Added harnesses in the Setup tab of Settings. Its turns in a
+# terminal are not heard: Grok's hooks give the session as `sessionId`, and
+# its hooks in a project run only once the folder is trusted. Its
+# conversations in Chord are.
+#
+# The community grok-cli installs a program called `grok` too. It does not
+# speak ACP, so a conversation in Chord does not start with it.
+
+id = "grok"
+product = "Grok Build"
+name = "Grok"
+binary = "grok"
+version = ["--version"]
+dir_var = "GROK_HOME"
+default_dir = ".grok"
+install = "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
+docs = "https://docs.grok.com/build/overview"
+efforts = ["low", "medium", "high"]
+
+[sign_in]
+terminal = ["login"]
+page = "an xAI sign-in page"
+
+[terminal]
+new = []
+resume = ["-r", "{session}"]
+effort = ["--effort", "{effort}"]
+mode = ["--permission-mode", "{mode}"]
+prompt = ["--", "{prompt}"]
+
+[conversation]
+protocol = "acp"
+args = ["agent", "stdio"]
+busy = "interrupts"
+compact = "/compact"
+# Grok also runs the hooks in a project's Claude Code settings, which are
+# Claude Code's own and Chord's for it.
+env = { GROK_CLAUDE_HOOKS_ENABLED = "false" }
+
+[[modes]]
+id = "default"
+label = "Default"
+standing = 1
+asks_first = true
+
+[[modes]]
+id = "acceptEdits"
+label = "Accept edits"
+standing = 2
+
+[[modes]]
+id = "plan"
+label = "Plan"
+standing = 0
+
+[[modes]]
+id = "auto"
+label = "Auto"
+standing = 4
+
+[[modes]]
+id = "dontAsk"
+label = "Don't ask"
+standing = 1
+
+[[modes]]
+id = "bypassPermissions"
+label = "Bypass permissions"
+standing = 5
+startable = false
+
+[records]
+from = "acp"
+
+[limits]
+from = "none"

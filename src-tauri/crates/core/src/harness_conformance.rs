@@ -1113,11 +1113,16 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
 }
 
 /// The manifest harnesses the suite holds to the contract: one with every
-/// part a manifest can fill in, and one that runs only in a terminal.
+/// part a manifest can fill in, one that runs only in a terminal, and the
+/// Grok Build example Chord gives.
 fn with_manifests() -> Registry {
     use crate::manifest::{parse, tests};
     let mut registry = Registry::default();
-    for (id, text) in [("kestrel", tests::FULL), ("wren", tests::TERMINAL_ONLY)] {
+    for (id, text) in [
+        ("kestrel", tests::FULL),
+        ("wren", tests::TERMINAL_ONLY),
+        ("grok", tests::GROK),
+    ] {
         let manifest = parse(text, id).unwrap();
         registry
             .register(std::sync::Arc::new(
@@ -1132,7 +1137,7 @@ fn with_manifests() -> Registry {
 fn a_manifest_harness_keeps_the_contract() {
     let registry = with_manifests();
     let mut complaints = Vec::new();
-    for id in ["kestrel", "wren"] {
+    for id in ["kestrel", "wren", "grok"] {
         complaints.extend(about(id, descriptions(&registry)));
         complaints.extend(about(id, parts(&registry)));
         #[cfg(unix)]

@@ -82,6 +82,9 @@ new = ["--session", "{session}"]
 resume = ["--resume", "{session}"]
 "#;
 
+/// The Grok Build manifest Chord gives as an example.
+pub(crate) const GROK: &str = include_str!("../fixtures/manifests/grok.toml");
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
@@ -602,4 +605,54 @@ fn a_listing_shows_every_command_the_switch_approves() {
     ] {
         assert!(json[key].is_string(), "{key}: {json}");
     }
+}
+
+#[test]
+fn the_grok_example_loads_turns_on_and_is_offered() {
+    let home = Scratch::new("manifest-grok");
+    write(&home, "grok.toml", GROK);
+    let empty = crate::adapter::Registry::default();
+    let listed = list(&home, &empty, &HashMap::new());
+    let [grok] = listed.as_slice() else {
+        panic!("{listed:#?}")
+    };
+    assert_eq!(grok.error, None);
+    assert_eq!(grok.conversation.as_deref(), Some("grok agent stdio"));
+    assert_eq!(grok.terminal.as_deref(), Some("grok"));
+    assert_eq!(grok.resume.as_deref(), Some("grok -r {session}"));
+    assert_eq!(grok.version.as_deref(), Some("grok --version"));
+    assert_eq!(grok.sign_in.as_deref(), Some("grok login"));
+    assert_eq!(grok.env.as_deref(), Some("GROK_CLAUDE_HOOKS_ENABLED=false"));
+    assert!(grok.integrated && !grok.heard && grok.hooks_file.is_none());
+    set(&home, "grok.toml", true, grok.hash.as_deref()).unwrap();
+
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    let harness = registry.adapter_for("grok").unwrap();
+    assert_eq!(harness.source(), Some("grok.toml"));
+    let described = harness.describe();
+    assert_eq!(described.product, "Grok Build");
+    assert_eq!(described.dir_var, "GROK_HOME");
+    assert_eq!(described.default_dir, ".grok");
+    let caps = described.caps;
+    assert!(caps.integrated && caps.resumable && caps.titles && caps.compacts_when_asked);
+    assert!(caps.mints_own_id && !caps.heard);
+    assert_eq!(caps.send_now, SendNow::Interrupts);
+    let modes: Vec<(&str, u8, bool, bool)> = described
+        .modes
+        .iter()
+        .map(|mode| (mode.id.as_ref(), mode.standing, mode.startable, mode.kept))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("default", 1, true, true),
+            ("acceptEdits", 2, true, true),
+            ("plan", 0, true, false),
+            ("auto", 4, true, true),
+            ("dontAsk", 1, true, true),
+            ("bypassPermissions", 5, false, false),
+        ]
+    );
+    assert!(harness.integrated().is_some() && harness.records().is_some());
+    assert!(harness.installer().is_none());
 }
