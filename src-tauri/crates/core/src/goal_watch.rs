@@ -60,7 +60,7 @@
 //!   store has its setting cleared in the harness, not taken up again. A
 //!   record that could not be read changes nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -131,7 +131,6 @@ pub fn tap(
     conversation: Option<String>,
 ) -> Arc<dyn Sink> {
     let (heard, hearing) = mpsc::channel::<Value>();
-    let given = Arc::<Mutex<HashSet<String>>>::default();
     let mut watch = Watch {
         desk,
         registry,
@@ -141,7 +140,6 @@ pub fn tap(
         pending: None,
         settings: HashMap::new(),
         running: None,
-        given: Arc::clone(&given),
     };
     std::thread::spawn(move || {
         for payload in hearing {
@@ -151,7 +149,6 @@ pub fn tap(
     Arc::new(Tap {
         sink,
         heard: Mutex::new(heard),
-        given,
     })
 }
 
@@ -172,11 +169,9 @@ pub(crate) fn heard_now(
         pending: None,
         settings: HashMap::new(),
         running: None,
-        given: Arc::default(),
     };
     move |payload| {
         if heeded(&payload) {
-            given_now(&watch.given, &payload);
             watch.hear(&payload);
         }
     }
@@ -185,8 +180,6 @@ pub(crate) fn heard_now(
 struct Tap {
     sink: Arc<dyn Sink>,
     heard: Mutex<mpsc::Sender<Value>>,
-    /// The watch's [`Watch::given`], kept here as the session says it.
-    given: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Sink for Tap {
@@ -195,7 +188,6 @@ impl Sink for Tap {
             self.sink.emit(event, payload);
             return;
         }
-        given_now(&self.given, &payload);
         let sends = |payload: Value| {
             let _ = self
                 .heard
@@ -210,20 +202,6 @@ impl Sink for Tap {
         }
         sends(payload.clone());
         self.sink.emit(event, payload);
-    }
-}
-
-/// Keeps the message `payload` names where it tells of a goal command the
-/// session was given.
-fn given_now(given: &Mutex<HashSet<String>>, payload: &Value) {
-    let command = payload["type"] == "message"
-        && payload["goal"] == true
-        && matches!(payload["state"].as_str(), Some("sent" | "queued"));
-    if let (true, Some(message)) = (command, payload["message"].as_str()) {
-        given
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(message.to_string());
     }
 }
 
@@ -271,9 +249,6 @@ struct Watch {
     /// The harness's setting it runs, from its setting until its clear,
     /// met or impossible is heard.
     running: Option<u64>,
-    /// The messages of the goal commands the session was given, kept as
-    /// the session tells of each, ahead of the watch hearing it.
-    given: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Watch {
@@ -708,15 +683,18 @@ impl Watch {
         let desk = self.desk.clone();
         let mut known: Option<Native> = None;
         let runs = held.as_ref().is_some_and(|held| held.ended.is_none());
-        let given = Arc::clone(&self.given);
         // A request this session was given is answered or dropped here,
         // whenever its record was read: it is not asked for again.
-        let in_hand = |kept: &Goal| {
-            let given = given
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let in_hand = |kept: &Goal, target: &Target| {
+            let Some(session) = target.session else {
+                return false;
+            };
             kept.native.as_ref().is_some_and(|native| {
-                native.asked && native.requests.iter().any(|m| given.contains(m))
+                native.asked
+                    && native
+                        .requests
+                        .iter()
+                        .any(|m| crate::integrated::given(target.sessions, session, m))
             })
         };
         self.run(|conversation, harness, target| {
@@ -729,7 +707,7 @@ impl Watch {
             }
             let Some(held) = &held else {
                 if let Some(kept) =
-                    kept.filter(|kept| native(kept) && kept.goes_on() && !in_hand(kept))
+                    kept.filter(|kept| native(kept) && kept.goes_on() && !in_hand(kept, target))
                 {
                     asked(&desk, conversation, harness, target, &kept)?;
                 }
@@ -796,7 +774,7 @@ impl Watch {
                                 held.ended_at.unwrap_or(0) >= kept.updated_at.saturating_mul(1000);
                             if kept.goes_on() && since {
                                 removed(&desk, conversation, &kept.generation)?;
-                            } else if kept.goes_on() && !in_hand(&kept) {
+                            } else if kept.goes_on() && !in_hand(&kept, target) {
                                 asked(&desk, conversation, harness, target, &kept)?;
                             }
                         }
@@ -819,7 +797,7 @@ impl Watch {
                 },
                 Standing::Older => {
                     if kept.goes_on() {
-                        if !in_hand(&kept) {
+                        if !in_hand(&kept, target) {
                             asked(&desk, conversation, harness, target, &kept)?;
                         }
                     } else if runs {
