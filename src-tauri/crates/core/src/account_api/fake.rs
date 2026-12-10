@@ -26,7 +26,13 @@ pub(crate) fn api(fake: &Fake, tokens: &Tokens) -> Api {
 /// A client of the fake API that sends as device `n` of the fixtures in
 /// [`machine`], and pauses for nothing between attempts.
 pub(crate) fn api_as(fake: &Fake, device: u8) -> Api {
-    let mut api = Api::new(&format!("{BASE}/"), fake.clone(), Device(device)).unwrap();
+    api_with(fake, Device(device))
+}
+
+/// A client of the fake API with the token source `tokens`, that pauses
+/// for nothing between attempts.
+pub(crate) fn api_with(fake: &Fake, tokens: impl TokenSource + 'static) -> Api {
+    let mut api = Api::new(&format!("{BASE}/"), fake.clone(), tokens).unwrap();
     api.pause = Arc::new(|_| {});
     api
 }
