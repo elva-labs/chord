@@ -118,10 +118,9 @@ connected.
 
 Beside the answer, accepted or refused, an `about` says what else is known
 of the daemon: `installed` is `brew` where Homebrew put it there and
-`script` where the install script or the desktop did, and the
-front adds `waiting`, its own version, where the daemon it reached is older
-than the build on the disk, with `running`, how many sessions and terminals
-that daemon runs.
+`script` for anything else, and the front adds `waiting`, its own version,
+where the daemon it reached is older than the build on the disk, with
+`running`, how many sessions and terminals that daemon runs.
 
 ### The idle limit
 
@@ -318,10 +317,10 @@ in Settings say what to do:
 - **Needs an update.** The daemon is too old and so is the build on the
   machine, as on a paired machine updated by nobody. The desktop cannot put
   a build there, so it shows the command to run there, with Copy and Try
-  again: the one its daemon said it was installed with, or, from a daemon
-  too old to say, both, labelled: Homebrew's upgrade for a machine that
-  has it from Homebrew, and the install line otherwise. Pairing with such a machine shows the same
-  under Connect.
+  again: Homebrew's upgrade where its daemon said Homebrew installed it,
+  the install line where it said anything else, and from a daemon too old
+  to say, both, labelled. Pairing with such a machine shows the same under
+  Connect.
 - **Needs this app updated.** The machine runs a newer Chord than this app,
   so Chord here is the one to update.
 

@@ -1956,8 +1956,8 @@ export interface RemoteDaemon {
   /** A newer build on the machine's disk, which the daemon there, busy
       with sessions, has not stepped aside for; or null. */
   waiting: string | null;
-  /** How the daemon was put there: `brew` for Homebrew, `script` for the
-      install script or this app, null where it did not say. */
+  /** How the daemon was put there: `brew` for Homebrew, `script` for
+      anything else, null where it did not say. */
   installed: "brew" | "script" | null;
   /** The side to update where the two speak nothing in common: the
       daemon, too old for this app, or this app, too old for it. */

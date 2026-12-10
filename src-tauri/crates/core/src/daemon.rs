@@ -189,8 +189,8 @@ fn answer_line(message: Message) -> Option<String> {
 }
 
 /// How this build was put where it runs from, where its path is known:
-/// `brew` for Homebrew's, `script` for the install script's or the
-/// desktop's.
+/// `brew` for Homebrew's, `script` for anything else, as the install
+/// script's, the desktop's or a build from source.
 fn installed() -> Option<&'static str> {
     static HOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
     *HOW.get_or_init(|| {
