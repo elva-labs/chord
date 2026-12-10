@@ -10,11 +10,16 @@
 //! helper, and answers with the output once every form of every value the
 //! session holds is hidden in it. A value lasts until the user forgets it,
 //! the session ends, or the core does.
+//!
+//! Both calls reach the core over its own channel (see
+//! [`crate::secret_channel`]), and the session a call acts for is the one
+//! whose harness the calling process descends from.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -22,7 +27,8 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::events::{self, Sink};
-use crate::show::{self, Answer, SecretRequest};
+use crate::secret_channel::Call;
+use crate::show::Answer;
 
 /// An ask the window shows the user as a card.
 pub const SECRET_REQUEST: &str = "secret_request";
@@ -47,15 +53,19 @@ pub const OUTPUT_KEPT: usize = 64 * 1024;
 pub const RUN_TIMEOUT: u64 = 120;
 pub const RUN_TIMEOUT_MOST: u64 = 600;
 
-/// How long an ask stays open when the tool server never says it stopped
-/// waiting: its wait, with room to spare.
-const ASK_OPEN: Duration = Duration::from_secs(660);
+/// How long an ask stays open when the call names no wait, and the most it
+/// may name, in seconds. The core ends an ask when its time is over and
+/// answers that it timed out, so the tool server hears before it gives up.
+pub const ASK_WAIT: u64 = 600;
 
 /// How long the group of a stopped command has to end before it is
 /// killed.
 const END_GRACE: Duration = Duration::from_secs(2);
 
 pub const NO_SESSION: &str = "Secrets need a session Chord started.";
+/// What a secret call written to the request log is answered: those go
+/// over the core's own channel, which knows who calls.
+pub const NOT_IN_LOG: &str = "Secret calls go over Chord's own channel, not the request log.";
 pub const ENDED: &str = "This ask has ended.";
 pub const TOO_SHORT: &str = "A secret needs at least four characters.";
 
@@ -115,11 +125,12 @@ impl Bound {
 /// A session's values, by name.
 type Values = BTreeMap<String, Zeroizing<String>>;
 
-/// An ask in front of the user.
+/// An ask in front of the user, and where its answer goes.
 struct Ask {
     session: String,
     name: String,
     until: Instant,
+    reply: Sender<Answer>,
 }
 
 /// A command running with a session's secrets, and why it was stopped, once
@@ -155,6 +166,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The secrets of every session this core runs, the asks open for them and
 /// the commands using them.
 pub struct Secrets {
+    /// Where a run's askpass folder goes, and the helper is looked for.
+    #[cfg_attr(not(unix), allow(dead_code))]
     home: PathBuf,
     sink: Arc<dyn Sink>,
     held: Mutex<HashMap<String, Values>>,
@@ -167,6 +180,26 @@ pub struct Secrets {
     /// The askpass helper, where something other than the usual places
     /// says where it is.
     helper: Mutex<Option<PathBuf>>,
+    /// The process id of a bound session process's harness, by the
+    /// session process's id, while it runs.
+    harness: Mutex<Option<Harness>>,
+}
+
+/// Finds the process id of a session process's harness by its id.
+pub type Harness = Arc<dyn Fn(&str) -> Option<u32> + Send + Sync>;
+
+fn content(text: String) -> Answer {
+    Answer {
+        content: Some(text),
+        error: None,
+    }
+}
+
+fn error(text: impl Into<String>) -> Answer {
+    Answer {
+        content: None,
+        error: Some(text.into()),
+    }
 }
 
 impl Secrets {
@@ -182,7 +215,20 @@ impl Secrets {
             bound: Mutex::default(),
             grace: Mutex::new(END_KEPT),
             helper: Mutex::default(),
+            harness: Mutex::default(),
         }
+    }
+
+    /// How many commands run with secrets now.
+    #[cfg(all(test, unix))]
+    pub(crate) fn running(&self) -> usize {
+        lock(&self.runs).len()
+    }
+
+    /// Says how to find the harness of a session process, which a secret
+    /// call's process must descend from.
+    pub fn set_harness(&self, harness: Harness) {
+        *lock(&self.harness) = Some(harness);
     }
 
     /// Sets how long a session's secrets outlast its last process.
@@ -217,79 +263,148 @@ impl Secrets {
         Err("Chord's askpass helper is not installed on this machine.".to_string())
     }
 
-    /// Takes a secret call from the log: an ask is shown to the user or
-    /// answered at once, a run is started on a thread of its own and
-    /// answered when it ends.
-    pub fn request(self: &Arc<Self>, request: SecretRequest) {
-        match request.tool.as_str() {
-            ASK_TOOL => self.ask(request),
-            RUN_TOOL => {
-                let secrets = Arc::clone(self);
-                std::thread::spawn(move || {
-                    let answer = secrets.run(&request);
-                    let _ = show::write_answer(&secrets.home, &request.id, &answer);
-                });
-            }
-            _ => {}
+    /// The session whose harness `peer` descends from: the nearest bound
+    /// session process above it.
+    pub fn session_of(&self, peer: u32) -> Option<String> {
+        let harness = lock(&self.harness).clone()?;
+        let bound: Vec<(String, String)> = lock(&self.bound)
+            .processes
+            .iter()
+            .map(|(id, token)| (id.clone(), token.clone()))
+            .collect();
+        let harnesses: HashMap<u32, String> = bound
+            .into_iter()
+            .filter_map(|(id, token)| harness(&id).map(|pid| (pid, token)))
+            .collect();
+        crate::secret_channel::ancestors(peer)
+            .into_iter()
+            .find_map(|pid| harnesses.get(&pid).cloned())
+    }
+
+    /// Answers a secret call from the process `peer` as the call `id`: for
+    /// the session whose harness that process descends from, and no other.
+    /// An ask waits for the user, a run for its command.
+    pub fn call(&self, peer: Option<u32>, id: &str, call: &Call) -> Answer {
+        let Some(session) = peer.and_then(|peer| self.session_of(peer)) else {
+            return error(NO_SESSION);
+        };
+        if call
+            .session
+            .as_deref()
+            .is_some_and(|claimed| claimed != session)
+        {
+            return error(NO_SESSION);
+        }
+        match call.tool.as_str() {
+            ASK_TOOL => self.ask(id, &session, call),
+            RUN_TOOL => self.run(id, &session, call),
+            _ => error(format!("{} is not a secret tool.", call.tool)),
         }
     }
 
-    fn answer(&self, id: &str, answer: Answer) {
-        let _ = show::write_answer(&self.home, id, &answer);
+    /// Asks the user for a secret and waits for the answer, until the
+    /// call's time is over.
+    fn ask(&self, id: &str, session: &str, call: &Call) -> Answer {
+        let name = call.arguments["name"].as_str().unwrap_or_default();
+        match self.open_ask(id, session, call) {
+            Err(answer) => answer,
+            Ok(answered) => self.await_ask(id, name, &answered),
+        }
     }
 
-    fn ask(&self, request: SecretRequest) {
-        let refuse = |error: &str| {
-            self.answer(
-                &request.id,
-                Answer {
-                    content: None,
-                    error: Some(error.to_string()),
-                },
-            )
-        };
-        let Some(session) = request.session.clone().filter(|s| !s.trim().is_empty()) else {
-            return refuse(NO_SESSION);
-        };
-        let name = request.arguments["name"].as_str().unwrap_or_default();
+    /// Puts an ask in front of the user, or answers it at once: refused, or
+    /// reused where the session holds the name. The answer of an open ask
+    /// comes on what this hands back.
+    pub fn open_ask(
+        &self,
+        id: &str,
+        session: &str,
+        call: &Call,
+    ) -> Result<Receiver<Answer>, Answer> {
+        if session.trim().is_empty() {
+            return Err(error(NO_SESSION));
+        }
+        let name = call.arguments["name"].as_str().unwrap_or_default();
         if !valid_name(name) {
-            return refuse("name must be an environment variable's name: a capital letter or an underscore, then capitals, digits and underscores, 64 at most.");
+            return Err(error("name must be an environment variable's name: a capital letter or an underscore, then capitals, digits and underscores, 64 at most."));
         }
-        let why = request.arguments["why"].as_str().unwrap_or_default().trim();
+        let why = call.arguments["why"].as_str().unwrap_or_default().trim();
         if lock(&self.held)
-            .get(&session)
+            .get(session)
             .is_some_and(|values| values.contains_key(name))
         {
-            return self.answer(
-                &request.id,
-                Answer {
-                    content: Some(reused(name)),
-                    error: None,
-                },
-            );
+            return Err(content(reused(name)));
         }
+        let wait = call.wait.unwrap_or(ASK_WAIT).clamp(1, ASK_WAIT);
+        let (reply, answered) = mpsc::channel();
         lock(&self.asks).insert(
-            request.id.clone(),
+            id.to_string(),
             Ask {
-                session: session.clone(),
+                session: session.to_string(),
                 name: name.to_string(),
-                until: Instant::now() + ASK_OPEN,
+                until: Instant::now() + Duration::from_secs(wait),
+                reply,
             },
         );
         self.sink.emit(
             SECRET_REQUEST,
             json!({
-                "id": request.id,
+                "id": id,
                 "name": name,
                 "why": why,
-                "cwd": request.cwd,
+                "cwd": call.cwd,
                 "session": session,
             }),
         );
+        Ok(answered)
+    }
+
+    /// Waits for the answer to the open ask `id`. Once its time is over the
+    /// ask is ended here, under the same lock a give takes it with, so the
+    /// user's value is either kept and answered or refused, never kept
+    /// after the agent was told the ask timed out.
+    fn await_ask(&self, id: &str, name: &str, answered: &Receiver<Answer>) -> Answer {
+        loop {
+            let until = lock(&self.asks).get(id).map(|ask| ask.until);
+            let wait = until.map_or(Duration::ZERO, |until| {
+                until.saturating_duration_since(Instant::now())
+            });
+            match answered.recv_timeout(wait) {
+                Ok(answer) => return answer,
+                Err(RecvTimeoutError::Disconnected) => return error(ENDED),
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.expire(id) {
+                        return content(timed_out(name));
+                    }
+                    // A give took the ask first, or the time was moved:
+                    // its answer is on the way, or the ask is still open.
+                    if until.is_none() {
+                        return answered.recv().unwrap_or_else(|_| error(ENDED));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends the ask `id` where its time is over: its card closes. Whether
+    /// it was ended here.
+    fn expire(&self, id: &str) -> bool {
+        let ended = {
+            let mut asks = lock(&self.asks);
+            match asks.get(id) {
+                Some(ask) if ask.until <= Instant::now() => asks.remove(id).is_some(),
+                _ => false,
+            }
+        };
+        if ended {
+            self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
+        }
+        ended
     }
 
     /// The tool server stopped waiting on the call `id`: an open ask is
-    /// over and its card closes, and a run is stopped.
+    /// over and its card closes, and a run is stopped. Nobody waits for
+    /// the answer of either.
     pub fn cancel(&self, id: &str) {
         if lock(&self.asks).remove(id).is_some() {
             self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
@@ -305,8 +420,9 @@ impl Secrets {
             match asks.get(id) {
                 None => return Err(ENDED.to_string()),
                 Some(ask) if ask.until <= Instant::now() => {
-                    asks.remove(id);
+                    let ask = asks.remove(id).expect("the ask is open");
                     drop(asks);
+                    let _ = ask.reply.send(content(timed_out(&ask.name)));
                     self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
                     return Err(ENDED.to_string());
                 }
@@ -326,24 +442,12 @@ impl Secrets {
                     .entry(ask.session.clone())
                     .or_default()
                     .insert(ask.name.clone(), value);
-                show::write_answer(
-                    &self.home,
-                    id,
-                    &Answer {
-                        content: Some(given(&ask.name)),
-                        error: None,
-                    },
-                )?;
+                let _ = ask.reply.send(content(given(&ask.name)));
                 self.changed(&ask.session);
             }
-            None => show::write_answer(
-                &self.home,
-                id,
-                &Answer {
-                    content: Some(declined(&ask.name)),
-                    error: None,
-                },
-            )?,
+            None => {
+                let _ = ask.reply.send(content(declined(&ask.name)));
+            }
         }
         Ok(())
     }
@@ -365,26 +469,8 @@ impl Secrets {
             |run| run.session == session && run.names.iter().any(|used| used == name),
             &format!("stopped: the user forgot {name}"),
         );
-        let closed: Vec<String> = {
-            let mut asks = lock(&self.asks);
-            let ids: Vec<String> = asks
-                .iter()
-                .filter(|(_, ask)| ask.session == session && ask.name == name)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in &ids {
-                asks.remove(id);
-            }
-            ids
-        };
-        for id in closed {
-            self.answer(
-                &id,
-                Answer {
-                    content: Some(declined(name)),
-                    error: None,
-                },
-            );
+        for (id, ask) in self.close_asks(|ask| ask.session == session && ask.name == name) {
+            let _ = ask.reply.send(content(declined(name)));
             self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
         }
         self.changed(session);
@@ -488,24 +574,26 @@ impl Secrets {
     pub fn drop_session(&self, session: &str) {
         let held = lock(&self.held).remove(session).is_some();
         self.stop_runs(|run| run.session == session, "stopped: the session ended");
-        let closed: Vec<String> = {
-            let mut asks = lock(&self.asks);
-            let ids: Vec<String> = asks
-                .iter()
-                .filter(|(_, ask)| ask.session == session)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in &ids {
-                asks.remove(id);
-            }
-            ids
-        };
-        for id in closed {
+        for (id, ask) in self.close_asks(|ask| ask.session == session) {
+            let _ = ask.reply.send(error(ENDED));
             self.sink.emit(SECRET_CANCEL, json!({ "id": id }));
         }
         if held {
             self.changed(session);
         }
+    }
+
+    /// Takes away the open asks `which` picks.
+    fn close_asks(&self, which: impl Fn(&Ask) -> bool) -> Vec<(String, Ask)> {
+        let mut asks = lock(&self.asks);
+        let ids: Vec<String> = asks
+            .iter()
+            .filter(|(_, ask)| which(ask))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| asks.remove(&id).map(|ask| (id, ask)))
+            .collect()
     }
 
     fn stop_runs(&self, which: impl Fn(&Running) -> bool, why: &str) {
@@ -514,27 +602,20 @@ impl Secrets {
         }
     }
 
-    /// Runs a `secret_run` call to its end and answers it.
-    pub fn run(&self, request: &SecretRequest) -> Answer {
-        match self.try_run(request) {
-            Ok(content) => Answer {
-                content: Some(content),
-                error: None,
-            },
-            Err(error) => Answer {
-                content: None,
-                error: Some(error),
-            },
+    /// Runs the `secret_run` call `id` of `session` to its end and answers
+    /// it.
+    pub fn run(&self, id: &str, session: &str, call: &Call) -> Answer {
+        match self.try_run(id, session, call) {
+            Ok(text) => content(text),
+            Err(text) => error(text),
         }
     }
 
-    fn try_run(&self, request: &SecretRequest) -> Result<String, String> {
-        let session = request
-            .session
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or(NO_SESSION)?;
-        let plan = Plan::read(&request.arguments)?;
+    fn try_run(&self, id: &str, session: &str, call: &Call) -> Result<String, String> {
+        if session.trim().is_empty() {
+            return Err(NO_SESSION.to_string());
+        }
+        let plan = Plan::read(&call.arguments)?;
         #[cfg(not(unix))]
         if plan.askpass.is_some() {
             return Err("askpass needs macOS or Linux.".to_string());
@@ -558,7 +639,7 @@ impl Secrets {
                 .flat_map(|(name, value)| forms(name, value))
                 .collect();
             lock(&self.runs).push(Running {
-                id: request.id.clone(),
+                id: id.to_string(),
                 session: session.to_string(),
                 names: plan.names().map(str::to_string).collect(),
                 stopped: Arc::clone(&stopped),
@@ -586,20 +667,25 @@ impl Secrets {
             let extra = askpass.as_ref().map(Askpass::env).unwrap_or_default();
             #[cfg(not(unix))]
             let extra: Vec<(String, std::ffi::OsString)> = Vec::new();
+            #[cfg(unix)]
+            let root = askpass.as_ref().map(|askpass| Arc::clone(&askpass.root));
+            #[cfg(not(unix))]
+            let root: Option<Arc<OnceLock<u32>>> = None;
             let outcome = execute(
                 &plan,
-                Path::new(&request.cwd),
+                Path::new(&call.cwd),
                 &env,
                 &extra,
                 plan.stdin.as_deref().map(value),
                 &hidden,
                 &stopped,
+                root.as_deref(),
             );
             #[cfg(unix)]
             drop(askpass);
             outcome
         })();
-        lock(&self.runs).retain(|run| run.id != request.id);
+        lock(&self.runs).retain(|run| run.id != id);
         let outcome = ran?;
         Ok(outcome.answer(plan.timeout))
     }
@@ -698,14 +784,25 @@ impl Outcome {
     }
 }
 
-/// The last of a command's output, both streams as they are read.
-#[derive(Default)]
+/// The last of one of a command's streams, as it is read. Room for all of
+/// it is set aside at the start, so the bytes are never moved to a larger
+/// buffer that leaves a copy behind, and they are cleared when it goes.
 struct Tail {
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
     cut: bool,
 }
 
+/// How much one read of a stream takes.
+const READ_SIZE: usize = 8192;
+
 impl Tail {
+    fn new(keep: usize) -> Self {
+        Self {
+            bytes: Zeroizing::new(Vec::with_capacity(2 * keep + READ_SIZE)),
+            cut: false,
+        }
+    }
+
     fn push(&mut self, piece: &[u8], keep: usize) {
         self.bytes.extend_from_slice(piece);
         if self.bytes.len() > 2 * keep {
@@ -715,12 +812,32 @@ impl Tail {
         }
     }
 
-    fn finish(&mut self, keep: usize) {
+    /// The bytes kept, at most `keep` of them, with every form in `hidden`
+    /// put as its name. Where the front was cut, `margin` more bytes are
+    /// kept than shown, so a value cut at the front goes whole with what is
+    /// left out.
+    fn hidden(
+        &mut self,
+        keep: usize,
+        margin: usize,
+        hidden: &[Form],
+        counts: &mut BTreeMap<String, usize>,
+    ) -> (Vec<u8>, bool) {
         if self.bytes.len() > keep {
             let over = self.bytes.len() - keep;
             self.bytes.drain(..over);
             self.cut = true;
         }
+        let (shown, found) = replace(
+            &self.bytes,
+            hidden,
+            if self.cut { margin } else { 0 },
+            |name| format!("[{name}]"),
+        );
+        for (name, times) in found {
+            *counts.entry(name).or_insert(0) += times;
+        }
+        (shown, self.cut)
     }
 }
 
@@ -748,7 +865,18 @@ fn shell(text: &str, vars: &HashMap<String, String>) -> std::process::Command {
 /// Runs the command in `folder` with the login environment, the session's
 /// own markers left out, and `env` and `extra` over it; feeds it `stdin`
 /// and closes it, or gives it nothing to read; and gathers its output
-/// until it ends, runs out of time or is stopped.
+/// until it ends, runs out of time or is stopped. `root` is given the
+/// shell's process id once it starts.
+///
+/// Each stream is gathered and hidden on its own, so a value one stream
+/// writes in two pieces is whole however the other stream's writes fall
+/// between them. The answer holds what the command wrote to stdout, then
+/// what it wrote to stderr.
+///
+/// Once the shell ends, whatever it left running in its process group is
+/// ended too, so nothing outlives the run with a value in its environment.
+/// A process that leaves the group, as one that calls `setsid` does, is
+/// not reached.
 #[allow(clippy::too_many_arguments)]
 fn execute(
     plan: &Plan,
@@ -758,6 +886,7 @@ fn execute(
     stdin: Option<Zeroizing<String>>,
     hidden: &[Form],
     stopped: &Mutex<Option<String>>,
+    root: Option<&OnceLock<u32>>,
 ) -> Result<Outcome, String> {
     use std::process::Stdio;
     let vars = &crate::env::environment().vars;
@@ -781,22 +910,26 @@ fn execute(
         .spawn()
         .map_err(|e| format!("could not run the command: {e}"))?;
     let group = child.id();
+    if let Some(root) = root {
+        let _ = root.set(group);
+    }
     if let (Some(mut pipe), Some(value)) = (child.stdin.take(), stdin) {
         std::thread::spawn(move || {
             let _ = pipe.write_all(value.as_bytes());
         });
     }
-    // Enough is kept past the cap that a value cut at the front is wholly
-    // in what is dropped once the values are hidden.
     let margin = hidden
         .iter()
         .map(|form| form.bytes.len())
         .max()
         .unwrap_or(0);
     let keep = OUTPUT_KEPT + margin;
-    let tail = Arc::new(Mutex::new(Tail::default()));
+    let tails = [
+        Arc::new(Mutex::new(Tail::new(keep))),
+        Arc::new(Mutex::new(Tail::new(keep))),
+    ];
     let (done, finished) = std::sync::mpsc::channel();
-    let readers: Vec<Box<dyn Read + Send>> = [
+    let readers: [Option<Box<dyn Read + Send>>; 2] = [
         child
             .stdout
             .take()
@@ -805,17 +938,16 @@ fn execute(
             .stderr
             .take()
             .map(|err| Box::new(err) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    let streams = readers.len();
-    for mut reader in readers {
-        let (tail, done) = (Arc::clone(&tail), done.clone());
+    ];
+    let mut streams = 0;
+    for (reader, tail) in readers.into_iter().zip(&tails) {
+        let Some(mut reader) = reader else { continue };
+        streams += 1;
+        let (tail, done) = (Arc::clone(tail), done.clone());
         std::thread::spawn(move || {
-            let mut buffer = [0u8; 8192];
+            let mut buffer = Zeroizing::new([0u8; READ_SIZE]);
             loop {
-                match reader.read(&mut buffer) {
+                match reader.read(buffer.as_mut()) {
                     Ok(0) => break,
                     Ok(n) => lock(&tail).push(&buffer[..n], keep),
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -840,41 +972,35 @@ fn execute(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    // What the command left running in its group holds the output open, and
-    // the secrets it was given: it ends with the command.
+    crate::user_command::end_group(group, END_GRACE);
     let mut left = streams;
     let gathered = Instant::now() + END_GRACE;
-    while left > 0 {
-        let wait = gathered.saturating_duration_since(Instant::now());
-        if finished.recv_timeout(wait).is_ok() {
-            left -= 1;
-        } else {
-            break;
-        }
+    while left > 0
+        && finished
+            .recv_timeout(gathered.saturating_duration_since(Instant::now()))
+            .is_ok()
+    {
+        left -= 1;
     }
-    if left > 0 {
-        crate::user_command::end_group(group, END_GRACE);
-        let more = Instant::now() + END_GRACE;
-        while left > 0
-            && finished
-                .recv_timeout(more.saturating_duration_since(Instant::now()))
-                .is_ok()
-        {
-            left -= 1;
+    let forms = sorted(hidden.to_vec());
+    let mut counts = BTreeMap::new();
+    let mut cut = false;
+    let mut shown = Zeroizing::new(Vec::new());
+    for tail in &tails {
+        let (bytes, was_cut) = lock(tail).hidden(keep, margin, &forms, &mut counts);
+        cut |= was_cut;
+        if !shown.is_empty() && !bytes.is_empty() && !shown.ends_with(b"\n") {
+            shown.push(b'\n');
         }
+        shown.extend_from_slice(&bytes);
     }
-    let (bytes, cut) = {
-        let mut tail = lock(&tail);
-        tail.finish(keep);
-        (std::mem::take(&mut tail.bytes), tail.cut)
-    };
-    let bytes = Zeroizing::new(bytes);
-    let (shown, counts) = replace(
-        &bytes,
-        &sorted(hidden.to_vec()),
-        if cut { margin } else { 0 },
-        |name| format!("[{name}]"),
-    );
+    // What is left once hidden holds no value, so cutting it anywhere
+    // shows none.
+    if shown.len() > OUTPUT_KEPT {
+        let over = shown.len() - OUTPUT_KEPT;
+        shown.drain(..over);
+        cut = true;
+    }
     let mut output = String::from_utf8_lossy(&shown).into_owned();
     if cut {
         output.insert_str(0, "[output before the last 64 KB left out]\n");
@@ -908,9 +1034,17 @@ struct Form {
     bytes: Zeroizing<Vec<u8>>,
 }
 
-/// Every form of `value` hidden in output: the value itself, its base64,
-/// standard and URL-safe, padded and not, percent-encoded, JSON-escaped and
-/// hex, lower and upper case. Each once.
+/// Every form of `value` hidden in output, each once:
+///
+/// - the value itself;
+/// - its base64, standard and URL-safe, padded and not, and the part of
+///   its base64 that stays the same wherever it falls in a longer
+///   encoded text, at each of the three offsets a value can start at;
+/// - percent-encoded, with upper and lower case hex, and with a space as
+///   `%20` or `+`;
+/// - JSON-escaped, as serde writes it and with every character past ASCII
+///   as a `\uXXXX` escape, lower and upper case;
+/// - hex, lower and upper case.
 fn forms(name: &str, value: &str) -> Vec<Form> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     use base64::Engine;
@@ -928,32 +1062,66 @@ fn forms(name: &str, value: &str) -> Vec<Form> {
         }
         out
     };
-    let mut percent = Vec::with_capacity(bytes.len() * 3);
-    for byte in bytes {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(byte) {
-            percent.push(*byte);
-        } else {
-            percent.extend_from_slice(format!("%{byte:02X}").as_bytes());
+    let percent = |upper: bool, plus: bool| {
+        let mut out = Vec::with_capacity(bytes.len() * 3);
+        for byte in bytes {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(byte) {
+                out.push(*byte);
+            } else if plus && *byte == b' ' {
+                out.push(b'+');
+            } else if upper {
+                out.extend_from_slice(format!("%{byte:02X}").as_bytes());
+            } else {
+                out.extend_from_slice(format!("%{byte:02x}").as_bytes());
+            }
         }
-    }
+        out
+    };
     let json = serde_json::to_string(value).unwrap_or_default();
     let json = json
         .strip_prefix('"')
         .and_then(|json| json.strip_suffix('"'))
         .unwrap_or(value)
-        .as_bytes()
-        .to_vec();
+        .to_string();
+    let ascii_json = |upper: bool| {
+        let mut out = String::with_capacity(json.len());
+        for c in json.chars() {
+            if c.is_ascii() {
+                out.push(c);
+                continue;
+            }
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                if upper {
+                    out.push_str(&format!("\\u{unit:04X}"));
+                } else {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+        out.into_bytes()
+    };
     let mut all: Vec<Vec<u8>> = vec![
         bytes.to_vec(),
         STANDARD.encode(bytes).into_bytes(),
         STANDARD_NO_PAD.encode(bytes).into_bytes(),
         URL_SAFE.encode(bytes).into_bytes(),
         URL_SAFE_NO_PAD.encode(bytes).into_bytes(),
-        percent,
-        json,
+        percent(true, false),
+        percent(false, false),
+        percent(true, true),
+        percent(false, true),
+        json.as_bytes().to_vec(),
+        ascii_json(false),
+        ascii_json(true),
         hex(false),
         hex(true),
     ];
+    for offset in 0..3 {
+        for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+            all.push(base64_within(engine, bytes, offset));
+        }
+    }
     all.sort();
     all.dedup();
     all.into_iter()
@@ -963,6 +1131,22 @@ fn forms(name: &str, value: &str) -> Vec<Form> {
             bytes: Zeroizing::new(form),
         })
         .collect()
+}
+
+/// The base64 characters that encode only `bytes` when `offset` bytes come
+/// before them in a longer text, whatever comes before and after: the
+/// six-bit groups that hold no bit of another byte.
+fn base64_within(engine: &impl base64::Engine, bytes: &[u8], offset: usize) -> Vec<u8> {
+    let mut framed = Zeroizing::new(vec![0u8; offset]);
+    framed.extend_from_slice(bytes);
+    framed.extend_from_slice(&[0, 0, 0]);
+    let encoded = Zeroizing::new(engine.encode(&framed[..]).into_bytes());
+    let first = (8 * offset).div_ceil(6);
+    let last = (8 * (offset + bytes.len())) / 6;
+    if last <= first {
+        return Vec::new();
+    }
+    encoded[first..last].to_vec()
 }
 
 /// The forms, longest first.
@@ -1053,13 +1237,18 @@ fn fresh_token() -> Zeroizing<String> {
 
 /// The askpass of one run: a private folder holding a socket the core
 /// answers on and the wrapper the command's askpass variables name, and
-/// the token that lets the wrapper in. All of it goes when the run ends.
+/// the run's token that lets the wrapper in. The value is given once, to a
+/// process under the run's shell that shows the token for a password
+/// prompt; every ask after that is refused. All of it goes when the run
+/// ends.
 #[cfg(unix)]
 struct Askpass {
     folder: PathBuf,
     socket: PathBuf,
     wrapper: PathBuf,
     token: Zeroizing<String>,
+    /// The process id of the run's shell, once it starts.
+    root: Arc<OnceLock<u32>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     serving: Option<std::thread::JoinHandle<()>>,
 }
@@ -1104,16 +1293,30 @@ impl Askpass {
             }
         };
         let token = fresh_token();
+        let root = Arc::new(OnceLock::new());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let serving = {
-            let (stop, token) = (Arc::clone(&stop), token.clone());
-            std::thread::spawn(move || loop {
-                if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                    return;
-                }
-                match listener.accept() {
-                    Ok((stream, _)) => answer_askpass(stream, &token, &value),
-                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            let (stop, token, root) = (Arc::clone(&stop), token.clone(), Arc::clone(&root));
+            std::thread::spawn(move || {
+                let mut value = Some(value);
+                loop {
+                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let given = answer_askpass(
+                                stream,
+                                &token,
+                                value.as_ref().map(|value| value.as_str()),
+                                root.get().copied(),
+                            );
+                            if given {
+                                value = None;
+                            }
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    }
                 }
             })
         };
@@ -1122,13 +1325,14 @@ impl Askpass {
             socket,
             wrapper,
             token,
+            root,
             stop,
             serving: Some(serving),
         })
     }
 
     /// What the command is given: every askpass variable naming the
-    /// wrapper, the socket and the token.
+    /// wrapper, the socket and the run's token.
     fn env(&self) -> Vec<(String, std::ffi::OsString)> {
         let wrapper = self.wrapper.clone().into_os_string();
         vec![
@@ -1160,16 +1364,27 @@ impl Drop for Askpass {
 #[cfg(unix)]
 const ASKED_MOST: u64 = 16 * 1024;
 
-/// Answers one helper: the value, after `1`, for this user with the run's
-/// token and a password prompt; `0` for anything else.
+/// Answers one helper: the value, after `1`, for a process of this user
+/// under the run's shell `root`, with the run's token and a password
+/// prompt, while the value is still there to give; `0` for anything else.
+/// Whether the value was given.
 #[cfg(unix)]
-fn answer_askpass(stream: std::os::unix::net::UnixStream, token: &str, value: &str) {
+fn answer_askpass(
+    stream: std::os::unix::net::UnixStream,
+    token: &str,
+    value: Option<&str>,
+    root: Option<u32>,
+) -> bool {
     let mut stream = stream;
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let own = crate::daemon::peer_uid(&stream).is_ok_and(|uid| uid == crate::daemon::own_uid());
-    let mut line = Vec::new();
+    let under_run = root.is_some_and(|root| {
+        crate::daemon::peer_pid(&stream)
+            .is_ok_and(|peer| crate::secret_channel::ancestors(peer).contains(&root))
+    });
+    let mut line = Zeroizing::new(Vec::new());
     let read = std::io::BufRead::read_until(
         &mut std::io::BufReader::new(Read::take(&stream, ASKED_MOST)),
         b'\n',
@@ -1177,19 +1392,25 @@ fn answer_askpass(stream: std::os::unix::net::UnixStream, token: &str, value: &s
     );
     let asked: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
     let let_in = own
+        && under_run
         && read.is_ok()
         && same_token(
             asked["token"].as_str().unwrap_or_default().as_bytes(),
             token.as_bytes(),
         )
         && password_prompt(asked["prompt"].as_str().unwrap_or_default());
-    if let_in {
-        let mut reply = Zeroizing::new(Vec::with_capacity(value.len() + 1));
-        reply.push(b'1');
-        reply.extend_from_slice(value.as_bytes());
-        let _ = stream.write_all(&reply);
-    } else {
-        let _ = stream.write_all(b"0");
+    match value.filter(|_| let_in) {
+        Some(value) => {
+            let mut reply = Zeroizing::new(Vec::with_capacity(value.len() + 1));
+            reply.push(b'1');
+            reply.extend_from_slice(value.as_bytes());
+            let _ = stream.write_all(&reply);
+            true
+        }
+        None => {
+            let _ = stream.write_all(b"0");
+            false
+        }
     }
 }
 

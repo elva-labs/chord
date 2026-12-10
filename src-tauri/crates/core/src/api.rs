@@ -1551,7 +1551,7 @@ impl Core {
                 let sink = Arc::clone(&self.sink);
                 let browser_sink = Arc::clone(&self.sink);
                 let deadlines = Arc::clone(&self.deadlines);
-                let secrets = self.secrets.clone();
+                let home_for_secrets = home.clone();
                 crate::show::watch(
                     Arc::clone(&self.sink),
                     crate::show::requests_path(home),
@@ -1567,15 +1567,33 @@ impl Core {
                     move |request| {
                         events::emit(&browser_sink, crate::show::BROWSER_REQUEST, &request)
                     },
-                    // A secret call is the core's own: it holds the values.
-                    move |call| {
-                        let Some(secrets) = &secrets else { return };
-                        match call {
-                            crate::show::SecretCall::Request(request) => secrets.request(request),
-                            crate::show::SecretCall::Cancel(id) => secrets.cancel(&id),
-                        }
+                    // A secret call comes over the core's own channel, which
+                    // knows the process that calls; one in the log, which
+                    // any process can write, is refused.
+                    move |request| {
+                        let _ = crate::show::write_answer(
+                            &home_for_secrets,
+                            &request.id,
+                            &crate::show::Answer {
+                                content: None,
+                                error: Some(crate::secrets::NOT_IN_LOG.to_string()),
+                            },
+                        );
                     },
                 )?;
+                if let Some(secrets) = &self.secrets {
+                    let (ptys, integrated) =
+                        (Arc::clone(&self.sessions), Arc::clone(&self.integrated));
+                    secrets.set_harness(Arc::new(move |id: &str| {
+                        crate::pty::pid(&ptys, id)
+                            .ok()
+                            .flatten()
+                            .or_else(|| integrated.agent_pid(id))
+                    }));
+                    if let Err(error) = crate::secret_channel::serve(home, Arc::clone(secrets)) {
+                        eprintln!("chord: secrets cannot be asked for here: {error}");
+                    }
+                }
                 // A prompt hook asks the window only while this core says it
                 // is here.
                 let beating = home.clone();
@@ -4120,8 +4138,12 @@ impl Core {
 
     /// The user's answer to the secret ask `id`: the value, or None where
     /// they did not give it. See [`crate::secrets::Secrets::give`].
-    pub fn secret_give(&self, id: &str, value: Option<String>) -> Result<(), String> {
-        self.secrets()?.give(id, value.map(zeroize::Zeroizing::new))
+    pub fn secret_give(
+        &self,
+        id: &str,
+        value: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<(), String> {
+        self.secrets()?.give(id, value)
     }
 
     /// Drops the secret `session` holds as `name`. See

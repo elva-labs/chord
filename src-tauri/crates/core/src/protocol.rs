@@ -1654,7 +1654,7 @@ pub fn dispatch(
         }
         "secret_give" => {
             let p: SecretGiveParams = parse(params)?;
-            core.secret_give(&p.id, p.value)?;
+            core.secret_give(&p.id, p.value.map(zeroize::Zeroizing::new))?;
             Ok(Value::Null)
         }
         "secret_forget" => {
@@ -2631,20 +2631,26 @@ mod tests {
     fn a_secret_is_given_listed_swapped_and_forgotten_over_the_wire() {
         let home = crate::scratch::Scratch::new("protocol-secrets");
         let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let asked = std::cell::RefCell::new(std::collections::HashMap::new());
         let ask = |id: &str, name: &str| {
-            core.secrets_here().request(crate::show::SecretRequest {
-                id: id.into(),
-                tool: "secret_ask".into(),
-                arguments: json!({ "name": name, "why": "To run the migration" }),
-                cwd: "/p".into(),
-                session: Some("tok".into()),
-            })
+            let answer = core
+                .secrets_here()
+                .open_ask(
+                    id,
+                    "tok",
+                    &crate::secret_channel::Call {
+                        tool: "secret_ask".into(),
+                        arguments: json!({ "name": name, "why": "To run the migration" }),
+                        cwd: "/p".into(),
+                        session: None,
+                        wait: None,
+                    },
+                )
+                .unwrap();
+            asked.borrow_mut().insert(id.to_string(), answer);
         };
         let answered = |id: &str| -> crate::show::Answer {
-            let path = crate::show::answer_path(&home, id);
-            let text = std::fs::read_to_string(&path).unwrap();
-            std::fs::remove_file(&path).unwrap();
-            serde_json::from_str(&text).unwrap()
+            asked.borrow_mut().remove(id).unwrap().recv().unwrap()
         };
         let give = |id: &str, value: Value| {
             dispatch(

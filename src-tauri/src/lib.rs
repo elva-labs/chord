@@ -2426,6 +2426,9 @@ async fn secret_give(
     cwd: String,
     value: Option<String>,
 ) -> Result<Value, String> {
+    // Every copy of the value held here is cleared when it goes; the line
+    // written to a remote core is not.
+    let value = value.map(zeroize::Zeroizing::new);
     let sent = (id.clone(), value.clone());
     routed(
         Arc::clone(&core),
@@ -2434,7 +2437,7 @@ async fn secret_give(
         "secret_give",
         move |rest| {
             let (id, value) = sent;
-            json!({ "id": id, "cwd": rest, "value": value })
+            json!({ "id": id, "cwd": rest, "value": value.as_deref().map(String::as_str) })
         },
         move |core, _| {
             core.secret_give(&id, value)?;

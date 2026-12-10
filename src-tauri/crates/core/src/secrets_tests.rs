@@ -5,9 +5,12 @@ use crate::scratch::Scratch;
 const CANARY: &str = "c4n4ry/s3cr3t+v4lue?&\"";
 
 struct Bench {
+    #[cfg_attr(not(unix), allow(dead_code))]
     home: Scratch,
     secrets: Arc<Secrets>,
     recorder: Arc<Recorder>,
+    /// Each ask's answer: given at once, or to come.
+    asked: Mutex<HashMap<String, Result<Receiver<Answer>, Answer>>>,
 }
 
 fn bench(label: &str) -> Bench {
@@ -18,6 +21,28 @@ fn bench(label: &str) -> Bench {
         home,
         secrets,
         recorder,
+        asked: Mutex::default(),
+    }
+}
+
+fn ask_call(name: &str) -> Call {
+    Call {
+        tool: ASK_TOOL.to_string(),
+        arguments: json!({ "name": name, "why": "To run the migration" }),
+        cwd: "/p".to_string(),
+        session: None,
+        wait: None,
+    }
+}
+
+#[cfg(unix)]
+fn run_call(cwd: &Path, arguments: Value) -> Call {
+    Call {
+        tool: RUN_TOOL.to_string(),
+        arguments,
+        cwd: cwd.to_string_lossy().to_string(),
+        session: None,
+        wait: None,
     }
 }
 
@@ -34,22 +59,24 @@ impl Bench {
     }
 
     fn ask(&self, id: &str, session: &str, name: &str) {
-        self.secrets.request(SecretRequest {
-            id: id.to_string(),
-            tool: ASK_TOOL.to_string(),
-            arguments: json!({ "name": name, "why": "To run the migration" }),
-            cwd: "/p".to_string(),
-            session: Some(session.to_string()),
-        });
+        let opened = self.secrets.open_ask(id, session, &ask_call(name));
+        lock(&self.asked).insert(id.to_string(), opened);
     }
 
-    /// The answer left for the call `id`, taken away as the tool server
-    /// takes it.
+    /// The answer to the ask `id`, where it has one yet.
     fn answer(&self, id: &str) -> Option<Answer> {
-        let path = show::answer_path(&self.home, id);
-        let text = std::fs::read_to_string(&path).ok()?;
-        std::fs::remove_file(&path).unwrap();
-        Some(serde_json::from_str(&text).unwrap())
+        let mut asked = lock(&self.asked);
+        match asked.remove(id)? {
+            Err(answer) => Some(answer),
+            Ok(answered) => match answered.try_recv() {
+                Ok(answer) => Some(answer),
+                Err(mpsc::TryRecvError::Empty) => {
+                    asked.insert(id.to_string(), Ok(answered));
+                    None
+                }
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            },
+        }
     }
 
     fn hold(&self, session: &str, name: &str, value: &str) {
@@ -63,13 +90,11 @@ impl Bench {
 
     #[cfg(unix)]
     fn run(&self, session: &str, cwd: &Path, arguments: Value) -> Answer {
-        self.secrets.run(&SecretRequest {
-            id: uuid::Uuid::new_v4().to_string(),
-            tool: RUN_TOOL.to_string(),
-            arguments,
-            cwd: cwd.to_string_lossy().to_string(),
-            session: Some(session.to_string()),
-        })
+        self.secrets.run(
+            &uuid::Uuid::new_v4().to_string(),
+            session,
+            &run_call(cwd, arguments),
+        )
     }
 
     /// Every file under the workbench's directory, as bytes.
@@ -119,7 +144,12 @@ fn every_form_of_a_value_is_hidden() {
         URL_SAFE.encode(value),
         URL_SAFE_NO_PAD.encode(value),
         "pa%20ss%2Fwo%2Brd%3F%22%C3%A9".to_string(),
+        "pa%20ss%2fwo%2brd%3f%22%c3%a9".to_string(),
+        "pa+ss%2Fwo%2Brd%3F%22%C3%A9".to_string(),
+        "pa+ss%2fwo%2brd%3f%22%c3%a9".to_string(),
         json[1..json.len() - 1].to_string(),
+        r#"pa ss/wo+rd?\"\u00e9"#.to_string(),
+        r#"pa ss/wo+rd?\"\u00E9"#.to_string(),
         hex::encode(value),
         hex::encode_upper(value),
     ];
@@ -131,6 +161,31 @@ fn every_form_of_a_value_is_hidden() {
     let (hidden, counts) = hide(&shown.join("\n"), &[("PW", value)]);
     assert!(!hidden.contains("ss"), "{hidden}");
     assert_eq!(counts["PW"], shown.len());
+}
+
+#[test]
+fn a_value_s_base64_is_hidden_wherever_it_falls_in_a_longer_encoded_text() {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::Engine;
+    let value = "c4n4ry/s3cr3t+v4lue";
+    for before in ["", "A", "DB=", "DB_PASSWORD="] {
+        for after in ["", "\n", "\nNEXT=1\n"] {
+            let text = format!("{before}{value}{after}");
+            for encoded in [STANDARD.encode(&text), URL_SAFE_NO_PAD.encode(&text)] {
+                let (hidden, counts) = hide(&encoded, &[("PW", value)]);
+                assert_eq!(counts["PW"], 1, "{before:?} {after:?} {encoded}");
+                assert!(hidden.contains("[PW]"), "{hidden}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_python_style_json_escape_of_an_astral_character_is_hidden() {
+    let value = "pa\u{1F511}ss";
+    let (hidden, counts) = hide(r#"{"pw": "pa\ud83d\udd11ss"}"#, &[("PW", value)]);
+    assert_eq!(hidden, r#"{"pw": "[PW]"}"#);
+    assert_eq!(counts["PW"], 1);
 }
 
 #[test]
@@ -364,22 +419,87 @@ fn forgetting_a_name_with_an_ask_open_closes_it_as_declined() {
 }
 
 #[test]
-fn an_ask_without_a_session_or_with_a_bad_name_is_refused() {
+fn an_ask_from_no_session_s_harness_or_with_a_bad_name_is_refused() {
     let bench = bench("refused");
-    bench.secrets.request(SecretRequest {
-        id: "k-1".into(),
-        tool: ASK_TOOL.into(),
-        arguments: json!({ "name": "DB_PASSWORD", "why": "x" }),
-        cwd: "/p".into(),
-        session: None,
-    });
+    let call = ask_call("DB_PASSWORD");
+    let own = std::process::id();
     assert_eq!(
-        bench.answer("k-1").unwrap().error.as_deref(),
+        bench.secrets.call(None, "k-1", &call).error.as_deref(),
         Some(NO_SESSION)
+    );
+    assert_eq!(
+        bench.secrets.call(Some(own), "k-1", &call).error.as_deref(),
+        Some(NO_SESSION),
+        "no harness is known"
+    );
+    bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+    assert_eq!(
+        bench.secrets.call(Some(own), "k-1", &call).error.as_deref(),
+        Some(NO_SESSION),
+        "no session process is bound"
     );
     bench.ask("k-2", "tok", "db-password");
     assert!(bench.answer("k-2").unwrap().error.is_some());
     assert!(bench.events(SECRET_REQUEST).is_empty());
+}
+
+#[test]
+fn a_call_acts_for_the_session_whose_harness_the_caller_descends_from() {
+    let bench = bench("session-of");
+    let mut harness = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let (theirs, own) = (harness.id(), std::process::id());
+    bench.secrets.bind("pty-1", "tok");
+    bench.secrets.bind("pty-2", "other");
+    bench.secrets.set_harness(Arc::new(move |id| match id {
+        "pty-1" => Some(own),
+        "pty-2" => Some(theirs),
+        _ => None,
+    }));
+    assert_eq!(bench.secrets.session_of(own).as_deref(), Some("tok"));
+    assert_eq!(bench.secrets.session_of(theirs).as_deref(), Some("other"));
+    // A process the harness started is in its session.
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert_eq!(bench.secrets.session_of(child.id()).as_deref(), Some("tok"));
+    for process in [&mut harness, &mut child] {
+        let _ = process.kill();
+        let _ = process.wait();
+    }
+    bench.secrets.ended("pty-1");
+    assert_eq!(bench.secrets.session_of(own), None);
+}
+
+#[test]
+fn a_fork_a_carried_session_or_one_an_agent_started_holds_nothing_of_the_session_it_came_from() {
+    // Each runs under a token of its own, and a value is held only under
+    // the token it was given for.
+    let bench = bench("other-tokens");
+    bench.hold("tok", "DB_PASSWORD", CANARY);
+    for token in ["fork-tok", "carried-tok", "started-tok"] {
+        bench.ask(token, token, "DB_PASSWORD");
+        assert!(
+            bench.answer(token).is_none(),
+            "{token} is asked, not reused"
+        );
+        assert!(!bench.secrets.swap(token, CANARY).text.contains("{{secret:"));
+        #[cfg(unix)]
+        assert_eq!(
+            bench
+                .run(
+                    token,
+                    &bench.home,
+                    json!({ "command": "true", "env": ["DB_PASSWORD"] })
+                )
+                .error,
+            Some(not_held("DB_PASSWORD"))
+        );
+    }
+    assert_eq!(bench.secrets.names().len(), 1);
 }
 
 // The store.
@@ -594,6 +714,63 @@ mod runs {
     }
 
     #[test]
+    fn a_value_one_stream_writes_in_two_pieces_is_hidden_however_the_other_falls_between() {
+        let bench = bench("run-interleaved");
+        bench.hold("tok", "DB_PASSWORD", "c4n4ry-interleaved-value");
+        let answer = bench.run(
+            "tok",
+            &bench.home,
+            json!({
+                "command": "printf 'c4n4ry-inter'; sleep 0.3; printf 'noise\\n' >&2; sleep 0.3; printf 'leaved-value\\n'",
+                "env": ["DB_PASSWORD"],
+            }),
+        );
+        assert_eq!(
+            content(&answer),
+            "[DB_PASSWORD]\nnoise\nexit 0\nChord hid DB_PASSWORD in the output 1 time."
+        );
+    }
+
+    #[test]
+    fn what_a_command_leaves_running_ends_with_it() {
+        let bench = bench("run-background");
+        let folder = Scratch::new("secrets-run-background-pid");
+        bench.hold("tok", "DB_PASSWORD", CANARY);
+        let started = Instant::now();
+        let answer = bench.run(
+            "tok",
+            &folder,
+            json!({
+                "command": "sleep 60 >/dev/null 2>&1 & echo $! > left; echo started",
+                "env": ["DB_PASSWORD"],
+            }),
+        );
+        assert_eq!(content(&answer), "started\nexit 0");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let left: i32 = std::fs::read_to_string(folder.join("left"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        until("the background child ends", || {
+            // SAFETY: signal 0 only asks whether the process is there.
+            let there = unsafe { libc::kill(left, 0) } == 0;
+            // A child ended but not yet reaped by its parent, which is gone,
+            // is reaped by init; until then it is a zombie, which holds no
+            // memory of the value.
+            !there || zombie(left)
+        });
+    }
+
+    /// Whether `pid` has ended and waits only to be reaped.
+    fn zombie(pid: i32) -> bool {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim().starts_with('Z'))
+    }
+
+    #[test]
     fn a_name_not_held_is_refused() {
         let bench = bench("run-unknown");
         let answer = bench.run(
@@ -621,13 +798,14 @@ mod runs {
         let secrets = Arc::clone(&bench.secrets);
         let home = bench.home.to_path_buf();
         let running = std::thread::spawn(move || {
-            secrets.run(&SecretRequest {
-                id: "r-1".into(),
-                tool: RUN_TOOL.into(),
-                arguments: json!({ "command": "sleep 30", "env": ["DB_PASSWORD"] }),
-                cwd: home.to_string_lossy().to_string(),
-                session: Some("tok".into()),
-            })
+            secrets.run(
+                "r-1",
+                "tok",
+                &run_call(
+                    &home,
+                    json!({ "command": "sleep 30", "env": ["DB_PASSWORD"] }),
+                ),
+            )
         });
         let started = Instant::now();
         while lock(&bench.secrets.runs).is_empty() {
@@ -679,7 +857,7 @@ mod runs {
     }
 
     #[test]
-    fn askpass_answers_its_own_token_and_a_password_prompt_only() {
+    fn askpass_answers_its_own_token_and_a_password_prompt_only_and_only_once() {
         let home = Scratch::new("secrets-askpass");
         let askpass = Askpass::open(
             &home,
@@ -687,6 +865,8 @@ mod runs {
             Zeroizing::new(CANARY.to_string()),
         )
         .unwrap();
+        // This test stands for the run's shell.
+        askpass.root.set(std::process::id()).unwrap();
         let env: HashMap<String, std::ffi::OsString> = askpass.env().into_iter().collect();
         assert_eq!(env["SSH_ASKPASS"], askpass.wrapper.as_os_str());
         assert_eq!(env["SSH_ASKPASS_REQUIRE"], "force");
@@ -701,12 +881,6 @@ mod runs {
         );
         let token = askpass.token.to_string();
         let socket = askpass.socket.clone();
-        let mut answered = b"1".to_vec();
-        answered.extend_from_slice(CANARY.as_bytes());
-        assert_eq!(
-            ask_askpass(&socket, &token, "user@host's password:").unwrap(),
-            answered
-        );
         assert_eq!(
             ask_askpass(
                 &socket,
@@ -721,6 +895,17 @@ mod runs {
             ask_askpass(&socket, &wrong, "user@host's password:").unwrap(),
             b"0"
         );
+        let mut answered = b"1".to_vec();
+        answered.extend_from_slice(CANARY.as_bytes());
+        assert_eq!(
+            ask_askpass(&socket, &token, "user@host's password:").unwrap(),
+            answered
+        );
+        assert_eq!(
+            ask_askpass(&socket, &token, "user@host's password:").unwrap(),
+            b"0",
+            "the value is given once"
+        );
         let folder = askpass.folder.clone();
         drop(askpass);
         assert!(!folder.exists());
@@ -728,32 +913,71 @@ mod runs {
     }
 
     #[test]
+    fn askpass_refuses_a_process_outside_the_run() {
+        let home = Scratch::new("secrets-askpass-outside");
+        let askpass = Askpass::open(
+            &home,
+            Path::new("/no/chord-remote"),
+            Zeroizing::new(CANARY.to_string()),
+        )
+        .unwrap();
+        let mut shell = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        askpass.root.set(shell.id()).unwrap();
+        let token = askpass.token.to_string();
+        assert_eq!(
+            ask_askpass(&askpass.socket, &token, "user@host's password:").unwrap(),
+            b"0"
+        );
+        let _ = shell.kill();
+        let _ = shell.wait();
+        let unstarted = Askpass::open(
+            &home,
+            Path::new("/no/chord-remote"),
+            Zeroizing::new(CANARY.to_string()),
+        )
+        .unwrap();
+        let token = unstarted.token.to_string();
+        assert_eq!(
+            ask_askpass(&unstarted.socket, &token, "user@host's password:").unwrap(),
+            b"0",
+            "nothing is given before the run's shell starts"
+        );
+    }
+
+    /// One call over the core's channel, as the tool server makes it.
+    fn over_channel(home: &Path, call: &Call) -> Answer {
+        use std::io::BufRead;
+        let mut conn = crate::secret_channel::connect(home).unwrap();
+        let mut line = serde_json::to_vec(call).unwrap();
+        line.push(b'\n');
+        conn.write_all(&line).unwrap();
+        let mut answer = Vec::new();
+        std::io::BufReader::new(&conn)
+            .read_until(b'\n', &mut answer)
+            .unwrap();
+        serde_json::from_slice(&answer).unwrap()
+    }
+
+    #[test]
     fn no_value_is_left_on_disk() {
         let bench = bench("run-disk");
+        let own = std::process::id();
+        bench.secrets.bind("pty-1", "tok");
+        bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+        crate::secret_channel::serve(&bench.home, Arc::clone(&bench.secrets)).unwrap();
         bench.hold("tok", "DB_PASSWORD", CANARY);
         bench.ask("k-2", "tok", "DB_PASSWORD");
         for arguments in [
             json!({ "command": "printf %s \"$DB_PASSWORD\"", "env": ["DB_PASSWORD"] }),
             json!({ "command": "cat", "stdin": "DB_PASSWORD" }),
         ] {
-            let id = uuid::Uuid::new_v4().to_string();
-            let request = SecretRequest {
-                id: id.clone(),
-                tool: RUN_TOOL.into(),
-                arguments,
-                cwd: bench.home.to_string_lossy().to_string(),
-                session: Some("tok".into()),
-            };
-            show::append(&bench.home, &show::Request::Secret(request.clone())).unwrap();
-            bench.secrets.request(request);
-            let until = Instant::now() + Duration::from_secs(20);
-            while !show::answer_path(&bench.home, &id).exists() {
-                assert!(Instant::now() < until, "no answer");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            let answer = over_channel(&bench.home, &run_call(&bench.home, arguments));
+            assert!(content(&answer).starts_with("[DB_PASSWORD]"), "{answer:?}");
         }
         let files = bench.files_on_disk();
-        assert!(!files.is_empty());
         for (path, bytes) in files {
             assert!(!contains(&bytes, CANARY.as_bytes()), "{}", path.display());
             assert!(!contains(&bytes, b"c4n4ry"), "{}", path.display());

@@ -358,12 +358,12 @@ pub struct SettingsRequest {
 }
 
 /// The tools a session asks the user for a secret with and runs a command
-/// with one. The core that runs the session answers both: it holds the
-/// values, and only names cross the log.
+/// with one. Their calls go over the core's own channel (see
+/// [`crate::secret_channel`]), never through this log.
 pub const SECRET_TOOLS: &[&str] = &["secret_ask", "secret_run"];
 
-/// A call the agent made on one of the [`SECRET_TOOLS`]. Its arguments
-/// carry names only, never a value.
+/// A secret call written to the log, which the core refuses: the log does
+/// not say which process wrote a line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretRequest {
@@ -373,26 +373,9 @@ pub struct SecretRequest {
     pub tool: String,
     #[serde(default)]
     pub arguments: serde_json::Value,
-    /// Where the calling agent runs, which is where a command runs.
     pub cwd: String,
-    /// The token of the calling session, which the secrets are held under.
     #[serde(default)]
     pub session: Option<String>,
-}
-
-/// The tool server stopped waiting on a secret call: an ask that ran out
-/// of time or a call the agent gave up on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretCancel {
-    pub id: String,
-}
-
-/// A secret call or the end of one, as the core is handed it.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SecretCall {
-    Request(SecretRequest),
-    Cancel(String),
 }
 
 /// The agent gave up on a conductor call, so the window need not answer it.
@@ -432,7 +415,6 @@ pub enum Request {
     Settings(SettingsRequest),
     Run(RunChanged),
     Secret(SecretRequest),
-    SecretCancel(SecretCancel),
 }
 
 /// What a plugin answered a tool call with: the text for the agent, or
@@ -678,12 +660,6 @@ pub fn classify(line: &str) -> Option<Request> {
             }
             Some(Request::Secret(secret))
         }
-        Request::SecretCancel(cancel) => {
-            if !valid_id(&cancel.id) {
-                return None;
-            }
-            Some(Request::SecretCancel(cancel))
-        }
     }
 }
 
@@ -719,7 +695,7 @@ pub fn watch(
     on_tool: impl Fn(ToolRequest) + Send + Sync + 'static,
     on_conduct: impl Fn(ConductRequest) + Send + Sync + 'static,
     on_browser: impl Fn(BrowserRequest) + Send + Sync + 'static,
-    on_secret: impl Fn(SecretCall) + Send + Sync + 'static,
+    on_secret: impl Fn(SecretRequest) + Send + Sync + 'static,
 ) -> Result<(), String> {
     activity::watch_log(sink, path, ROTATE_AT, move |line| {
         classify(line).and_then(|request| match request {
@@ -763,11 +739,7 @@ pub fn watch(
                 .ok()
                 .map(|value| (RUN_CHANGED.to_string(), value)),
             Request::Secret(secret) => {
-                on_secret(SecretCall::Request(secret));
-                None
-            }
-            Request::SecretCancel(cancel) => {
-                on_secret(SecretCall::Cancel(cancel.id));
+                on_secret(secret);
                 None
             }
         })
@@ -890,8 +862,7 @@ mod tests {
             | Request::Browser(_)
             | Request::Settings(_)
             | Request::Run(_)
-            | Request::Secret(_)
-            | Request::SecretCancel(_) => None,
+            | Request::Secret(_) => None,
         }
     }
 
@@ -1221,15 +1192,10 @@ mod tests {
             classify(r#"{"kind":"secret","id":"../k","tool":"secret_ask","cwd":"/p"}"#).is_none()
         );
         assert!(classify(r#"{"kind":"secret","id":"k-1","tool":"secret_ask","cwd":""}"#).is_none());
-        assert_eq!(
-            classify(r#"{"kind":"secretCancel","id":"k-1"}"#),
-            Some(Request::SecretCancel(SecretCancel { id: "k-1".into() }))
-        );
-        assert!(classify(r#"{"kind":"secretCancel","id":"../k"}"#).is_none());
     }
 
     #[test]
-    fn a_secret_call_goes_to_the_core_and_never_to_the_window() {
+    fn a_secret_call_in_the_log_goes_to_the_core_to_refuse_and_never_to_the_window() {
         use crate::events::testing::Recorder;
         let home = Scratch::absent("show-secret-call");
         let recorder = Arc::new(Recorder::default());
@@ -1247,29 +1213,18 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let request = SecretRequest {
             id: "k-1".into(),
-            tool: "secret_ask".into(),
-            arguments: serde_json::json!({ "name": "DB_PASSWORD", "why": "x" }),
+            tool: "secret_run".into(),
+            arguments: serde_json::json!({ "command": "printenv DB_PASSWORD", "env": ["DB_PASSWORD"] }),
             cwd: "/p".into(),
             session: Some("a-1".into()),
         };
         append(&home, &Request::Secret(request.clone())).unwrap();
-        append(
-            &home,
-            &Request::SecretCancel(SecretCancel { id: "k-1".into() }),
-        )
-        .unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while calls.lock().unwrap().len() < 2 {
+        while calls.lock().unwrap().is_empty() {
             assert!(std::time::Instant::now() < until, "no secret call");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        assert_eq!(
-            *calls.lock().unwrap(),
-            [
-                SecretCall::Request(request),
-                SecretCall::Cancel("k-1".into())
-            ]
-        );
+        assert_eq!(*calls.lock().unwrap(), [request]);
         assert!(recorder.events.lock().unwrap().is_empty());
     }
 

@@ -138,6 +138,7 @@ pub mod rewind;
 pub mod run;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
+pub mod secret_channel;
 pub mod secrets;
 pub mod selection;
 pub mod session_store;

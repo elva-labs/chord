@@ -3565,6 +3565,13 @@ impl Sessions {
             .is_ok_and(|live| !live.stopping.load(Ordering::SeqCst))
     }
 
+    /// The process id of the session's agent, while it runs.
+    pub fn agent_pid(&self, id: &str) -> Option<u32> {
+        let live = self.get(id).ok()?;
+        let machine = live.machine.lock().expect("machine lock");
+        machine.agent
+    }
+
     /// Whether a session is still here: it goes when its process ends.
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
