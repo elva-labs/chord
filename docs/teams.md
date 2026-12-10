@@ -63,26 +63,26 @@ runs at once.
 A run begins when its lead starts, with the team as it was then and the
 commit the lead's folder was at. A session already under way that takes a
 team up begins its run there: from the commit its folder is at then, so
-whatever is not committed counts as the run's change (see
-[In the window](#in-the-window)). It records the sessions the lead starts as
-the team's members, each with its agent, its brief and the folder it works
-in, the plan the lead writes, the verdicts on its gates, the lead's keeps of
-approvals, the lead's hand-over, the user's waivers and the rounds the user allowed. It is kept in a small database in Chord's directory in the user's home, and nothing of it is written into
-the project.
+whatever is not committed counts as the run's change (see [In the
+window](#in-the-window)). It records the sessions the lead starts as the
+team's members, each with its agent, its brief and the folder it works in,
+the plan the lead writes, the verdicts on its gates, the lead's keeps of
+approvals, the lead's hand-over, the user's waivers and the rounds the
+user allowed. It is kept in a small database in Chord's directory in the
+user's home, and nothing of it is written into the project.
 
 Every later start of a lead that keeps its team goes on with the run it
 has, under the team the run began with. That includes a resume, a fresh
 conversation from its notes and a start after the window opens again. An
 ended run of the team the start names holds again from then, without the
-waivers and allowed rounds it had. An ended run of another team is one the lead left, and
-stays ended. A later start never begins a run: where none is kept, or the
-team is no longer in use, the lead starts leading none, says so in its
-conversation and stops naming the team. While agents are switched off it
-leads none and says so on each start, and keeps the team for when they
-are on. A start is refused while
-the settings cannot be read.
-The lead starts only the team's agents in its run, and a session it starts
-outside the team is refused.
+waivers and allowed rounds it had. An ended run of another team is one the
+lead left, and stays ended. A later start never begins a run: where none
+is kept, or the team is no longer in use, the lead starts leading none,
+says so in its conversation and stops naming the team. While agents are
+switched off it leads none and says so on each start, and keeps the team
+for when they are on. A start is refused while the settings cannot be
+read. The lead starts only the team's agents in its run, and a session it
+starts outside the team is refused.
 
 A member is named by the id of the conversation it is on, or by any id it
 went by in the run, such as the one it had before it went on as a fresh
@@ -280,7 +280,8 @@ none. Where both kinds are kept for a gate, the later one is read. Each
 waiver names the run and the gate it was given in, so one an older Chord
 leaves behind when it removes a run passes no gate of a later run. A run
 an older Chord ended and began again is the same run to it, so a waiver
-given before it ended still stands there, for what it covers.
+given before it ended still stands there, for what it covers, and so does
+a round the user allowed before it ended.
 
 ### Another round
 
@@ -291,17 +292,21 @@ approves the gate, and another request for changes brings it to the new
 limit, where it waits for the user again. Each round is allowed on its
 own, with no reason asked and no cap on how many.
 
-One allowance raises the limit in every place the gate waits for the
-user in: the plan, or each folder where it reached its limit, and not
-the folders where it goes on. A folder the gate no longer judges carries
-its allowances to the others exactly as it carries its asks. The window
-sends what the gates showed, as for a waiver, and an allowance is
-refused when the work changed since, when the gate does not wait for the
-user, and when it stands waived. Once given it does not lapse when the
-plan or a change moves, since the round is meant to read the change that
-follows; what the gate judged then is kept for the record only. A waiver
-that covers what the gate judges wins over an allowance, and an ended
-run that begins again drops its allowances with its waivers.
+One allowance raises the limit in every place the gate waits for the user
+in: the plan, or each folder where it reached its limit, and not the
+folders where it goes on. A folder the gate no longer judges carries its
+allowances to the others as it carries its asks, but each click counts
+once in a folder, however many of its allowances reach it. From the run's
+line the window sends what the gates showed, as for a waiver, and an
+allowance is refused when the work changed since. From the start tool it
+is given for the gates as they stand, since the question shows no work.
+Either way it is refused when the gate does not wait for the user, and
+when it stands waived; two clicks at once allow one round. Once given it
+does not lapse when the plan or a change moves, since the round is meant
+to read the change that follows; what the gate judged then is kept for the
+record only. A waiver that covers what the gate judges wins over an
+allowance, and an ended run that begins again drops its allowances with
+its waivers.
 
 The user allows a round from the run's line in the window, or by
 answering the start tool: a lead that starts a member, resumes one with
@@ -485,39 +490,39 @@ no room for is cut, and shown whole on hover and in the opened flow.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,
-and the hand over, which once recorded names the lead, when it handed
-over and its line of what it handed over. A gate that holds offers
-Waive, which asks only why, in 500 characters at most, and one that
-waits for the user offers Another round before it, which allows a round
-at once and sends the lead "I allowed Reviewer another round on the
-change." as from the user, after its turn where it is at work. While the
-allowed round is read the line says so, the gate's row says "Round 4,
-allowed by you after it asked for changes 3 times", then "Approved in a
-4th round you allowed", and its record notes when the round was allowed. A gate whose
-waiver was for an earlier plan or change reads as its verdicts have it,
-Waiting or Out of date, says under it that it was waived for an earlier
-one, offers Waive again, and its record says the same. A kept gate reads
-Approved, kept, beside a check in a shield rather than an approval's bare
-check and not in its colour. The lead's reason for a keep shows under the
-gate, naming the folder kept in where the gate is judged in more than one. A
-gate with a verdict opens its record: which agent approved or asked for
-changes on what, the findings, the follow-ups, the lead's keep and when it
-was made, how many times it asked for changes, in the folder it asked most
-in where it is judged in several, and the rest behind Details, with Copy
-summary. A gate judged in several folders lists how it stands in each, and
-names a folder where it waits for the user. A member whose
-lead has no row in the window offers End run, which asks first and then ends
-the run by its lead, and says so when the run cannot be ended. The line is
-read again when the run moves, once for a burst of moves, after a waiver,
-an allowed round or End run, when the session comes into sight and when a turn ends. A running
+and the hand over, which once recorded names the lead, when it handed over
+and its line of what it handed over. A gate that holds offers Waive, which
+asks only why, in 500 characters at most, and one that waits for the user
+offers Another round before it, which allows a round at once and sends the
+lead "I allowed Reviewer another round on the change." as from the user,
+after its turn where it is at work. While the allowed round is read the
+line says so, the gate's row says "Round 4, allowed by you after it asked
+for changes 3 times", then "Approved in a 4th round you allowed", and its
+record notes when the round was allowed. A gate whose waiver was for an
+earlier plan or change reads as its verdicts have it, Waiting or Out of
+date, says under it that it was waived for an earlier one, offers Waive
+again, and its record says the same. A kept gate reads Approved, kept,
+beside a check in a shield rather than an approval's bare check and not in
+its colour. The lead's reason for a keep shows under the gate, naming the
+folder kept in where the gate is judged in more than one. A gate with a
+verdict opens its record: which agent approved or asked for changes on
+what, the findings, the follow-ups, the lead's keep and when it was made,
+how many times it asked for changes, in the folder it asked most in where
+it is judged in several, and the rest behind Details, with Copy summary. A
+gate judged in several folders lists how it stands in each, and names a
+folder where it waits for the user. A member whose lead has no row in the
+window offers End run, which asks first and then ends the run by its lead,
+and says so when the run cannot be ended. The line is read again when the
+run moves, once for a burst of moves, after a waiver, an allowed round or
+End run, when the session comes into sight and when a turn ends. A running
 lead that has been spoken to and whose chip names a team, read to be in no
-run, says on the line that nothing is held. Where the window read it in its
-run, the line says the run has ended and holds again from the session's
-next start. Where the run cannot be read, the line keeps what it last
-read of it. With nothing read, a lead spoken to whose chip names a team,
-or a session the window read in a run, says on the line that the team's
-run cannot be read and why. End run says, when it asks, that the run holds
-again if its lead is started again.
+run, says on the line that nothing is held. Where the window read it in
+its run, the line says the run has ended and holds again from the
+session's next start. Where the run cannot be read, the line keeps what it
+last read of it. With nothing read, a lead spoken to whose chip names a
+team, or a session the window read in a run, says on the line that the
+team's run cannot be read and why. End run says, when it asks, that the
+run holds again if its lead is started again.
 
 While a lead waits on approvals nobody is reading, the line gives the
 reason its stop is held for, so a Codex lead sent back to work is going on
