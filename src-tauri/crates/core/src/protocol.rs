@@ -332,6 +332,10 @@ struct IntegratedStartParams {
     /// start it.
     #[serde(default)]
     about: Value,
+    /// The running session whose conversation the new one forks, and the
+    /// message it forks before.
+    #[serde(default)]
+    fork: Option<crate::api::ForkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -594,6 +598,16 @@ struct TeamCheckParams {
     editing: Option<String>,
     #[serde(default)]
     folders: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct RunAllowRoundParams {
+    token: String,
+    gate: i64,
+    /// What the window showed of the run when the user allowed the round,
+    /// checked as a waiver's is; see [`crate::run::allow_round`].
+    #[serde(default)]
+    seen: crate::run::Seen,
 }
 
 #[derive(Deserialize)]
@@ -1118,6 +1132,7 @@ fn run(
                 p.joining,
                 p.wrap_up_at,
                 p.account,
+                p.fork,
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -1611,6 +1626,10 @@ fn run(
         "run_state" => {
             let p: RunParams = parse(params)?;
             value(core.run_state(&p.token)?)
+        }
+        "run_allow_round" => {
+            let p: RunAllowRoundParams = parse(params)?;
+            value(core.run_allow_round(&p.token, p.gate, &p.seen)?)
         }
         "run_waive" => {
             let p: RunWaiveParams = parse(params)?;
@@ -2765,6 +2784,22 @@ mod tests {
             &core,
             "run_waive",
             json!({ "token": "lead", "gate": 1 }),
+            no_output,
+        )
+        .unwrap_err();
+        assert!(missing.contains("bad parameters"), "{missing}");
+        let allowed = dispatch(
+            &core,
+            "run_allow_round",
+            json!({ "token": "lead", "gate": 1, "seen": { "changes": [] } }),
+            no_output,
+        )
+        .unwrap_err();
+        assert!(allowed.contains("no run"), "{allowed}");
+        let missing = dispatch(
+            &core,
+            "run_allow_round",
+            json!({ "token": "lead" }),
             no_output,
         )
         .unwrap_err();

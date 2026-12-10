@@ -254,6 +254,7 @@ impl Conversation {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,

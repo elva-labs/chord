@@ -234,7 +234,15 @@ impl Protocol for ClaudeStream {
                 .session
                 .ok_or("Claude Code takes its session id from Chord")?,
         )?;
-        if launch.resume {
+        if let Some(from) = launch.fork {
+            // A new conversation under the id Chord chose, copied from the
+            // one forked, as far as the entry given.
+            command.args(["--resume", checked("session id", from)?, "--fork-session"]);
+            command.args(["--session-id", session]);
+            if let Some(at) = launch.resume_at {
+                command.args(["--resume-session-at", checked("session id", at)?]);
+            }
+        } else if launch.resume {
             command.args(["--resume", session]);
             // The conversation as far as this entry, as the agent's own SDK
             // resumes one at a point.

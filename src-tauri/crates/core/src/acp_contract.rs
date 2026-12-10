@@ -119,6 +119,18 @@ pub(super) fn schema() -> &'static Schema {
                 defs.insert((part, method.to_string()), name.clone());
             }
         }
+        // The methods `agy` takes that the published schema does not have
+        // yet, each held to the definitions their proposal reuses.
+        for (method, pinned) in extras()["methods"].as_object().into_iter().flatten() {
+            for (part, key) in [
+                (Part::Request(Side::Client), "request"),
+                (Part::Result(Side::Agent), "result"),
+            ] {
+                let def = pinned[key].as_str().expect("a pinned method's definition");
+                assert!(whole["$defs"].get(def).is_some(), "the schema has no {def}");
+                defs.insert((part, method.clone()), def.to_string());
+            }
+        }
         Schema {
             validators,
             closed,
@@ -773,6 +785,7 @@ impl Drive {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &NO_START,
@@ -1141,6 +1154,20 @@ fn every_line_the_driver_writes_is_the_schema_s() {
     drive.assert_clean();
     sent.extend(drive.sent());
 
+    // A fork, on an agent that offers one.
+    let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
+        launch.fork = Some(SESSION);
+    });
+    let opening = drive.driver.opening();
+    let out = drive.answer(
+        &opening[0],
+        json!({"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"fork": {}}}}),
+    );
+    let fork = line_of(&out.writes, "session/fork").to_string();
+    let out = drive.answer(&fork, json!({"sessionId": "the-fork"}));
+    assert!(out.fatal.is_none(), "{:?}", out.fatal);
+    sent.extend(drive.sent());
+
     let wanted = [
         "request initialize",
         "request session/new",
@@ -1150,6 +1177,7 @@ fn every_line_the_driver_writes_is_the_schema_s() {
         "request session/set_mode",
         "request session/prompt",
         "request session/close",
+        "request session/fork",
         "notification session/cancel",
         "result session/request_permission",
         "result elicitation/create",
@@ -1739,7 +1767,9 @@ fn the_meta_agy_takes_is_sent_on_each_opening_as_pinned() {
         let opening = opening.as_str().unwrap();
         let mut drive = Drive::new(&ANTIGRAVITY_ACP, |launch| {
             launch.instructions = Some("Answer in one line.");
-            if opening != "session/new" {
+            if opening == "session/fork" {
+                launch.fork = Some(SESSION);
+            } else if opening != "session/new" {
                 launch.session = Some(SESSION);
                 launch.resume = true;
             }

@@ -152,7 +152,18 @@ export interface FakeIntegrated {
       it fails with instead, while that is set. */
   serverSignInPage: string;
   serverSignInRefusal: string | null;
+  /** A fork asked for is refused with this, in the harness's words, while
+      it is set. */
+  forkRefusal: string | null;
+  /** Each conversation a fork started, with the conversation it went on
+      from and the message it was forked before, null for the end. */
+  forked: Map<string, { from: string; message: string | null }>;
 
+  /** Starts a session, or with `fork` forks the conversation of a running
+      one, refused as the core refuses it: one not at rest, a harness that
+      cannot fork, or cannot at a message, and a message not in its
+      transcript. The fork's transcript is the original's as far as the
+      message, or whole; the original is left as it was. */
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** A sign-in runs until the test ends it through `signedIn`, or the
@@ -545,6 +556,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: true,
     goesBack: true,
     filesBack: true,
+    forks: true,
+    forksAtMessage: true,
+    forkCommand: "/branch",
     restartsOnGoingBack: true,
     goesOnAfterLimit: true,
     goesOnFromNotes: true,
@@ -582,6 +596,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: false,
     goesBack: true,
     filesBack: false,
+    forks: true,
+    forksAtMessage: true,
+    forkCommand: "/fork",
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
     goesOnFromNotes: true,
@@ -624,6 +641,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: false,
     goesBack: false,
     filesBack: false,
+    forks: true,
+    forksAtMessage: false,
+    forkCommand: "/fork",
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
     goesOnFromNotes: true,
@@ -1002,6 +1022,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     by: null,
     serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
     serverSignInRefusal: null,
+    forkRefusal: null,
+    forked: new Map(),
     holdSteers: false,
     withdrawAnswer: null,
 
@@ -1011,6 +1033,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         throw new Error(`untrusted: ${folder} has not been trusted in claude yet`);
       if (fake.everyStart.has(folder) && !passes.delete(folder))
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
+      if (startOptions.fork !== undefined) return forkOf(startOptions);
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
@@ -2033,6 +2056,46 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     };
     sessions.get(id)!.heldReady = ready;
     return { id, sessionId, ...compactionOf(startOptions) };
+  }
+
+  /** Forks the conversation of the running session a start names, as the
+      core does: at rest only, where its harness forks, at a message only
+      where it forks there; the fork's transcript goes as far as the
+      message, and the start answers the fork's conversation. */
+  function forkOf(startOptions: IntegratedStartOptions): IntegratedStarted {
+    const from = startOptions.fork!;
+    const parent = live(from.run);
+    const why = unrested(parent);
+    if (why !== null) throw new Error(`it cannot fork now: ${why}`);
+    const product = harnessOf(parent.agent).product;
+    if (!parent.caps.forks) throw new Error(`${product} cannot fork a conversation`);
+    if (from.message !== undefined && !parent.caps.forksAtMessage)
+      throw new Error(`${product} forks a conversation only from its end`);
+    if (fake.forkRefusal !== null) throw new Error(fake.forkRefusal);
+    const conversation = conversationOf(parent);
+    if (conversation === null) throw new Error("there is nothing to fork yet");
+    const written = transcripts.get(conversation) ?? [];
+    const at =
+      from.message === undefined
+        ? written.length
+        : written.findIndex((item) => item.event.type === "message" && item.event.message === from.message);
+    if (at < 0) throw new Error(`No message found with message.uuid of: ${from.message}`);
+    const started = open({
+      ...startOptions,
+      agent: parent.agent,
+      project: parent.started.project,
+      cwd: parent.started.cwd,
+      session: undefined,
+      model: parent.settings.model ?? undefined,
+      mode: parent.settings.mode ?? undefined,
+      effort: parent.settings.effort ?? undefined,
+    });
+    const id = started.sessionId ?? sessions.get(started.id)!.heldReady!.sessionId;
+    transcripts.set(id, JSON.parse(JSON.stringify(written.slice(0, at))) as Written[]);
+    fake.forked.set(id, { from: conversation, message: from.message ?? null });
+    fake.calls.push({ method: "start", options: startOptions, id: started.id });
+    announce(started.id);
+    return { ...started, sessionId: id };
   }
 
   /** Where a start was given to compact, as the core answers it. */
