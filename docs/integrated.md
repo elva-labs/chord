@@ -590,7 +590,7 @@ the same way.
 
 | Command | What it does |
 | --- | --- |
-| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions. Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
+| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
 | Trust | Records that the user trusts the folder a session would run in. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
@@ -1185,6 +1185,46 @@ and the core answers a request for its points with none.
 For a session on another machine, the files a preview names and those put
 back have the host on their paths, and a session started again has the
 host on its id.
+
+## Forking
+
+A session at rest, as going back means it, can be forked: a new session
+goes on from its conversation, from the end or from before a message of the
+user's, and the conversation forked is left as it was. A fork is a start
+that names the running session to fork, by the id its start answered, and
+the message, if any. It runs on the model, the effort and the mode that
+session runs on now, under its account and in its folder. The start
+answers once the fork is ready, so a harness that refuses fails the start
+with its own words and nothing is left running. A session not at rest, a
+harness that cannot fork, a message for a harness that forks only at the
+end, a conversation the harness keeps nothing of yet, and the first message
+are refused before anything starts. The harness description says whether
+it forks, whether at a message too, and the command its own terminal forks
+with, `/branch` for Claude Code and `/fork` for Codex and Antigravity CLI.
+Chord forks only the conversations it runs.
+
+Claude Code forks by starting a run that resumes the conversation with
+`--fork-session` and an id of the core's choosing, so the fork writes a
+transcript of its own. From before a message it resumes at the entry going
+back to that message would start again from. A conversation held at a point
+it went back to forks from that point.
+
+Codex forks on the running session's own connection with `thread/fork`,
+which answers the new thread, and the fork's run takes it up. From before a
+message it keeps the turns up to the one before the turn the message began,
+what going back there would keep. Codex will not delete a thread whose
+forks still hold its history; deleting one says so, and Chord deletes none
+of the forks on its own.
+
+Antigravity CLI forks with ACP's `session/fork`, which names no point in
+the conversation, so it forks only from the end. Its fork takes the
+original's name, and like any new conversation it is listed by the harness
+once it has a turn.
+
+Where each fork came from is kept in the session store: the conversation
+it goes on from, when, and the message it was forked before, if any. The
+core alone writes it, as the fork starts, so both ends know of the fork
+after a restart.
 
 ## Account limits
 

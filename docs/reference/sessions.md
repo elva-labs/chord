@@ -1473,6 +1473,36 @@ it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
 
+A session at rest can also be forked, as [sessions in
+Chord](../integrated.md#forking) describes, where its harness forks: Fork
+in the row's menu, after Reopen in a terminal, and Fork this conversation
+in the palette for the session on screen fork from the end; Fork from
+here, shown before Go back to here on each of the user's messages but the
+first, and A new session from here, the second of the choices for a
+marked message, keyed 2, fork from before the message. Antigravity CLI
+forks only from the end, so it offers neither of the last two. While a
+turn runs or anything else keeps the session from being at rest, Fork in
+the menu is greyed and says why under it, such as Once the turn ends, and
+the palette and the messages offer none. A session in a terminal shows
+Fork greyed with its harness's own command under it, as Type /fork in its
+terminal, since Chord forks only the sessions it runs.
+
+The fork opens at once as a new row at the top of the project, selected,
+under the original's name with a small fork glyph before it, whose tooltip
+says what it was forked from. Its thread shows the conversation it goes on
+from, as far as the point forked, with a line there: `Forking from the end
+of` the original's name, or `Forking from before` the message, while the
+composer is dimmed and says Forking…. Once it is ready the line reads
+`Forked from` the original's name, or `Forked before` the message, with
+the time and Go to the original, and the composer takes messages. A fork
+from before a message has that message in its composer to edit, as going
+back leaves it, and the files are left as they are. The original's thread
+gains `Forked here` and the time at the point forked, with Go to the fork.
+Both lines come back after a restart. Where the harness refuses, no row is
+left: the original comes back on screen with a notice above its composer
+saying what the harness said and that the conversation is as it was, with
+Try again and Dismiss.
+
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
 comes from the session's events, never from the hooks or from output; the
