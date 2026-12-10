@@ -99,6 +99,7 @@ read_media
 read_page_file
 read_page_file_anyhow
 refresh_limits
+run_allow_round
 run_end
 run_state
 run_waive

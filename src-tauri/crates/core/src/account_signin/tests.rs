@@ -51,6 +51,10 @@ struct Behaviour {
     request_lifetime: u64,
     /// The error the authorize endpoint answers with, in place of a code.
     authorize_error: Option<&'static str>,
+    /// The GitHub user who signs in has no account: a request that names
+    /// its account is answered with `no_account`, and any other creates
+    /// the account as usual.
+    no_account: bool,
     /// Claims put over the ID token's.
     id_claims: Map<String, Value>,
     /// Claims put over the access token's.
@@ -72,6 +76,7 @@ impl Default for Behaviour {
             discovery: Map::new(),
             request_lifetime: 600,
             authorize_error: None,
+            no_account: false,
             id_claims: Map::new(),
             access_claims: Map::new(),
             refresh: RefreshAnswer::Rotate,
@@ -284,7 +289,12 @@ fn serve(mut stream: TcpStream, issuer: &str, state: &Mutex<FakeState>) {
                 return respond(&mut stream, 302, "Location: /expired\r\n", "");
             };
             let mut back = Url::parse(&form["redirect_uri"]).unwrap();
-            match state.behaviour.authorize_error {
+            let no_account = state.behaviour.no_account && form.contains_key("only_account");
+            match state
+                .behaviour
+                .authorize_error
+                .or(no_account.then_some("no_account"))
+            {
                 Some(error) => {
                     back.query_pairs_mut().append_pair("error", error);
                 }
@@ -719,7 +729,13 @@ fn a_sign_in_keeps_the_account_its_tokens_and_profile() {
     assert_eq!(pushed["code_challenge"].len(), 43);
     assert!(pushed["state"].len() >= 43 && pushed["nonce"].len() >= 43);
     assert_ne!(pushed["state"], pushed["nonce"]);
-    for absent in ["resource", "max_age", "device_token", "client_secret"] {
+    for absent in [
+        "resource",
+        "max_age",
+        "device_token",
+        "only_account",
+        "client_secret",
+    ] {
         assert!(!pushed.contains_key(absent), "{absent} was sent");
     }
     let redirect = Url::parse(&pushed["redirect_uri"]).unwrap();
@@ -791,6 +807,107 @@ fn a_sign_in_for_the_account_asked_is_kept() {
 
     assert_eq!(signed.account, account());
     assert!(machine.kept().is_some());
+}
+
+#[test]
+fn a_named_sign_in_sends_the_account_it_is_for() {
+    let machine = Machine::new();
+    let client = machine.client();
+    let options = SignInOptions {
+        only_account: Some(account()),
+        ..SignInOptions::default()
+    };
+
+    let mut browser = None;
+    client
+        .sign_in(&options, &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        })
+        .unwrap();
+    browser.unwrap().join().unwrap();
+
+    let pushed = machine.fake.seen(|seen| seen.pushed[0].clone());
+    assert_eq!(pushed["only_account"], account().to_string());
+}
+
+#[test]
+fn a_named_sign_in_by_a_github_user_with_no_account_is_another_account() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.fake.set(|b| b.no_account = true);
+    let options = SignInOptions {
+        max_age: Some(0),
+        only_account: Some(account()),
+        ..SignInOptions::default()
+    };
+
+    let mut browser = None;
+    let signed = client.sign_in(&options, &Cancel::new(), |link| {
+        browser = Some(browse(link))
+    });
+    let landed = browser.unwrap().join().unwrap();
+
+    assert_eq!(signed, Err(Error::OtherAccount));
+    assert_eq!(landed.location, Some(machine.page("unchanged")));
+    assert!(machine.kept().is_none(), "nothing of the sign-in is kept");
+    assert_eq!(machine.fake.seen(|seen| seen.codes.len()), 0);
+}
+
+#[test]
+fn every_error_of_a_named_sign_in_is_sent_to_unchanged() {
+    for error in ["access_denied", "server_error", "login_required"] {
+        let machine = Machine::new();
+        machine.fake.set(|b| b.authorize_error = Some(error));
+        let client = machine.client();
+        let options = SignInOptions {
+            only_account: Some(account()),
+            ..SignInOptions::default()
+        };
+
+        let mut browser = None;
+        let result = client.sign_in(&options, &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        });
+
+        assert!(result.is_err(), "{error}");
+        let landed = browser.unwrap().join().unwrap();
+        assert_eq!(landed.location, Some(machine.page("unchanged")), "{error}");
+        assert!(machine.kept().is_none());
+    }
+}
+
+#[test]
+fn the_errors_of_a_sign_in_that_names_none_are_sent_to_cancelled() {
+    for error in ["access_denied", "no_account", "server_error"] {
+        let machine = Machine::new();
+        machine.fake.set(|b| b.authorize_error = Some(error));
+        let client = machine.client();
+
+        let mut browser = None;
+        let result = client.sign_in(&SignInOptions::default(), &Cancel::new(), |link| {
+            browser = Some(browse(link))
+        });
+
+        assert!(result.is_err(), "{error}");
+        let landed = browser.unwrap().join().unwrap();
+        assert_eq!(landed.location, Some(machine.page("cancelled")), "{error}");
+    }
+}
+
+#[test]
+fn no_account_for_a_sign_in_that_names_none_stays_a_refusal() {
+    let machine = Machine::new();
+    let client = machine.client();
+    machine.fake.set(|b| b.authorize_error = Some("no_account"));
+
+    let mut browser = None;
+    let signed = client.sign_in(&SignInOptions::default(), &Cancel::new(), |link| {
+        browser = Some(browse(link))
+    });
+    browser.unwrap().join().unwrap();
+
+    assert_eq!(signed, Err(Error::Refused("no_account".into())));
+    assert!(machine.kept().is_none());
 }
 
 #[test]
