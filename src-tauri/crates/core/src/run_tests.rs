@@ -3593,7 +3593,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     assert_eq!(
         refused,
         format!(
-            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict. The user may allow it another round, or waive it.",
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict. The user may allow it another round, or waive it; the lead's next start of Reviewer asks the user about one gate that waits at a time.",
             tree_dir.display()
         )
     );
@@ -4858,7 +4858,7 @@ fn asking_again_in_an_allowed_round_waits_for_the_user_at_the_raised_limit() {
     assert!(gates[0].at_limit);
     assert_eq!(
         gates[0].reason,
-        "Reviewer asked for changes to the change 4 times, one in a round the user allowed; the gate waits for the user, who may allow another round or waive it"
+        "Reviewer asked for changes to the change 4 times, once in a round the user allowed; the gate waits for the user, who may allow another round or waive it"
     );
     assert!(given(home.path(), "rev", When::Change, true, "", None).is_err());
     allowed(home.path(), 1).unwrap();
@@ -4872,7 +4872,7 @@ fn asking_again_in_an_allowed_round_waits_for_the_user_at_the_raised_limit() {
     given(home.path(), "rev", When::Change, false, "No.", None).unwrap();
     assert!(reviewer(home.path())
         .reason
-        .contains("5 times, 2 in rounds the user allowed;"));
+        .contains("5 times, twice in rounds the user allowed;"));
 }
 
 #[test]
@@ -5034,6 +5034,70 @@ fn a_place_judged_no_more_carries_its_allowances_with_its_asks() {
 }
 
 #[test]
+fn one_click_that_reaches_a_place_twice_allows_it_one_round() {
+    let (home, dir) = started("allow-once", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["a"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &first.to_string_lossy()],
+    );
+    let trees = developers(home.path(), &dir, &["p", "q"]);
+    assert!(change_gate(home.path()).at_limit, "A's asks count in both");
+    assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[0].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert_eq!(
+        (gate.folders[0].allowed, gate.folders[0].at_limit),
+        (1, false),
+        "P's allowance carried to Q is the same click as Q's own"
+    );
+    asked_in(home.path(), &trees[1]).unwrap();
+    let gate = change_gate(home.path());
+    assert_eq!(
+        (gate.folders[0].asks, gate.allowed, gate.at_limit),
+        (ROUNDS + 1, 1, true),
+        "one click gives one round"
+    );
+    let _ = std::fs::remove_dir_all(&trees[1]);
+}
+
+#[test]
+fn two_clicks_at_once_allow_one_round() {
+    let (home, _dir) = at_the_limit("allow-race");
+    let seen = state(home.path(), "lead").unwrap().unwrap().seen();
+    let start = std::sync::Barrier::new(2);
+    let results: Vec<Result<Vec<Allowance>, String>> = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    allow_round(home.path(), "lead", 1, &seen)
+                })
+            })
+            .collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|done| done.is_ok()).count(), 1);
+    assert_eq!(
+        Runs::open(home.path())
+            .unwrap()
+            .allowances("lead")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(reviewer(home.path()).allowed, 1);
+}
+
+#[test]
 fn a_place_whose_last_verdict_approved_carries_no_allowance() {
     let (home, dir) = started("allow-carry-no", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let first = developers(home.path(), &dir, &["b"]).remove(0);
@@ -5120,8 +5184,8 @@ fn an_allowance_from_another_run_with_the_same_lead_raises_nothing() {
     // And one a build that does not know them left when it removed its run.
     runs.conn
         .execute(
-            "INSERT INTO allowed_rounds (lead, gate, folder, covers, at, run_at, who, time, touches)
-             VALUES ('gone', 1, NULL, '{}', 0, 0, 'Reviewer', 'change', NULL)",
+            "INSERT INTO allowed_rounds (lead, gate, folder, covers, at, grant_of, run_at, who, time, touches)
+             VALUES ('gone', 1, NULL, '{}', 0, 1, 0, 'Reviewer', 'change', NULL)",
             [],
         )
         .unwrap();
@@ -5171,5 +5235,39 @@ fn ordinals_read_as_places_in_a_series() {
     assert_eq!(
         read,
         ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd", "111th"]
+    );
+}
+
+#[test]
+fn the_gate_reasons_the_window_rewords_are_those_in_the_shared_fixture() {
+    let reason = |asks, allowed| {
+        judge(
+            "Reviewer",
+            "the change",
+            None,
+            |_| false,
+            asks,
+            ROUNDS,
+            allowed,
+        )
+        .2
+    };
+    let said = serde_json::json!({
+        "atLimit": reason(3, 0),
+        "allowedNext": reason(3, 1),
+        "raisedOnce": reason(4, 1),
+        "raisedTwice": reason(5, 2),
+        "raisedThrice": reason(6, 3),
+    });
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gate-reasons.json");
+    let written = serde_json::to_string_pretty(&said).unwrap() + "\n";
+    if std::env::var("CHORD_WRITE_FIXTURES").is_ok() {
+        std::fs::write(&file, &written).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap_or_default(),
+        written,
+        "the window rewords these reasons for the user (forYou in src/lib/runSteps.ts, tested in tests/unit/runSteps.test.ts); \
+         if the change is meant, rewrite the fixture with CHORD_WRITE_FIXTURES=1 and check the window's words"
     );
 }
