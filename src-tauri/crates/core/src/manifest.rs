@@ -586,6 +586,12 @@ impl Manifest {
                 SendNow::Interrupts
             },
             terminal_effort: self.terminal.effort.is_some(),
+            // A manifest says nothing of forking, so a conversation of an
+            // added harness is never forked in Chord and its terminal names
+            // no command for it.
+            forks: false,
+            forks_at_message: false,
+            fork_command: None,
             ..Caps::NONE
         }
     }

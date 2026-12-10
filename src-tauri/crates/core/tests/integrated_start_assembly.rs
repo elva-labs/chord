@@ -146,6 +146,7 @@ impl Bench {
             None,
             self.wrap_up_at.take(),
             None,
+            None,
         )?;
         self.starts += 1;
         Ok((started, self.recorded(self.starts)))

@@ -10,7 +10,8 @@
 //! line of text for the user. Neither ends the wait.
 //!
 //! The callback awaited sends the browser on to the issuer's `/signed-in`
-//! page, or to `/cancelled` when it carries an error. After the wait the
+//! page, or to `/cancelled` when it carries an error, or to `/unchanged` when
+//! the error answers a sign-in that names its account. After the wait the
 //! listener stays up for [`LINGER`] and sends any callback to
 //! `/not-waiting`.
 
@@ -46,6 +47,7 @@ pub(super) const LINGER: Duration = Duration::from_secs(60);
 pub(super) struct Pages {
     signed_in: String,
     cancelled: String,
+    unchanged: String,
     not_waiting: String,
 }
 
@@ -59,6 +61,7 @@ impl Pages {
         Pages {
             signed_in: page("/signed-in"),
             cancelled: page("/cancelled"),
+            unchanged: page("/unchanged"),
             not_waiting: page("/not-waiting"),
         }
     }
@@ -70,6 +73,9 @@ pub(super) struct Expected<'a> {
     pub issuer: &'a str,
     /// Whether the callback must carry `iss`.
     pub issuer_required: bool,
+    /// Whether the sign-in names its account, which sends every error to
+    /// the page that says nothing was changed.
+    pub named: bool,
 }
 
 /// What the awaited callback brought.
@@ -242,6 +248,7 @@ fn awaited<'p>(
         Some(answer) => {
             let page = match answer {
                 Answer::Code(_) => &pages.signed_in,
+                Answer::Denied | Answer::Error(_) if expected.named => &pages.unchanged,
                 Answer::Denied | Answer::Error(_) => &pages.cancelled,
             };
             (Reply::Redirect(page), Some(answer))
@@ -429,6 +436,7 @@ mod tests {
                 state: "state",
                 issuer: issuer.as_str(),
                 issuer_required: true,
+                named: false,
             };
             let deadline = Instant::now() + Duration::from_secs(60);
             let ended = loopback.wait(&expected, &Pages::new(&issuer), deadline, &cancel);
@@ -517,6 +525,7 @@ mod tests {
             state: "state",
             issuer: issuer.as_str(),
             issuer_required: true,
+            named: false,
         };
         let cancel = Cancel::new();
         let canceller = {

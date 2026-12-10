@@ -190,6 +190,9 @@ harness says; a manifest harness's are derived from its file, as
 | `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no | no |
 | `goesBack` | A conversation can go back to before a message of the user's. | Offers going back, and treats a conversation that cannot as one nothing can go back in. | yes | yes | no |
 | `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no | no |
+| `forks` | A conversation at rest can be forked from its end into a new session. | Offers Fork in a session's menu and the palette for a session in Chord, and greyed with `forkCommand` for one in a terminal. | yes | yes | yes |
+| `forksAtMessage` | A conversation can also be forked from before a message of the user's. | Offers Fork from here on a message and a new session among the ways to go back. | yes | yes | no |
+| `forkCommand` | What the user types in a terminal session to fork it there. Empty where it has none. | Says it under Fork, greyed, for a terminal session. | `/branch` | `/fork` | `/fork` |
 | `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no | no |
 | `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no | no |
 | `goesOnFromNotes` | Its records judge whether a conversation that rested cold and large goes on from its notes. | Asks, before the next message, whether the conversation goes on from its notes in a fresh one; one whose records cannot judge is always taken up whole. | yes | yes | yes |
@@ -216,6 +219,11 @@ harness says; a manifest harness's are derived from its file, as
 | `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
 | `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
+
+A harness a manifest describes, such as [Grok Build](grok.md), has the
+capabilities its manifest fills in and none of the others. A manifest says
+nothing of forking, so `forks` and `forksAtMessage` are false and
+`forkCommand` is empty for one.
 
 A capability that names a part is true exactly when the harness has the
 part, and one that needs a part is never true without it. The

@@ -66,6 +66,8 @@ impl ManifestHarness {
                     resume: true,
                     load: true,
                     close: true,
+                    // Its description offers no fork.
+                    fork: false,
                 },
                 meta: Meta {
                     system_prompt_append: None,

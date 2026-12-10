@@ -1105,7 +1105,15 @@ pub struct Launch<'a> {
     pub start_only: bool,
     /// For a resumed conversation, the entry of the agent's record it goes
     /// on from, leaving out everything after it; from its newest when None.
+    /// For a fork, the point of the conversation forked that the fork goes
+    /// on from, in the harness's own terms: an entry of its record, or the
+    /// last turn it keeps.
     pub resume_at: Option<&'a str>,
+    /// The conversation this one is a fork of: the session starts a new
+    /// conversation that goes on from it, as far as `resume_at` where given,
+    /// and leaves it as it was. `session` is then the fork's own id, for an
+    /// agent that takes one.
+    pub fork: Option<&'a str>,
     /// Whether the session starts reading only: the agent's own tools that
     /// change files are refused.
     pub reads_only: bool,
@@ -2550,7 +2558,8 @@ struct Machine {
     ready: Option<Sender<()>>,
     deadlines: Deadlines,
     ended: bool,
-    /// Why the process ended, where it ended badly by itself.
+    /// Why the process ended, where it ended badly by itself or the core
+    /// ended it for a reason of its own.
     said: Option<String>,
     /// The session is going back, from the moment it was found at rest to
     /// the answer: no message or compaction is taken meanwhile.
@@ -2848,6 +2857,7 @@ impl Live {
             // there a little later is asked to end. Nothing held is handed
             // over any more.
             if !self.stopping.swap(true, Ordering::SeqCst) {
+                machine.said.get_or_insert_with(|| message.clone());
                 out.push(Event::Error { kind, message });
                 self.writer.lock().expect("writer lock").take();
                 let kill = self.kill.lock().expect("kill lock").clone();
@@ -3423,9 +3433,15 @@ impl Live {
         }
     }
 
-    /// Ends the session for a reason the core gives, said once.
+    /// Ends the session for a reason the core gives, said once, and kept
+    /// as why it ended.
     fn abandon(&self, kind: ErrorKind, message: String) {
         if !self.stopping.swap(true, Ordering::SeqCst) {
+            self.machine
+                .lock()
+                .expect("machine lock")
+                .said
+                .get_or_insert_with(|| message.clone());
             self.fail(kind, message);
         }
         self.kill();
@@ -3539,7 +3555,13 @@ pub struct Sessions {
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
+    /// Why the sessions that ended last ended, newest last, for a wait on
+    /// one that ended before it was looked for.
+    last_words: Mutex<VecDeque<(String, String)>>,
 }
+
+/// How many of the sessions that ended last [`Sessions`] keeps why for.
+const LAST_WORDS: usize = 16;
 
 impl Sessions {
     /// Sessions that keep `deadlines` rather than the real ones.
@@ -3547,7 +3569,27 @@ impl Sessions {
         Self {
             inner: Mutex::default(),
             deadlines,
+            last_words: Mutex::default(),
         }
+    }
+
+    /// Keeps why a session ended, among the last few.
+    fn ended(&self, id: &str, said: String) {
+        let mut words = self.last_words.lock().expect("last words lock");
+        if words.len() == LAST_WORDS {
+            words.pop_front();
+        }
+        words.push_back((id.to_string(), said));
+    }
+
+    /// Why a session that is gone ended, where it is among the last few.
+    fn said_at_end(&self, id: &str) -> Option<String> {
+        let words = self.last_words.lock().expect("last words lock");
+        words
+            .iter()
+            .rev()
+            .find(|(ended, _)| ended == id)
+            .map(|(_, said)| said.clone())
     }
 
     fn get(&self, id: &str) -> Result<Arc<Live>, String> {
@@ -3695,6 +3737,8 @@ pub fn start(
                 .remove(&live.id);
             let said = tail.lock().expect("stderr lock").trim().to_string();
             finish(&live, name, status, said);
+            let last = live.machine.lock().expect("machine lock").said.clone();
+            sessions.ended(&live.id, last.unwrap_or_else(|| ENDED_AT_START.to_string()));
             let id = live.id.clone();
             let done = Arc::clone(&live);
             live.put(Out::Last(Box::new(move || {
@@ -4866,8 +4910,6 @@ pub fn rest(sessions: &Sessions, id: &str) -> Result<(), String> {
     }
 }
 
-/// The conversation a session is on, as the agent named it when it was
-/// ready.
 /// Whether a session's agent offers `command`, as it said when it was
 /// ready; None for a session not here or not ready, or whose agent named no
 /// commands.
@@ -4877,6 +4919,8 @@ pub fn offers(sessions: &Sessions, id: &str, command: &str) -> Option<bool> {
     machine.tracker.offers(command)
 }
 
+/// The conversation a session is on, as the agent named it when it was
+/// ready.
 pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
@@ -4884,6 +4928,14 @@ pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
         .tracker
         .conversation()
         .ok_or_else(|| "the agent is not ready yet".to_string())
+}
+
+/// The settings a session runs on now, as its events say them: those a
+/// session that goes on from it starts on.
+pub fn settings(sessions: &Sessions, id: &str) -> Result<Settings, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    Ok(machine.tracker.kept())
 }
 
 /// What putting the files back as they were before `message` would change,
@@ -5161,12 +5213,24 @@ fn up(
     }
 }
 
+/// Why a session that ended before it was ready ended, where it said
+/// nothing of it.
+const ENDED_AT_START: &str = "the agent ended as it started";
+
 /// Waits for a session just started to say it is ready, and answers the
 /// conversation it is on. Fails with why where it ended first, or did not
 /// say so in time.
-fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
+pub(crate) fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
     let Ok(live) = sessions.get(id) else {
-        return Err("the agent ended as it started".into());
+        // Gone already: why it ended is kept once its end is told.
+        let by = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < by {
+            if let Some(said) = sessions.said_at_end(id) {
+                return Err(said);
+            }
+            std::thread::sleep(POLL);
+        }
+        return Err(ENDED_AT_START.into());
     };
     let by = Instant::now() + live.deadlines.ready + Duration::from_secs(1);
     loop {
@@ -5179,7 +5243,7 @@ fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
                 return Err(machine
                     .said
                     .clone()
-                    .unwrap_or_else(|| "the agent ended as it started".into()));
+                    .unwrap_or_else(|| ENDED_AT_START.into()));
             }
         }
         if Instant::now() >= by {
@@ -7393,6 +7457,7 @@ pub(crate) mod tests {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -8197,6 +8262,7 @@ pub(crate) mod tests {
                         instructions: every.then_some("1. Direct the work.\n2. Report."),
                         start_only: every,
                         resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
+                        fork: None,
                         reads_only: every,
                         home: every.then_some(home.path()),
                         start: extras,

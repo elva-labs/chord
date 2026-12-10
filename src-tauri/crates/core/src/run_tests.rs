@@ -669,7 +669,7 @@ fn asking_for_changes_says_what_and_waits_for_the_user_after_its_rounds() {
     assert!(state_now.waits_for_the_user());
     assert_eq!(
         state_now.gates[0].reason,
-        "Reviewer asked for changes to the change 3 times; the gate waits for the user, who may waive it"
+        "Reviewer asked for changes to the change 3 times; the gate waits for the user, who may allow another round or waive it"
     );
     let refused = given(home.path(), "rev", When::Change, true, "", None).unwrap_err();
     assert!(refused.contains("waits for the user"), "{refused}");
@@ -3593,7 +3593,7 @@ fn a_gate_counts_its_rounds_in_each_folder_and_waits_for_the_user_only_where_it_
     assert_eq!(
         refused,
         format!(
-            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict.",
+            "Reviewer's gate asked for changes to the change in {} as many times as its rounds and waits for the user there, so it takes no verdict. The user may allow it another round, or waive it; the lead's next start of Reviewer asks the user about one gate that waits at a time.",
             tree_dir.display()
         )
     );
@@ -3730,16 +3730,26 @@ fn a_change_verdict_that_names_no_folder_counts_in_every_folder() {
 fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another() {
     let (home, dir) = started("keep-at-limit", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let trees = developers(home.path(), &dir, &["a", "b", "c"]);
-    for round in 1..ROUNDS {
-        write(&trees[0], "src/a.rs", &format!("// round {round}\n"));
-        asked_in(home.path(), &trees[0]).unwrap();
-    }
+    write(&trees[0], "src/a.rs", "// first\n");
+    asked_in(home.path(), &trees[0]).unwrap();
     given_in(home.path(), Some(&trees[0])).unwrap();
-    asked_in(home.path(), &trees[1]).unwrap();
+    // A's work set aside, so the gate judges C alone.
+    git(&trees[0], &["clean", "-fdq"]);
+    // B's asks, all after A's approval, carry to A and C once B is gone.
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
     git(
         &dir,
         &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
     );
+    // C's approval, in a round the user allowed there, came once they
+    // counted there, so they count there no more.
+    write(&trees[2], "src/c.rs", "// c\n");
+    allowed(home.path(), 1).unwrap();
+    given_in(home.path(), Some(&trees[2])).unwrap();
+    write(&trees[2], "src/c.rs", "// moved\n");
     write(&trees[0], "src/a.rs", "// renamed\n");
     let gate = change_gate(home.path());
     let standings: Vec<(Standing, u32, bool)> = gate
@@ -3751,7 +3761,7 @@ fn a_keep_is_refused_in_a_folder_at_its_limit_while_the_gate_goes_on_in_another(
         standings,
         [
             (Standing::OutOfDate, ROUNDS, true),
-            (Standing::Waiting, 1, false)
+            (Standing::OutOfDate, 0, false)
         ]
     );
     assert!(!gate.at_limit);
@@ -4448,26 +4458,308 @@ fn a_waiver_an_older_build_gives_after_a_scoped_one_is_the_one_read() {
 }
 
 #[test]
-fn a_gate_at_its_limit_whose_waiver_is_for_an_earlier_change_waits_for_the_user() {
+fn a_gate_waived_at_its_limit_counts_its_rounds_anew_on_the_next_change() {
     let (home, dir) = started("waive-at-limit", QUICK_FIX, &[("rev", "Reviewer", true)]);
     for round in 1..=ROUNDS {
         write(&dir, "src/main.rs", &format!("// round {round}\n"));
         given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
     }
     waived(home.path(), 1, "Good enough.").unwrap();
-    assert_eq!(reviewer(home.path()).standing, Standing::Waived);
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::Waived);
+    assert_eq!(gate.asks, ROUNDS, "the rounds that led to the waiver");
 
     write(&dir, "src/main.rs", "// after the waiver\n");
     let gate = reviewer(home.path());
     assert_eq!(gate.standing, Standing::Waiting, "{}", gate.reason);
-    assert!(gate.at_limit);
+    assert_eq!((gate.asks, gate.at_limit), (0, false));
+    assert!(gate.reason.starts_with(EARLIER), "{}", gate.reason);
+    given(home.path(), "rev", When::Change, false, "Tag it.", None).unwrap();
     assert_eq!(
-        gate.reason,
-        format!("{EARLIER}Reviewer asked for changes to the change 3 times; the gate waits for the user, who may waive it")
+        (reviewer(home.path()).asks, reviewer(home.path()).at_limit),
+        (1, false)
     );
-    assert!(!gate.verdict.unwrap().approved);
-    let refused = test_keep(home.path(), "lead", 1, None, "x", "A rename.").unwrap_err();
-    assert!(refused.contains("waits for the user"), "{refused}");
+    write(&dir, "src/main.rs", "// tagged\n");
+    given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::Approved, "{}", gate.reason);
+    assert_eq!(gate.asks, 1);
+}
+
+#[test]
+fn a_gate_approved_counts_its_rounds_anew_once_the_change_moves() {
+    let (home, dir) = started("approve-anew", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    for round in 1..ROUNDS {
+        write(&dir, "src/main.rs", &format!("// round {round}\n"));
+        given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+    }
+    write(&dir, "src/main.rs", "// fixed\n");
+    given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    let gate = reviewer(home.path());
+    assert_eq!(
+        (gate.standing, gate.asks),
+        (Standing::Approved, ROUNDS - 1),
+        "the rounds that led to it"
+    );
+
+    write(&dir, "src/main.rs", "// the next change\n");
+    let gate = reviewer(home.path());
+    assert_eq!(
+        (gate.standing, gate.asks, gate.at_limit),
+        (Standing::OutOfDate, 0, false)
+    );
+    // A whole new set of rounds, where the old count would stop at one.
+    for round in 1..=ROUNDS {
+        write(&dir, "src/main.rs", &format!("// next {round}\n"));
+        given(home.path(), "rev", When::Change, false, "Again.", None).unwrap();
+    }
+    let gate = reviewer(home.path());
+    assert_eq!((gate.asks, gate.at_limit), (ROUNDS, true));
+    assert!(given(home.path(), "rev", When::Change, true, "", None).is_err());
+}
+
+#[test]
+fn a_plan_gate_counts_its_rounds_anew_once_a_waiver_lapses() {
+    let (home, _dir) = started(
+        "plan-anew",
+        SHIP_WITH_CHECKS,
+        &[("sec", "Security reviewer", true)],
+    );
+    let gate = || standing(home.path(), "Security reviewer", When::Plan);
+    let id = gate().gate.id;
+    for round in 1..=ROUNDS {
+        plan(
+            home.path(),
+            "lead",
+            &format!("Add a login, take {round}."),
+            &[],
+        )
+        .unwrap();
+        given(home.path(), "sec", When::Plan, false, "Not yet.", None).unwrap();
+    }
+    assert!(gate().at_limit);
+    waived(home.path(), id, "Fine for now.").unwrap();
+    assert_eq!((gate().standing, gate().asks), (Standing::Waived, ROUNDS));
+    plan(home.path(), "lead", "Add a login and a logout.", &[]).unwrap();
+    let now = gate();
+    assert_eq!(
+        (now.standing, now.asks, now.at_limit),
+        (Standing::Waiting, 0, false),
+        "{}",
+        now.reason
+    );
+    given(home.path(), "sec", When::Plan, true, "", None).unwrap();
+    assert_eq!(gate().standing, Standing::Approved);
+}
+
+#[test]
+fn asks_before_a_pass_carry_to_no_other_place() {
+    let (home, dir) = started("pass-carry", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[0], "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[0]).unwrap();
+    }
+    allowed(home.path(), 1).unwrap();
+    waived(home.path(), 1, "Good enough.").unwrap();
+    write(&trees[0], "src/a.rs", "// after\n");
+    write(&trees[1], "src/b.rs", "// b\n");
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[0].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert_eq!(
+        (gate.folders[0].asks, gate.folders[0].allowed, gate.at_limit),
+        (0, 0, false),
+        "A's asks and its allowance came before the waiver that let it through"
+    );
+    let _ = std::fs::remove_dir_all(&trees[1]);
+}
+
+#[test]
+fn moving_work_into_a_place_approved_while_its_own_place_was_judged_keeps_its_rounds() {
+    let (home, dir) = started("pass-escape", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    write(&trees[0], "src/a.rs", "// a\n");
+    let gate = change_gate(home.path());
+    assert!(!gate.at_limit, "A goes on while B waits for the user");
+    // The approval of A covered A's work alone: B was judged on its own.
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "B's rounds came with its work, so the user decides"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
+fn a_second_approval_where_an_approval_stands_keeps_the_rounds_carried_there() {
+    let (home, dir) = started("pass-again", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    write(&trees[0], "src/a.rs", "// a\n");
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Approved, ROUNDS, false)],
+        "A's approval stands, so A is not at its limit"
+    );
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "an approval given past the limit counted none of B's asks"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
+fn an_approval_where_a_keep_stands_keeps_the_rounds_carried_there() {
+    let (home, dir) = started("pass-kept", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    write(&trees[0], "src/a.rs", "// a\n");
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// a, renamed\n");
+    test_keep(
+        home.path(),
+        "lead",
+        1,
+        Some(&trees[0]),
+        &read_now(home.path(), Some(&trees[0])),
+        "A rename.",
+    )
+    .unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Kept, ROUNDS, false)],
+        "the keep stands, so A is not at its limit"
+    );
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "an approval given past the limit counted none of B's asks"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
+fn an_earlier_waiver_of_a_place_still_starts_its_rounds_over_after_a_later_one() {
+    let (home, dir) = started("pass-earlier", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let p = developers(home.path(), &dir, &["p"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&p, "src/p.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &p).unwrap();
+    }
+    waived(home.path(), 1, "Good enough.").unwrap();
+    // P's work handed over: nothing changed there any longer.
+    git(&p, &["clean", "-fdq"]);
+    let q = developers(home.path(), &dir, &["q"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&q, "src/q.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &q).unwrap();
+    }
+    waived(home.path(), 1, "Q good enough.").unwrap();
+    write(&p, "src/p2.rs", "// next change in P\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Waiting, 0, false), (Standing::Waiting, 0, false)]
+    );
+    assert!(!gate.at_limit);
+    let _ = std::fs::remove_dir_all(&q);
+    let _ = std::fs::remove_dir_all(&p);
+}
+
+#[test]
+fn a_pass_an_earlier_chord_recorded_none_of_is_placed_by_its_time() {
+    let (home, dir) = started("pass-unrecorded", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let a = developers(home.path(), &dir, &["a"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&a, "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &a).unwrap();
+    }
+    waived(home.path(), 1, "Good enough.").unwrap();
+    let runs = Runs::open(home.path()).unwrap();
+    runs.conn.execute("DELETE FROM passes", []).unwrap();
+    // Its asks a second before it, as where a person waits between them.
+    runs.conn
+        .execute("UPDATE verdicts SET at = at - 1", [])
+        .unwrap();
+    let gate = change_gate(home.path());
+    assert_eq!(gate.standing, Standing::Waived);
+    assert_eq!(
+        gate.asks, ROUNDS,
+        "the waiver stands, so it shows its rounds"
+    );
+    write(&a, "src/a.rs", "// next\n");
+    let gate = change_gate(home.path());
+    assert_eq!((gate.asks, gate.at_limit), (0, false));
+    let _ = std::fs::remove_dir_all(&a);
 }
 
 #[test]
@@ -4788,4 +5080,487 @@ fn a_store_from_before_hand_overs_gains_them_and_an_old_runs_hand_over_holds_no_
         .query_row("SELECT COUNT(*) FROM handed_over", [], |row| row.get(0))
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// The user's allowance of another round of gate `gate` of the lead's run,
+/// given on what the run shows now.
+fn allowed(home: &Path, gate: i64) -> Result<Vec<Allowance>, String> {
+    let seen = state(home, "lead")?
+        .map(|now| now.seen())
+        .unwrap_or_default();
+    allow_round(home, "lead", gate, &seen)
+}
+
+/// Asks for changes to the change in the lead's folder as `token` as many
+/// times as the gate's rounds, the change moving before each.
+pub(crate) fn spend_rounds(home: &Path, token: &str) {
+    let dir = state(home, "lead").unwrap().unwrap().run.folder;
+    for round in 1..=ROUNDS {
+        write(&dir, "src/main.rs", &format!("// round {round}\n"));
+        given(home, token, When::Change, false, "Fix it.", None).unwrap();
+    }
+}
+
+/// The Reviewer's gate on the change of a quick fix, at its limit after
+/// asking for changes as many times as its rounds.
+fn at_the_limit(label: &str) -> (Scratch, Scratch) {
+    let (home, dir) = started(label, QUICK_FIX, &[("rev", "Reviewer", true)]);
+    for round in 1..=ROUNDS {
+        write(&dir, "src/main.rs", &format!("// round {round}\n"));
+        given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+    }
+    assert!(reviewer(home.path()).at_limit);
+    (home, dir)
+}
+
+#[test]
+fn an_allowed_round_takes_the_next_verdict_and_its_approval_passes_the_gate() {
+    let (home, dir) = at_the_limit("allow");
+    let given_now = allowed(home.path(), 1).unwrap();
+    assert_eq!(given_now.len(), 1);
+    assert!(same(given_now[0].folder.as_deref().unwrap(), &dir));
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::Waiting);
+    assert!(!gate.at_limit);
+    assert_eq!((gate.asks, gate.allowed), (ROUNDS, 1));
+    assert_eq!(gate.allowances.len(), 1);
+    assert_eq!(
+        gate.reason,
+        "the user allowed Reviewer a 4th round on the change"
+    );
+    assert_eq!(gate.folders[0].allowed, 1);
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert!(!now.waits_for_the_user());
+
+    write(&dir, "src/main.rs", "// fixed\n");
+    let gates = given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    assert_eq!(gates[0].standing, Standing::Approved, "no waiver needed");
+    let now = state(home.path(), "lead").unwrap().unwrap();
+    assert_eq!(now.handing_over_held(), None);
+    assert!(now.gates[0].waiver.is_none());
+}
+
+#[test]
+fn asking_again_in_an_allowed_round_waits_for_the_user_at_the_raised_limit() {
+    let (home, dir) = at_the_limit("allow-again");
+    allowed(home.path(), 1).unwrap();
+    write(&dir, "src/main.rs", "// round 4\n");
+    let gates = given(home.path(), "rev", When::Change, false, "Still not.", None).unwrap();
+    assert_eq!((gates[0].asks, gates[0].allowed), (ROUNDS + 1, 1));
+    assert!(gates[0].at_limit);
+    assert_eq!(
+        gates[0].reason,
+        "Reviewer asked for changes to the change 4 times, once in a round the user allowed; the gate waits for the user, who may allow another round or waive it"
+    );
+    assert!(given(home.path(), "rev", When::Change, true, "", None).is_err());
+    allowed(home.path(), 1).unwrap();
+    let gate = reviewer(home.path());
+    assert_eq!(gate.allowed, 2);
+    assert_eq!(
+        gate.reason,
+        "the user allowed Reviewer a 5th round on the change"
+    );
+    write(&dir, "src/main.rs", "// round 5\n");
+    given(home.path(), "rev", When::Change, false, "No.", None).unwrap();
+    assert!(reviewer(home.path())
+        .reason
+        .contains("5 times, twice in rounds the user allowed;"));
+}
+
+#[test]
+fn another_round_is_refused_where_the_gate_does_not_wait_for_the_user() {
+    let (home, dir) = started("allow-no", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "fn main() { a() }\n");
+    given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+    assert_eq!(
+        allowed(home.path(), 1).unwrap_err(),
+        "Reviewer's gate does not wait for the user, so it needs no other round: Reviewer asked for changes to the change."
+    );
+    assert!(allowed(home.path(), 9).is_err());
+    waived(home.path(), 1, "Checked it myself.").unwrap();
+    assert_eq!(
+        allowed(home.path(), 1).unwrap_err(),
+        "The user waived Reviewer's gate, so it needs no other round."
+    );
+    assert!(Runs::open(home.path())
+        .unwrap()
+        .allowances("lead")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn another_round_is_refused_when_the_work_moved_or_the_window_says_nothing_it_showed() {
+    let (home, dir) = at_the_limit("allow-seen");
+    let shown = state(home.path(), "lead").unwrap().unwrap().seen();
+    write(&dir, "src/main.rs", "// moved\n");
+    assert_eq!(
+        allow_round(home.path(), "lead", 1, &shown).unwrap_err(),
+        ROUND_WORK_CHANGED
+    );
+    assert_eq!(
+        allow_round(home.path(), "lead", 1, &Seen::default()).unwrap_err(),
+        ROUND_NOT_SHOWN
+    );
+    assert!(reviewer(home.path()).at_limit);
+    allowed(home.path(), 1).unwrap();
+    assert!(!reviewer(home.path()).at_limit);
+}
+
+#[test]
+fn an_allowance_stands_when_the_change_moves_after_it() {
+    let (home, dir) = at_the_limit("allow-moves");
+    let allowance = allowed(home.path(), 1).unwrap().remove(0);
+    write(
+        &dir,
+        "src/main.rs",
+        "// fixed after the round was allowed\n",
+    );
+    let gate = reviewer(home.path());
+    assert!(
+        !gate.at_limit,
+        "the round reads the change as it comes to be"
+    );
+    assert_eq!((gate.allowed, gate.allowed_at), (1, Some(allowance.at)));
+    given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    // An approval in the allowed round that goes out of date is asked
+    // again without the user, its rounds started over.
+    write(&dir, "src/main.rs", "// a later change\n");
+    let gate = reviewer(home.path());
+    assert_eq!(gate.standing, Standing::OutOfDate);
+    assert!(!gate.at_limit);
+    assert_eq!((gate.asks, gate.allowed, gate.allowed_at), (0, 0, None));
+    given(home.path(), "rev", When::Change, true, "", None).unwrap();
+    assert_eq!(reviewer(home.path()).standing, Standing::Approved);
+}
+
+#[test]
+fn another_round_raises_only_the_places_at_their_limit() {
+    let (home, dir) = started("allow-two", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let tree_dir = worktree(&dir, "work");
+    join(
+        home.path(),
+        "lead",
+        "dev",
+        "Developer",
+        &tree_dir,
+        None,
+        false,
+        "",
+    )
+    .unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    asked_in(home.path(), &dir).unwrap();
+    for round in 1..=ROUNDS {
+        write(&tree_dir, "src/main.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &tree_dir).unwrap();
+    }
+    let given_now = allowed(home.path(), 1).unwrap();
+    assert_eq!(given_now.len(), 1, "one place waits for the user");
+    assert!(same(given_now[0].folder.as_deref().unwrap(), &tree_dir));
+    let gate = change_gate(home.path());
+    let allowed_in: Vec<(u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.allowed, f.at_limit))
+        .collect();
+    assert_eq!(allowed_in, [(0, false), (1, false)]);
+    assert_eq!(gate.allowed, 1);
+    given_in(home.path(), Some(&tree_dir)).unwrap();
+    assert_eq!(
+        change_gate(home.path()).folders[1].standing,
+        Standing::Approved
+    );
+    let _ = std::fs::remove_dir_all(&tree_dir);
+}
+
+#[test]
+fn one_click_allows_a_round_in_every_place_the_gate_waits_in() {
+    let (home, dir) = started("allow-both", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    for round in 1..=ROUNDS {
+        for (tree_dir, name) in trees.iter().zip(["one", "two"]) {
+            write(
+                tree_dir,
+                &format!("src/{name}.rs"),
+                &format!("// {round}\n"),
+            );
+            asked_in(home.path(), tree_dir).unwrap();
+        }
+    }
+    assert!(change_gate(home.path()).at_limit);
+    assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+    let gate = change_gate(home.path());
+    assert!(gate.folders.iter().all(|f| f.allowed == 1 && !f.at_limit));
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_place_judged_no_more_carries_its_allowances_with_its_asks() {
+    let (home, dir) = started("allow-carry", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["b"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    allowed(home.path(), 1).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &first.to_string_lossy()],
+    );
+    let second = developers(home.path(), &dir, &["b2"]).remove(0);
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert_eq!(
+        (
+            gate.folders[0].asks,
+            gate.folders[0].allowed,
+            gate.folders[0].at_limit
+        ),
+        (ROUNDS, 1, false),
+        "the round allowed goes with the work as its rounds do"
+    );
+    given_in(home.path(), Some(&second)).unwrap();
+    let _ = std::fs::remove_dir_all(&second);
+}
+
+#[test]
+fn one_click_that_reaches_a_place_twice_allows_it_one_round() {
+    let (home, dir) = started("allow-once", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["a"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/a.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &first.to_string_lossy()],
+    );
+    let trees = developers(home.path(), &dir, &["p", "q"]);
+    assert!(change_gate(home.path()).at_limit, "A's asks count in both");
+    assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[0].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert_eq!(
+        (gate.folders[0].allowed, gate.folders[0].at_limit),
+        (1, false),
+        "P's allowance carried to Q is the same click as Q's own"
+    );
+    asked_in(home.path(), &trees[1]).unwrap();
+    let gate = change_gate(home.path());
+    assert_eq!(
+        (gate.folders[0].asks, gate.allowed, gate.at_limit),
+        (ROUNDS + 1, 1, true),
+        "one click gives one round"
+    );
+    let _ = std::fs::remove_dir_all(&trees[1]);
+}
+
+#[test]
+fn two_clicks_at_once_allow_one_round() {
+    let (home, _dir) = at_the_limit("allow-race");
+    let seen = state(home.path(), "lead").unwrap().unwrap().seen();
+    let start = std::sync::Barrier::new(2);
+    let results: Vec<Result<Vec<Allowance>, String>> = std::thread::scope(|scope| {
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    allow_round(home.path(), "lead", 1, &seen)
+                })
+            })
+            .collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|done| done.is_ok()).count(), 1);
+    assert_eq!(
+        Runs::open(home.path())
+            .unwrap()
+            .allowances("lead")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(reviewer(home.path()).allowed, 1);
+}
+
+#[test]
+fn a_place_whose_last_verdict_approved_carries_no_allowance() {
+    let (home, dir) = started("allow-carry-no", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let first = developers(home.path(), &dir, &["b"]).remove(0);
+    for round in 1..=ROUNDS {
+        write(&first, "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &first).unwrap();
+    }
+    allowed(home.path(), 1).unwrap();
+    given_in(home.path(), Some(&first)).unwrap();
+    std::fs::remove_file(first.join("src/b.rs")).unwrap();
+    write(&dir, "src/main.rs", "fn main() { lead() }\n");
+    let gate = change_gate(home.path());
+    assert_eq!(gate.folders.len(), 1);
+    assert!(same(&gate.folders[0].folder, &dir));
+    assert_eq!((gate.folders[0].asks, gate.folders[0].allowed), (0, 0));
+    let _ = std::fs::remove_dir_all(&first);
+}
+
+#[test]
+fn another_round_on_the_plan_raises_the_plans_limit() {
+    let (home, _dir) = started(
+        "allow-plan",
+        SHIP_WITH_CHECKS,
+        &[("sec", "Security reviewer", true)],
+    );
+    let id = standing(home.path(), "Security reviewer", When::Plan)
+        .gate
+        .id;
+    for round in 1..=ROUNDS {
+        plan(
+            home.path(),
+            "lead",
+            &format!("Add a login, take {round}."),
+            &[],
+        )
+        .unwrap();
+        given(home.path(), "sec", When::Plan, false, "Not yet.", None).unwrap();
+    }
+    assert!(standing(home.path(), "Security reviewer", When::Plan).at_limit);
+    let given_now = allowed(home.path(), id).unwrap();
+    assert_eq!(given_now.len(), 1);
+    assert_eq!(given_now[0].folder, None);
+    let gate = standing(home.path(), "Security reviewer", When::Plan);
+    assert!(!gate.at_limit);
+    assert_eq!(gate.allowed, 1);
+    assert_eq!(
+        gate.reason,
+        "the user allowed Security reviewer a 4th round on the plan"
+    );
+    plan(home.path(), "lead", "Add a login, done right.", &[]).unwrap();
+    given(home.path(), "sec", When::Plan, true, "", None).unwrap();
+    assert_eq!(
+        standing(home.path(), "Security reviewer", When::Plan).standing,
+        Standing::Approved
+    );
+}
+
+#[test]
+fn an_ended_run_started_again_loses_its_allowances() {
+    let (home, dir) = at_the_limit("allow-end");
+    allowed(home.path(), 1).unwrap();
+    assert!(end(home.path(), "lead").unwrap());
+    test_begin(home.path(), "lead", &team(QUICK_FIX), &dir).unwrap();
+    assert!(Runs::open(home.path())
+        .unwrap()
+        .allowances("lead")
+        .unwrap()
+        .is_empty());
+    assert!(reviewer(home.path()).at_limit);
+}
+
+#[test]
+fn an_allowance_from_another_run_with_the_same_lead_raises_nothing() {
+    let (home, _dir) = at_the_limit("allow-stale");
+    allowed(home.path(), 1).unwrap();
+    let runs = Runs::open(home.path()).unwrap();
+    // One a build that does not know allowances left behind, bound to a
+    // run the lead began earlier.
+    runs.conn
+        .execute("UPDATE allowed_rounds SET run_at = run_at - 1", [])
+        .unwrap();
+    assert!(runs.allowances("lead").unwrap().is_empty());
+    assert!(reviewer(home.path()).at_limit);
+    // And one a build that does not know them left when it removed its run.
+    runs.conn
+        .execute(
+            "INSERT INTO allowed_rounds (lead, gate, folder, covers, at, grant_of, run_at, who, time, touches)
+             VALUES ('gone', 1, NULL, '{}', 0, 1, 0, 'Reviewer', 'change', NULL)",
+            [],
+        )
+        .unwrap();
+    assert!(!end(home.path(), "nobody").unwrap());
+    let count: i64 = runs
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM allowed_rounds WHERE lead = 'gone'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "pruned with no run to hold");
+}
+
+#[test]
+fn a_store_from_before_allowances_opens_and_reads_as_it_did() {
+    let (home, dir) = at_the_limit("allow-old");
+    allowed(home.path(), 1).unwrap();
+    let file = folder(home.path()).join(FILE);
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch("DROP INDEX allowed_rounds_by_gate; DROP TABLE allowed_rounds")
+        .unwrap();
+    let gate = reviewer(home.path());
+    assert!(
+        gate.at_limit,
+        "as a build that knows nothing of allowances reads it"
+    );
+    assert_eq!(gate.allowed, 0);
+    let version: i64 = Connection::open(&file)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1, "an older build still opens the store");
+    allowed(home.path(), 1).unwrap();
+    write(&dir, "src/main.rs", "// fixed\n");
+    given(home.path(), "rev", When::Change, true, "", None).unwrap();
+}
+
+#[test]
+fn ordinals_read_as_places_in_a_series() {
+    let read: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 103, 111]
+        .into_iter()
+        .map(ordinal)
+        .collect();
+    assert_eq!(
+        read,
+        ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "103rd", "111th"]
+    );
+}
+
+#[test]
+fn the_gate_reasons_the_window_rewords_are_those_in_the_shared_fixture() {
+    let reason = |asks, allowed| {
+        judge(
+            "Reviewer",
+            "the change",
+            None,
+            |_| false,
+            asks,
+            ROUNDS,
+            allowed,
+        )
+        .2
+    };
+    let said = serde_json::json!({
+        "atLimit": reason(3, 0),
+        "allowedNext": reason(3, 1),
+        "raisedOnce": reason(4, 1),
+        "raisedTwice": reason(5, 2),
+        "raisedThrice": reason(6, 3),
+    });
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gate-reasons.json");
+    let written = serde_json::to_string_pretty(&said).unwrap() + "\n";
+    if std::env::var("CHORD_WRITE_FIXTURES").is_ok() {
+        std::fs::write(&file, &written).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap_or_default(),
+        written,
+        "the window rewords these reasons for the user (forYou in src/lib/runSteps.ts, tested in tests/unit/runSteps.test.ts); \
+         if the change is meant, rewrite the fixture with CHORD_WRITE_FIXTURES=1 and check the window's words"
+    );
 }

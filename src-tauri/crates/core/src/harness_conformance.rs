@@ -251,6 +251,7 @@ fn parts(registry: &Registry) -> Vec<String> {
         check(!caps.acp || conversation, "speaks ACP with no conversation");
         for (cap, name) in [
             (caps.goes_back, "goes_back"),
+            (caps.forks, "forks"),
             (caps.goes_on_after_limit, "goes_on_after_limit"),
             (caps.commands, "commands"),
             (caps.compacts_when_asked, "compacts_when_asked"),
@@ -278,6 +279,10 @@ fn parts(registry: &Registry) -> Vec<String> {
         check(
             !caps.files_back || caps.goes_back,
             "puts files back with no going back",
+        );
+        check(
+            !caps.forks_at_message || (caps.forks && caps.goes_back),
+            "forks at a message it cannot go back to, or forks at a message and not at the end",
         );
         check(
             !caps.restarts_on_going_back || caps.goes_back || caps.goes_on_after_limit,
@@ -722,6 +727,7 @@ fn conversation(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &own,

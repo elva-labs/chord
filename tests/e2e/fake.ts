@@ -628,6 +628,29 @@ export async function installFakeCore(
       // makes as a session, by its id, reaches the window as that
       // session's tools make it, by its token.
       const tokens: Record<string, string> = {};
+
+      // Forks that have said nothing yet, by their run, with where they came
+      // from: the core keeps one in the session store with its first
+      // message, command or review.
+      const unsaidForks = new Map<
+        string,
+        { project: string; id: string; from: string; message: string | null; at: number }
+      >();
+      const forkSaid = (run: string) => {
+        const fork = unsaidForks.get(run);
+        if (fork === undefined) return;
+        unsaidForks.delete(run);
+        const res = readSessionStore(fork.project);
+        if (!res.found || res.unreadable) return;
+        const data = res.data as ReturnType<typeof emptySessions> & { forks?: Record<string, unknown> };
+        data.forks = {
+          ...data.forks,
+          [fork.id]: { from: fork.from, at: fork.at, ...(fork.message === null ? {} : { message: fork.message }) },
+        };
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(fork.project), JSON.stringify(data));
+        emitSessionStore(fork.project, data);
+      };
       const named = <T extends { session?: string | null }>(request: T): T =>
         typeof request.session === "string" && tokens[request.session] !== undefined
           ? { ...request, session: tokens[request.session] }
@@ -1615,6 +1638,11 @@ export async function installFakeCore(
           );
           const id = started.sessionId ?? (ready?.type === "ready" ? ready.sessionId : null);
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
+          // The core keeps where a fork came from in the session store once
+          // something is said in it.
+          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          if (id !== null && forked !== undefined)
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
@@ -1627,17 +1655,27 @@ export async function installFakeCore(
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
           answering?: string[],
-        ) => integrated().send(id, message, text, images, answering),
+        ) => {
+          const sent = integrated().send(id, message, text, images, answering);
+          forkSaid(id);
+          return sent;
+        },
         integratedInterrupt: async (id: string) => integrated().interrupt(id),
         integratedSendNow: async (id: string) => integrated().sendNow(id),
         integratedWithdraw: async (id: string, message: string) => integrated().withdraw(id, message),
-        integratedRun: async (id: string, command: string, text: string, offered?: boolean) =>
-          integrated().run(id, command, text, offered),
+        integratedRun: async (id: string, command: string, text: string, offered?: boolean) => {
+          const ran = integrated().run(id, command, text, offered);
+          forkSaid(id);
+          return ran;
+        },
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
-        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) =>
-          integrated().review(id, target),
+        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => {
+          const asked = integrated().review(id, target);
+          forkSaid(id);
+          return asked;
+        },
         integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
@@ -2485,6 +2523,61 @@ export async function installFakeCore(
           const count = `Gates ${needed.length - open.length} of ${needed.length}`;
           run.line = open.length === 0 ? count : `${count} · ${open[0].reason}`;
           return waiver;
+        },
+        runAllowRound: async (_project: string, token: string, gate: number, seen: unknown) => {
+          const w = window as unknown as {
+            __runs?: Record<string, unknown>;
+            __allowed?: { token: string; gate: number }[];
+            __allowRoundFails?: string;
+            __allowRoundTakes?: number;
+          };
+          if (w.__allowRoundTakes !== undefined) await new Promise((done) => setTimeout(done, w.__allowRoundTakes));
+          if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
+          if (w.__allowRoundFails !== undefined) throw new Error(w.__allowRoundFails);
+          type Shown = {
+            plan: { hash: string } | null;
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
+          };
+          const now = w.__runs[token] as Shown;
+          const showing = {
+            plan: now.plan?.hash ?? null,
+            changes: now.places.map((place) => ({
+              folder: place.folder,
+              change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
+            })),
+          };
+          if (JSON.stringify(showing) !== JSON.stringify(seen))
+            throw new Error(
+              "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.",
+            );
+          // The gate stands as the core would have it: its limit raised by
+          // one, so it takes a verdict again.
+          type Held = {
+            gate: { id: number; who: string; when: string; rounds: number };
+            atLimit: boolean;
+            asks: number;
+            allowed?: number;
+            allowances?: { gate: number; folder: string | null; at: number }[];
+            reason: string;
+          };
+          const run = w.__runs[token] as { gates: Held[]; waitsForTheUser: boolean };
+          const held = run.gates.find((one) => one.gate.id === gate);
+          if (held === undefined) throw new Error(`The run has no gate ${gate}.`);
+          if (!held.atLimit) throw new Error(`${held.gate.who}'s gate does not wait for the user, so it needs no other round: ${held.reason}.`);
+          (w.__allowed ??= []).push({ token, gate });
+          const allowance = { gate, folder: held.gate.when === "plan" ? null : now.places[0]?.folder ?? null, at: Math.floor(Date.now() / 1000) };
+          const next = held.asks + 1;
+          const nth = `${next}${next % 10 === 1 && next % 100 !== 11 ? "st" : next % 10 === 2 && next % 100 !== 12 ? "nd" : next % 10 === 3 && next % 100 !== 13 ? "rd" : "th"}`;
+          Object.assign(held, {
+            atLimit: false,
+            allowed: (held.allowed ?? 0) + 1,
+            allowedAt: allowance.at,
+            allowances: [...(held.allowances ?? []), allowance],
+            reason: `the user allowed ${held.gate.who} a ${nth} round on the ${held.gate.when}`,
+          });
+          run.waitsForTheUser = false;
+          return [allowance];
         },
         onRunChanged: async (handler: (changed: { lead: string }) => void) => {
           (window as unknown as Record<string, unknown>).__runChanged = handler;
