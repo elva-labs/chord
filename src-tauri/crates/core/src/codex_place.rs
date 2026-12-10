@@ -143,7 +143,7 @@ const STILL_FORKED: &str = "forked history still references it";
 /// Why a Codex conversation with forks is not deleted: Codex keeps it for
 /// them, and Chord deletes none of them on its own.
 pub(crate) const HAS_FORKS: &str =
-    "Codex keeps a conversation while it has forks. Delete its forks first, or close it instead.";
+    "Codex keeps a conversation while it has forks, so it was not forgotten. Delete its forks first.";
 
 pub(crate) fn place(
     ctx: &CarryCtx,

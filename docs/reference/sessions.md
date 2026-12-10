@@ -1484,10 +1484,11 @@ marked message, keyed 2, fork from before the message. Antigravity CLI
 forks only from the end, so it offers neither of the last two. While a
 turn runs or anything else keeps the session from being at rest, Fork in
 the menu is greyed and says why under it, such as Once the turn ends, and
-the palette and the messages offer none. So it is, as Once something is
-said, in a conversation that holds no message of the user's yet. A session in a terminal shows
-Fork greyed with its harness's own command under it, as Type /fork in its
-terminal, since Chord forks only the sessions it runs.
+the palette and the messages offer none. In a conversation that holds no
+message of the user's yet, Fork is greyed the same way, with Once
+something is said. A session in a terminal shows Fork greyed with its
+harness's own command under it, as Type /fork in its terminal, since
+Chord forks only the sessions it runs.
 
 The fork opens at once as a new row at the top of the project, selected,
 under the original's name with a small fork glyph before it, whose tooltip

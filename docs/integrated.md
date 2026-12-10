@@ -1196,10 +1196,10 @@ the message, if any. It runs on the model, the effort and the mode that
 session runs on now, under its account and in its folder. The start
 answers once the fork is ready, so a harness that refuses fails the start
 saying why, in Chord's words around any of the harness's own, and nothing
-is left running. A session not at rest, a
-harness that cannot fork, a message for a harness that forks only at the
-end, a conversation the harness keeps nothing of yet, and the first message
-are refused before anything starts. The harness description says whether
+is left running. A session not at rest, a harness that cannot fork, a
+message for a harness that forks only at the end, a conversation the
+harness keeps nothing of yet, and the first message are refused before
+anything starts. The harness description says whether
 it forks, whether at a message too, and the command its own terminal forks
 with, `/branch` for Claude Code and `/fork` for Codex and Antigravity CLI.
 Chord forks only the conversations it runs.
