@@ -1,6 +1,7 @@
 export { revealed, shown } from "$lib/unseen";
 import { shown } from "$lib/unseen";
 import { spoken } from "$lib/instructions";
+import { namesSaid } from "$lib/secretText";
 import { EARLIER_SERVER_NAMES } from "$lib/migrate";
 import type {
   IntegratedEventBody,
@@ -273,6 +274,17 @@ export interface Phrase {
   quoted?: boolean;
   /** The app's own words after the thing: how many more there are. */
   tail?: string;
+  /** The secrets the call uses, by name, after the thing: each group with
+      the app's words before and after it, as "with" DB_PASSWORD "in its
+      environment". The names are drawn as pills. */
+  secrets?: SecretUse[];
+}
+
+/** Secrets a call uses one way, and the app's words around them. */
+export interface SecretUse {
+  before: string;
+  names: string[];
+  after: string;
 }
 
 export type Piece = string | { name: string };
@@ -281,7 +293,44 @@ export type Piece = string | { name: string };
 export function phraseText(phrase: Phrase): string {
   const lead = phrase.lead.map((piece) => (typeof piece === "string" ? piece : piece.name)).join("");
   const thing = phrase.object === null ? "" : ` ${phrase.quoted ? `“${phrase.object}”` : phrase.object}`;
-  return `${lead}${thing}${phrase.tail === undefined ? "" : ` ${phrase.tail}`}`;
+  const secrets = (phrase.secrets ?? [])
+    .map((use) => [use.before, namesSaid(use.names), use.after].filter((words) => words !== "").join(" "))
+    .map((words) => ` ${words}`)
+    .join("");
+  return `${lead}${thing}${secrets}${phrase.tail === undefined ? "" : ` ${phrase.tail}`}`;
+}
+
+/** The names a list in a call's input gives, and one name alone as one. */
+function namesIn(input: unknown, key: string): string[] {
+  if (input === null || typeof input !== "object") return [];
+  const value = (input as Record<string, unknown>)[key];
+  const listed = Array.isArray(value) ? value : [value];
+  return listed.filter((name): name is string => typeof name === "string" && name !== "");
+}
+
+/** How a `secret_run` call uses its secrets: in its command's environment,
+    on its standard input, and for an SSH password, each said once in that
+    order, joined by "with" then "and". */
+export function secretUses(input: unknown): SecretUse[] {
+  const ways: [string[], string][] = [
+    [namesIn(input, "env"), "in its environment"],
+    [namesIn(input, "stdin"), "on stdin"],
+    [namesIn(input, "askpass"), "for the SSH password"],
+  ];
+  return ways
+    .filter(([names]) => names.length > 0)
+    .map(([names, after], at) => ({ before: at === 0 ? "with" : "and", names, after }));
+}
+
+/** Every secret a call of Chord's secret tools names, for drawing its
+    output's `[NAME]` marks. None for any other call. */
+export function secretsNamed(call: ToolCall): string[] {
+  const named = call.tool === "mcp" ? mcpName(call.name) : null;
+  if (named === null || !isOwn(named.server)) return [];
+  const input = call.inputDone ? call.input : partialInput(call.inputText);
+  if (named.tool === "secret_run") return secretUses(input).flatMap((use) => use.names);
+  if (named.tool === "secret_ask") return namesIn(input, "name");
+  return [];
 }
 
 /** The name an MCP server is called by in a phrase: the workbench's own
@@ -459,6 +508,17 @@ function workbenchPhrase(
       return say("Listing the open tabs", "Listed the open tabs", "list the open tabs");
     case "browser_close":
       return say("Closing a tab", "Closed a tab", "close a tab");
+    case "secret_ask": {
+      const asked = field(input, "name");
+      return asked === null
+        ? say("Asking for a secret", "Asked for a secret", "ask for a secret")
+        : { ...say("Asking for", "Asked for", "ask for"), secrets: [{ before: "", names: [asked], after: "" }] };
+    }
+    case "secret_run": {
+      const ran = say("Running", "Ran", "run", firstLine(field(input, "command")));
+      const uses = secretUses(input);
+      return uses.length === 0 ? ran : { ...ran, secrets: uses };
+    }
     case "settings":
       return say("Reading Chord's settings", "Read Chord's settings", "read Chord's settings");
     case "settings_change":

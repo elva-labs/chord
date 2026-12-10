@@ -20,6 +20,7 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { hostOf, machineName } from "$lib/remote.svelte";
+import { machineBack } from "$lib/secrets.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -307,6 +308,7 @@ export function heardState(news: RemoteState) {
     or ends. What has no events to replay is read again either way. */
 function back(news: Extract<RemoteState, { state: "connected" }>) {
   const host = news.host;
+  machineBack(host);
   const on = (path: string) => hostOf(path) === host;
   for (const id of news.ended) {
     const row = sessions.all.find((session) => session.ptyId === id);

@@ -28,6 +28,9 @@
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
+  import SecretAsk from "$lib/components/SecretAsk.svelte";
+  import { followSecrets, secrets } from "$lib/secrets.svelte";
+  import { secretDockedIn } from "$lib/docked.svelte";
   import UserStyles from "$lib/components/UserStyles.svelte";
   import ImageMenu from "$lib/components/ImageMenu.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
@@ -385,6 +388,8 @@
     // A machine's connection going away ends nothing there: its rows wait
     // dimmed for it to come back.
     void followReconnect().then((unlisten) => offs.push(unlisten));
+    // An agent's ask for a secret, and the names each session holds.
+    void followSecrets().then((unlisten) => offs.push(unlisten));
     void loadOrchestratorFolder().then(settleFolder);
     void loadChats().then((dir) => {
       if (dir !== null) void loadHistory(dir);
@@ -799,7 +804,8 @@
       resume.open ||
       pluginSections.pending !== null ||
       conductor.asking !== null ||
-      settingsAsk.asking !== null
+      settingsAsk.asking !== null ||
+      secrets.asks.some((ask) => secretDockedIn(ask) === null)
     );
   }
 
@@ -1346,6 +1352,9 @@
 {/if}
 {#if conductor.asking !== null}
   <ConductAsk />
+{/if}
+{#if secrets.asks.length > 0}
+  <SecretAsk />
 {/if}
 {#if joiningShown(chordAccount.overview)}
   <JoinAccount />

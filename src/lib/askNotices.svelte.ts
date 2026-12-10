@@ -6,6 +6,7 @@ import { tell, titleFor, untell } from "$lib/notify.svelte";
 import { byToken, runningByToken, sessions, type Session } from "$lib/sessions.svelte";
 import { settingsAsk, type Ask as SettingsAsk } from "$lib/settingsTools.svelte";
 import { asks, phraseText } from "$lib/thread";
+import { askerName, secrets, type SecretAsk } from "$lib/secrets.svelte";
 import { shown } from "$lib/unseen";
 import { projectLabel } from "$lib/workspace.svelte";
 
@@ -16,9 +17,10 @@ import { projectLabel } from "$lib/workspace.svelte";
  * Every question an integrated session's agent puts, a permission or a
  * question of its own, those of the sessions another started included; the
  * workbench's question when a session wants to start another, or another
- * round of a review; and an agent's change to the settings. A question
- * answered without the user, by a standing answer or the agent's own
- * rules, never waits here, so it is never told of.
+ * round of a review; an agent's change to the settings; and an agent's
+ * ask for a secret. A question answered without the user, by a standing
+ * answer or the agent's own rules, never waits here, so it is never told
+ * of.
  *
  * Each is told of once, when it comes while the window is in the
  * background, by which session asks and what for, and a click on it goes
@@ -55,6 +57,7 @@ export function openAsks(): Waiting[] {
   }
   if (conductor.asking !== null) out.push(fromConduct(conductor.asking));
   if (settingsAsk.asking !== null) out.push(fromSettings(settingsAsk.asking));
+  for (const ask of secrets.asks) out.push(fromSecret(ask));
   return out;
 }
 
@@ -181,6 +184,18 @@ function fromSettings(ask: SettingsAsk): Waiting {
           : "Wants to change a harness",
     ),
     at: null,
+  };
+}
+
+/** An ask for a secret, by its name alone: the agent's reason is its own
+    words, which a notification does not carry. */
+function fromSecret(ask: SecretAsk): Waiting {
+  const row = byToken(ask.request.session);
+  return {
+    name: JSON.stringify(["secret", ask.request.id]),
+    title: row === null ? askerName(ask) : titleFor(row),
+    body: line(`Asks for the secret ${ask.request.name}`),
+    at: row === null ? null : row.key,
   };
 }
 

@@ -100,6 +100,8 @@
     resumesWords,
   } from "$lib/autoResume.svelte";
   import { byKey } from "$lib/sessions.svelte";
+  import { heldBy, routeOf } from "$lib/secrets.svelte";
+  import { hasPlaceholder, placeholderPieces, swappedWords } from "$lib/secretText";
   import { profileOf } from "$lib/codexProfiles.svelte";
   import ChoiceMenu from "../ChoiceMenu.svelte";
   import CompletionMenu, { rowId } from "./CompletionMenu.svelte";
@@ -541,6 +543,66 @@
   /** Something about a file that did not go in: said under the field until
       the message is sent or something else is said. */
   let notice = $state<string | null>(null);
+
+  /** The session holds secrets: a value of one pasted or written here is
+      swapped for its name before it goes. */
+  let holdsSecrets = $derived(heldBy(byKey(sessionKey)?.token ?? null).length > 0);
+  /** The names whose values were swapped out of the message, said under
+      it while it holds their placeholders. */
+  let swapped = $state<string[] | null>(null);
+  /** The message as last checked for held values, which goes as it is. */
+  let checked: string | null = null;
+  $effect(() => {
+    if (swapped !== null && !hasPlaceholder(link.draft)) swapped = null;
+  });
+
+  /** Asks the core for the text with every value the session holds put
+      as its name; null where it could not be asked. */
+  async function swapOut(text: string): Promise<{ text: string; names: string[] } | null> {
+    const row = byKey(sessionKey);
+    if (row === null) return null;
+    try {
+      return await core().secretSwap(routeOf(row), row.token, text);
+    } catch {
+      return null;
+    }
+  }
+
+  function sawSwapped(names: string[]) {
+    if (names.length > 0) swapped = [...new Set([...(swapped ?? []), ...names])].sort();
+  }
+
+  /** Text pasted while the session holds secrets goes in as the core gives
+      it back: any value it holds as its name. */
+  async function pasteChecked(text: string, from: number, to: number, before: string) {
+    const result = await swapOut(text);
+    if (result === null) {
+      notice = "Chord could not check what you pasted for a secret it holds, so it was not pasted.";
+      return;
+    }
+    if (link.draft === before) edit(from, to, result.text);
+    else if (field !== null) edit(field.selectionStart, field.selectionEnd, result.text);
+    else link.draft += result.text;
+    sawSwapped(result.names);
+  }
+
+  /** The message is checked for held values before it goes; true once it
+      may go as it is now. */
+  async function checkDraft(draft: string): Promise<boolean> {
+    const result = await swapOut(draft);
+    if (result === null) {
+      notice = "Chord could not check the message for a secret it holds, so it was not sent.";
+      return false;
+    }
+    if (link.draft !== draft) return false;
+    if (result.names.length > 0) {
+      link.draft = result.text;
+      sawSwapped(result.names);
+    }
+    checked = link.draft;
+    return true;
+  }
+
   let mword = $derived.by(() => {
     if (root === null || !focused || composing || word !== null || dismissed === link.draft || shell !== null)
       return null;
@@ -667,7 +729,9 @@
       command: then the text is drawn behind it, the mentions or the
       command's `!` in the accent, and the field's own is clear. While an
       input method composes, the field draws. */
-  let drawn = $derived((spans.length > 0 || mword !== null || shell !== null) && !composing);
+  let drawn = $derived(
+    (spans.length > 0 || mword !== null || shell !== null || hasPlaceholder(link.draft)) && !composing,
+  );
   /** What the text behind the field draws in the accent: the picked
       mentions, and the `@` word being typed. */
   let accented = $derived(
@@ -897,6 +961,13 @@
     const judged = again && heldJudged;
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
+    // A value the session holds never goes as it is, typed or pasted.
+    if (holdsSecrets && checked !== link.draft) {
+      void checkDraft(link.draft).then((ok) => {
+        if (ok) submit(again);
+      });
+      return true;
+    }
     if (shell !== null) return runLine(shell);
     // `/goal` is Chord's: it never goes to the agent, and what is attached
     // stays for the next message.
@@ -1099,9 +1170,18 @@
 
   function onpaste(e: ClipboardEvent) {
     const files = [...(e.clipboardData?.files ?? [])].filter((file) => IMAGES.includes(file.type));
-    if (files.length === 0) return;
+    if (files.length > 0) {
+      e.preventDefault();
+      void attach(files);
+      return;
+    }
+    // While the session holds secrets, text goes in only once checked, so
+    // a value it holds never stands in the field.
+    if (!holdsSecrets || field === null) return;
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (text === "") return;
     e.preventDefault();
-    void attach(files);
+    void pasteChecked(text, field.selectionStart, field.selectionEnd, link.draft);
   }
 
   /** Files from this machine that an agent on another cannot read: said
@@ -1828,7 +1908,12 @@
         >{#if shell !== null}<span class="bang" data-testid="composer-bang">!</span>{link.draft.slice(1)}{:else}{#each parts(link.draft, accented) as part, at (at)}{#if part.path !== undefined}<span
               class="mention"
               data-testid={part.path === "" ? "composer-typing" : "composer-mention"}>{part.text}</span
-            >{:else}{part.text}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
+            >{:else}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<span
+                  class="secret"
+                  data-testid="composer-secret"
+                  ><span class="brace">{"{{"}<Icon name="lock" size={11} /></span><span class="kind">secret:</span
+                  >{piece.secret}<span class="brace">{"}}"}</span></span
+                >{:else}{piece.text}{/if}{/each}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
       >
     {/if}
     <textarea
@@ -1915,6 +2000,10 @@
     </p>
   {:else if notice !== null}
     <p class="hint" data-testid="composer-notice"><Plain text={notice} /></p>
+  {:else if swapped !== null}
+    <p class="hint swapped" data-testid="composer-secret-swapped">
+      <Icon name="lock" size={11} /><span>{swappedWords(swapped, agent)}</span>
+    </p>
   {:else if link.compactAsked && running && !conversation.compacting}
     <p class="hint" data-testid="composer-compact">Compacts once {agent} is done with this turn.</p>
   {:else if nowHint !== null}
@@ -2337,6 +2426,44 @@
   }
 
   .mention {
+    color: var(--accent);
+  }
+
+  /* A secret's placeholder, drawn as a pill in the letters the field has,
+     so the caret stays where the text is: the lock over its opening
+     braces, which with the closing ones are not drawn. */
+  .backdrop .secret {
+    border-radius: 3px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .backdrop .brace {
+    position: relative;
+    color: transparent;
+  }
+
+  .backdrop .brace :global(svg) {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    color: var(--accent);
+  }
+
+  .backdrop .kind {
+    opacity: 0.55;
+  }
+
+  .hint.swapped {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-3);
+  }
+
+  .hint.swapped :global(svg) {
+    flex: none;
     color: var(--accent);
   }
 

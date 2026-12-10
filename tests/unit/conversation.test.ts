@@ -45,6 +45,7 @@ function outline(entries: Entry[]): string[] {
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
     if (entry.kind === "team") return `team:${entry.text}`;
     if (entry.kind === "reread") return `reread:${entry.text}`;
+    if (entry.kind === "forgot") return `forgot:${entry.name}`;
     if (entry.kind === "review") return `review:${entry.turn}:${entry.target}${entry.review === null ? "" : ":done"}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
@@ -840,6 +841,14 @@ describe("what a conversation said before, read back", () => {
     expect(conversation.entries.filter((entry) => entry.kind === "team").map((entry) => entry.at)).toEqual([3_000, 6_000]);
     // The line where this run began stands under the last of them.
     expect(conversation.began).toEqual({ after: conversation.entries.at(-1)!.key, at: 8_000 });
+  });
+
+  it("puts a line where the user forgot a secret, by its name alone", () => {
+    const conversation = new Conversation(() => 99_000);
+    conversation.lay({ items: turn(1_000, "one"), cut: false }, null);
+    conversation.forgotLine("DB_PASSWORD", "Claude", 7_000);
+    expect(outline(conversation.entries)).toEqual(["you:one", "agent:1:tool,text", "forgot:DB_PASSWORD"]);
+    expect(conversation.entries.at(-1)).toMatchObject({ kind: "forgot", name: "DB_PASSWORD", agent: "Claude", at: 7_000 });
   });
 
   it("draws a kept team line once, where the thread already draws it", () => {
