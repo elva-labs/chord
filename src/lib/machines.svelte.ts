@@ -33,7 +33,7 @@ export interface Seen {
   at: number;
 }
 
-/** A machine the window asked to restart, until it is back. */
+/** A machine the window asked to restart, until it is back or let go of. */
 export interface Restarting {
   /** The build it comes back on. */
   to: string;
@@ -45,6 +45,10 @@ export interface Restarting {
   /** Which ask this is, so a later one is not ended by an earlier's
       timer. */
   asked: number;
+  /** The restart is no longer waited for: the rows stop saying
+      Restarting, while what it would stop is kept for an opening that
+      restarted it still. */
+  overdue?: boolean;
 }
 
 const SEEN_KEY = "chord.machines.seen";
@@ -79,9 +83,12 @@ export function stateOf(host: string): MachineState | null {
   return heard.waiting === null ? "current" : "waiting";
 }
 
-/** Whether the window asked the machine to restart and it is not back. */
+/** Whether the window asked the machine to restart, it is not back, and
+    the restart is still waited for. */
 export function restartingOn(host: string | null): boolean {
-  return host !== null && machines.restarting[host] !== undefined;
+  if (host === null) return false;
+  const restarting = machines.restarting[host];
+  return restarting !== undefined && restarting.overdue !== true;
 }
 
 /** What a toast for the machine says, as a key: the state and the

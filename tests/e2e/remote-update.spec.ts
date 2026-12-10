@@ -111,7 +111,7 @@ test.describe("restarting a machine for an update", () => {
     );
     await expect(page.getByTestId("reach-line")).toHaveCount(0);
 
-    await tellDaemon(page, { host: HOST, version: "0.9.4" });
+    await tellDaemon(page, { host: HOST, version: "0.9.4", restarted: true });
     await tellRemote(page, {
       host: HOST,
       state: "connected",

@@ -478,10 +478,12 @@ export async function answerRestart(yes: boolean) {
     busy,
     asked,
   };
-  // The core asks for the restart only for as long as RESTART_HOLD; past
-  // it the machine is opened as usual, and the rows say so again.
+  // The core asks for the restart only from openings that start within
+  // RESTART_HOLD; past it the rows say what they would without it. Whether
+  // the machine was restarted is said by the opening that connects.
   setTimeout(() => {
-    if (machines.restarting[host]?.asked === asked) delete machines.restarting[host];
+    const restarting = machines.restarting[host];
+    if (restarting?.asked === asked) restarting.overdue = true;
   }, RESTART_HOLD);
   try {
     await core().remoteRestart(host);
@@ -572,8 +574,7 @@ export function heardState(news: RemoteState) {
 function back(news: Extract<RemoteState, { state: "connected" }>) {
   const host = news.host;
   const on = (path: string) => hostOf(path) === host;
-  const restarted = machines.restarting[host];
-  delete machines.restarting[host];
+  const restarted = restartedBy(host);
   const why: Away = restarted === undefined ? { why: "away" } : { why: "update" };
   for (const id of news.ended) {
     const row = sessions.all.find((session) => session.ptyId === id);
@@ -603,6 +604,20 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
   retake(host);
   for (const project of workspace.open) if (on(project.path)) void refreshProject(project.path);
   if (workspace.active !== null && on(workspace.active)) void refreshFiles();
+}
+
+/** Whether the opening that brought a machine back restarted its daemon,
+    as its daemon event said just before, and what that stopped as the
+    window counted it when it asked. A restart that did not happen, as on
+    a try already under way when the user asked, is no restart here. */
+function restartedBy(host: string): { to: string; busy: string[] } | undefined {
+  const asked = machines.restarting[host];
+  delete machines.restarting[host];
+  const heard = machines.heard[host];
+  if (heard?.restarted !== true) return undefined;
+  // Said once, for this opening.
+  heard.restarted = false;
+  return { to: heard.version, busy: asked?.busy ?? [] };
 }
 
 /** After a restart the window asked for: each conversation that ran on

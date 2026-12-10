@@ -626,9 +626,10 @@ struct Host {
     /// [`REMOTE_DAEMON`] tells it.
     seen: Option<Value>,
     /// When the user asked for the daemon there to be restarted on the
-    /// build the machine has. Only the first opening that reaches a daemon
-    /// within [`RESTART_HOLD`] asks for it; that opening, a disconnect or
-    /// the hold running out ends the ask.
+    /// build the machine has. Only an opening that starts within
+    /// [`RESTART_HOLD`] asks for it. The first opening that reaches a
+    /// daemon ends the ask, whether it asked or not, and so does a
+    /// disconnect.
     restart: Option<Instant>,
 }
 
@@ -1267,10 +1268,11 @@ impl Remotes {
                 known.restart.is_some()
             });
         let (answer, seen) = self.reach.reopen(host, &connection, restart);
-        // An opening that reached a daemon, let in or refused, has asked
-        // for the restart; one that did not reach the machine asks again
-        // on the next try.
-        if restart && (answer.is_ok() || seen.is_some()) {
+        // An opening that reached a daemon, let in or refused, ends the
+        // ask, whether it asked or was under way before the user did: the
+        // window hears from the daemon event whether it asked. One that
+        // did not reach the machine leaves it for the next try.
+        if answer.is_ok() || seen.is_some() {
             if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
                 known.restart = None;
             }

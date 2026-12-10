@@ -451,7 +451,7 @@ describe("restarting a machine for an update", () => {
     askRestart(HOST);
     await answerRestart(true);
     dropped({ reason: "restarting" });
-    heard({ version: "0.9.4" });
+    heard({ version: "0.9.4", restarted: true });
     heardState({
       host: HOST,
       state: "connected",
@@ -513,6 +513,7 @@ describe("restarting a machine for an update", () => {
     dropped({ tries: 1, trying: false, nextIn: 20_000 });
     askRestart(HOST);
     await answerRestart(true);
+    heard({ version: "0.9.4", restarted: true });
     heardState({
       host: HOST,
       state: "connected",
@@ -556,20 +557,58 @@ describe("restarting a machine for an update", () => {
     expect(offFor(PROJECT)).toBeNull();
   });
 
-  it("ends the restart once the core stops asking for it", async () => {
+  it("stops saying Restarting once the core stops asking for it, and still takes up after an opening that restarted", async () => {
     vi.useFakeTimers();
     try {
       heard({ waiting: "0.9.4" });
       sessions.all = [row("a")];
       askRestart(HOST);
       await answerRestart(true);
+      handles.a = `ssh://${HOST}#int-1`;
       vi.advanceTimersByTime(RESTART_HOLD - 1);
-      expect(machines.restarting[HOST]).toBeDefined();
+      expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
       vi.advanceTimersByTime(1);
-      expect(machines.restarting[HOST]).toBeUndefined();
+      expect(offWord("reconnecting", PROJECT)).not.toBe("Restarting");
+      // An opening that read the ask just in time restarts the daemon.
+      heard({ version: "0.9.4", restarted: true });
+      heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+      expect(calls).toContain(`line a Stopped for the update · restarted on box with Chord 0.9.4`);
+      expect(calls).toContain("resume a");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("takes nothing up as restarted after an opening that did not restart, as a try under way when it was asked", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    handles.a = `ssh://${HOST}#int-1`;
+    askRestart(HOST);
+    await answerRestart(true);
+    dropped({ reason: "restarting" });
+    expect(offWord("reconnecting", PROJECT)).toBe("Restarting");
+    heard({ version: "0.9.3", waiting: "0.9.4", restarted: false });
+    heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+    expect(calls.some((call) => call.startsWith("line "))).toBe(false);
+    expect(calls).not.toContain("resume a");
+    expect(updateNote("a")).toBeNull();
+    expect(awayNote("a")).toBe("Ended while disconnected");
+    expect(machines.restarting[HOST]).toBeUndefined();
+  });
+
+  it("says a restart once: a later reconnect is not taken for one", async () => {
+    heard({ waiting: "0.9.4" });
+    sessions.all = [row("a")];
+    handles.a = `ssh://${HOST}#int-1`;
+    askRestart(HOST);
+    await answerRestart(true);
+    heard({ version: "0.9.4", restarted: true });
+    heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+    calls.length = 0;
+    handles.a = `ssh://${HOST}#int-2`;
+    dropped();
+    heardState({ host: HOST, state: "connected", resumed: false, sessions: { integrated: [], stopped: [] }, ended: [] });
+    expect(calls).not.toContain("resume a");
   });
 
   it("counts what the machine runs that this window does not show", async () => {
