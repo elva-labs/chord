@@ -1155,7 +1155,11 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 /// new text is moved over it, and is left as it is, with false returned,
 /// when its text is no longer `read`. A file that is not there reads as
 /// empty.
-fn write_whole_over(path: &Path, text: &str, read: Option<&str>) -> Result<bool, String> {
+pub(crate) fn write_whole_over(
+    path: &Path,
+    text: &str,
+    read: Option<&str>,
+) -> Result<bool, String> {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let parent = path
         .parent()

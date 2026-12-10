@@ -128,6 +128,48 @@ async fn manifest_harness_set(
     blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
 }
 
+/// Checks a manifest an agent asked to save: the file it would be written
+/// to and its text, or why it will not do.
+#[tauri::command]
+async fn manifest_check(
+    core: State<'_, Arc<Core>>,
+    fields: Value,
+    replaces: Option<String>,
+    today: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.manifest_check(&fields, replaces.as_deref(), &today)
+            .and_then(value)
+    })
+    .await
+}
+
+/// Writes a manifest as it was checked, off.
+#[tauri::command]
+async fn manifest_write(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    text: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_write(&file, &text, &hash, previous.as_deref())).await
+}
+
+/// Takes back a manifest written as `hash`, while it is still so.
+#[tauri::command]
+async fn manifest_undo(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_undo(&file, &hash, previous.as_deref())).await
+}
+
 /// The folder the manifest files are kept in, made where it is missing.
 #[tauri::command]
 async fn manifest_folder(core: State<'_, Arc<Core>>) -> Result<String, String> {
@@ -3996,6 +4038,9 @@ pub fn run() {
             manifest_harnesses,
             manifest_harness_set,
             manifest_folder,
+            manifest_check,
+            manifest_write,
+            manifest_undo,
             welcome::welcome_continue,
             welcome::welcome_show,
             welcome::about_open,

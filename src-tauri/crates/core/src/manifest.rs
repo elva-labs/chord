@@ -36,7 +36,7 @@ use crate::models::ModelEntry;
 pub const FOLDER: &str = "harnesses";
 
 /// The extension a manifest's file has.
-const EXTENSION: &str = "toml";
+pub(crate) const EXTENSION: &str = "toml";
 
 /// The file under Chord's own folder that holds which manifests are on.
 /// It is kept outside the manifests' folder, so what arrives in that folder
@@ -44,7 +44,7 @@ const EXTENSION: &str = "toml";
 pub const SWITCHES: &str = "harness-switches.json";
 
 /// The largest manifest read. A manifest is a few dozen lines.
-const LARGEST: u64 = 64 * 1024;
+pub(crate) const LARGEST: u64 = 64 * 1024;
 
 /// The placeholders an argument template takes, each in the templates for
 /// one value.
@@ -157,7 +157,7 @@ fn escaped(text: &str) -> String {
 
 /// `text` from the file as an error quotes it: in backticks, which the
 /// settings draw as code, with each hidden character written as its code.
-fn code(text: &str) -> String {
+pub(crate) fn code(text: &str) -> String {
     format!("`{}`", escaped(text).replace('`', "'"))
 }
 
@@ -1334,7 +1334,7 @@ pub fn found(home: &Path) -> Vec<Found> {
 }
 
 /// One manifest file, read.
-fn read_one(path: &Path) -> Found {
+pub(crate) fn read_one(path: &Path) -> Found {
     let file = path
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -1365,7 +1365,7 @@ fn read_one(path: &Path) -> Found {
 }
 
 /// The hash a switch keeps of a manifest's bytes.
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -1394,7 +1394,7 @@ pub fn switches(home: &Path) -> Switches {
 }
 
 /// Whether the switches turn on the manifest `found` as its bytes are now.
-fn is_on(switches: &Switches, found: &Found) -> bool {
+pub(crate) fn is_on(switches: &Switches, found: &Found) -> bool {
     let Ok(manifest) = &found.manifest else {
         return false;
     };
@@ -1432,12 +1432,17 @@ pub fn set(home: &Path, file: &str, on: bool, hash: Option<&str>) -> Result<(), 
             switches.on.remove(stem);
         }
     }
+    save_switches(home, &switches)
+}
+
+/// Writes the switches on the machine whose home is `home`.
+pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), String> {
     let path = switches_path(home);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
     }
-    let text = serde_json::to_string_pretty(&switches).map_err(|error| error.to_string())?;
+    let text = serde_json::to_string_pretty(switches).map_err(|error| error.to_string())?;
     crate::hook::write_whole(&path, &format!("{text}\n"))
 }
 
@@ -1571,7 +1576,11 @@ fn template(
 
 /// Why a manifest that reads adds no harness: a built-in harness has its
 /// id, or another file gives the same id.
-fn taken(registry: &crate::adapter::Registry, manifest: &Manifest, files: usize) -> Option<String> {
+pub(crate) fn taken(
+    registry: &crate::adapter::Registry,
+    manifest: &Manifest,
+    files: usize,
+) -> Option<String> {
     if let Some(harness) = registry
         .adapter_for(&manifest.id)
         .filter(|harness| harness.source().is_none())
