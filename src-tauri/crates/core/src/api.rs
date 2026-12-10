@@ -7390,6 +7390,7 @@ pub(crate) mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
     static FIXED: Fixed = Fixed;
 

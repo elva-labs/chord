@@ -178,6 +178,10 @@ export interface HarnessDescriptor {
       runs, with `{product}` for its name. Empty for a harness that runs no
       goals of its own. */
   goalCheck: string;
+  /** A goal it runs itself is found met by a check at the end of a turn,
+      which the thread draws as a check. False where it says only that the
+      goal is met, and for a harness that runs no goals of its own. */
+  goalMetChecked: boolean;
 }
 
 /** A permission mode of a harness, as the core describes it. */

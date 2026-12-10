@@ -125,6 +125,7 @@ pub const CODEX_HARNESS: Description = Description {
     },
     agent_alias: true,
     goal_check: Cow::Borrowed("{product} checks its own work"),
+    goal_met_checked: false,
     caps: Caps {
         resumable: true,
         titles: true,

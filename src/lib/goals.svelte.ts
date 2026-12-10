@@ -129,6 +129,8 @@ export interface GoalAnchor {
   /** The last agent entry. */
   agent: string | null;
   running: boolean;
+  /** The harness the session runs on, where the view knows it. */
+  harness?: HarnessId | null;
 }
 
 const anchors = new Map<string, () => GoalAnchor>();
@@ -364,7 +366,7 @@ function said(key: string, before: SessionGoal | null, next: SessionGoal | null)
   } else if (fresh) {
     line("set", next.budget === undefined ? null : `${tokens(next.budget)} token budget`);
   } else if (before !== null) {
-    if (unlogged.has(key.slice(0, key.indexOf("\n")))) heardChecks(key, before, next, anchor.agent);
+    if (unlogged.has(key.slice(0, key.indexOf("\n")))) heardChecks(key, before, next, anchor);
     if (!before.paused && next.paused) line("paused", anchor.running ? "this turn finishes, then no more" : null);
     const resumed = (before.paused && !next.paused) || (before.status === "stopped" && next.status === "active");
     if (resumed) line("resumed");
@@ -385,15 +387,18 @@ function said(key: string, before: SessionGoal | null, next: SessionGoal | null)
 
 /** The checks made from `before` to `next` of a goal whose core keeps
     none, a last check that changed and its being found met, drawn with
-    the agent entry `agent` the thread ended with as they were heard. */
-function heardChecks(key: string, before: SessionGoal, next: SessionGoal, agent: string | null) {
+    the agent entry the thread ended with as they were heard. A goal its
+    harness finds met with no check has none, as the core keeps it. */
+function heardChecks(key: string, before: SessionGoal, next: SessionGoal, anchor: GoalAnchor) {
   const checks: GoalCheckSaid[] = [];
   const chord = next.engine === "chord";
-  const heard = { sent: null, line: null, text: null, entry: agent };
+  const heard = { sent: null, line: null, text: null, entry: anchor.agent };
   const check = next.lastCheck;
   if (check !== undefined && check.at !== before.lastCheck?.at)
     checks.push({ at: check.at * 1000, reason: check.reason, chord, tries: next.tries, ...heard });
-  if (next.status === "met" && before.status !== "met")
+  const harness = anchor.harness == null ? undefined : harnessDescriptor(anchor.harness);
+  const judged = chord || (harness?.goalMetChecked ?? true);
+  if (judged && next.status === "met" && before.status !== "met")
     checks.push({ at: Date.now(), reason: null, chord, tries: next.tries, ...heard });
   if (checks.length > 0) heardOf.set(key, [...(heardOf.get(key) ?? []), ...checks]);
 }

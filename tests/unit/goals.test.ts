@@ -200,6 +200,20 @@ describe("the goal's lines in the thread", () => {
     stop();
   });
 
+  it("hears no met check from a core that keeps none where the harness finds it met unchecked", () => {
+    const harness = describeMadeUp("unchecked-goals", { goals: "native" }, { goalCheck: "{product} checks its own work" });
+    const stop = goals.anchorGoal(goals.goalKey(null, "c1"), () => ({ ...anchor, harness }));
+    goals.takeStoredGoals(null, { c1: goal() });
+    changed!({ conversation: "c1", goal: goal({ status: "met" }) });
+    expect(lines()).toEqual([]);
+    expect(kinds()).toEqual(["met"]);
+    // Chord's judge on the same harness finds it met with a check.
+    changed!({ conversation: "c1", goal: goal({ generation: "g2", engine: "chord" }) });
+    changed!({ conversation: "c1", goal: goal({ generation: "g2", engine: "chord", status: "met" }) });
+    expect(lines().map((group) => group.met)).toEqual([true]);
+    stop();
+  });
+
   it("folds the line Chord sent to what it asked", () => {
     const line =
       "Chord's goal check found the goal not met yet. Its finding:\n\n> no tests\n\nKeep working towards the goal:\n\nShip the export. Then the docs.";
