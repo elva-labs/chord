@@ -1623,6 +1623,78 @@ the terminal under a drag shows an accent inset while it lasts. Dropped on
 an in-Chord session, an image goes with the next message and any other
 file is its path in the text.
 
+## Secrets
+
+A session can hold secrets, each a value under an environment variable's
+name, such as `DB_PASSWORD`. Only the agent asks for one, with Chord's
+`secret_ask` tool, giving the name and a line saying why. The window shows
+a card in the session's dock, or over the window when the session is a
+terminal or not on screen: the agent's reason, the name, a password field
+with Show, what Chord does with the value, and Give it and Don't give it.
+Give it needs at least four characters. The value goes to the core that
+runs the session and the field is cleared; the window keeps only names. The
+agent's answer is that the name is held, never the value. Don't give it
+tells the agent the user declined and not to ask again unless asked. An ask
+for a name the session already holds shows no card and tells the agent the
+held value was reused. The card has no countdown. An ask nobody answers
+ends after ten minutes, and the agent is told it timed out and to say it
+can ask again when the user is ready; a value typed after that is not kept.
+
+The agent uses a secret with `secret_run`, which takes a command and the
+names it needs and runs at once, without asking again: giving the secret is
+the consent. The core runs the command through the user's shell in the
+session's folder, with the user's login environment, no input, and a
+timeout of two minutes unless the call asks for up to ten. A secret reaches
+the command in one of three ways the call names:
+
+- in its environment, as a variable of the secret's name, for that command
+  only;
+- on its standard input, the value exactly with no line break, as `gh
+  secret set`, `docker login --password-stdin` and similar commands read
+  it;
+- through SSH's password prompt. The command's environment points
+  `SSH_ASKPASS`, `SUDO_ASKPASS` and `GIT_ASKPASS` at a small helper and
+  sets `SSH_ASKPASS_REQUIRE` to `force`, so `ssh`, `scp`, `git` over SSH
+  and `sudo -A` ask the helper. The helper fetches the value from the core
+  over a socket in a private folder of that run, with a one-time token only
+  the command's environment has, and the core answers only a prompt that
+  asks for a password or a passphrase, so a question about an unknown host
+  key is refused rather than answered with the password. The value is not
+  in the command's environment. This way works on macOS and Linux.
+
+The command's output, its exit code and how many times the value was hidden
+are the call's answer. Before it goes back, every value the session holds
+is replaced by `[NAME]` wherever it appears in the output, as it is and in
+its base64, percent-encoded, JSON-escaped and hex forms. A name the session
+does not hold is refused.
+
+That leaves open what the user should know. Any later command in the
+session can use the secret without the user seeing it first; the thread
+shows each run as a step. Hiding the value in output does not stop a
+command that transforms it, writes it to a file the agent later reads, or
+sends it elsewhere. While a command runs with a secret in its environment,
+other processes of the same user can read that environment.
+
+The value is never written to disk: not to the request log the tools write
+to, not to an answer, the session store, a synced record or a carried
+conversation. A value the user pastes or types into the composer of a
+session that holds it is swapped for `{{secret:NAME}}` before it is sent,
+and a line under the draft says so; the placeholder is drawn as a lock with
+the name, and the agent reads it as a secret the session holds.
+
+A secret lasts until the user forgets it, the session ends, or Chord quits.
+A session's process ending drops its secrets after half a minute unless the
+session comes back under the same token in that time, as it does when it is
+reopened in a terminal or goes back. The row shows a lock while the session
+holds a secret, titled with the names. Secrets in the row's menu opens a
+list of Forget NAME, and the palette offers Forget NAME for the current
+session. Forgetting drops the value, stops a command running with it,
+closes an open card for that name, and marks the thread with the time. A
+fork, a session another session started and a conversation carried to
+another machine hold no secrets; their agent asks again. A session on
+another machine holds its secrets in the memory of the core there, and its
+card says the value is sent there.
+
 ## Notes
 
 Every session keeps notes of its own conversation, so that it can go on

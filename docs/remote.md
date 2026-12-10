@@ -307,6 +307,14 @@ from then on, with the same tries and the same line as one that was lost,
 and what waits on it is taken up when a try succeeds. A machine opening,
 or being tried, holds up no other machine's calls.
 
+## Secrets
+
+A secret given to a session on another machine goes to the daemon there
+over the connection and is kept only in that daemon's memory, where its
+commands run (see [secrets](reference/sessions.md#secrets)). It is never
+sent there any other way. The daemon stopping drops it, and the window
+reads which names each session holds again when the machine is back.
+
 ## What is not there yet
 
 - Harnesses are detected here, not there. The new-session choice offers the

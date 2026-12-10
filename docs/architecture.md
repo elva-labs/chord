@@ -91,7 +91,9 @@ path, along with a copy of the settings and the session store to paint its
 first frame with and fall back to when a core has none.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
 Hooks the user turns on are written into the project's own harness
-configuration, and only there.
+configuration, and only there. A secret a session holds is kept in the
+memory of the core running it and nowhere else (see
+[secrets](reference/sessions.md#secrets)).
 ## What the window may load
 
 The window carries a content security policy. It runs only the app's own
