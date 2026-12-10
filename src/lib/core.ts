@@ -2741,6 +2741,7 @@ export type ContinueCheck =
   | { kind: "noProject" }
   | { kind: "noHarness"; harness: string | null }
   | { kind: "cannotCarry"; harness: string }
+  | { kind: "notReadyHere"; harness: string }
   | { kind: "noAccount"; account: string }
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }

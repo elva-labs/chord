@@ -2575,9 +2575,14 @@ added. A worktree Chord makes for a session gets them too, as
 
 While the machine's Sessions switch is on, a session in a project switched
 on for sync uploads its conversation when its harness provides an export.
-Claude Code provides one. The upload follows each turn and checks again
-every three minutes during a running turn. A partial final JSONL line waits
-for a later check. Exporting runs in the core without asking the agent.
+Claude Code, Codex and Antigravity CLI provide one. An Antigravity CLI
+conversation is its database, sent as a closed copy made from one read of
+it, and the files the CLI keeps beside it, which leave out links and names
+another system cannot hold. Its saved settings, its notes and the
+conversations of any subagent it started are not sent. The upload follows
+each turn and checks again every three minutes during a running turn. A
+partial final JSONL line waits for a later check. Exporting runs in the
+core without asking the agent.
 
 Only the conversation's own files are read. Reads stop at recorded file
 bounds, and symbolic links below the account root are refused. Appends
@@ -2607,15 +2612,32 @@ bound.
 A session that ran on another machine, in a project switched on for sync,
 shows in its project under On other machines. Selecting it shows its card:
 the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Claude Code is the agent whose sessions can be
-continued today. For any other the card says it cannot carry the
+its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
+can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead.
+
+Antigravity CLI keeps a conversation bound to the folder it was started
+in, and runs its commands there wherever it is resumed. So its session is
+continued here only when the folder it would go on in here is that same
+folder, by its absolute path, links resolved: the same project folder on
+both machines. Otherwise the card says the same as for an agent that
+cannot carry a conversation, names the two folders in its tip, and offers
+to go on from its notes.
+
+The card also stops Continue here while Antigravity CLI runs on this
+machine, its sessions in Chord included, and while this machine has a copy
+of the conversation that Antigravity CLI did not close or that has gone
+its own way. Once the conversation is fetched, and before the work is
+taken in, continuing stops when this machine has a copy as new as the
+carried one or newer. Placing checks all of this again, and when it
+refuses, continuing stops there and the work laid is undone. Antigravity
+CLI takes the placed conversation into its own list the next time it
+starts here.
 
 The card checks, before anything moves, and shows each check as a line:
 
-- whether the agent is installed here and its account is here. These are
-  the only checks that stop Continue here, and each offers its way out:
-  installing the agent or adding the account;
+- whether the agent is installed here and its account is here. Each
+  offers its way out: installing the agent or adding the account;
 - whether the session is running on the other machine now, was cut off
   mid-turn, or has work there newer than what reached the account. Each is
   a warning above the button, which then reads Continue anyway, with Tell
@@ -2628,6 +2650,16 @@ The card checks, before anything moves, and shows each check as a line:
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
   system that differs from the one it ran on.
+
+A check that fails stops Continue here when the agent is not installed
+here, cannot carry the conversation here, or its account is not here; when
+the agent says a conversation of that version cannot be placed here, or
+that something on this machine stops it taking the conversation; when the
+conversation has not reached the account or the project is not open here;
+when the checkout is busy, with a session here in a turn in it or git in
+the middle of something; when there is no commit to go on from; and when
+what Chord keeps of runs left waiting cannot be read. Every other check is
+a warning or a line for your information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

@@ -226,7 +226,7 @@ fn workspace_path(uri: &str) -> Option<PathBuf> {
 /// its target, `/private/tmp`, either way round. On Windows, a folder whose
 /// drive letter is lower case is also given with it in upper case, as
 /// resolving it does where the folder is still there.
-fn forms(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn forms(path: &Path) -> Vec<PathBuf> {
     let mut forms = vec![path.to_path_buf()];
     if cfg!(windows) {
         forms.extend(upper_drive(path));
@@ -336,7 +336,7 @@ fn stored_in(convs: &Path, id: &str) -> bool {
 /// conversation for `id`: `Some(true)` if its `.db` or `.pb` is there,
 /// `Some(false)` if the folder is readable and holds neither, and `None`
 /// where `conversations/` is absent or unreadable.
-fn conversation_stored(dir: &Path, id: &str) -> Option<bool> {
+pub(crate) fn conversation_stored(dir: &Path, id: &str) -> Option<bool> {
     let convs = dir.join(CLI_DIR).join("conversations");
     std::fs::read_dir(&convs).ok()?;
     Some(stored_in(&convs, id))
@@ -357,6 +357,39 @@ fn indexed(dir: &Path, id: &str) -> Option<bool> {
         Err(rusqlite::Error::QueryReturnedNoRows) => Some(false),
         Err(_) => None,
     }
+}
+
+/// The folder a conversation is bound to, as its row in the index says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// The index holds no row of it, or there is no index.
+    Unindexed,
+    /// Its row names no folder.
+    Unbound,
+    /// The first folder its row names, the one it was started in.
+    Folder(PathBuf),
+}
+
+/// The folder the index binds the conversation `id` to. Err where the
+/// index is there but cannot be read.
+pub(crate) fn binding(dir: &Path, id: &str) -> Result<Binding, String> {
+    match indexed(dir, id) {
+        Some(true) => {}
+        Some(false) => return Ok(Binding::Unindexed),
+        None if dir.join(CLI_DIR).join(INDEX).exists() => {
+            return Err("Antigravity CLI's index of conversations could not be read".into())
+        }
+        None => return Ok(Binding::Unindexed),
+    }
+    let row = rows(dir, Some(id))
+        .into_iter()
+        .next()
+        .ok_or("Antigravity CLI's index of conversations could not be read")?;
+    Ok(row
+        .workspaces
+        .first()
+        .and_then(|uri| workspace_path(uri))
+        .map_or(Binding::Unbound, Binding::Folder))
 }
 
 /// Whether a conversation was removed by `agy conversations clean`:
