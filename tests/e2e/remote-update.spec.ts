@@ -131,7 +131,7 @@ test.describe("restarting a machine for an update", () => {
 });
 
 test.describe("a machine this app cannot use", () => {
-  test("too old with a newer build there: the rows say Needs a restart, still, and the session's foot has Restart", async ({
+  test("too old with a newer build there: the rows say Needs a restart, still, the session's foot has Restart, and the conversation comes back after", async ({
     page,
   }) => {
     await conversation(page);
@@ -159,6 +159,21 @@ test.describe("a machine this app cannot use", () => {
     expect(await remoteCalls(page)).toEqual([`restart ${HOST}`]);
     await expect(page.getByTestId("session-off")).toHaveText("Restarting");
     await expect(page.getByTestId("session-blocked")).toHaveCount(0);
+
+    await tellDaemon(page, { host: HOST, version: "0.9.4", restarted: true });
+    await tellRemote(page, {
+      host: HOST,
+      state: "connected",
+      resumed: false,
+      sessions: { integrated: [], stopped: [] },
+      ended: [],
+    });
+    await expect(page.getByTestId("session-off")).toHaveCount(0);
+    const line = page.getByTestId("read-again");
+    await expect(line).toHaveText("Stopped for the update · restarted on lab with Chord 0.9.4");
+    await expect(line).toBeVisible();
+    await expect(page.getByTestId("composer-input")).toBeVisible();
+    await expect(page.getByTestId("composer-input")).not.toHaveAttribute("readonly", "");
   });
 
   test("too old with nothing newer: the command to run there, in the toast, and Show how opens it in Settings", async ({

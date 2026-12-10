@@ -21,7 +21,16 @@
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
 import { activeSession, ended as sessionEnded, retakeTerminals, sessions } from "$lib/sessions.svelte";
 import { ended as shellEnded, retakeShells, terminals } from "$lib/terminals.svelte";
-import { endedAway, handleOf, readAgain, resume, retakeConversations, updateLine } from "$lib/integrated.svelte";
+import {
+  dropKept,
+  endedAway,
+  handleOf,
+  keptHandle,
+  readAgain,
+  resume,
+  retakeConversations,
+  updateLine,
+} from "$lib/integrated.svelte";
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
@@ -575,19 +584,24 @@ function back(news: Extract<RemoteState, { state: "connected" }>) {
 
 /** After a restart the window asked for: each conversation that ran on
     the machine is taken up again on the new build as Resume would, with a
-    line in its thread. One that runs there still is read again. */
+    line in its thread, those kept while the machine refused this app
+    among them. One that runs there still is read again, or taken up as a
+    kept one is. */
 function takeUpAfterRestart(host: string, restarted: { to: string; busy: string[] }, news: Extract<RemoteState, { state: "connected" }>) {
   const running = new Set((news.sessions?.integrated ?? []).map((entry) => entry.id));
   const line = `Stopped for the update · restarted on ${machineName(host)} with Chord ${restarted.to}`;
   for (const session of sessions.all) {
     if (session.kind !== "integrated" || hostOf(session.project) !== host) continue;
     const handle = handleOf(session.key);
-    if (handle === null) continue;
-    if (running.has(handle)) {
+    const keptAs = handle === null ? keptHandle(session.key) : null;
+    if (handle === null && keptAs === null) continue;
+    if (handle !== null && running.has(handle)) {
       void readAgain(session.key, handle, null);
       continue;
     }
-    endedAway(session.key);
+    if (keptAs !== null && running.has(keptAs)) continue;
+    if (handle !== null) endedAway(session.key);
+    else dropKept(session.key);
     updateLine(session.key, line);
     if (restarted.busy.includes(session.key)) reconnect.away[session.key] = { why: "update" };
     void resume(session.key);

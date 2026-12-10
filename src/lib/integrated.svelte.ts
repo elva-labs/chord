@@ -1664,6 +1664,12 @@ export function keptHandle(key: string): string | null {
   return kept.get(key)?.handle ?? null;
 }
 
+/** Lets go of the handle a row was kept under, for a machine that runs
+    nothing under it any more. */
+export function dropKept(key: string) {
+  kept.delete(key);
+}
+
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
