@@ -29,12 +29,13 @@
 
   let paired = $derived(new Set(hosts.saved.map((saved) => saved.target)));
 
-  /** The paired machines, then the hosts the projects are on, once each. */
+  /** The hosts the projects are on, then the other paired machines, once
+      each. */
   let listed = $derived(
     Array.from(
       new Set([
-        ...hosts.saved.map((saved) => saved.target),
         ...workspace.open.map((project) => hostOf(project.path)).filter((host) => host !== null),
+        ...hosts.saved.map((saved) => saved.target),
       ]),
     ),
   );

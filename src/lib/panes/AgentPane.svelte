@@ -277,7 +277,7 @@
   {#if off !== null}
     <!-- Its machine is out of reach: said beside the title, not over the
          conversation. -->
-    <span class="off-head"
+    <span class="off-head" data-keep
       ><OffWord turning={offTurns(off, current?.project)} text={offWord(off, current?.project)} testid="pane-off" /></span
     >
   {/if}
@@ -695,7 +695,11 @@
     outline-offset: 2px;
   }
 
+  /* Kept beside the title while there is room, and cut short at the
+     header's end rather than drawn over the next pane's. */
   .off-head {
+    min-width: 0;
+    overflow: hidden;
     font-size: var(--label-size);
     color: var(--ink-3);
   }
