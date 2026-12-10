@@ -44,6 +44,11 @@
     lock: "M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2",
     plan: "M3 4h1M6 4h7M3 8h1M6 8h7M3 12h1M6 12h7",
     compact: "M3 5h10M5 8h6M7 11h2",
+    /* A review's: the review, its four targets, and how it ended. */
+    review: "M3.5 2.5h6.5l2.5 2.5v8.5h-9zM6 7.5h4.5M6 10h3",
+    uncommitted: "M3 4h4M3 8h3M3 12h3M8.5 12l.8-2.6 3.6-3.6 1.8 1.8-3.6 3.6z",
+    commit: "M8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2M1.5 8h3.9M10.6 8h3.9",
+    "review-stop": "M8 2.2a5.8 5.8 0 1 1 0 11.6 5.8 5.8 0 0 1 0-11.6M6.2 6.2h3.6v3.6H6.2z",
     open: "M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5",
     flow: "M2 2.5h4v3H2zM10 10.5h4v3h-4zM6 4h3a2 2 0 0 1 2 2v4.5",
     again: "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",

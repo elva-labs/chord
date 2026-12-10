@@ -1534,6 +1534,8 @@ export async function installFakeCore(
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
+        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) =>
+          integrated().review(id, target),
         integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
@@ -2900,6 +2902,28 @@ export async function installFakeCore(
           return { installed: false, settings: "", events: "" };
         },
         gitStatus: async () => state.fixture.status,
+        // The branches and commits a review can look at: a feature branch
+        // three commits on top of main, unless a test sets its own in
+        // `__reviewTargets`.
+        gitReviewTargets: async () => {
+          const set = (window as unknown as { __reviewTargets?: unknown }).__reviewTargets;
+          if (set !== undefined) return set;
+          const now = Math.floor(Date.now() / 1000);
+          return {
+            branch: "invoice-csv",
+            defaultBranch: "main",
+            branches: [
+              { name: "main", ahead: 3 },
+              { name: "release/2.4", ahead: 11 },
+              { name: "date-picker-tz", ahead: 5 },
+            ],
+            commits: [
+              { sha: "4e1a9c2b7d0f3e5a6c8b9d1e2f3a4b5c6d7e8f90", subject: "Write filtered invoice rows as CSV", time: now - 22 * 60 },
+              { sha: "b07d3f1a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b1d", subject: "Add the export button to the invoices toolbar", time: now - 3600 },
+              { sha: "9c52e80d1f3b5d7f9a1c3e5b7d9f1b3d5f7a9c1e", subject: "Share the invoice filter with the export", time: now - 3 * 3600 },
+            ],
+          };
+        },
         // As the core does: the index and what is untracked, so a file
         // deleted from the tree but not from the index is still listed.
         gitFiles: async () =>
@@ -2947,6 +2971,32 @@ export async function installFakeCore(
             { kind: "del", text: "pub struct TokenCache {", old: 4, new: null },
             { kind: "add", text: "pub struct Cache {", old: null, new: 5 },
             { kind: "add", text: `// ${file}`, old: null, new: 6 },
+          ],
+          binary: false,
+          truncated: false,
+        }),
+        // A range of commits: a branch's own changes touch the export and
+        // its download, a commit only the export. Each diff names the file
+        // and the range it is of.
+        gitRangeStatus: async (_root: string, range: { type: string; branch?: string; sha?: string }) =>
+          range.type === "base"
+            ? [
+                { path: "src/export/csv.ts", status: "M", add: 42, del: 3, binary: false },
+                { path: "src/export/download.ts", status: "A", add: 18, del: 0, binary: false },
+              ]
+            : [{ path: "src/export/csv.ts", status: "M", add: 12, del: 2, binary: false }],
+        gitRangeDiff: async (_root: string, range: { type: string; branch?: string; sha?: string }, file: string) => ({
+          lines: [
+            { kind: "hunk", text: "@@ -40,3 +40,4 @@", old: null, new: null },
+            { kind: "ctx", text: "export function toCsv(rows) {", old: 40, new: 40 },
+            { kind: "del", text: "  return rows.join(',');", old: 41, new: null },
+            { kind: "add", text: "  return rows.map(quote).join(',');", old: null, new: 41 },
+            {
+              kind: "add",
+              text: `// ${file} in ${range.type === "base" ? `${range.branch}...HEAD` : range.sha?.slice(0, 7)}`,
+              old: null,
+              new: 42,
+            },
           ],
           binary: false,
           truncated: false,

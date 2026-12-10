@@ -507,6 +507,12 @@ struct IntegratedRewindParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedReviewParams {
+    id: String,
+    target: crate::integrated::ReviewTarget,
+}
+
+#[derive(Deserialize)]
 struct IntegratedCompactParams {
     id: String,
     #[serde(default)]
@@ -864,6 +870,19 @@ struct FileParams {
 }
 
 #[derive(Deserialize)]
+struct RangeParams {
+    root: PathBuf,
+    range: crate::git::Range,
+}
+
+#[derive(Deserialize)]
+struct RangeFileParams {
+    root: PathBuf,
+    range: crate::git::Range,
+    file: String,
+}
+
+#[derive(Deserialize)]
 struct FileWriteParams {
     root: PathBuf,
     file: String,
@@ -1075,6 +1094,11 @@ pub fn dispatch(
             core.integrated_compact(&p.id, p.instructions.as_deref())?;
             Ok(Value::Null)
         }
+        "integrated_review" => {
+            let p: IntegratedReviewParams = parse(params)?;
+            core.integrated_review(&p.id, p.target)?;
+            Ok(Value::Null)
+        }
         "integrated_sign_in" => {
             let p: IntegratedSignInParams = parse(params)?;
             Ok(Value::String(core.integrated_sign_in(&p.id, &p.server)?))
@@ -1249,6 +1273,10 @@ pub fn dispatch(
             let p: RootParams = parse(params)?;
             value(core.git_status(&p.root)?)
         }
+        "git_review_targets" => {
+            let p: RootParams = parse(params)?;
+            value(core.git_review_targets(&p.root)?)
+        }
         "git_files" => {
             let p: RootParams = parse(params)?;
             value(core.git_files(&p.root)?)
@@ -1260,6 +1288,14 @@ pub fn dispatch(
         "git_diff" => {
             let p: FileParams = parse(params)?;
             value(core.git_diff(&p.root, &p.file)?)
+        }
+        "git_range_status" => {
+            let p: RangeParams = parse(params)?;
+            value(core.git_range_status(&p.root, &p.range)?)
+        }
+        "git_range_diff" => {
+            let p: RangeFileParams = parse(params)?;
+            value(core.git_range_diff(&p.root, &p.range, &p.file)?)
         }
         "git_content" => {
             let p: FileParams = parse(params)?;

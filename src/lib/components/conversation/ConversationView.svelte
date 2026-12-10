@@ -11,6 +11,7 @@
     onTheirWay,
     restore,
     restoreCommand,
+    fixReview,
     resume,
     run,
     sendNow,
@@ -42,7 +43,8 @@
   import { notRead } from "$lib/thread";
   import { projectLabel, sessionRoot } from "$lib/workspace.svelte";
   import { mentionOpener } from "$lib/show.svelte";
-  import { showPicture } from "$lib/files.svelte";
+  import { files, setScope, showDiff, showPicture, showRangeChanges } from "$lib/files.svelte";
+  import { reviewedChanges, type ReviewedChanges } from "$lib/review";
   import { unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { answerable, dockedFor } from "$lib/docked.svelte";
@@ -71,7 +73,7 @@
   import Thread from "./Thread.svelte";
   import Plain from "./Plain.svelte";
   import { tick, untrack } from "svelte";
-  import { agentHeld, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
+  import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
 
@@ -142,6 +144,28 @@
   function goalCleared() {
     goalLine?.clearAsked();
   }
+
+  /** Opens the changes a review looked at in the viewer's diff, at the
+      first file changed: the working tree's, or a range of commits listed
+      in their place. */
+  async function showChanges(changes: ReviewedChanges) {
+    if (changes.type !== "uncommitted") return showRangeChanges(changes);
+    await setScope("changed");
+    const first = files.changed[0];
+    if (first !== undefined) await showDiff(first.path, null);
+    else enterReview();
+  }
+
+  /** What a review's card offers: Fix these, and Show changes for a review
+      of changes the diff shows, which all but one by the user's own words
+      are. */
+  const reviews = {
+    fix: (target: string) => fixReview(session.key, target),
+    changes: (asked: Parameters<typeof reviewedChanges>[0], target: string) => {
+      const changes = reviewedChanges(asked, target);
+      return changes === null ? null : () => void showChanges(changes);
+    },
+  };
 
   /** The keyboard back to the composer, once the goal form closes. */
   function toComposer() {
@@ -651,6 +675,7 @@
       onImage={showPicture}
       {marked}
       {goalLines}
+      {reviews}
       onGoBack={backable ? goBackHere : null}
       onUndo={() => void undoGoBack(session.key)}
       onSignIn={remote === null ? (server) => signInToServer(session.key, server) : null}
