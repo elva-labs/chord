@@ -2171,15 +2171,18 @@ fn a_codex_thread_taken_back_elsewhere_says_what_it_costs_before_it_goes_on() {
         )
     };
     let t_there = codex_rollout(&a_src) + &turn(&a_src);
+    // Matched as JSON strings, so a Windows path's backslashes are escaped.
+    let (a_json, here_json) = (json!(a_src).to_string(), json!(here_src).to_string());
     let t_here = codex_rollout(&a_src)
         .replace(
-            &format!("\"cwd\":\"{a_src}\""),
-            &format!("\"cwd\":\"{here_src}\""),
+            &format!("\"cwd\":{a_json}"),
+            &format!("\"cwd\":{here_json}"),
         )
         .replace(
-            &format!("\"runtime_workspace_roots\":[\"{a_src}\"]"),
-            &format!("\"runtime_workspace_roots\":[\"{here_src}\"]"),
+            &format!("\"runtime_workspace_roots\":[{a_json}]"),
+            &format!("\"runtime_workspace_roots\":[{here_json}]"),
         );
+    assert!(!t_here.contains(&a_json), "{t_here}");
     let mut meta: serde_json::Value = serde_json::from_str(
         crate::codex_carry::tests::first(CODEX_THREAD, &a_src, Some(CODEX_THREAD), "paginated")
             .trim_end(),
