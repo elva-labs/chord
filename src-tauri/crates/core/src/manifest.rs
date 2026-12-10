@@ -388,6 +388,7 @@ impl Manifest {
             profiles: ProfileWords::NONE,
             agent_alias: false,
             goal_check: Cow::Borrowed(""),
+            goal_met_checked: false,
             modes: Cow::Owned(self.modes.iter().map(Mode::described).collect()),
         }
     }
