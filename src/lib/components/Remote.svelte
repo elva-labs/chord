@@ -3,7 +3,7 @@
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
   import { browse, choose, closeRemote, connect, machineName, pair, parentOf, pathOn, remote } from "$lib/remote.svelte";
-  import { machines, updateCommand } from "$lib/machines.svelte";
+  import { machines, updateCommands } from "$lib/machines.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
@@ -225,7 +225,7 @@
           <p class="error">
             {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then Connect again:
           </p>
-          <UpdateCommand command={updateCommand(tooOld.host)} />
+          <UpdateCommand commands={updateCommands(tooOld.host)} />
         </div>
       {:else if remote.error !== null}
         <p class="error" data-testid="remote-error">{remote.error}</p>

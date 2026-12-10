@@ -33,7 +33,7 @@ import {
   retireIdle,
   stateOf,
   toastKey,
-  updateCommand,
+  updateCommands,
 } from "$lib/machines.svelte";
 import { sessions, type Session } from "$lib/sessions.svelte";
 
@@ -75,13 +75,24 @@ describe("where a machine's Chord stands", () => {
     expect(stateOf(HOST)).toBe("newer");
   });
 
-  it("names Homebrew's command where Homebrew put the daemon, the install line otherwise", () => {
+  it("names the command the daemon was put there with, and both, labelled, where it did not say", () => {
     heardDaemon(seen({ installed: "brew" }));
-    expect(updateCommand(HOST)).toBe("brew upgrade chord-remote");
+    expect(updateCommands(HOST)).toEqual([{ label: null, command: "brew upgrade chord-remote" }]);
+    heardDaemon(seen({ installed: "script" }));
+    expect(updateCommands(HOST)).toEqual([
+      {
+        label: null,
+        command: "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
+      },
+    ]);
     heardDaemon(seen());
-    expect(updateCommand(HOST)).toBe(
-      "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
-    );
+    expect(updateCommands(HOST)).toEqual([
+      { label: "With Homebrew", command: "brew upgrade chord-remote" },
+      {
+        label: "Otherwise",
+        command: "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
+      },
+    ]);
   });
 });
 

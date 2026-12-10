@@ -11,7 +11,7 @@
   import { onMount } from "svelte";
   import { core, type RemoteHosts } from "$lib/core";
   import { agoWords } from "$lib/elsewhere.svelte";
-  import { machines, restartingOn, stateOf, updateCommand } from "$lib/machines.svelte";
+  import { machines, restartingOn, stateOf, updateCommands } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, tryNow, whatRuns } from "$lib/reconnect.svelte";
   import { hostOf, openRemote } from "$lib/remote.svelte";
   import { closeSettings } from "$lib/settings.svelte";
@@ -124,7 +124,7 @@
                 </div>
               {:else if needs === "update"}
                 <span>Run this on {name} to update it, then Try again:</span>
-                <UpdateCommand command={updateCommand(host)} />
+                <UpdateCommand commands={updateCommands(host)} />
                 <div class="s-line">
                   <span class="grow"></span>
                   <button class="s-btn" onclick={() => void tryNow(host)} data-testid="machine-try">Try again</button>

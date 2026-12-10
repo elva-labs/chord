@@ -106,11 +106,27 @@ export function putToastAway(host: string) {
   if (key !== null) machines.putAway[host] = key;
 }
 
-/** The command that updates Chord on a machine, run there. */
-export function updateCommand(host: string): string {
-  return machines.heard[host]?.installed === "brew"
-    ? "brew upgrade chord-remote"
-    : "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh";
+/** A command that updates Chord on a machine, run there, and when it is
+    the one to run where there is more than one. */
+export interface UpdateLine {
+  label: string | null;
+  command: string;
+}
+
+const BREW_UPGRADE = "brew upgrade chord-remote";
+const INSTALL_SCRIPT = "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh";
+
+/** The commands that update Chord on a machine: the one its daemon said
+    it was put there with, or both, each labelled, where it did not say,
+    as a daemon too old to say it does not. */
+export function updateCommands(host: string): UpdateLine[] {
+  const installed = machines.heard[host]?.installed ?? null;
+  if (installed === "brew") return [{ label: null, command: BREW_UPGRADE }];
+  if (installed === "script") return [{ label: null, command: INSTALL_SCRIPT }];
+  return [
+    { label: "With Homebrew", command: BREW_UPGRADE },
+    { label: "Otherwise", command: INSTALL_SCRIPT },
+  ];
 }
 
 /** What an opening of a machine heard of its daemon. */

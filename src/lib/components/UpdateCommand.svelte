@@ -1,19 +1,38 @@
 <script lang="ts">
   /**
-   * The command that updates Chord on a machine, to run there: in full, in
-   * the code font, with a copy button in its corner.
+   * The commands that update Chord on a machine, to run there: each in
+   * full, in the code font, with a copy button in its corner, and where
+   * there is more than one, which to run when above it.
    */
   import CopyButton from "$lib/components/CopyButton.svelte";
+  import type { UpdateLine } from "$lib/machines.svelte";
 
-  let { command, testid = "update-command" }: { command: string; testid?: string } = $props();
+  let { commands, testid = "update-command" }: { commands: UpdateLine[]; testid?: string } = $props();
 </script>
 
-<div class="command" data-testid={testid}>
-  <code>{command}</code>
-  <CopyButton text={command} label="Copy the command" class="corner" />
+<div class="commands">
+  {#each commands as { label, command } (command)}
+    {#if label !== null}<span class="label" data-testid="{testid}-label">{label}:</span>{/if}
+    <div class="command" data-testid={testid}>
+      <code>{command}</code>
+      <CopyButton text={command} label="Copy the command" class="corner" />
+    </div>
+  {/each}
 </div>
 
 <style>
+  .commands {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .label {
+    margin-top: 2px;
+    font-size: var(--meta-size);
+    color: var(--ink-2);
+  }
+
   .command {
     position: relative;
     padding: 5px 30px 5px 8px;

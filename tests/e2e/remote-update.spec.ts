@@ -176,7 +176,7 @@ test.describe("a machine this app cannot use", () => {
     await expect(page.getByTestId("composer-input")).not.toHaveAttribute("readonly", "");
   });
 
-  test("too old with nothing newer: the command to run there, in the toast, and Show how opens it in Settings", async ({
+  test("too old with nothing newer: the command it was installed with, in the toast, and Show how opens it in Settings", async ({
     page,
   }) => {
     await conversation(page);
@@ -238,7 +238,7 @@ test.describe("the Remote machines tab", () => {
 });
 
 test.describe("pairing with a machine whose Chord is too old", () => {
-  test("shows the command to run there in place of the error", async ({ page }) => {
+  test("shows both commands to run there, labelled, in place of the error, from a daemon too old to say how it was installed", async ({ page }) => {
     await installFakeCore(page, { open: [PROJECT] });
     await page.addInitScript(() => {
       (window as unknown as { __pairTooOld: unknown }).__pairTooOld = { host: "ada@box", version: "0.8.2" };
@@ -251,9 +251,19 @@ test.describe("pairing with a machine whose Chord is too old", () => {
     await page.getByTestId("remote-pair").click();
     const old = page.getByTestId("remote-too-old");
     await expect(old).toContainText("box has Chord 0.8.2, too old for this app. Run this on box to update it, then Connect again:");
-    await expect(old.getByTestId("update-command")).toHaveText(
+    await expect(old.getByTestId("update-command-label")).toHaveText(["With Homebrew:", "Otherwise:"]);
+    await expect(old.getByTestId("update-command")).toHaveText([
+      "brew upgrade chord-remote",
       "curl -fsSL https://raw.githubusercontent.com/elva-labs/chord/main/scripts/install-remote.sh | sh",
-    );
+    ]);
+    // One below the other, the label above its command.
+    const labels = await old.getByTestId("update-command-label").all();
+    const commands = await old.getByTestId("update-command").all();
+    const first = (await labels[0].boundingBox())!;
+    const brew = (await commands[0].boundingBox())!;
+    const second = (await labels[1].boundingBox())!;
+    expect(first.y + first.height).toBeLessThanOrEqual(brew.y + 1);
+    expect(brew.y + brew.height).toBeLessThanOrEqual(second.y + 1);
     await expect(page.getByTestId("remote-error")).toHaveCount(0);
   });
 });

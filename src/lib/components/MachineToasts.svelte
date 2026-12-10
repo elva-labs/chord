@@ -12,7 +12,7 @@
   import MachineTag from "$lib/components/MachineTag.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
-  import { machines, putAway, putToastAway, restartingOn, stateOf, updateCommand } from "$lib/machines.svelte";
+  import { machines, putAway, putToastAway, restartingOn, stateOf, updateCommands } from "$lib/machines.svelte";
   import { askRestart, blockedOn, machineName, reconnect, runningOn, tryNow, whatRuns } from "$lib/reconnect.svelte";
   import { openRemoteMachines } from "$lib/settings.svelte";
 
@@ -109,7 +109,7 @@
           {#snippet aside()}<MachineTag name={machineName(host)} testid="machine-toast-tag" />{/snippet}
           {#snippet fact()}{#if kind === "restarting"}<OffWord turning text={progress(host)} testid="machine-toast-progress" />{:else}{factOf(host, kind)}{/if}{/snippet}
           {#if kind === "update"}
-            <UpdateCommand command={updateCommand(host)} />
+            <UpdateCommand commands={updateCommands(host)} />
           {/if}
           {#snippet actions()}
             {#if kind !== "restarting"}
