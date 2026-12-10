@@ -911,7 +911,7 @@ fn a_thread_taken_back_is_not_let_go_of_without_its_cost_agreed() {
     for to in [home(), agreed(STALE)] {
         let refused = a.place_from(&carried, &back(), &to).unwrap_err();
         assert!(matches!(refused, Error::Conflict(_)), "{refused}");
-        assert!(refused.to_string().contains("since the card was read"));
+        assert!(refused.to_string().contains("not as the card read it"));
     }
     assert_eq!(a.codex.asked(), ["read"]);
     assert_eq!(a.read(&leaf_path()), t);

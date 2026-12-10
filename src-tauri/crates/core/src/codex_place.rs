@@ -34,6 +34,10 @@
 //! user went on past [`costs`]'s warning of it. An undone placing does the
 //! same once its own files are gone, so Codex's index names the rollout it
 //! named before; what Codex kept apart from the rollouts stays lost.
+//!
+//! An entry naming a rollout that is gone, with no rollout of the thread
+//! here, is a thread Codex cannot open; placing drops it, its name and pins
+//! with it, without a warning.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -300,7 +304,7 @@ pub(crate) const STALE: &str = "Codex here no longer finds the file it keeps thi
 
 /// Why a placing that would let go of the thread is refused when the user
 /// was not told so before.
-const CHANGED: &str = "Codex's copy of this conversation here changed since the card was read. Nothing was changed; continue again to see what it costs now.";
+const CHANGED: &str = "Codex's copy of this conversation here is not as the card read it. Nothing was done; continue again to see what it costs now.";
 
 /// What letting go of the thread in Codex costs, as the user is told it,
 /// when placing these rollouts needs it.
@@ -356,6 +360,8 @@ fn let_go_of(ctx: &CarryCtx, id: &str, register: &dyn Register) -> Result<(), Er
         .collect::<Result<Vec<_>, Error>>()?;
     // Codex may have removed some rollouts before refusing.
     let forgotten = register.forget(ctx, id).map_err(|e| match e {
+        // Codex 0.174.0 refuses with "forked history" when another thread
+        // forks from this one.
         Error::Failed(why) if why.contains("forked history") => Error::Failed(
             "Codex here will not let go of its copy of this conversation, since another conversation here forks from it. Fork it in Codex on the other machine and continue the fork instead.".into(),
         ),
