@@ -745,6 +745,29 @@ fn a_queued_message_that_went_waits_no_more() {
     assert_eq!(seat.kept().status, GoalStatus::Met);
 }
 
+/// A queued message a turn starts with is named by the turn's start alone,
+/// with no other word of it, and the turn after it is judged.
+#[test]
+fn a_queued_message_a_turn_starts_with_waits_no_more() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "not yet");
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    for event in [
+        json!({"id": "int-1", "type": "message", "message": "m1", "state": "queued", "text": "and this", "images": []}),
+        json!({"id": "int-1", "type": "turnStarted", "messages": ["m1"]}),
+        json!({"id": "int-1", "type": "text", "block": "b", "parent": null, "text": "Done.", "done": true}),
+        json!({"id": "int-1", "type": "turnEnded", "outcome": "done", "error": null, "totalCostUsd": null, "durationMs": 2000,
+               "usage": {"inputTokens": 3, "cachedTokens": 0, "outputTokens": 4, "reasoningTokens": 0}}),
+    ] {
+        hear(&goals, event);
+    }
+    assert_eq!(seat.judged(), 1);
+    let kept = seat.kept();
+    assert_eq!((kept.tries, kept.tokens_used), (1, 7));
+    assert_eq!(seat.sent().len(), 1);
+}
+
 /// A hook that runs `events` of session `int-1` through `goals` from
 /// inside the judge or a delivery, as the session goes on meanwhile.
 fn meanwhile(goals: &Arc<GoalLoop>, events: Vec<Value>) -> Hook {

@@ -52,6 +52,7 @@ pub mod agents;
 pub mod antigravity;
 pub mod antigravity_acp;
 pub mod antigravity_agents;
+mod antigravity_carry;
 pub mod antigravity_history;
 pub mod antigravity_index;
 pub mod antigravity_install;

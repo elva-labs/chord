@@ -4160,6 +4160,16 @@ pub fn send_when_idle(
     )
 }
 
+/// Whether the session `id` was handed the message `message` to send, sent
+/// or held to go: true from inside the [`send`] that hands it over, before
+/// any event names it; false where it was refused or no such session runs.
+pub fn given(sessions: &Sessions, id: &str, message: &str) -> bool {
+    sessions.get(id).is_ok_and(|live| {
+        let machine = live.machine.lock().expect("machine lock");
+        machine.tracker.used.contains(message)
+    })
+}
+
 /// The session's activity as it stands: moved on by each message or
 /// command taken and each turn that starts.
 pub fn activity(sessions: &Sessions, id: &str) -> Result<u64, String> {
