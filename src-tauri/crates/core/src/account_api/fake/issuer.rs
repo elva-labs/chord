@@ -23,6 +23,10 @@ pub(crate) struct Issuer {
     pub login: Option<String>,
     /// The account the next sign-in is for; account 1 when not set.
     pub account: Option<Id>,
+    /// The GitHub user who signs in has no account: a pushed request that
+    /// names its account is answered with `no_account`, and any other
+    /// signs in to the account as usual.
+    pub no_account: bool,
     /// The device id given; the hint's when not set and there is one,
     /// otherwise device 9.
     pub device: Option<Id>,
@@ -148,7 +152,9 @@ impl State {
 
 impl Server {
     /// Plays the browser at `link`, the sign-in page a sign-in opened:
-    /// sends the loopback its code, or `access_denied` when `deny`.
+    /// sends the loopback its code, `access_denied` when `deny`, or
+    /// `no_account` for a request that names its account when
+    /// [`Issuer::no_account`] is set.
     pub(crate) fn authorize(&self, link: &str, deny: bool) -> JoinHandle<()> {
         let link = url::Url::parse(link).unwrap();
         let n: usize = link
@@ -156,12 +162,17 @@ impl Server {
             .find(|(name, _)| name == "request_uri")
             .and_then(|(_, uri)| uri.strip_prefix("urn:fake:").and_then(|n| n.parse().ok()))
             .expect("a pushed request");
-        let pushed = self.state().issuer.pushed[n].clone();
+        let (pushed, no_account) = {
+            let state = self.state();
+            (state.issuer.pushed[n].clone(), state.issuer.no_account)
+        };
         let mut callback = url::Url::parse(&pushed["redirect_uri"]).unwrap();
         {
             let mut query = callback.query_pairs_mut();
             if deny {
                 query.append_pair("error", "access_denied");
+            } else if no_account && pushed.contains_key("only_account") {
+                query.append_pair("error", "no_account");
             } else {
                 query.append_pair("code", &format!("code-{n}"));
             }

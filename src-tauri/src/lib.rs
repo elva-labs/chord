@@ -1983,6 +1983,29 @@ async fn run_waive(
     .await
 }
 
+/// The user's allowance of another round of a gate of the run a session
+/// of a project is in, where it is.
+#[tauri::command]
+async fn run_allow_round(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    gate: i64,
+    seen: chord_core::run::Seen,
+) -> Result<Value, String> {
+    let (sent, shown) = (token.clone(), seen.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "run_allow_round",
+        move |_| json!({ "token": sent, "gate": gate, "seen": shown }),
+        move |core, _| core.run_allow_round(&token, gate, &seen),
+    )
+    .await
+}
+
 /// Lets go of the notes of sessions of a project, where it is.
 #[tauri::command]
 async fn notes_forget(
@@ -4150,6 +4173,7 @@ pub fn run() {
             teams_in_use,
             team_check,
             run_waive,
+            run_allow_round,
             notes_forget,
             session_store_get,
             session_store_hand_over,
