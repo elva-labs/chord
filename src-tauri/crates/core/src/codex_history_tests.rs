@@ -1106,11 +1106,12 @@ fn summary(id: &str, items: Vec<Value>) -> Value {
     json!({ "id": id, "status": "completed", "itemsView": "summary", "items": items })
 }
 
-fn mark(message: &str, turn: &str, first: bool) -> Mark {
+fn mark(message: &str, turn: &str, first: bool, before: Option<&str>) -> Mark {
     Mark {
         message: message.into(),
         turn: turn.into(),
         first,
+        before: before.map(str::to_string),
     }
 }
 
@@ -1165,10 +1166,10 @@ fn a_thread_s_messages_are_read_with_their_turns_oldest_first() {
     assert_eq!(
         marks,
         [
-            mark("m-1", "turn-1", true),
-            mark("m-2", "turn-2", true),
-            mark("m-3", "turn-2", false),
-            mark("i-4", "turn-4", true),
+            mark("m-1", "turn-1", true, None),
+            mark("m-2", "turn-2", true, Some("turn-1")),
+            mark("m-3", "turn-2", false, Some("turn-1")),
+            mark("i-4", "turn-4", true, Some("turn-3")),
         ]
     );
     assert_eq!(codex.asked[1].1["itemsView"], "summary");
@@ -1406,7 +1407,7 @@ fn the_workbench_s_input_after_an_offered_command_reads_back_as_nothing() {
     ]);
     assert_eq!(
         marks_of(&mut codex, THREAD).unwrap().0,
-        [mark("m-3", "turn-2", false)]
+        [mark("m-3", "turn-2", false, None)]
     );
 }
 

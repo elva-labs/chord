@@ -22,6 +22,7 @@ fn launch(env: &HashMap<String, String>) -> Launch<'_> {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &NO_START,
@@ -507,6 +508,7 @@ static LOAD_ONLY: Profile = Profile {
         resume: false,
         load: true,
         close: false,
+        fork: false,
     },
     ..crate::antigravity_acp::ANTIGRAVITY
 };

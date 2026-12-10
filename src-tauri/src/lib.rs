@@ -321,9 +321,19 @@ async fn integrated_start(
     joining: Option<chord_core::run::Joining>,
     wrap_up_at: Option<u64>,
     account: Option<chord_core::account::Dirs>,
+    fork: Option<chord_core::api::ForkFrom>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
+    // The session forked runs on the same machine as the fork, which knows
+    // it without the host on its id.
+    let fork = fork.map(|fork| chord_core::api::ForkFrom {
+        run: match route(&fork.run) {
+            Route::Remote { rest, .. } => rest,
+            Route::Local(run) => run,
+        },
+        ..fork
+    });
     let cwd = cwd.map(|cwd| match route(&cwd) {
         Route::Remote { rest, .. } => rest,
         Route::Local(cwd) => cwd,
@@ -356,11 +366,12 @@ async fn integrated_start(
             joining,
             wrap_up_at,
             account.clone(),
+            fork.clone(),
         )?),
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -1965,6 +1976,29 @@ async fn run_waive(
         "run_waive",
         move |_| json!({ "token": sent, "gate": gate, "reason": said, "seen": shown }),
         move |core, _| core.run_waive(&token, gate, &reason, &seen),
+    )
+    .await
+}
+
+/// The user's allowance of another round of a gate of the run a session
+/// of a project is in, where it is.
+#[tauri::command]
+async fn run_allow_round(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    gate: i64,
+    seen: chord_core::run::Seen,
+) -> Result<Value, String> {
+    let (sent, shown) = (token.clone(), seen.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "run_allow_round",
+        move |_| json!({ "token": sent, "gate": gate, "seen": shown }),
+        move |core, _| core.run_allow_round(&token, gate, &seen),
     )
     .await
 }
@@ -4158,6 +4192,7 @@ pub fn run() {
             teams_in_use,
             team_check,
             run_waive,
+            run_allow_round,
             notes_forget,
             session_store_get,
             session_store_hand_over,

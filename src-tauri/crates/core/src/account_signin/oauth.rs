@@ -132,6 +132,7 @@ pub(super) fn push(
 ) -> Result<Pushed, Error> {
     let challenge = secrets.challenge();
     let max_age = options.max_age.map(|seconds| seconds.to_string());
+    let only_account = options.only_account.map(|account| account.to_string());
     let mut pairs = vec![
         ("client_id", CLIENT_ID),
         ("response_type", "code"),
@@ -147,6 +148,9 @@ pub(super) fn push(
     }
     if let Some(token) = &options.device_token {
         pairs.push(("device_token", token));
+    }
+    if let Some(account) = &only_account {
+        pairs.push(("only_account", account));
     }
     let response =
         send(http, Request::post(&endpoints.pushed, form(&pairs))).map_err(Refusal::into_error)?;

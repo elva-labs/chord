@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::going_on::{decided, GoingOn, EXCHANGES};
 use crate::integrated::{Back, History, Point, Points};
-use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, UNSAID};
+use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, EMPTY, FIRST, UNSAID};
 use crate::transcripts::{
     epoch_seconds, last_in_tail, read_head, read_tail, tidy, Transcript, TITLE_SCAN_BYTES,
 };
@@ -192,6 +192,35 @@ impl Records for ClaudeCodeRecords {
             Back::Entry(mark.at)
         };
         Ok(GoingBack { back, held })
+    }
+
+    /// From the entry before the message, as going back starts again from
+    /// it; from the end, where the conversation is held at a point it went
+    /// back to, from that point.
+    fn fork_at(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        message: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)
+            .ok_or(if message.is_some() { UNSAID } else { EMPTY })?;
+        let leaf = crate::claude_history::leaf(&path);
+        let held = ctx.held.at(session, leaf.as_deref());
+        let Some(message) = message else {
+            return Ok(held);
+        };
+        let mark = crate::claude_history::marks(&path, held.as_deref())
+            .ok_or(UNFOLLOWED)?
+            .into_iter()
+            .find(|mark| mark.message == message)
+            .ok_or(UNSAID)?;
+        if !mark.resumable {
+            return Err(COMPACTED.into());
+        }
+        mark.at.map(Some).ok_or_else(|| FIRST.to_string())
     }
 
     /// Read from the transcript.

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::going_on::{decided, GoingOn, EXCHANGES};
 use crate::integrated::{Back, History, Point, Points};
-use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, UNSAID};
+use crate::records::{GoingBack, Records, RecordsCtx, TakeUp, FIRST, UNSAID};
 use crate::transcripts::Transcript;
 
 /// Why a Codex conversation cannot go back to before a message alone.
@@ -123,6 +123,34 @@ impl Records for CodexRecords {
             back: Back::Turn(mark.turn),
             held: None,
         })
+    }
+
+    /// Keeping the turn before the one the message began, so the fork
+    /// holds what going back to before it would keep.
+    fn fork_at(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        message: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let Some(message) = message else {
+            return Ok(None);
+        };
+        let (marks, why) =
+            crate::codex_history::marks(ctx.vars, ctx.given.as_deref(), project, cwd, session)?;
+        if let Some(why) = why {
+            return Err(why.into());
+        }
+        let mark = marks
+            .into_iter()
+            .find(|mark| mark.message == message)
+            .ok_or(UNSAID)?;
+        if !mark.first {
+            return Err(TAKEN_INTO.into());
+        }
+        mark.before.map(Some).ok_or_else(|| FIRST.to_string())
     }
 
     /// Read from the thread's rollout.
