@@ -1641,8 +1641,7 @@ ends after ten minutes, and the agent is told it timed out and to say it
 can ask again when the user is ready; a value typed after that is not kept.
 
 The agent uses a secret with `secret_run`, which takes a command and the
-names it needs. Chord shows no card of its own for a run: giving the secret
-is the consent. The harness asks before each run as its permission rules
+names it needs. Chord shows no card of its own for a run. The harness asks before each run as its permission rules
 say for a tool that runs a command, so in a mode that asks before shell
 commands the user is asked for every run, and in one that asks for nothing
 nobody is (see [hooks](../hooks.md)). The core runs the command through the
@@ -1708,12 +1707,19 @@ core that started its harness there. The tool server uses a channel only
 where the process listening on it is the one the channel is named for. The
 core asks the operating system which process called, and works out the
 session as it takes the connection, before it reads any of the call: the
-session whose harness that process descends from. It pins the process, so
-that a pid that has come to name another process by then is refused: by
-the pid version in the caller's audit token on macOS, a pidfd on Linux
-(the process's start time on kernels before 6.5), and a handle to the
-process on Windows. The call must be written whole within five seconds, and
-it cannot name another session. So the agent of another session, a session
+session whose harness that process descends from, while that harness is
+still running as the core's own process, so a harness's process id given to
+another process after the harness ended names no session. From the moment
+the core takes the connection it pins the calling process, so that a pid
+that has come to name another process by then is refused: by the pid
+version in the caller's audit token on macOS, a pidfd on Linux (the
+process's start time on kernels before 6.5), and a handle to the process on
+Windows. Only Linux 6.5 and later record the process when it connects. On
+macOS, on Windows and on older Linux, a process that connects and ends
+before the core takes the connection leaves a moment in which another
+process could be given its pid; a process of the user able to stop the core
+could try to win that race. The call must be written whole within five
+seconds, and it cannot name another session. So the agent of another session, a session
 an agent started, and any other process of the user can neither ask for
 nor use a session's secrets directly, nor put a card in front of the user.
 A secret call written to the request log is refused.
