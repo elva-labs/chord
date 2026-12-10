@@ -194,7 +194,9 @@ pub struct Previous {
 #[serde(rename_all = "camelCase")]
 pub struct Checked {
     pub file: String,
+    /// The folder it is written in, and its whole path there.
     pub folder: String,
+    pub path: String,
     pub text: String,
     pub hash: String,
     pub product: String,
@@ -315,6 +317,7 @@ pub fn check(
     Ok(Checked {
         hash: manifest::hash(text.as_bytes()),
         folder: dir.to_string_lossy().to_string(),
+        path: path.to_string_lossy().to_string(),
         product: manifest.product.clone(),
         binary: manifest.binary.clone(),
         commands: Commands::of(&manifest),

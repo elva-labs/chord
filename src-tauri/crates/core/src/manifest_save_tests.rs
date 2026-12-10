@@ -111,6 +111,10 @@ fn a_new_file_is_written_off_under_a_line_saying_an_agent_added_it() {
     let checked = added(&home, &kestrel());
     assert_eq!(checked.file, "kestrel.toml");
     assert_eq!(
+        Path::new(&checked.path),
+        manifest::folder(&home).join("kestrel.toml")
+    );
+    assert_eq!(
         checked.commands.conversation.as_deref(),
         Some("kestrel acp")
     );

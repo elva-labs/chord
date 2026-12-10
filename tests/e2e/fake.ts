@@ -1387,6 +1387,89 @@ export async function installFakeCore(
           w.__manifestFolders = (w.__manifestFolders ?? 0) + 1;
           return "/Users/me/.chord/harnesses";
         },
+        // A manifest an agent saves. The check writes the keys out as lines
+        // of TOML, gives the commands from the terminal and conversation
+        // keys, and refuses as the core does: a file already in
+        // `__manifests` that the call does not name, a named one that is
+        // not there, and whatever a test put in `__manifestRefusal`. A
+        // file's text before a change is in `__manifestTexts`. Writes and
+        // undos are kept in `__manifestWrites` and `__manifestUndos`, and
+        // a write adds the file's row, off.
+        manifestCheck: async (fields: Record<string, unknown>, replaces: string | null, today: string) => {
+          const w = window as unknown as {
+            __manifests?: { file: string; on: boolean }[];
+            __manifestTexts?: Record<string, string>;
+            __manifestRefusal?: string;
+          };
+          if (w.__manifestRefusal) throw new Error(w.__manifestRefusal);
+          const id = String(fields.id ?? "");
+          const file = `${id}.toml`;
+          const there = (w.__manifests ?? []).find((row) => row.file === file);
+          if (replaces === null && there) {
+            throw new Error(`${file} is already in /Users/me/.chord/harnesses. Name it in replaces to change it, only when the user asked to change that harness.`);
+          }
+          if (replaces !== null && !there) {
+            throw new Error(`${file} is not in /Users/me/.chord/harnesses, so there is nothing to change; leave out replaces to add it`);
+          }
+          const binary = String(fields.binary ?? "");
+          const shown = (args: unknown) =>
+            [binary, ...((args as string[] | undefined) ?? [])].join(" ");
+          const terminal = (fields.terminal ?? {}) as Record<string, unknown>;
+          const conversation = fields.conversation as Record<string, unknown> | undefined;
+          const commands = {
+            conversation: conversation ? shown(conversation.args) : null,
+            terminal: shown(terminal.new),
+            resume: terminal.resume ? shown(terminal.resume) : null,
+          };
+          const lines = (object: Record<string, unknown>) =>
+            Object.entries(object)
+              .filter(([, value]) => typeof value !== "object" || Array.isArray(value))
+              .map(([key, value]) => `${key} = ${JSON.stringify(value)}`);
+          const tables = Object.entries(fields)
+            .filter(([, value]) => typeof value === "object" && value !== null && !Array.isArray(value))
+            .map(([key, value]) => `\n[${key}]\n${lines(value as Record<string, unknown>).join("\n")}`);
+          const verb = replaces === null ? "Added" : "Changed";
+          const text = [`# ${verb} by an agent in Chord on ${today}, allowed by you.`, ...lines(fields), ...tables].join("\n") + "\n";
+          const old = w.__manifestTexts?.[file];
+          return {
+            file,
+            folder: "/Users/me/.chord/harnesses",
+            path: `/Users/me/.chord/harnesses/${file}`,
+            text,
+            hash: `h-${text.length}`,
+            product: String(fields.product ?? ""),
+            binary,
+            commands,
+            previous:
+              replaces === null
+                ? null
+                : {
+                    text: old ?? "",
+                    hash: "h-old",
+                    commands: { conversation: commands.conversation, terminal: commands.terminal, resume: `${binary} --resume {session}` },
+                    on: there?.on ?? false,
+                  },
+          };
+        },
+        manifestWrite: async (file: string, text: string, hash: string, previous: string | null) => {
+          const w = window as unknown as {
+            __manifests?: Record<string, unknown>[];
+            __manifestWrites?: unknown[];
+          };
+          (w.__manifestWrites ??= []).push({ file, text, hash, previous });
+          const rows = (w.__manifests ??= []);
+          const row = rows.find((candidate) => candidate.file === file);
+          if (row) Object.assign(row, { on: false, changed: true, hash });
+          else rows.push({ file, id: file.replace(/\.toml$/, ""), on: false, changed: false, running: false, hash, integrated: false, heard: false, error: null });
+        },
+        manifestUndo: async (file: string, hash: string, previous: string | null) => {
+          const w = window as unknown as {
+            __manifests?: { file: string }[];
+            __manifestUndos?: unknown[];
+          };
+          (w.__manifestUndos ??= []).push({ file, hash, previous });
+          if (previous === null) w.__manifests = (w.__manifests ?? []).filter((row) => row.file !== file);
+        },
         // The window commands, in `__windowCommands` for a test to read.
         welcomeContinue: async (motion?: boolean, answered?: boolean) => {
           const w = window as unknown as { __windowCommands?: string[] };

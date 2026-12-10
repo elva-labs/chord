@@ -243,6 +243,37 @@ export interface SetupCheck {
 }
 
 /** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
+/** The commands a harness starts a session with, as the settings show
+    them. */
+export interface ManifestCommands {
+  conversation: string | null;
+  terminal: string;
+  resume: string | null;
+}
+
+/** A manifest an agent asked to save, checked by the core with the
+    settings' own loader: the file it goes to, its text whole and the hash
+    of it, which writing it gives back. */
+export interface ManifestChecked {
+  file: string;
+  /** The folder it is written in, and its whole path there. */
+  folder: string;
+  path: string;
+  text: string;
+  hash: string;
+  product: string;
+  binary: string;
+  commands: ManifestCommands;
+  /** The file a change replaces, as it is now. */
+  previous: {
+    text: string;
+    hash: string;
+    commands: ManifestCommands | null;
+    /** Whether its switch is on. */
+    on: boolean;
+  } | null;
+}
+
 export interface ManifestHarness {
   /** The file's name in the folder. */
   file: string;
@@ -1459,7 +1490,7 @@ export interface BrowserRequest {
 export interface SettingsRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "settings" | "settings_change" | "theme_save" | "styles_write";
+  tool: "settings" | "settings_change" | "theme_save" | "styles_write" | "harness_save";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which machine waits. */
   cwd: string;
@@ -3492,6 +3523,20 @@ export interface Core {
   manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
   /** The harnesses folder's path, made first where it is missing. */
   manifestFolder(): Promise<string>;
+  /** Checks a manifest an agent asked to save, as its keys: a new file,
+      or a change to the file `replaces` names. Fails with the reason it
+      will not do. */
+  manifestCheck(
+    fields: Record<string, unknown>,
+    replaces: string | null,
+    today: string,
+  ): Promise<ManifestChecked>;
+  /** Writes a checked manifest, off: a new file, or a change over the file
+      whose hash is `previous`. */
+  manifestWrite(file: string, text: string, hash: string, previous: string | null): Promise<void>;
+  /** Takes back a manifest written as `hash`: removes it, or puts back
+      `previous`, the text it had. */
+  manifestUndo(file: string, hash: string, previous: string | null): Promise<void>;
   /** The welcome is gone through: the main window takes its place, with a
       cross-fade when motion is true. With `answered`, the account's ask in
       it is noted as answered and is not asked again. */
@@ -4438,6 +4483,11 @@ const tauriCore: Core = {
   manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
   manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
   manifestFolder: () => invoke<string>("manifest_folder"),
+  manifestCheck: (fields, replaces, today) =>
+    invoke<ManifestChecked>("manifest_check", { fields, replaces, today }),
+  manifestWrite: (file, text, hash, previous) =>
+    invoke<void>("manifest_write", { file, text, hash, previous }),
+  manifestUndo: (file, hash, previous) => invoke<void>("manifest_undo", { file, hash, previous }),
   welcomeContinue: (motion, answered) =>
     invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),
   welcomeShow: () => invoke("welcome_show"),
@@ -5073,6 +5123,15 @@ const detachedCore: Core = {
   },
   async manifestFolder() {
     throw new Error("no core to show the folder with");
+  },
+  async manifestCheck() {
+    throw new Error("no core to check the manifest with");
+  },
+  async manifestWrite() {
+    throw new Error("no core to write the manifest with");
+  },
+  async manifestUndo() {
+    throw new Error("no core to take the manifest back with");
   },
   async welcomeContinue() {},
   async welcomeShow() {},

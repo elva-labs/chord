@@ -263,3 +263,105 @@ test.describe("workflows", () => {
     await expect(page.getByTestId("settings-ask")).toHaveCount(0);
   });
 });
+
+test.describe("a harness manifest", () => {
+  const KESTREL = {
+    id: "kestrel",
+    product: "Kestrel Code",
+    binary: "kestrel",
+    docs: "https://kestrel.example/docs",
+    terminal: { new: [], resume: ["--resume", "{session}"] },
+    conversation: { protocol: "acp", args: ["acp"] },
+  };
+
+  const manifestCalls = (page: Page, name: "__manifestWrites" | "__manifestUndos") =>
+    page.evaluate((name) => (window as unknown as Record<string, unknown[] | undefined>)[name] ?? [], name);
+
+  test("is shown with the commands above the whole file, written off when allowed, and taken back", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 900 });
+    await push(page, {
+      id: "h-1",
+      tool: "harness_save",
+      arguments: { manifest: KESTREL, reason: "You asked for Kestrel as a harness." },
+    });
+    const ask = page.getByTestId("settings-ask");
+    await expect(ask).toBeVisible();
+    await expect(ask).toContainText("wants to add a harness");
+    await expect(page.getByTestId("settings-ask-harness-file")).toHaveText("~/.chord/harnesses/kestrel.toml");
+    const runs = page.getByTestId("settings-ask-harness-runs");
+    await expect(runs).toContainText("kestrel acp");
+    await expect(runs).toContainText("kestrel --resume {session}");
+    const text = page.getByTestId("settings-ask-harness-text");
+    await expect(text).toContainText('id = "kestrel"');
+    await expect(page.getByTestId("settings-ask-harness-off")).toContainText("written switched off");
+
+    // The commands sit above the file, and the card stays inside the window.
+    const runsBox = (await runs.boundingBox())!;
+    const textBox = (await text.boundingBox())!;
+    expect(runsBox.y + runsBox.height).toBeLessThanOrEqual(textBox.y);
+    const box = (await ask.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(800);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    // The whole file is there, scrolling inside its box when it runs long.
+    expect(await text.evaluate((node) => node.scrollHeight >= node.clientHeight)).toBe(true);
+
+    expect(await manifestCalls(page, "__manifestWrites")).toEqual([]);
+    await page.getByTestId("settings-allow").click();
+    await expect(ask).toHaveCount(0);
+    await expect.poll(() => answerTo(page, "h-1")).not.toBeNull();
+    expect((await answerTo(page, "h-1"))!.content).toContain("kestrel.toml is written, and off.");
+    expect(await manifestCalls(page, "__manifestWrites")).toHaveLength(1);
+
+    const undo = page.getByTestId("settings-undo");
+    await expect(undo).toContainText("An agent added the harness Kestrel Code");
+    await page.getByTestId("settings-undo-button").click();
+    await expect(undo).toHaveCount(0);
+    await expect.poll(() => manifestCalls(page, "__manifestUndos")).toHaveLength(1);
+  });
+
+  test("changed shows the command it moves as it was and as it will be", async ({ page }) => {
+    await page.evaluate(() => {
+      const w = window as unknown as { __manifests: unknown[]; __manifestTexts: Record<string, string> };
+      w.__manifests = [{ file: "kestrel.toml", id: "kestrel", on: true, changed: false, hash: "h-old" }];
+      w.__manifestTexts = { "kestrel.toml": 'id = "kestrel"\n' };
+    });
+    await push(page, {
+      id: "h-2",
+      tool: "harness_save",
+      arguments: {
+        manifest: { ...KESTREL, terminal: { new: [], resume: ["--continue", "{session}"] } },
+        replaces: "kestrel.toml",
+      },
+    });
+    const ask = page.getByTestId("settings-ask");
+    await expect(ask).toContainText("wants to change a harness");
+    const was = page.getByTestId("settings-ask-harness-was");
+    await expect(was).toHaveText(/kestrel --resume \{session\}/);
+    expect(await was.evaluate((node) => getComputedStyle(node).textDecorationLine)).toBe("line-through");
+    await expect(page.getByTestId("settings-ask-harness-runs")).toContainText("kestrel --continue {session}");
+    await expect(page.getByTestId("settings-ask-harness-off")).toContainText("A changed file goes off");
+    await page.getByTestId("settings-allow").click();
+    await expect.poll(() => answerTo(page, "h-2")).not.toBeNull();
+    expect((await manifestCalls(page, "__manifestWrites"))[0]).toMatchObject({ previous: "h-old" });
+  });
+
+  test("asked to be turned on, or over a file the call does not name, is refused without a dialog", async ({
+    page,
+  }) => {
+    await push(page, { id: "h-3", tool: "harness_save", arguments: { manifest: KESTREL, on: true } });
+    await expect.poll(() => answerTo(page, "h-3")).not.toBeNull();
+    expect((await answerTo(page, "h-3"))!.error).toMatch(/Turning a harness on is the user's own step/);
+    await page.evaluate(() => {
+      (window as unknown as { __manifests: unknown[] }).__manifests = [{ file: "kestrel.toml", on: false }];
+    });
+    await push(page, { id: "h-4", tool: "harness_save", arguments: { manifest: KESTREL } });
+    await expect.poll(() => answerTo(page, "h-4")).not.toBeNull();
+    expect((await answerTo(page, "h-4"))!.error).toMatch(/already in .* Name it in replaces/);
+    await expect(page.getByTestId("settings-ask")).toHaveCount(0);
+    expect(await manifestCalls(page, "__manifestWrites")).toEqual([]);
+  });
+});
