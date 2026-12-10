@@ -785,8 +785,13 @@ fn a_run_that_did_not_finish_is_not_remembered_as_another_program() {
     std::fs::create_dir_all(&bin).unwrap();
     let vars = path_of(&bin);
     let identity = grok_identity();
-    // A program that cannot start: it names an interpreter that is not there.
-    crate::executable::write(bin.join("grok"), "#!/nonexistent/interpreter\n").unwrap();
+    // The program's bytes never change: only whether its interpreter exists.
+    let interpreter = home.join("interpreter");
+    crate::executable::write(
+        bin.join("grok"),
+        format!("#!{}\necho 'grok 0.2.5'\n", interpreter.display()),
+    )
+    .unwrap();
     assert_eq!(
         locate(&vars, "grok", Some(&identity)),
         Located::Unchecked(bin.join("grok"))
@@ -795,11 +800,10 @@ fn a_run_that_did_not_finish_is_not_remembered_as_another_program() {
         .program("grok", "Grok Build")
         .unwrap_err();
     assert!(
-        said.contains("could not be checked") && !said.contains("is not Grok Build"),
+        said.contains("could not be run to check") && !said.contains("is not Grok Build"),
         "{said}"
     );
-    // The same file, once it runs, is judged on what it prints.
-    crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 'grok 0.2.5'\n").unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &interpreter).unwrap();
     assert_eq!(
         locate(&vars, "grok", Some(&identity)),
         Located::Is(bin.join("grok"))

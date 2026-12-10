@@ -30,6 +30,8 @@ pub struct ManifestHarness {
     conversation: Option<Acp>,
     hooks: Option<ManifestHooks>,
     records: Option<AcpRecords>,
+    /// What the program's version must match, compiled once.
+    identity: Option<&'static crate::manifest::Identity>,
 }
 
 /// Keeps `text` for as long as the process runs.
@@ -99,6 +101,7 @@ impl ManifestHarness {
                 .map(|profile| AcpRecords::new(profile, identity)),
             conversation: profile.map(|profile| Acp::new(profile).identified(identity)),
             description,
+            identity,
             manifest,
         }
     }
@@ -108,8 +111,7 @@ impl ManifestHarness {
     /// the effort and the first prompt follow them, each by its template.
     fn command(&self, ctx: &LaunchCtx, own: &[String], session: &str) -> Result<Surface, String> {
         let manifest = &self.manifest;
-        let binary = manifest
-            .locate(ctx.env)
+        let binary = crate::manifest::locate(ctx.env, &manifest.binary, self.identity)
             .program(&manifest.binary, &manifest.product)?;
         let terminal = &manifest.terminal;
         if own.iter().any(|arg| arg.contains("{session}")) && !is_session_id(session) {
@@ -216,7 +218,7 @@ impl Harness for ManifestHarness {
     }
 
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf> {
-        match self.manifest.locate(vars) {
+        match crate::manifest::locate(vars, &self.manifest.binary, self.identity) {
             crate::manifest::Located::Is(path) => Some(path),
             _ => None,
         }

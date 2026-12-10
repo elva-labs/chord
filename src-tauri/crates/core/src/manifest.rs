@@ -232,8 +232,8 @@ impl Located {
                 path.display()
             )),
             Located::Unchecked(path) => Err(format!(
-                "`{}` could not be checked for being {product}: its version did not print in time. \
-                 Try again.",
+                "`{}` could not be run to check that it is {product}: it did not start or did not print its \
+                 version in time. Try again.",
                 path.display()
             )),
         }
