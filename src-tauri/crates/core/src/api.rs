@@ -3924,6 +3924,22 @@ impl Core {
         Ok(waiver)
     }
 
+    /// The user's allowance of another round of a gate of the run the
+    /// session with this token is in, on what the window showed of it. See
+    /// [`crate::run::allow_round`].
+    pub fn run_allow_round(
+        &self,
+        token: &str,
+        gate: i64,
+        seen: &crate::run::Seen,
+    ) -> Result<Vec<crate::run::Allowance>, String> {
+        let home = self.home.as_deref().ok_or("no home directory")?;
+        let lead = crate::run::lead_of(home, token)?.ok_or("That session is in no run.")?;
+        let allowed = crate::run::allow_round(home, &lead, gate, seen)?;
+        self.run_changed(&lead);
+        Ok(allowed)
+    }
+
     /// Tells the window a run changed, so it reads it again.
     fn run_changed(&self, lead: &str) {
         events::emit(
@@ -7118,6 +7134,39 @@ pub(crate) mod tests {
         for token in [Some("dev"), Some("stranger"), Some(" "), None] {
             assert!(!core.starts_reading_only(None, token), "{token:?}");
         }
+    }
+
+    #[test]
+    fn the_users_round_names_its_run_by_any_session_in_it_and_the_window_hears_it() {
+        let (home, _dir) = crate::run::tests::started(
+            "api-allow",
+            crate::team::QUICK_FIX,
+            &[("rev", crate::team::REVIEWER, true)],
+        );
+        let recorder = Arc::new(Recorder::default());
+        let core = Core::at_home(recorder.clone(), Some(home.to_path_buf()));
+        let seen = core.run_state("rev").unwrap().unwrap().state.seen();
+        let refused = core.run_allow_round("rev", 1, &seen).unwrap_err();
+        assert!(refused.contains("does not wait for the user"), "{refused}");
+        assert_eq!(
+            core.run_allow_round("stranger", 1, &seen).unwrap_err(),
+            "That session is in no run."
+        );
+        crate::run::tests::spend_rounds(&home, "rev");
+        let seen = core.run_state("lead").unwrap().unwrap().state.seen();
+        let allowed = core.run_allow_round("rev", 1, &seen).unwrap();
+        assert_eq!(allowed.len(), 1);
+        let view = core.run_state("lead").unwrap().unwrap();
+        assert_eq!(view.state.gates[0].allowed, 1);
+        assert!(!view.waits_for_the_user);
+        let heard = recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, _)| event == crate::show::RUN_CHANGED)
+            .count();
+        assert!(heard >= 1);
     }
 
     #[test]

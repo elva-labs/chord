@@ -1226,11 +1226,11 @@ pub fn lead_instructions_for(
         ));
     } else {
         lines.extend(team.gates.iter().map(gate_line));
-        lines.push("For a gate, start a session of its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, what its last verdict found and the follow-ups it named. You may add a gate with gate_add.".into());
+        lines.push("For a gate, start its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, its last findings and follow-ups. You may add a gate with gate_add.".into());
         if has_change_gates {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there; then report to the user. When every gate stands approved, report the work done and call hand_over, not to ask a question."));
+        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there: report to them, and start its agent only for a round they want. When every gate stands approved, report the work done and call hand_over, not to ask a question."));
     }
     let numbered: Vec<String> = lines
         .iter()
@@ -1332,7 +1332,8 @@ mod tests {
         assert!(told.contains("\"Developer\", on claude-code with the model opus; when you have a reason to, on codex with no model instead."));
         assert!(told.contains("\"Tester\", on the model its agent names."));
         assert!(told.contains("\"Cloud architect\" approves the plan, before anything is built, when it touches `infra/**`."));
-        assert!(told.contains("start a session of its agent to read"));
+        assert!(told.contains("start its agent to read"));
+        assert!(told.contains("start its agent only for a round they want"));
         assert!(told.contains("Run at most 3 sessions"));
         assert!(told.contains("\n3. Do the small steps that change no file yourself"));
         assert!(told.contains("marking a pull request ready or draft"));
