@@ -1,15 +1,15 @@
 //! A form an MCP server asks the user to fill in through Codex, as an
 //! `mcpServer/elicitation/request` in `form` mode: a flat object schema
 //! whose fields are text, numbers, yes or no, or picks from a list. Each
-//! field is drawn as one question, and the answers go back as the
-//! content the schema describes. A field the schema does not list as
-//! required may be left blank, and is then left out of the content; every
-//! field may be when the schema lists none. A required pick of several
-//! that may hold none may be left blank too, and goes as an empty list. A
-//! form with no fields asks only to go on. Anything else in a form, a nested object or a field of a kind not
-//! listed, more fields or choices than are kept, or choices of a field
-//! that read alike, since the window answers by label, is not drawn at
-//! all, and the form is declined.
+//! field is drawn as one question, and the answers go back as the content
+//! the schema describes. A field the schema does not list as required may
+//! be left blank, and is then left out of the content; every field may be
+//! when the schema lists none. A required pick of several that may hold
+//! none may be left blank too, and goes as an empty list. A form with no
+//! fields asks only to go on. Anything else in a form, a nested object or a
+//! field of a kind not listed, more fields or choices than are kept, or
+//! choices of a field that read alike, since the window answers by label,
+//! is not drawn at all, and the form is declined.
 
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;

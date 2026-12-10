@@ -13,15 +13,16 @@
 //!
 //! A question comes as a form, `elicitation/create`, whose schema is an
 //! object of flat properties. Each property is a question: a string with
-//! `oneOf` or `anyOf` choices of `const` and `title`, or with an `enum`;
-//! an array of such choices for more than one pick; a yes or no; or a
-//! string of the user's own words. A string property named after another
-//! with `_other` added is room for the user's own words beside that one's
+//! `oneOf` or `anyOf` choices of `const` and `title`, or with an `enum`; an
+//! array of such choices for more than one pick; a yes or no; or a string
+//! of the user's own words. A string property named after another with
+//! `_other` added is room for the user's own words beside that one's
 //! choices. A question none of whose properties the schema lists as
-//! required may be left blank, and is then left out of the answer; one
-//! that is listed is sent only with an answer for each property listed. A
-//! form of any other shape is not read, nor one whose choices for a
-//! question share a label, since the window answers by label.
+//! required may be left blank, and is then left out of the answer; one that
+//! is listed must be answered. A question whose choice is listed offers its
+//! choices alone, and one whose room for own words alone is listed takes
+//! only words. A form of any other shape is not read, nor one whose choices
+//! for a question share a label, since the window answers by label.
 
 use std::cmp::Ordering;
 
@@ -210,7 +211,15 @@ pub(super) fn form(params: &Value) -> Result<(Vec<Question>, Form), String> {
         let other = Some(format!("{key}{OTHER}"))
             .filter(|other| properties.get(other).is_some_and(|p| p["type"] == "string"));
         let optional = !listed(key) && !other.as_deref().is_some_and(listed);
-        let (field, options, many, own) = if chooses(property) {
+        // A question whose choice is required takes no words of the user's
+        // own, and one whose own words alone are required takes only those.
+        let other = other.filter(|_| !listed(key));
+        let (field, options, many, own) = if let Some(words) = other
+            .as_ref()
+            .filter(|other| chooses(property) && listed(other))
+        {
+            (Field::Words { key: words.clone() }, vec![], false, true)
+        } else if chooses(property) {
             let many = property["type"] == "array";
             let choices = if many {
                 choices(&property["items"])
@@ -355,15 +364,8 @@ impl Form {
             }
         }
         for (field, question) in self.fields.iter().zip(questions) {
-            let (key, other) = match field {
-                Field::Choices { key, other, .. } => (key, other.as_ref()),
-                Field::YesNo { key } | Field::Words { key } => (key, None),
-            };
-            let held = |key: &String| !self.required.contains(key) || content.contains_key(key);
-            if !held(key) && other.is_some_and(|other| content.contains_key(other)) {
-                return Err(format!("{:?} takes one of its choices", question.question));
-            }
-            if !held(key) || !other.is_none_or(held) {
+            let (Field::Choices { key, .. } | Field::YesNo { key } | Field::Words { key }) = field;
+            if self.required.contains(key) && !content.contains_key(key) {
                 return Err(format!("{:?} has no answer", question.question));
             }
         }
@@ -688,22 +690,40 @@ mod tests {
     }
 
     #[test]
-    fn a_required_question_with_room_for_own_words_takes_one_of_its_choices() {
+    fn a_question_whose_choice_is_required_offers_its_choices_alone() {
         let mut required = agy_form();
         required["requestedSchema"]["required"] = json!(["q1"]);
         let (questions, form) = form(&required).unwrap();
-        assert!(!questions[0].optional);
+        assert!(!questions[0].optional && !questions[0].other);
+        assert_eq!(questions[0].options.len(), 2);
         assert!(form
-            .content(&questions, &[vec!["Green".into()]])
+            .content(&questions, &[vec![]])
             .unwrap_err()
-            .contains("takes one of its choices"));
-        assert!(form.content(&questions, &[vec![]]).is_err());
+            .contains("has no answer"));
         assert_eq!(
             form.content(&questions, &[vec!["Red".into()]]).unwrap(),
             json!({"action": "accept", "content": {"q1": "1"}})
         );
         let (questions, _) = super::form(&agy_form()).unwrap();
-        assert!(questions[0].optional);
+        assert!(questions[0].optional && questions[0].other);
+    }
+
+    #[test]
+    fn a_question_whose_own_words_alone_are_required_takes_only_words() {
+        let mut required = agy_form();
+        required["requestedSchema"]["required"] = json!(["q1_other"]);
+        let (questions, form) = form(&required).unwrap();
+        let question = &questions[0];
+        assert!(!question.optional && question.other && question.options.is_empty());
+        assert_eq!(question.question, "Which color do you prefer?");
+        assert_eq!(
+            form.content(&questions, &[vec!["Green".into()]]).unwrap(),
+            json!({"action": "accept", "content": {"q1_other": "Green"}})
+        );
+        assert!(form
+            .content(&questions, &[vec![" ".into()]])
+            .unwrap_err()
+            .contains("has no answer"));
     }
 
     #[test]

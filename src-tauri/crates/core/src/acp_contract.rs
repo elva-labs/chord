@@ -1362,6 +1362,38 @@ fn every_update_request_and_notification_an_agent_may_send_is_taken() {
 }
 
 #[test]
+fn a_form_s_required_question_left_blank_is_refused_and_still_waits() {
+    let mut drive = in_turn();
+    let out = drive.read(
+        json!({"id": "f1", "method": "elicitation/create", "params": {
+            "sessionId": SESSION, "toolCallId": "call-f", "mode": "form", "message": "Fill it in.",
+            "requestedSchema": {"type": "object", "required": ["name"], "properties": {
+                "name": {"type": "string", "title": "Name"},
+                "notes": {"type": "string", "title": "Notes"},
+            }},
+        }}),
+    );
+    let request = asked_key(&out);
+    let error = drive
+        .driver
+        .reply(&request, Some(&[vec![], vec!["Later".into()]]))
+        .unwrap_err();
+    assert!(error.contains("has no answer"), "{error}");
+    let line: Value = serde_json::from_str(
+        &drive
+            .driver
+            .reply(&request, Some(&[vec!["Al".into()], vec![]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(line["id"], "f1");
+    assert_eq!(
+        line["result"],
+        json!({"action": "accept", "content": {"name": "Al"}})
+    );
+}
+
+#[test]
 fn every_stop_reason_ends_the_turn_once() {
     let schema = schema();
     let reasons = schema.consts("StopReason", "");

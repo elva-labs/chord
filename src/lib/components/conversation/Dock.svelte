@@ -903,6 +903,8 @@
     >
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="questions body" onkeydown={(e) => onQuestionKey(e, questions)}>
+        <!-- Why Send is dim, for those who cannot reach it while it is. -->
+        <span class="why" id="send-why-{sessionKey}" data-testid="question-send-why">{waitingOn(questions) ?? ""}</span>
         {#each questions as question, at (at)}
           <div class="question" data-testid="question">
             <p class="ask">
@@ -917,6 +919,7 @@
                 class="options"
                 role={now ? "group" : question.multiple ? "group" : "radiogroup"}
                 aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 onkeydown={onOptionsKey}
               >
                 {#each question.options as option, index (option.label)}
@@ -964,6 +967,7 @@
                 oninput={(e) => typed(at, e)}
                 placeholder="Type the answer; it is not shown"
                 aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 data-testid="question-secret"
               />
             {:else if question.other}
@@ -972,6 +976,7 @@
                 oninput={(e) => typed(at, e)}
                 placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
                 aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 data-testid="question-words"
               />
             {/if}
@@ -1342,6 +1347,15 @@
     margin: 0;
     color: var(--ink);
     font-size: var(--conv-size);
+  }
+
+  .why {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .optional {

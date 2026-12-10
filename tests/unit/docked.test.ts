@@ -681,6 +681,36 @@ describe("a question the session's agent waits on", () => {
     ]);
   });
 
+  it("sends on Enter only once the questions that must be answered are", async () => {
+    const { handle, request } = await form();
+    const [title, notes] = screen.getAllByTestId("question-words");
+    await fireEvent.input(notes, { target: { value: "Only on CI" } });
+    await fireEvent.keyDown(notes, { key: "Enter" });
+    await fireEvent.input(title, { target: { value: "Crash" } });
+    await fireEvent.keyDown(title, { key: "Enter" });
+    await settle();
+    expect(replies()).toEqual([]);
+    await fireEvent.click(screen.getByRole("radio", { name: "Core" }));
+    await fireEvent.keyDown(title, { key: "Enter" });
+    await settle();
+    expect(replies()).toEqual([
+      { method: "reply", id: handle, request, answers: [["Crash"], ["Core"], [], ["Only on CI"]] },
+    ]);
+  });
+
+  it("tells each question's field why Send waits, and nothing once it does not", async () => {
+    await form();
+    const [title] = screen.getAllByTestId("question-words");
+    const why = () => document.getElementById(title.getAttribute("aria-describedby")!);
+    expect(why()).toHaveTextContent("Answer Title and Team to send");
+    for (const group of [screen.getByRole("radiogroup", { name: "Team" }), screen.getByRole("group", { name: "Labels, optional" })]) {
+      expect(group).toHaveAttribute("aria-describedby", title.getAttribute("aria-describedby"));
+    }
+    await fireEvent.input(title, { target: { value: "Crash" } });
+    await fireEvent.click(screen.getByRole("radio", { name: "Core" }));
+    expect(why()).toHaveTextContent(/^$/);
+  });
+
   it("sends what is given to an optional question as to any other", async () => {
     const { handle, request } = await form();
     await fireEvent.input(screen.getAllByTestId("question-words")[0], { target: { value: "Crash" } });
