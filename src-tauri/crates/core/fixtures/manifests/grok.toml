@@ -21,7 +21,7 @@ default_dir = ".grok"
 # `irm https://x.ai/cli/unified/install.ps1 | iex`.
 install = "curl -fsSL https://x.ai/cli/unified/install.sh | bash"
 docs = "https://docs.grok.com/build/overview"
-# Grok also takes `max` and drops an effort it does not know.
+# Grok also takes `xhigh` and `max`, and drops an effort it does not know.
 efforts = ["low", "medium", "high"]
 
 [sign_in]

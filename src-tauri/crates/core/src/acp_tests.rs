@@ -1421,11 +1421,12 @@ fn opened_without_modes(
 }
 
 #[test]
-fn an_agent_that_offers_no_mode_goes_on_only_where_it_cannot_allow_more() {
-    // In the asks-first mode, which none of its modes asks sooner than.
-    assert_eq!(
-        opened_without_modes(&NO_MODES, "default"),
-        Ok((None, false))
+fn an_agent_that_offers_no_mode_goes_on_only_where_its_arguments_hold_it() {
+    // It is in a mode it does not say, which may allow more than any.
+    let asks_first = opened_without_modes(&NO_MODES, "default").unwrap_err();
+    assert!(
+        asks_first.starts_with("Antigravity CLI could not be put in Default mode"),
+        "{asks_first}"
     );
     let wider = opened_without_modes(&NO_MODES, "auto").unwrap_err();
     assert!(

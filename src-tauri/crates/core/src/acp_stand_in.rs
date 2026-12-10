@@ -261,10 +261,13 @@ fn played(
                 ),
             );
         }
-        match options.find(r#",{"id":"mode""#) {
-            Some(at) if !modes => format!("{}]", &options[..at]),
-            _ => options,
+        if modes {
+            return options;
         }
+        let at = options
+            .find(r#",{"id":"mode""#)
+            .expect("the mode option follows the others");
+        format!("{}]", &options[..at])
     };
     let set = |id: &str, value: &str, then: String| {
         [

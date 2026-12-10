@@ -894,8 +894,7 @@ impl AcpDriver {
     /// not hold, ends the start, naming both. Where the mode it is to be on
     /// came from the user's settings, the session goes on in the agent's
     /// own unasked, as the agent's terminal would where it cannot be put
-    /// in that mode. So does one to be in the asks-first mode where the
-    /// agent offers no mode at all, since none of its modes asks sooner.
+    /// in that mode.
     fn opened_mode(&mut self, out: &mut Reading) -> bool {
         let refused = self.mode_refused.take();
         let Some(wanted) = self.mode_for_agent() else {
@@ -906,9 +905,7 @@ impl AcpDriver {
         if current.as_deref() == Some(wanted.as_str()) {
             return true;
         }
-        let asks_first = table(self.profile, &wanted).is_some_and(|mode| mode.asks_first);
-        let unoffered = self.config.mode.is_none() && asks_first;
-        if (from_settings || unoffered) && self.held_by_mode().is_none() {
+        if from_settings && self.held_by_mode().is_none() {
             self.wanted_mode = None;
             return true;
         }
