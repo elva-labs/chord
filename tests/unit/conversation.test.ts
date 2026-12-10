@@ -45,6 +45,7 @@ function outline(entries: Entry[]): string[] {
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
     if (entry.kind === "team") return `team:${entry.text}`;
     if (entry.kind === "reread") return `reread:${entry.text}`;
+    if (entry.kind === "review") return `review:${entry.turn}:${entry.target}${entry.review === null ? "" : ":done"}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
 }

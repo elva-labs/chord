@@ -89,6 +89,8 @@ vi.mock("$lib/core", () => ({
       binary: false,
       truncated: false,
     }),
+    gitRangeStatus: async () => [],
+    gitRangeDiff: async () => ({ lines: [], binary: false, truncated: false }),
     gitContent: async () => ({
       lines: ["use std::collections::HashMap;"],
       binary: false,

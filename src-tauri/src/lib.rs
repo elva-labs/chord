@@ -128,6 +128,48 @@ async fn manifest_harness_set(
     blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
 }
 
+/// Checks a manifest an agent asked to save: the file it would be written
+/// to and its text, or why it will not do.
+#[tauri::command]
+async fn manifest_check(
+    core: State<'_, Arc<Core>>,
+    fields: Value,
+    replaces: Option<String>,
+    today: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.manifest_check(&fields, replaces.as_deref(), &today)
+            .and_then(value)
+    })
+    .await
+}
+
+/// Writes a manifest as it was checked, off.
+#[tauri::command]
+async fn manifest_write(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    text: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_write(&file, &text, &hash, previous.as_deref())).await
+}
+
+/// Takes back a manifest written as `hash`, while it is still so.
+#[tauri::command]
+async fn manifest_undo(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_undo(&file, &hash, previous.as_deref())).await
+}
+
 /// The folder the manifest files are kept in, made where it is missing.
 #[tauri::command]
 async fn manifest_folder(core: State<'_, Arc<Core>>) -> Result<String, String> {
@@ -524,6 +566,25 @@ async fn integrated_compact(
         "integrated_compact",
         move |rest| json!({ "id": rest, "instructions": told }),
         move |core, id| core.integrated_compact(id, instructions.as_deref()),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn integrated_review(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    target: chord_core::integrated::ReviewTarget,
+) -> Result<Value, String> {
+    let told = target.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_review",
+        move |rest| json!({ "id": rest, "target": told }),
+        move |core, id| core.integrated_review(id, target.clone()),
     )
     .await
 }
@@ -1438,6 +1499,23 @@ async fn session_title(
 }
 
 #[tauri::command]
+async fn git_review_targets(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_review_targets",
+        |rest| json!({ "root": rest }),
+        |core, root| core.git_review_targets(Path::new(root)),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn git_status(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1506,6 +1584,45 @@ async fn git_diff(
         "git_diff",
         move |rest| json!({ "root": rest, "file": file }),
         move |core, root| core.git_diff(Path::new(root), &f),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+) -> Result<Value, String> {
+    let r = range.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_status",
+        move |rest| json!({ "root": rest, "range": range }),
+        move |core, root| core.git_range_status(Path::new(root), &r),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_diff(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+    file: String,
+) -> Result<Value, String> {
+    let (r, f) = (range.clone(), file.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_diff",
+        move |rest| json!({ "root": rest, "range": range, "file": file }),
+        move |core, root| core.git_range_diff(Path::new(root), &r, &f),
     )
     .await
 }
@@ -4085,6 +4202,9 @@ pub fn run() {
             manifest_harnesses,
             manifest_harness_set,
             manifest_folder,
+            manifest_check,
+            manifest_write,
+            manifest_undo,
             welcome::welcome_continue,
             welcome::welcome_show,
             welcome::about_open,
@@ -4135,9 +4255,12 @@ pub fn run() {
             hook_install,
             hook_uninstall,
             git_status,
+            git_review_targets,
             git_files,
             git_grep,
             git_diff,
+            git_range_status,
+            git_range_diff,
             git_content,
             file_read,
             file_write,
@@ -4165,6 +4288,7 @@ pub fn run() {
             integrated_run,
             integrated_stop_command,
             integrated_compact,
+            integrated_review,
             integrated_sign_in,
             integrated_answer,
             integrated_reply,

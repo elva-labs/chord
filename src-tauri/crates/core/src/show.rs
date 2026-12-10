@@ -263,7 +263,13 @@ pub struct BrowserRequest {
 /// The tools an agent reads and changes the workbench's own settings with.
 /// The window answers each of these: a change is put to the user first, and
 /// the settings it changes are the ones of the machine the window runs on.
-pub const SETTINGS_TOOLS: &[&str] = &["settings", "settings_change", "theme_save", "styles_write"];
+pub const SETTINGS_TOOLS: &[&str] = &[
+    "settings",
+    "settings_change",
+    "theme_save",
+    "styles_write",
+    "harness_save",
+];
 
 /// The workbench's own tools that change no file of the project and reach
 /// nothing outside the workbench: they read the project or the workbench,

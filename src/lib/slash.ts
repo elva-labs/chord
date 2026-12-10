@@ -124,3 +124,11 @@ export function sourceOf(command: IntegratedCommand): string {
 export function asksToCompact(name: string | undefined, harness: string): boolean {
   return name === "compact" && capsOf(harness).compactsWhenAsked;
 }
+
+/** Whether a command named `name` asks the agent of `harness` to review
+    code through Chord's target picker: the review command, for an agent
+    Chord can ask to review. Any other agent's review command goes to it as
+    the command it lists. */
+export function asksToReview(name: string | undefined, harness: string): boolean {
+  return name === "review" && capsOf(harness).reviews;
+}
