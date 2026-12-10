@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, within } from "@testing-library/svelte";
 import { conductor, resetConductor } from "$lib/conductor.svelte";
 import { dockedFor, askDockedIn } from "$lib/docked.svelte";
 import { handleOf, launch, linkFor, listenIntegrated, resetIntegrated, send } from "$lib/integrated.svelte";
@@ -640,6 +640,99 @@ describe("a question the session's agent waits on", () => {
     await fireEvent.click(screen.getByTestId("question-send"));
     await settle();
     expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [["none"]] }]);
+  });
+
+  /** A session on screen whose agent asks a form: a title to type and a
+      team to pick, both required, then labels to pick and notes, both
+      optional. */
+  async function form() {
+    const session = await integrated("File the flaky test");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Codex", active: true });
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const choices = (...labels: string[]) => labels.map((label) => ({ label, description: null }));
+    const request = fake.question(handle, [
+      { header: "Title", question: "Title", options: [], multiple: false },
+      { header: "Team", question: "Team", options: choices("Core", "Docs"), multiple: false, other: false },
+      { header: "Labels", question: "Labels", options: choices("bug", "ci"), multiple: true, other: false, optional: true },
+      { header: "Notes", question: "Notes", options: [], multiple: false, optional: true },
+    ]);
+    flushSync();
+    return { handle, request };
+  }
+
+  it("marks the optional questions and offers Send once the rest are answered, sending none for those left blank", async () => {
+    const { handle, request } = await form();
+    const marked = screen.getAllByTestId("question").map((each) => within(each).queryByTestId("question-optional") !== null);
+    expect(marked).toEqual([false, false, true, true]);
+    const send = screen.getByTestId("question-send");
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "Answer Title and Team to send");
+    await fireEvent.input(screen.getAllByTestId("question-words")[0], { target: { value: "Upload test times out" } });
+    expect(send).toHaveAttribute("title", "Answer Team to send");
+    await fireEvent.click(screen.getByRole("radio", { name: "Core" }));
+    expect(send).toBeEnabled();
+    expect(send).not.toHaveAttribute("title");
+    await fireEvent.click(send);
+    await settle();
+    expect(replies()).toEqual([
+      { method: "reply", id: handle, request, answers: [["Upload test times out"], ["Core"], [], []] },
+    ]);
+  });
+
+  it("sends what is given to an optional question as to any other", async () => {
+    const { handle, request } = await form();
+    await fireEvent.input(screen.getAllByTestId("question-words")[0], { target: { value: "Crash" } });
+    await fireEvent.click(screen.getByRole("radio", { name: "Docs" }));
+    await fireEvent.click(screen.getByRole("checkbox", { name: "ci" }));
+    await fireEvent.input(screen.getAllByTestId("question-words")[1], { target: { value: "Only on CI" } });
+    await fireEvent.click(screen.getByTestId("question-send"));
+    await settle();
+    expect(replies()).toEqual([
+      { method: "reply", id: handle, request, answers: [["Crash"], ["Docs"], ["ci"], ["Only on CI"]] },
+    ]);
+  });
+
+  it("asks a lone optional question with Send, and takes its one pick back on a second click", async () => {
+    const session = await integrated("Pick a branch");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Codex", active: true });
+    const handle = handleOf(session.key)!;
+    fake.startTurn(handle);
+    const request = fake.question(handle, [
+      {
+        header: "Branch",
+        question: "Which branch?",
+        options: [
+          { label: "main", description: null },
+          { label: "dev", description: null },
+        ],
+        multiple: false,
+        other: false,
+        optional: true,
+      },
+    ]);
+    flushSync();
+    const main = screen.getByRole("radio", { name: "main" });
+    await fireEvent.click(main);
+    expect(replies()).toEqual([]);
+    expect(main).toHaveAttribute("aria-checked", "true");
+    await fireEvent.click(main);
+    expect(main).toHaveAttribute("aria-checked", "false");
+    const send = screen.getByTestId("question-send");
+    expect(send).toBeEnabled();
+    await fireEvent.click(send);
+    await settle();
+    expect(replies()).toEqual([{ method: "reply", id: handle, request, answers: [[]] }]);
+  });
+
+  it("keeps a pick of a question that must be answered on a second click", async () => {
+    await form();
+    const core = screen.getByRole("radio", { name: "Core" });
+    await fireEvent.click(core);
+    await fireEvent.click(core);
+    expect(core).toHaveAttribute("aria-checked", "true");
   });
 
   it("gives a question back as it was left once a request that took the dock first goes", async () => {

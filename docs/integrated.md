@@ -676,12 +676,16 @@ runs without asking, whatever the reason, is not seen (see
 A question the harness asks the user is a request of its own, answered with
 a reply rather than a permission: each question with its options, whether
 more than one may be picked, whether the user may answer in words of their
-own, and whether the answer is a secret, such as a password, that is not
-to be shown. A reply to a question that takes no words of the user's own
-names only its options. Claude Code's questions all take the user's own
-words, and none is secret. Codex's may be secret, and may offer options
+own, whether the answer is a secret, such as a password, that is not
+to be shown, and whether the question may be left blank. A reply to a
+question that takes no words of the user's own names only its options, and
+one left blank is an empty list. Claude Code's questions all take the
+user's own words, none is secret, and each wants an answer. Codex's may be secret, and may offer options
 alone; none lets more than one option be picked, and one with no options
-takes the user's own words. Declining a Codex question answers none of it,
+takes the user's own words, and each wants an answer. An Antigravity
+question comes as a form whose fields the form does not list as required
+may be left blank, and are then left out of what goes back; one it lists
+must be answered with one of its choices. Declining a Codex question answers none of it,
 and Codex may stop waiting for an answer after a while, which arrives as
 withdrawn. Asking to go ahead with a plan is a permission, which allowing
 grants; the plan itself arrives as a plan event first.
@@ -1588,8 +1592,11 @@ and No, and a field with a list of values offers their titles, one or
 more picked. Every question opens with the MCP server that asks, and says
 what its field takes where the form sets it: a number's range, the length
 of text, how many picks, or the format of a date, a date and time, an
-email address or a web address. A form with no fields offers only
-Continue. Answers the form does not take, a word where it wants a number,
+email address or a web address. A field the form does not list as
+required may be left blank, and is then left out of what goes back; every
+field may be when the form lists none. A required field that takes several
+picks and may hold none may be left blank too, and goes back as an empty
+list. A form with no fields offers only Continue. Answers the form does not take, a word where it wants a number,
 text too long, a whole number too large to send exactly, or text plainly
 not in the format asked for, are turned back with why, and the question
 stays open. Declining the question

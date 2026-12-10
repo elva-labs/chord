@@ -2,8 +2,11 @@
 //! `mcpServer/elicitation/request` in `form` mode: a flat object schema
 //! whose fields are text, numbers, yes or no, or picks from a list. Each
 //! field is drawn as one question, and the answers go back as the
-//! content the schema describes. A form with no fields asks only to go
-//! on. Anything else in a form, a nested object or a field of a kind not
+//! content the schema describes. A field the schema does not list as
+//! required may be left blank, and is then left out of the content; every
+//! field may be when the schema lists none. A required pick of several
+//! that may hold none may be left blank too, and goes as an empty list. A
+//! form with no fields asks only to go on. Anything else in a form, a nested object or a field of a kind not
 //! listed, more fields or choices than are kept, or choices of a field
 //! that read alike, since the window answers by label, is not drawn at
 //! all, and the form is declined.
@@ -115,6 +118,9 @@ struct Field {
     key: String,
     label: String,
     takes: Takes,
+    /// Whether the schema lists the field as required, so the content
+    /// holds it even when it is left blank.
+    required: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +178,7 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
             multiple: false,
             secret: false,
             other: false,
+            optional: false,
         };
         return Some((Form { fields: vec![] }, vec![question]));
     }
@@ -183,6 +190,12 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
             keys.push(key.clone());
         }
     }
+    let listed: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let mut fields = Vec::new();
     let mut questions = Vec::new();
     for (at, key) in keys.into_iter().enumerate() {
@@ -211,6 +224,15 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
             _ => format!("{asker}: {body}"),
         };
         let multiple = matches!(takes, Takes::Pick { multiple: true, .. });
+        let required = listed.contains(&key.as_str());
+        let none_picked = matches!(
+            takes,
+            Takes::Pick {
+                multiple: true,
+                min: None | Some(0),
+                ..
+            }
+        );
         questions.push(Question {
             header: Some(chip),
             question,
@@ -218,8 +240,14 @@ pub(crate) fn form(params: &Value, line: &str) -> Option<(Form, Vec<Question>)> 
             options,
             multiple,
             secret: false,
+            optional: !required || none_picked,
         });
-        fields.push(Field { key, label, takes });
+        fields.push(Field {
+            key,
+            label,
+            takes,
+            required,
+        });
     }
     Some((Form { fields }, questions))
 }
@@ -485,7 +513,8 @@ fn kept(text: &str) -> String {
 
 impl Form {
     /// The content the answers make, one per question, or what is wrong
-    /// with them.
+    /// with them. A field left blank that the schema does not require is
+    /// left out.
     pub(crate) fn content(&self, answers: &[Vec<String>]) -> Result<Value, String> {
         if self.fields.is_empty() {
             return match answers {
@@ -507,6 +536,9 @@ impl Form {
                 .map(|a| a.trim())
                 .filter(|a| !a.is_empty())
                 .collect();
+            if answer.is_empty() && !field.required {
+                continue;
+            }
             let label = &field.label;
             let one = || match answer.as_slice() {
                 [one] => Ok(*one),
@@ -734,6 +766,8 @@ mod tests {
         assert_eq!(labels(4), ["Interface", "Core"]);
         assert!(!questions[3].other && !questions[3].multiple);
         assert!(questions[5].multiple && questions[6].multiple);
+        let optional: Vec<bool> = questions.iter().map(|q| q.optional).collect();
+        assert_eq!(optional, [false, true, true, true, true, true, true]);
 
         let content = form
             .content(&answers(&[
@@ -756,7 +790,7 @@ mod tests {
 
     #[test]
     fn answers_the_schema_does_not_take_are_turned_back_with_why() {
-        let (form, _) = drawn(json!({"type": "object", "properties": {
+        let (form, _) = drawn(json!({"type": "object", "required": ["name", "age", "tags"], "properties": {
             "name": {"type": "string", "minLength": 2, "maxLength": 4},
             "age": {"type": "integer", "minimum": 0, "maximum": 120},
             "tags": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "minItems": 1}
@@ -782,11 +816,87 @@ mod tests {
     }
 
     #[test]
+    fn a_field_the_schema_does_not_require_may_be_left_blank_and_is_left_out() {
+        let (form, questions) = drawn(
+            json!({"type": "object", "required": ["title", "labels"], "properties": {
+                "title": {"type": "string"},
+                "labels": {"type": "array", "items": {"type": "string", "enum": ["bug", "ci"]}},
+                "notes": {"type": "string", "format": "email"},
+                "team": {"type": "string", "enum": ["core", "docs"]},
+                "urgent": {"type": "boolean"},
+                "count": {"type": "integer"}
+            }}),
+        )
+        .unwrap();
+        // Fields come sorted here: count, labels, notes, team, title, urgent.
+        let optional: Vec<bool> = questions.iter().map(|q| q.optional).collect();
+        assert_eq!(optional, [true, true, true, true, false, true]);
+        assert_eq!(
+            form.content(&answers(&[&[], &[], &[" "], &[], &["Crash"], &[]]))
+                .unwrap(),
+            json!({"title": "Crash", "labels": []})
+        );
+        assert!(form
+            .content(&answers(&[&[], &[], &[], &[], &[" "], &[]]))
+            .unwrap_err()
+            .contains("title has no answer"));
+        // A field given an answer is checked as any other.
+        assert!(form
+            .content(&answers(&[&[], &[], &["me"], &[], &["Crash"], &[]]))
+            .unwrap_err()
+            .contains("takes an email address"));
+        assert_eq!(
+            form.content(&answers(&[
+                &["2"],
+                &["ci"],
+                &["a@b.co"],
+                &["docs"],
+                &["Crash"],
+                &["Yes"]
+            ]))
+            .unwrap(),
+            json!({"count": 2, "labels": ["ci"], "notes": "a@b.co", "team": "docs",
+                   "title": "Crash", "urgent": true})
+        );
+    }
+
+    #[test]
+    fn a_required_pick_of_several_is_optional_only_where_it_may_hold_none() {
+        let (form, questions) = drawn(json!({"type": "object", "required": ["a", "b", "c"], "properties": {
+            "a": {"type": "array", "items": {"type": "string", "enum": ["x", "y"]}, "minItems": 0},
+            "b": {"type": "array", "items": {"type": "string", "enum": ["x", "y"]}, "minItems": 1},
+            "c": {"type": "array", "items": {"anyOf": [{"const": "x", "title": "X"}]}}
+        }}))
+        .unwrap();
+        let optional: Vec<bool> = questions.iter().map(|q| q.optional).collect();
+        assert_eq!(optional, [true, false, true]);
+        assert!(form
+            .content(&answers(&[&[], &[], &[]]))
+            .unwrap_err()
+            .contains("b takes at least 1 picks"));
+        assert_eq!(
+            form.content(&answers(&[&[], &["y"], &[]])).unwrap(),
+            json!({"a": [], "b": ["y"], "c": []})
+        );
+    }
+
+    #[test]
+    fn a_schema_that_lists_nothing_required_leaves_every_field_optional() {
+        let (form, questions) = drawn(json!({"type": "object", "properties": {
+            "a": {"type": "string"},
+            "b": {"type": "array", "items": {"type": "string", "enum": ["x"]}, "minItems": 1}
+        }}))
+        .unwrap();
+        assert!(questions.iter().all(|q| q.optional));
+        assert_eq!(form.content(&answers(&[&[], &[]])).unwrap(), json!({}));
+    }
+
+    #[test]
     fn a_form_with_no_fields_asks_only_to_go_on() {
         let (form, questions) = drawn(json!({"type": "object", "properties": {}})).unwrap();
         assert_eq!(questions.len(), 1);
         assert_eq!(questions[0].options[0].label, "Continue");
-        assert!(!questions[0].other);
+        assert!(!questions[0].other && !questions[0].optional);
         assert_eq!(form.content(&answers(&[&["Continue"]])).unwrap(), json!({}));
         assert!(form.content(&answers(&[&["Other"]])).is_err());
     }

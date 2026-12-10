@@ -2878,7 +2878,7 @@ impl Driver for AcpDriver {
             return Err("the agent is not waiting on that question".into());
         };
         let answer = match answers {
-            Some(answers) => form.content(questions, answers),
+            Some(answers) => form.content(questions, answers)?,
             None => asks::declined(),
         };
         let line = acp_rpc::answer(id, answer);
