@@ -3,7 +3,7 @@
   import type { Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { askerOf, dockedFor, folderOf, type Docked } from "$lib/docked.svelte";
-  import { answer, questionDraft, reply } from "$lib/integrated.svelte";
+  import { answer, openPage, questionDraft, reply } from "$lib/integrated.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { showCall } from "$lib/callShown.svelte";
   import { aboutOf } from "$lib/subagents";
@@ -300,6 +300,33 @@
     }
     answer(entry.key, request.request, offer.choice, offer.choice === "deny" ? words : undefined);
     onAnswered?.();
+  }
+
+  /** A page's answers: open it, which lets the server go on, or skip it. */
+  function pageOffered(asked: Permission, page: string): AskChoice[] {
+    return asked.choices
+      .filter((offer) => offer.choice === "allow" || offer.choice === "deny")
+      .map((offer, at) => ({
+        id: offer.choice,
+        label: offer.choice === "allow" ? "Open page" : "Skip",
+        testid: `choice-${offer.choice}`,
+        key: at + 1,
+        primary: offer.choice === "allow",
+        title: pageMeans(offer.choice),
+        run: () => {
+          if (entry === null || request === null || request.answering || !armed) return;
+          if (offer.choice === "allow") openPage(entry.key, request.request, page);
+          else answer(entry.key, request.request, "deny");
+          onAnswered?.();
+        },
+      }));
+  }
+
+  /** What a page's answer does. */
+  function pageMeans(choice: string): string {
+    return choice === "allow"
+      ? `Opens the page in your browser. ${named} goes on once you finish there.`
+      : `Leaves the page unopened. ${named} goes on without it.`;
   }
 
   /** The answers that stand from now on, or stop the turn: behind More,
@@ -644,7 +671,40 @@
   {@const asked = entry.request.asked}
   {@const conversation = entry.conversation}
   {@const asking_ = entry.request}
-  {#if asked.type === "permissionAsked"}
+  {#if asked.type === "permissionAsked" && asked.page !== undefined}
+    {@const page = asked.page}
+    {@const server = asked.tool.trim()}
+    {@const choices = pageOffered(asked, page)}
+    {#snippet pageLine()}{@render asking(asked.parent)} asks you to open a page for {#if server === ""}an MCP server{:else}the <b
+          ><Plain text={cut(server)} /></b
+        >{@render cutOff(server)} MCP server{/if}{/snippet}
+    {#snippet pageSaid()}{pageMeans(pointed ?? "allow")}{/snippet}
+    {#snippet pageWords()}<Plain text={cut(asked.description ?? "")} />{@render cutOff(asked.description ?? "")}{/snippet}
+    {#snippet pageAnswers()}
+      <AskChoices {choices} armed={takes(asking_)} bind:pointed label="Answers" describedby="means-{sessionKey}" />
+    {/snippet}
+    <AskCard
+      bind:element={dock}
+      role="group"
+      aria-label="{askerLabel(asked.parent)} is waiting for you"
+      data-testid="permission-dock"
+      data-page="true"
+      data-asker={who === null ? "own" : "started"}
+      what={pageLine}
+      aside={waiting}
+      thing={asked.description ? pageWords : undefined}
+      thingTestid="page-words"
+      actions={pageAnswers}
+      means={pageSaid}
+      meansId="means-{sessionKey}"
+      error={asking_.error}
+    >
+      <div class="page-at">
+        <p class="page-url exact" data-testid="page-url"><Plain text={page} /></p>
+        <p class="page-host">{@render leadsTo(page)}</p>
+      </div>
+    </AskCard>
+  {:else if asked.type === "permissionAsked"}
     {@const what = asks(asked, asked.call === null ? null : conversation.call(asked.call))}
     {@const command = wholeCommand(asked, what.shape)}
     {@const lines_ = change(asked)}
@@ -958,6 +1018,34 @@
     margin: 0 0 8px;
     max-height: 55vh;
     overflow: hidden;
+  }
+
+  /* The page's address, whole, in a block as the thing asked is, with
+     the host it goes to said under it. */
+  .page-at {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-left: var(--indent);
+    min-height: 0;
+  }
+
+  .page-url {
+    margin: 0;
+    max-height: 6lh;
+    overflow: auto;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: var(--conv-meta);
+    overflow-wrap: anywhere;
+  }
+
+  .page-host {
+    margin: 0;
+    font-size: var(--conv-meta);
   }
 
   .body {

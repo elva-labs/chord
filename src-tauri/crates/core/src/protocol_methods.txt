@@ -49,6 +49,7 @@ integrated_rewind_undo
 integrated_run
 integrated_send
 integrated_send_now
+integrated_sign_in
 integrated_snapshot
 integrated_start
 integrated_stop

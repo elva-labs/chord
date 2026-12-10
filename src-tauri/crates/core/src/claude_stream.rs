@@ -2927,6 +2927,7 @@ impl Stream {
             path: text(&request["blocked_path"]),
             reads_only: request["decision_reason"] == READS_ONLY_ASK,
             choices: asked.offers(),
+            page: None,
         });
         self.asked.insert(id.to_string(), asked);
     }
@@ -3472,6 +3473,9 @@ impl Driver for Stream {
             }
             Control::Review { .. } => {
                 return Err("Claude Code reviews through its own commands".into());
+            }
+            Control::SignIn { .. } => {
+                return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }
         };
         Ok(Sending::Request { line, key })

@@ -1517,6 +1517,7 @@ export async function installFakeCore(
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
         integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) =>
           integrated().review(id, target),
+        integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
           request: string,

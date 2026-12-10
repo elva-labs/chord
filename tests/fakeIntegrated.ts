@@ -38,6 +38,7 @@ export type IntegratedCall =
   | { method: "trust"; options: IntegratedTrustOptions }
   | { method: "signIn"; options: SignInOptions }
   | { method: "signInCancel"; id: string }
+  | { method: "serverSignIn"; id: string; server: string }
   | {
       method: "send";
       id: string;
@@ -142,6 +143,10 @@ export interface FakeIntegrated {
   holdReady: boolean;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
+  /** The page a sign-in to an MCP server hands the window, and the refusal
+      it fails with instead, while that is set. */
+  serverSignInPage: string;
+  serverSignInRefusal: string | null;
 
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
@@ -152,15 +157,15 @@ export interface FakeIntegrated {
   /** Ends the sign-in running under `id` the way given, by default signed
       in. False when none runs. */
   signedIn(id?: string, outcome?: SignInOutcome): boolean;
-  /** With `answering`, each question named that is open in a session
-      whose harness takes a message in place of an answer and interrupts to
-      send now, and that is not holding, is settled by the message right
-      after it is sent, as the core does for Claude Code. In one whose
-      harness steers instead, with a running turn that waits on those
-      questions alone, no command of the user's waiting or running and no
-      record of one on its way, the waiting messages are steered into the
-      turn, and the questions are settled once they are taken, as the core
-      does for Codex. */
+  /** With `answering`, each question or page offered to open that is
+      named and open in a session whose harness takes a message in place
+      of an answer and interrupts to send now, and that is not holding, is
+      settled by the message right after it is sent, as the core does for
+      Claude Code. In one whose harness steers instead, with a running
+      turn that waits on those questions alone, no command of the user's
+      waiting or running and no record of one on its way, the waiting
+      messages are steered into the turn, and the questions are settled
+      once they are taken, as the core does for Codex. */
   send(
     id: string,
     message: string,
@@ -177,6 +182,9 @@ export interface FakeIntegrated {
       a turn at once, saying what it reviews as Codex words it; a test
       ends it with `reviewed` and `endTurn`. */
   review(id: string, target: ReviewTarget): void;
+  /** Starts signing in again to an MCP server, as Codex does: the page to
+      open, with the note turned to signing in. */
+  serverSignIn(id: string, server: string): string;
   /** Sends the waiting messages now, refused as the core refuses it: a
       holding agent, or one shaped as Codex, has them steered into its
       turn and taken, in order, saying it delivers them; another has its
@@ -636,7 +644,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: null,
     startedColdAfterMinutes: null,
-    carries: false,
+    carries: true,
     goals: "chord",
     goalBudget: false,
   };
@@ -983,6 +991,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     handed: [],
     holdReady: false,
     compactRefusal: null,
+    serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
+    serverSignInRefusal: null,
     holdSteers: false,
     withdrawAnswer: null,
 
@@ -1053,9 +1063,16 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      // A message settles a question at once, or once it is steered into a
-      // turn that waits on nothing else.
-      const settles = (request: string) => session.asked.get(request)?.kind === "question";
+      // A message settles a question, or leaves a page offered to open
+      // unopened, at once, or once it is steered into a turn that waits on
+      // nothing else.
+      const settles = (request: string) => {
+        const asked = session.asked.get(request);
+        return (
+          asked?.kind === "question" ||
+          (asked?.kind === "permission" && asked.event.type === "permissionAsked" && asked.event.page !== undefined)
+        );
+      };
       const steers =
         session.caps.messageClosesQuestions &&
         session.caps.sendNow === "steers" &&
@@ -1071,7 +1088,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             fake.emit(id, {
               type: "answered",
               request,
-              choice: "allow",
+              choice: session.asked.get(request)?.kind === "question" ? "allow" : "deny",
               answers: null,
               message: null,
               inChat: message,
@@ -1237,6 +1254,17 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
               : target.instructions;
       fake.emit(id, { type: "turnStarted", messages: [] });
       later(() => fake.emit(id, { type: "reviewStarted", target: said }));
+    },
+
+    serverSignIn(id, server) {
+      live(id);
+      fake.calls.push({ method: "serverSignIn", id, server });
+      if (fake.serverSignInRefusal !== null) {
+        fake.emit(id, { type: "mcpSignIn", server, state: "failed", error: fake.serverSignInRefusal });
+        throw new Error(fake.serverSignInRefusal);
+      }
+      fake.emit(id, { type: "mcpSignIn", server, state: "signingIn" });
+      return fake.serverSignInPage;
     },
 
     answer(id, request, choice, message) {

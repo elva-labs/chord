@@ -956,6 +956,9 @@ export type IntegratedEventBody =
           session change files. */
       readsOnly: boolean;
       choices: PermissionOffer[];
+      /** A web page an MCP server asks the user to open, the server being
+          `tool`: allowing it opens the page in the browser. */
+      page?: string;
     }
   /** Answered with `integratedReply`. */
   | {
@@ -1084,6 +1087,18 @@ export type IntegratedEventBody =
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
+  /** Where signing in again to an MCP server the agent uses stands:
+      `needed` until the user signs in with `integratedSignIn`, then
+      `signingIn` while the page is out in the browser, and `done` or
+      `failed`, with the agent's words why. `login` is the command that
+      signs in from a terminal on the machine the agent runs on. */
+  | {
+      type: "mcpSignIn";
+      server: string;
+      state: "needed" | "signingIn" | "done" | "failed";
+      error?: string;
+      login?: string;
+    }
   /** Streamed pieces left out because the window or its connection fell
       behind; the whole that follows each holds all of it. */
   | { type: "skipped"; pieces: number }
@@ -2784,6 +2799,7 @@ export type ContinueCheck =
   | { kind: "noProject" }
   | { kind: "noHarness"; harness: string | null }
   | { kind: "cannotCarry"; harness: string }
+  | { kind: "notReadyHere"; harness: string }
   | { kind: "noAccount"; account: string }
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }
@@ -3604,6 +3620,10 @@ export interface Core {
       then comes as a turn of its own, with `reviewStarted` and, once done,
       `reviewed`. */
   integratedReview(id: string, target: ReviewTarget): Promise<void>;
+  /** Starts signing in again to the MCP server named, for an agent that
+      signs in to its servers itself: resolves with the page the user signs
+      in on, for the window to open; `mcpSignIn` tells how it ends. */
+  integratedSignIn(id: string, server: string): Promise<string>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(
@@ -4546,6 +4566,7 @@ const tauriCore: Core = {
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
   integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
+  integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
       id,
@@ -5159,6 +5180,9 @@ const detachedCore: Core = {
   async integratedStopCommand() {},
   async integratedCompact() {},
   async integratedReview() {
+    throw new Error("not connected to Chord's core");
+  },
+  async integratedSignIn() {
     throw new Error("not connected to Chord's core");
   },
   async integratedAnswer() {},

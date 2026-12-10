@@ -28,6 +28,10 @@
 //! pass once the system wakes fully. A pass that fails because the system
 //! went to sleep under it is not reported as a failure and adds no wait.
 //!
+//! A pass that fails because the session changed during one of its calls
+//! is run again at once, under the session as it is now, and waits only
+//! when the session changes again under that pass too.
+//!
 //! A pass that ends with [`Error::NewKeys`] waits as any failed pass does;
 //! whoever fetches the account's new keys wakes the runner after.
 //!
@@ -160,6 +164,7 @@ impl Runner {
             retry_at: 0,
             feed_owed: false,
             caught_up: false,
+            reran: false,
         };
         let thread = thread::Builder::new()
             .name("account-sync".into())
@@ -311,6 +316,9 @@ struct Looping {
     feed_owed: bool,
     /// What an older build left alone was taken in.
     caught_up: bool,
+    /// The last pass ended because the session changed under it, and the
+    /// one after ran at once.
+    reran: bool,
 }
 
 impl Looping {
@@ -342,11 +350,20 @@ impl Looping {
                 }
                 Some(self.retry_at)
             } else {
-                match self.pass(now, changed) {
+                let passed = self.pass(now, changed);
+                let session_changed =
+                    matches!(passed, Err(Error::Api(account_api::Error::SessionChanged)));
+                let rerun = session_changed && !self.reran;
+                self.reran = rerun;
+                match passed {
                     Ok(wake_at) => {
                         self.backoff = 0;
                         wake_at
                     }
+                    // The session changed during a call, so the next pass
+                    // runs at once under the session as it is now: one that
+                    // was dropped stops the runner there.
+                    Err(_) if rerun => Some(now),
                     Err(error) if stops(&error) => {
                         let mut inbox = self.shared.inbox();
                         inbox.status = Status::Stopped(match error {

@@ -61,7 +61,7 @@ impl Carry for ClaudeCode {
         let binary = self
             .detect(ctx.vars)
             .ok_or_else(|| Error::Unavailable("Claude Code is not installed".into()))?;
-        cached_version(&binary, ctx)
+        ctx.version_of(&binary)
             .ok_or_else(|| Error::Unavailable("Claude Code's version could not be read".into()))
     }
 
@@ -120,49 +120,6 @@ impl Carry for ClaudeCode {
     fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error> {
         crate::claude_place::unplace(ctx, receipt)
     }
-}
-
-struct CachedVersion {
-    modified: Option<std::time::SystemTime>,
-    length: u64,
-    read_at: std::time::Instant,
-    version: Option<Version>,
-}
-
-pub(crate) fn cached_version(binary: &Path, ctx: &CarryCtx) -> Option<Version> {
-    use std::collections::BTreeMap;
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-    static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, CachedVersion>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Mutex::default);
-    let meta = std::fs::metadata(binary).ok()?;
-    let held = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(cached) = held.get(binary).filter(|c| {
-        c.modified == meta.modified().ok()
-            && c.length == meta.len()
-            && c.read_at.elapsed() < Duration::from_secs(180)
-    }) {
-        return cached.version.clone();
-    }
-    drop(held);
-    let fallback = std::env::temp_dir();
-    let cwd = if ctx.account_dir.is_dir() {
-        ctx.account_dir
-    } else {
-        &fallback
-    };
-    let version = crate::setup::version_of(binary, cwd, ctx.vars).map(Version::new);
-    let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
-    held.insert(
-        binary.to_path_buf(),
-        CachedVersion {
-            modified: meta.modified().ok(),
-            length: meta.len(),
-            read_at: Instant::now(),
-            version: version.clone(),
-        },
-    );
-    version
 }
 
 fn collect(
