@@ -152,6 +152,15 @@ describe("an update that goes in by itself", () => {
     expect(calls).toEqual([`retire ${HOST}`, `retire ${HOST}`]);
   });
 
+  it("asks again once something there ran and ended, for a daemon that said no", () => {
+    heardDaemon(seen({ waiting: "0.9.4" }));
+    retireIdle(() => true);
+    retireIdle(() => false);
+    retireIdle(() => false);
+    retireIdle(() => true);
+    expect(calls).toEqual([`retire ${HOST}`, `retire ${HOST}`]);
+  });
+
   it("leaves a machine with nothing waiting, or one being restarted, alone", () => {
     heardDaemon(seen());
     retireIdle(() => true);

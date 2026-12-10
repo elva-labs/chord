@@ -59,7 +59,8 @@ export const machines = $state({
   putAway: {} as Record<string, string>,
   /** The machine whose restart is asked about, while the question is up. */
   asking: null as string | null,
-  /** The newer build each machine was asked to step aside for, by host. */
+  /** The newer build each machine was asked to step aside for since this
+      window last counted something running there, by host. */
   retired: {} as Record<string, string>,
 });
 
@@ -130,13 +131,20 @@ function readSeen(): Record<string, Seen> {
   }
 }
 
-/** Asks a machine with a newer build waiting to step aside for it, once
-    for each build, where `idle` says nothing runs there for this window.
-    The daemon steps aside only where it runs nothing itself. */
+/** Asks a machine with a newer build waiting to step aside for it, where
+    `idle` says nothing runs there for this window: once each time it goes
+    from something running to nothing, and once for each build. The daemon
+    steps aside only where it runs nothing itself, so one that says no, as
+    while the window's rows are still being read or another computer's
+    sessions run there, is asked again after the next thing there ends. */
 export function retireIdle(idle: (host: string) => boolean) {
   for (const [host, heard] of Object.entries(machines.heard)) {
-    if (stateOf(host) !== "waiting" || heard.waiting === null) continue;
-    if (machines.retired[host] === heard.waiting || restartingOn(host) || !idle(host)) continue;
+    if (stateOf(host) !== "waiting" || heard.waiting === null || restartingOn(host)) continue;
+    if (!idle(host)) {
+      if (machines.retired[host] !== undefined) delete machines.retired[host];
+      continue;
+    }
+    if (machines.retired[host] === heard.waiting) continue;
     machines.retired[host] = heard.waiting;
     void core()
       .remoteRetire(host)
