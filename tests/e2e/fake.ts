@@ -3172,6 +3172,10 @@ export async function installFakeCore(
         leaveHeard: async (generation: number) => {
           leave.heard = Math.max(leave.heard, generation);
         },
+        onAppEnding: async (handler: () => void) => {
+          (window as unknown as { __appEnding?: () => void }).__appEnding = handler;
+          return () => {};
+        },
         leaveConfirmed: async (kind: string) => {
           leave.allowed = true;
           const w = window as unknown as { __windowControls?: string[] };

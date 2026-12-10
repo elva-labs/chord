@@ -4458,6 +4458,8 @@ export interface Core {
   leaveHeard(generation: number): Promise<void>;
   /** The user's answer: close the window, or quit, after all. */
   leaveConfirmed(kind: "window" | "quit"): Promise<void>;
+  /** The app begins to end with sessions running, which it stops next. */
+  onAppEnding(handler: () => void): Promise<() => void>;
   /** An item of the app's own File menu was chosen, by its action. */
   onMenuAction(handler: (action: string) => void): Promise<() => void>;
   /** The chord table, for the menu items that do what an action does to
@@ -5142,6 +5144,9 @@ const tauriCore: Core = {
   },
   leaveHeard: (generation) => invoke("leave_heard", { generation }),
   leaveConfirmed: (kind) => invoke("leave_confirmed", { kind }),
+  async onAppEnding(handler) {
+    return listen("app_ending", () => handler());
+  },
   async onMenuAction(handler) {
     return listen<string>("menu_action", (event) => handler(event.payload));
   },
@@ -5881,6 +5886,9 @@ const detachedCore: Core = {
   },
   async leaveHeard() {},
   async leaveConfirmed() {},
+  async onAppEnding() {
+    return () => {};
+  },
   async onMenuAction() {
     return () => {};
   },
