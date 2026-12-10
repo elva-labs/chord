@@ -514,6 +514,12 @@ struct IntegratedCompactParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedSignInParams {
+    id: String,
+    server: String,
+}
+
+#[derive(Deserialize)]
 struct IntegratedAnswerParams {
     id: String,
     request: String,
@@ -1068,6 +1074,10 @@ pub fn dispatch(
             let p: IntegratedCompactParams = parse(params)?;
             core.integrated_compact(&p.id, p.instructions.as_deref())?;
             Ok(Value::Null)
+        }
+        "integrated_sign_in" => {
+            let p: IntegratedSignInParams = parse(params)?;
+            Ok(Value::String(core.integrated_sign_in(&p.id, &p.server)?))
         }
         "integrated_answer" => {
             let p: IntegratedAnswerParams = parse(params)?;
@@ -2667,6 +2677,10 @@ mod tests {
                 json!({ "id": "int-none", "command": "11111111-1111-4111-8111-111111111111" }),
             ),
             ("integrated_compact", json!({ "id": "int-none" })),
+            (
+                "integrated_sign_in",
+                json!({ "id": "int-none", "server": "linear" }),
+            ),
             (
                 "integrated_answer",
                 json!({ "id": "int-none", "request": "r", "choice": "allow" }),

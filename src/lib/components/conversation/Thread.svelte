@@ -21,7 +21,7 @@
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
   import Started from "./Started.svelte";
-  import { checksSaid, lineSaid, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -100,6 +100,10 @@
     onGoBack?: ((message: Message) => void) | null;
     /** Undoes going back, from the line that marks it. */
     onUndo?: () => void;
+    /** Signs in again to the MCP server named, from the note that says it
+        needs it. None where the browser it would open is not the one the
+        agent signs in from: the note then says how to sign in there. */
+    onSignIn?: ((server: string) => void) | null;
     /** What the user's commands can do: be stopped while they run, taken
         back while they wait, and put back in the composer when they never
         reached the agent. Absent where a thread offers none of it. */
@@ -137,6 +141,7 @@
     marked = null,
     onGoBack = null,
     onUndo,
+    onSignIn = null,
     commands,
     onRun,
     agentSettings,
@@ -167,6 +172,13 @@
     const next = new Set(checksOpen);
     if (!next.delete(id)) next.add(id);
     checksOpen = next;
+  }
+  /** The lines Chord sent shown whole, by check line and place in it. */
+  let sentOpen = $state(new Set<string>());
+  function toggleSent(id: string) {
+    const next = new Set(sentOpen);
+    if (!next.delete(id)) next.add(id);
+    sentOpen = next;
   }
 
 
@@ -650,7 +662,7 @@
   let endedWith = $derived.by(() => {
     if (conversation.ended === null) return null;
     const last = conversation.entries[conversation.entries.length - 1];
-    return last?.kind === "note" && last.tone === "error" ? last.key : null;
+    return last?.kind === "note" && last.tone === "error" && last.signIn === undefined ? last.key : null;
   });
 
   function visible(entry: Entry): boolean {
@@ -1353,8 +1365,24 @@
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
-        <p class="note {entry.tone}" data-testid="note" data-find={entry.key}>
-          <Icon name={entry.tone === "info" ? "info" : "warn"} size={13} /><Plain text={entry.text} />
+        {@const signIn = entry.signIn ?? null}
+        <p class="note {entry.tone}" data-testid="note" data-find={entry.key} data-sign-in={signIn?.state}>
+          {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
+              name={entry.tone === "info" ? "info" : "warn"}
+              size={13}
+            />{/if}<span><Plain text={entry.text} />{#if signIn !== null && onSignIn === null && signIn.state !== "done" && signIn.state !== "signingIn"}{" "}{#if signIn.login !== null}Run <code class="login">{signIn.login}</code> in a terminal
+              on the machine {agent} runs on.{:else}Sign in to it from a terminal on the machine {agent} runs
+              on.{/if}{/if}</span
+          >
+          {#if signIn !== null && onSignIn !== null && (signIn.state === "needed" || signIn.state === "failed")}
+            <button
+              class="act"
+              tabindex="-1"
+              data-thread-item
+              onclick={() => onSignIn?.(signIn.server)}
+              data-testid="sign-in">{signIn.state === "failed" ? "Try again" : "Sign in"}</button
+            >
+          {/if}
         </p>
       {:else if entry.kind === "rewound"}
         <div class="divider" data-testid="rewound">
@@ -1441,6 +1469,24 @@
       <ol data-testid="goal-checks-list">
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
+          {#if check.sent !== null}
+            {@const line = sentFolded(check.sent)}
+            {@const whole = sentOpen.has(`${group.id}:${at}`)}
+            <li data-testid="goal-check-sent">
+              <span></span><span class="sent"
+                >Chord sent{#if !whole}: <q><Plain text={line.folded} /></q>{/if}{#if line.more}<button
+                    class="link"
+                    tabindex="-1"
+                    data-thread-item
+                    onclick={() => toggleSent(`${group.id}:${at}`)}
+                    aria-expanded={whole}
+                    data-testid="goal-check-sent-more">{whole ? "Less" : "More"}</button
+                  >{/if}{#if whole}<span class="whole" data-testid="goal-check-sent-whole"
+                    ><Sent text={check.sent.trim()} mentions={[]} find="" /></span
+                  >{/if}</span
+              >
+            </li>
+          {/if}
         {/each}
       </ol>
     {/if}
@@ -2232,6 +2278,63 @@
     color: var(--ink-2);
   }
 
+  /* The command that signs in again from a terminal, for a session that
+     runs on another machine. */
+  .note .login {
+    font-family: var(--mono);
+    color: var(--ink);
+    user-select: all;
+  }
+
+  /* The way to sign in again, on the note that says it is needed. */
+  .note .act {
+    flex: none;
+    height: 24px;
+    margin-left: 2px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: inherit;
+    font-size: var(--conv-meta);
+    font-weight: 500;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .note .act:hover {
+    background: var(--surface-2);
+  }
+
+  .note .act:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* A turning ring while the browser has the sign-in. */
+  .note .spin {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink-3);
+    border-top-color: transparent;
+    animation: note-turn 0.9s linear infinite;
+  }
+
+  @keyframes note-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .note .spin {
+      animation: none;
+    }
+  }
+
   .note.error {
     color: var(--del);
   }
@@ -2392,6 +2495,20 @@
   .chk li q {
     quotes: none;
     color: var(--ink);
+  }
+
+  .chk li .sent {
+    color: var(--ink-3);
+  }
+
+  .chk li .sent q {
+    color: var(--ink-2);
+  }
+
+  .chk li .sent .whole {
+    display: block;
+    margin-top: 3px;
+    color: var(--ink-2);
   }
 
   .divider .undo {

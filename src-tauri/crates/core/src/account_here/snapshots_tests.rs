@@ -1347,6 +1347,18 @@ fn publish_conversation_test(
         .is_some()
 }
 
+/// Whether the pending delete journal holds `stream`. `pending_delete_streams`
+/// leaves out a stream whose lock stripe is held, and a child process forked
+/// by another test while a lease was open holds that stripe until it execs.
+fn journaled(engine: &Engine, stream: Option<crate::account_crypto::wire::Id>) -> bool {
+    engine
+        .folder()
+        .peek()
+        .unwrap()
+        .pending_delete_streams
+        .contains(&stream.unwrap())
+}
+
 fn conversation_archive(
     w: &SnapWorld,
     checkpoint: &crate::account_sync::conversations::Checkpoint,
@@ -1451,10 +1463,7 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
     assert_ne!(third.stream, second.stream);
     assert!(publish_conversation_test(&engine, &project, &third));
     drop(lease);
-    assert!(engine
-        .pending_delete_streams()
-        .unwrap()
-        .contains(&second.stream.unwrap()));
+    assert!(journaled(&engine, second.stream));
     let orphan = id(99);
     {
         let mut locked = engine.folder().lock().unwrap();
@@ -1471,13 +1480,10 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
         .forget_sessions_here(&["conversation-token".into()], T0 + 1)
         .unwrap();
     assert!(
-        engine.pending_delete_streams().unwrap().contains(&orphan),
+        journaled(&engine, Some(orphan)),
         "checkpoint-only stream is queued too"
     );
-    assert!(engine
-        .pending_delete_streams()
-        .unwrap()
-        .contains(&third.stream.unwrap()));
+    assert!(journaled(&engine, third.stream));
     assert!(engine
         .conversation_checkpoint("conversation-token")
         .unwrap()
@@ -1671,10 +1677,7 @@ fn conversation_upload_replace_files_and_removed_entries_require_a_fresh_base() 
     assert_eq!(third.files.len(), 1);
     drop(lease);
     assert!(
-        engine
-            .pending_delete_streams()
-            .unwrap()
-            .contains(&third.stream.unwrap()),
+        journaled(&engine, third.stream),
         "unpublished base is recoverable garbage"
     );
     engine
