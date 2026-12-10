@@ -699,6 +699,39 @@ test.describe("what the agent waits on the user for", () => {
     await expect(page.getByTestId("asked")).toContainText("You chose not to answer.");
   });
 
+  test("marks the questions that may be left blank, and sends and shows them as left blank", async ({ page }) => {
+    await openIntegrated(page);
+    await agent(
+      page,
+      `f.send("${H}", crypto.randomUUID(), "file it"); f.startTurn("${H}");
+       f.question("${H}", [{ header: "Title", question: "The title", options: [], multiple: false }, { header: "Labels", question: "Which labels?", options: [{ label: "bug", description: null }, { label: "ci", description: null }], multiple: true, other: false, optional: true }, { header: "Notes", question: "Any notes?", options: [], multiple: false, optional: true }]);`,
+    );
+    const questions = page.getByTestId("question");
+    await expect(questions.nth(0).getByTestId("question-optional")).toHaveCount(0);
+    for (const at of [1, 2]) {
+      const marker = questions.nth(at).getByTestId("question-optional");
+      await expect(marker).toHaveText(/optional/i);
+      // The marker ends the question's own line, ahead of its options or field.
+      const line = await questions.nth(at).locator("p.ask").boundingBox();
+      const box = await marker.boundingBox();
+      expect(box!.y).toBeGreaterThanOrEqual(line!.y);
+      expect(box!.y + box!.height).toBeLessThanOrEqual(line!.y + line!.height);
+    }
+    const send = page.getByTestId("question-send");
+    await expect(send).toBeDisabled();
+    await expect(send).toHaveAttribute("title", "Answer Title to send");
+    await questions.nth(0).getByTestId("question-words").fill("Upload test times out");
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect(page.getByTestId("question-dock")).toHaveCount(0);
+    expect((await calls(page)).find((call) => call.method === "reply")).toMatchObject({
+      answers: [["Upload test times out"], [], []],
+    });
+    const asked = page.getByTestId("asked");
+    await expect(asked).toContainText("Upload test times out");
+    await expect(asked.locator("p.answer").filter({ hasText: "Left blank" })).toHaveCount(2);
+  });
+
   test("keeps the words typed for a question in sight while a permission docks behind it", async ({ page }) => {
     await openIntegrated(page);
     await agent(

@@ -730,7 +730,9 @@ export interface IntegratedPlanStep {
 /** One thing the agent asks. `multiple` when more than one option may be
     picked; `secret` when the answer is one not to show, such as a
     password, which no window is told; `other` when the user may answer in
-    words of their own rather than with an option. */
+    words of their own rather than with an option; `optional` when it may
+    be sent with no answer, as an empty list. A core that does not say
+    asks for every answer. */
 export interface IntegratedQuestion {
   header: string | null;
   question: string;
@@ -738,6 +740,7 @@ export interface IntegratedQuestion {
   multiple: boolean;
   secret: boolean;
   other: boolean;
+  optional?: boolean;
 }
 
 /** One window of an account's usage limits. `session` is the five hours

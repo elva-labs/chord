@@ -1784,6 +1784,7 @@ fn questions(params: &Value) -> (Vec<Question>, Vec<String>) {
                     options,
                     multiple: false,
                     secret: question["isSecret"] == true,
+                    optional: false,
                 },
                 id,
             ))

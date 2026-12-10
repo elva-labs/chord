@@ -360,7 +360,7 @@ export interface FakeIntegrated {
   ): string;
   /** Asks questions, from within the subagent call `parent` where one is
       given; returns the request's id. A question takes the user's own
-      words and is not secret unless it says otherwise. */
+      words, is not secret and must be answered unless it says otherwise. */
   question(
     id: string,
     questions: (Omit<IntegratedQuestion, "secret" | "other"> &
@@ -1297,7 +1297,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (answers) {
         if (answers.length !== asked.questions.length)
           throw new Error(`${answers.length} answers for ${asked.questions.length} questions`);
-        if (answers.some((answer) => !answer.some((part) => part.trim())))
+        if (answers.some((answer, at) => !asked.questions[at].optional && !answer.some((part) => part.trim())))
           throw new Error("a question has no answer");
         asked.questions.forEach((question, at) => {
           if (question.other) return;

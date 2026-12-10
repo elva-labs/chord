@@ -1187,9 +1187,10 @@ fn questions(input: &Value) -> Vec<Question> {
                     .collect(),
                 multiple: question["multiSelect"].as_bool().unwrap_or(false),
                 // The agent's question tool always takes words of the user's
-                // own, and asks for nothing secret.
+                // own, asks for nothing secret and wants every answer.
                 secret: false,
                 other: true,
+                optional: false,
             })
         })
         .collect()

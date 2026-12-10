@@ -1527,6 +1527,40 @@ fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
 }
 
 #[test]
+fn a_form_field_left_blank_that_is_not_required_is_left_out_of_the_answer() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "required": ["title"], "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "notes": {"type": "string", "title": "Notes"}
+    }});
+    let out = events(&mut driver, &[form_request(24, schema)]);
+    let Event::QuestionAsked { questions, .. } = &out[..].first().unwrap() else {
+        panic!("{out:?}");
+    };
+    // The fields come sorted, as the request's line gives them.
+    let optional: Vec<(Option<&str>, bool)> = questions
+        .iter()
+        .map(|q| (q.header.as_deref(), q.optional))
+        .collect();
+    assert_eq!(optional, [(Some("Notes"), true), (Some("Title"), false)]);
+    let error = driver
+        .reply("24", Some(&[vec!["Some notes".into()], vec![]]))
+        .unwrap_err();
+    assert!(error.contains("Title has no answer"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("24", Some(&[vec![], vec!["Crash".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 24, "result": {"action": "accept", "content": {"title": "Crash"}}})
+    );
+}
+
+#[test]
 fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
     let mut driver = ready();
     turn(&mut driver, M1);

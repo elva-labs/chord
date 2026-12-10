@@ -884,7 +884,8 @@ pub enum StepStatus {
 /// `multiple` whether more than one option may be picked; `secret` whether
 /// the answer is one not to show, such as a password, which no window is
 /// told; `other` whether the user may answer in words of their own rather
-/// than with an option.
+/// than with an option; `optional` whether it may be sent with no answer at
+/// all, which goes back as an empty list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
@@ -894,6 +895,7 @@ pub struct Question {
     pub multiple: bool,
     pub secret: bool,
     pub other: bool,
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -5917,6 +5919,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: true,
                             other: true,
+                            optional: false,
                         },
                         Question {
                             header: None,
@@ -5930,6 +5933,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: false,
                             other: false,
+                            optional: false,
                         },
                     ],
                 }],
