@@ -156,6 +156,58 @@ fn a_failed_pass_is_tried_again_after_a_wait_that_grows() {
     running(&runner);
 }
 
+/// Hands out device 2's token, and answers of every refusal that the
+/// session was replaced while the call was under way.
+struct Replaced;
+
+impl account_api::TokenSource for Replaced {
+    fn access_token(&self) -> Result<zeroize::Zeroizing<String>, crate::account_signin::Error> {
+        Ok(machine::access(2))
+    }
+
+    fn renew_access_token(
+        &self,
+        _stale: &str,
+    ) -> Result<zeroize::Zeroizing<String>, crate::account_signin::Error> {
+        Ok(machine::access(2))
+    }
+
+    fn refused_session(
+        &self,
+        _token: &str,
+        _refusal: &account_api::Error,
+    ) -> Result<bool, crate::account_signin::Error> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_pass_the_session_changed_under_runs_again_at_once() {
+    let world = World::new();
+    let a = world.machine(2);
+    let clock = Clock::at(T0);
+    let api = account_api::fake::api_with(&world.fake, Replaced);
+    let engine = Engine::new(
+        &a.home,
+        id(1),
+        a.store.clone(),
+        Arc::new(api),
+        a.settings.clone(),
+    );
+    let runner = Runner::start(Arc::new(engine), clock.clone()).unwrap();
+    running(&runner);
+    let b = world.machine(3).started(T0);
+    b.change(json!({"palette": "rose"}), T0 + 10);
+    b.engine.flush(T0 + 5_000, false).unwrap();
+    world.fake.answer(401, &json!({"error": "signed_out"}));
+    clock.advance(FOCUS_EVERY_MS);
+    runner.focused(clock.now());
+    until("read again with the clock still", || {
+        a.settings().palette == "rose"
+    });
+    assert_eq!(runner.status(), Status::Running);
+}
+
 #[test]
 fn the_runner_reaches_the_account_only_once_the_system_is_awake() {
     let world = World::new();

@@ -54,8 +54,9 @@
 //!   and last check, and ends it as it ended. A setting after it is the
 //!   harness's own goal, even with the same objective, kept as it goes on
 //!   or as it ended, or gone where it was cleared. Chord's goal is set in
-//!   the harness where the harness holds none or an older one, and one
-//!   Chord paused or stopped is cleared there. A goal that went from the
+//!   the harness where the harness holds none or an older one, unless the
+//!   session was already given a command that sets it, and one Chord
+//!   paused or stopped is cleared there. A goal that went from the
 //!   store has its setting cleared in the harness, not taken up again. A
 //!   record that could not be read changes nothing.
 
@@ -694,6 +695,20 @@ impl Watch {
         let desk = self.desk.clone();
         let mut known: Option<Native> = None;
         let runs = held.as_ref().is_some_and(|held| held.ended.is_none());
+        // A request this session was given is answered or dropped here,
+        // whenever its record was read: it is not asked for again.
+        let in_hand = |kept: &Goal, target: &Target| {
+            let Some(session) = target.session else {
+                return false;
+            };
+            kept.native.as_ref().is_some_and(|native| {
+                native.asked
+                    && native
+                        .requests
+                        .iter()
+                        .any(|m| crate::integrated::given(target.sessions, session, m))
+            })
+        };
         self.run(|conversation, harness, target| {
             let kept = desk.store.goal(conversation)?;
             if !takes {
@@ -703,7 +718,9 @@ impl Watch {
                 return Ok(());
             }
             let Some(held) = &held else {
-                if let Some(kept) = kept.filter(|kept| native(kept) && kept.goes_on()) {
+                if let Some(kept) =
+                    kept.filter(|kept| native(kept) && kept.goes_on() && !in_hand(kept, target))
+                {
                     asked(&desk, conversation, harness, target, &kept)?;
                 }
                 return Ok(());
@@ -769,7 +786,7 @@ impl Watch {
                                 held.ended_at.unwrap_or(0) >= kept.updated_at.saturating_mul(1000);
                             if kept.goes_on() && since {
                                 removed(&desk, conversation, &kept.generation)?;
-                            } else if kept.goes_on() {
+                            } else if kept.goes_on() && !in_hand(&kept, target) {
                                 asked(&desk, conversation, harness, target, &kept)?;
                             }
                         }
@@ -796,7 +813,9 @@ impl Watch {
                 },
                 Standing::Older => {
                     if kept.goes_on() {
-                        asked(&desk, conversation, harness, target, &kept)?;
+                        if !in_hand(&kept, target) {
+                            asked(&desk, conversation, harness, target, &kept)?;
+                        }
                     } else if runs {
                         engine.stop(target, &kept)?;
                     }

@@ -1534,6 +1534,7 @@ export async function installFakeCore(
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
+        integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
           request: string,

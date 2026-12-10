@@ -21,6 +21,7 @@
     takeBackUp,
     trust,
     signIn,
+    signInToServer,
     cancelSignIn,
     startAgain,
     undoGoBack,
@@ -652,6 +653,7 @@
       {goalLines}
       onGoBack={backable ? goBackHere : null}
       onUndo={() => void undoGoBack(session.key)}
+      onSignIn={remote === null ? (server) => signInToServer(session.key, server) : null}
       commands={{
         stop: (command) => stopCommand(session.key, command.id),
         takeBack: (command) => void takeBackCommand(session.key, command.id),

@@ -386,6 +386,7 @@ fn commands(registry: &Registry) -> Vec<String> {
                 wrap_up_at: None,
             })
         };
+        conversation_on_disk(harness, &home);
         let start = match start_on(None) {
             Ok(start) => start,
             Err(e) => {
@@ -568,6 +569,15 @@ fn stand_in(harness: &dyn Harness) -> Option<StandIn> {
         crate::claude_harness::ID => Some(crate::integrated::stand_in::one_turn),
         crate::codex_harness::ID => Some(crate::integrated::codex_stand_in::one_turn),
         _ => None,
+    }
+}
+
+/// Lays the session's conversation under `home` for a harness that refuses
+/// to resume a conversation it does not have on disk.
+#[cfg(unix)]
+fn conversation_on_disk(harness: &dyn Harness, home: &std::path::Path) {
+    if harness.id() == crate::antigravity::ANTIGRAVITY_HARNESS.id {
+        crate::antigravity::store_conversation(home, SESSION);
     }
 }
 

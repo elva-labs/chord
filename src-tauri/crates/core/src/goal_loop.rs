@@ -368,6 +368,12 @@ impl GoalLoop {
                 heard.limited = false;
                 heard.open.clear();
                 heard.counted.clear();
+                // A message the turn starts with waits no more.
+                for message in payload["messages"].as_array().into_iter().flatten() {
+                    if let Some(message) = message.as_str() {
+                        heard.queued.remove(message);
+                    }
+                }
             }
             "text" if payload["parent"].is_null() && payload["done"] == true => {
                 heard.text = payload["text"].as_str().map(str::to_string);

@@ -1415,6 +1415,97 @@ fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() 
 }
 
 #[test]
+fn a_form_keeps_its_question_open_through_a_wrong_answer_and_a_message_cancels_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        format!(r#"say {{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"{THREAD}","turnId":"turn-1","serverName":"tickets","mode":"form","message":"How many?","requestedSchema":{{"type":"object","properties":{{"count":{{"type":"integer","minimum":1,"maximum":5}}}}}},"_meta":null}}}}"#),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("form-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    let asked = h.until_type("questionAsked");
+    assert_eq!(
+        asked.last().unwrap()["questions"][0]["question"],
+        "The tickets MCP server asks: How many? A whole number from 1 to 5"
+    );
+    h.until_state("asking");
+    let error = reply(&h.sessions, &h.id, "9", Some(&[vec!["9".into()]])).unwrap_err();
+    assert!(error.contains("at most 5"), "{error}");
+    assert!(
+        !kinds(&h.events()).contains(&"answered".to_string()),
+        "a turned-back answer leaves the question open"
+    );
+    assert!(!h.answers().contains_key(&9));
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Make it three",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert_eq!(
+        h.answers()[&9]["result"],
+        json!({"action": "cancel", "content": null})
+    );
+    h.stop();
+}
+
+#[test]
+fn a_message_sent_while_a_page_waits_to_open_cancels_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        format!(r#"say {{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"{THREAD}","turnId":"turn-1","serverName":"linear","mode":"url","message":"Sign in to Linear","url":"https://linear.app/oauth","elicitationId":"e1","_meta":null}}}}"#),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("page-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("sign me in");
+    let asked = h.until_type("permissionAsked");
+    assert_eq!(asked.last().unwrap()["page"], "https://linear.app/oauth");
+    h.until_state("asking");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Not now, use the cached tickets",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["choice"], "deny");
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert_eq!(
+        h.answers()[&9]["result"],
+        json!({"action": "cancel", "content": null})
+    );
+    h.stop();
+}
+
+#[test]
 fn a_reply_codex_will_not_steer_in_leaves_the_question_open_and_waits_for_its_turn() {
     let scenario = [
         ready_scenario(),
