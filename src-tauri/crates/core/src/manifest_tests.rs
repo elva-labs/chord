@@ -720,6 +720,7 @@ fn a_version_pattern_is_bounded_and_must_compile() {
     assert_eq!(parse(FULL, "kestrel").unwrap().version_pattern, None);
 }
 
+#[cfg(unix)]
 fn grok_identity() -> Identity {
     Identity::new(&["--version".to_string()], "^grok [0-9]+\\.[0-9]+").unwrap()
 }
