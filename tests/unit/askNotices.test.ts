@@ -247,6 +247,7 @@ describe("the other questions that wait on the user", () => {
       theme: null,
       ground: null,
       css: null,
+      harness: null,
     } as SettingsAsk;
     look();
     expect(told).toEqual([
@@ -319,6 +320,7 @@ describe("the live line that says each new question", () => {
       theme: null,
       ground: null,
       css: null,
+      harness: null,
     } as SettingsAsk;
     expect(sayAsks(openAsks())).toBe("one · Fix the slow startup: Wants to start “Fix the cache”");
     conductor.asking = null;

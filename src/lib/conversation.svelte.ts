@@ -12,6 +12,7 @@ import type {
   IntegratedToolKind,
   IntegratedUsage,
   PermissionChoice,
+  ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
 import { asks, phraseText } from "$lib/thread";
@@ -248,6 +249,9 @@ export interface Turn {
   /** The usage limit the agent said refused the turn, where it failed so:
       the window used up and when it resets, in seconds. */
   limit: { window: string | null; resetsAt: number | null } | null;
+  /** What the turn reviews, in the agent's words, for a turn that is a
+      review; null for any other. */
+  review: string | null;
 }
 
 /** Where signing in again to an MCP server stands, why it failed, and
@@ -308,7 +312,19 @@ export type Entry =
   /** Where the conversation was read again from its machine. */
   | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
-  | { kind: "team"; key: string; at: number; text: string };
+  | { kind: "team"; key: string; at: number; text: string }
+  /** A review began, above the run of its turn: what it reviews in the
+      agent's words, and the target the window asked for where it did. `review` is what the agent wrote, once the review is done. */
+  | {
+      kind: "review";
+      key: string;
+      at: number;
+      turn: number;
+      target: string;
+      asked: ReviewTarget | null;
+      review: string | null;
+      reviewedAt: number | null;
+    };
 
 type Asked = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
 export type Ready = Extract<IntegratedEventBody, { type: "ready" }>;
@@ -413,6 +429,9 @@ export class Conversation {
   #turnCount = 0;
   /** The usage limit the agent last said refused the running turn. */
   #limitHeard: Turn["limit"] = null;
+  /** The target this window asked the agent to review, until the review
+      begins. */
+  #reviewAsked: ReviewTarget | null = null;
   /** Turns made for runs no turn of the agent's held: what a subagent this
       window never saw start said, or what a window that came late heard of
       a turn before it knew one ran. */
@@ -453,6 +472,18 @@ export class Conversation {
 
   get turn(): Turn | null {
     return this.current === null ? null : (this.turns[this.current] ?? null);
+  }
+
+  /** What the running turn reviews, in the agent's words, while it is a
+      review; null otherwise. */
+  get reviewing(): string | null {
+    return this.turn?.review ?? null;
+  }
+
+  /** This window asked the agent to review this target: the review that
+      begins next is of it. Null where the asking failed. */
+  reviewAsked(target: ReviewTarget | null) {
+    this.#reviewAsked = target;
   }
 
   /** The requests still waiting for an answer, in the order asked. */
@@ -1265,6 +1296,12 @@ export class Conversation {
       case "compactFailed":
         this.#compactionOver(event.error, now);
         break;
+      case "reviewStarted":
+        this.#reviewStarted(event.target, now);
+        break;
+      case "reviewed":
+        this.#reviewed(event.review, now);
+        break;
       case "context":
         this.context = { used: event.used, size: event.size };
         break;
@@ -1572,9 +1609,60 @@ export class Conversation {
       diff: null,
       retrying: null,
       limit: null,
+      review: null,
     };
     this.current = id;
     this.#push({ kind: "agent", key: "", turn: id, parts: [], at: now });
+  }
+
+  /** A review began in the running turn, or in one of its own where none
+      runs: its line stands above the turn's run while nothing was drawn in
+      that run yet, and at the end of the thread otherwise. */
+  #reviewStarted(target: string, now: number) {
+    if (this.current === null) this.#startTurn([], now);
+    const turn = this.turn!;
+    turn.review = target;
+    const asked = this.#reviewAsked;
+    this.#reviewAsked = null;
+    const line: Entry = {
+      kind: "review",
+      key: `e${++this.#entryCount}`,
+      at: now,
+      turn: turn.id,
+      target,
+      asked,
+      review: null,
+      reviewedAt: null,
+    };
+    const last = this.entries.length - 1;
+    const run = this.entries[last];
+    if (run?.kind === "agent" && run.turn === turn.id && run.parts.length === 0) this.entries.splice(last, 0, line);
+    else this.entries.push(line);
+  }
+
+  /** The agent wrote its review: the running turn's review has it, or one
+      whose start was never heard stands for it at the end. */
+  #reviewed(review: string, now: number) {
+    const turn = this.current;
+    const open = this.entries.findLast((entry) => entry.kind === "review" && (turn === null || entry.turn === turn));
+    if (open !== undefined && open.kind === "review") {
+      open.review = review;
+      open.reviewedAt = now;
+      return;
+    }
+    if (turn === null) this.#startTurn([], now);
+    const id = this.current!;
+    this.turns[id].review = "";
+    this.#push({
+      kind: "review",
+      key: "",
+      at: now,
+      turn: id,
+      target: "",
+      asked: null,
+      review,
+      reviewedAt: now,
+    });
   }
 
   /** A compaction ends without compacting: the open one says so, or one
@@ -1734,6 +1822,7 @@ export class Conversation {
       diff: null,
       retrying: null,
       limit: null,
+      review: null,
     };
     return id;
   }

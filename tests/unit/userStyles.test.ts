@@ -125,6 +125,7 @@ describe("the sheet in the page", () => {
       theme: null,
       ground: null,
       css: null,
+      harness: null,
     };
     flushSync();
     expect(sheet()?.textContent).toBe("");

@@ -39,6 +39,7 @@ use crate::adapter::{
     CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
     ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::codex_commands::{builtin_commands, renamed, review_target, Skills};
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
 use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
@@ -473,6 +474,31 @@ pub(crate) fn unrevertable(thread: &Value) -> Option<&'static str> {
     }
 }
 
+/// The agent message that follows the end of a review in its turn.
+#[derive(Debug, PartialEq)]
+enum Echo {
+    None,
+    /// The review ended and the message has not begun.
+    Awaited,
+    /// The message, by its item's id.
+    Item(String),
+}
+
+impl Echo {
+    /// Whether the agent message `item` is the review's echo, taking it as
+    /// the echo where the review ended and none has begun.
+    fn takes(&mut self, item: &str) -> bool {
+        match self {
+            Echo::None => false,
+            Echo::Awaited => {
+                *self = Echo::Item(item.to_string());
+                true
+            }
+            Echo::Item(echo) => echo == item,
+        }
+    }
+}
+
 /// A request this side sent, by what its answer means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
@@ -493,6 +519,8 @@ enum Sent {
     /// An interrupt asked for before the turn had an id, sent once it did.
     LateInterrupt,
     Compact,
+    /// The review the user asked for, whose turn the window was told of.
+    Review,
     /// A read of the account's limits, which nothing waits on.
     RateLimits,
     /// The conversation taken back to before a turn.
@@ -521,6 +549,11 @@ enum Sent {
     },
     /// A read of the thread's goal on a resume, which nothing waits on.
     GoalRead,
+    /// A read of the project's skills, which nothing waits on.
+    Skills,
+    /// A message of the user's that names the thread, by the window's id,
+    /// with the name.
+    Rename(String, String),
 }
 
 /// Who Chord says a change to a thread's goal comes from.
@@ -1317,6 +1350,19 @@ struct AppServer {
     ended: Option<String>,
     interrupt_wanted: bool,
     compact_asked: bool,
+    /// The window was told the turn of a review the user asked for began,
+    /// and Codex has not started it yet.
+    review_told: bool,
+    /// The item that says the running turn reviews, once told.
+    review_item: Option<String>,
+    /// The review the running turn made, told just before its end where
+    /// the turn was done.
+    reviewed: Option<String>,
+    /// Codex follows the item that ends a review with an agent message
+    /// that says the review again, or says it was interrupted. This is set
+    /// from that item until the message comes, and the message's id is kept
+    /// while it streams, so it is never told: the review has its own card.
+    review_echo: Echo,
     /// Whether the running turn answers a message, so its end is a stop
     /// the team's run may hold; one Codex began by itself, such as to
     /// compact, is not held.
@@ -1364,6 +1410,9 @@ struct AppServer {
     /// The account's limits as Codex last answered a read of them, with
     /// what it pushed since merged in.
     rate_limits: Option<Value>,
+    /// The skills Codex last listed for the project, which a message
+    /// names by a slash and its name.
+    skills: Skills,
     /// When the last read of the limits was asked, and when the last one
     /// answered was taken, in seconds since the epoch.
     rate_limits_asked: Option<Instant>,
@@ -2009,6 +2058,10 @@ impl AppServer {
             ended: None,
             interrupt_wanted: false,
             compact_asked: false,
+            review_told: false,
+            review_item: None,
+            reviewed: None,
+            review_echo: Echo::None,
             answers: false,
             held: None,
             going_on: false,
@@ -2030,7 +2083,24 @@ impl AppServer {
             rate_limits: None,
             rate_limits_asked: None,
             read_at: None,
+            skills: Skills::default(),
         }
+    }
+
+    /// A message as a turn's input: its text and images, and the skill it
+    /// starts with, where it names one Codex listed.
+    fn input(&self, text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
+        let mut input = user_input(text, images)?;
+        input.extend(self.skills.item(text));
+        Ok(input)
+    }
+
+    /// Asks Codex for the project's skills, once the thread is ready and
+    /// again whenever it says they changed.
+    fn ask_skills(&mut self, out: &mut Reading) {
+        let params = json!({ "cwds": [self.project.to_string_lossy()] });
+        let (line, _) = self.request(Sent::Skills, "skills/list", params);
+        out.writes.push(line);
     }
 
     /// Asks Codex for the account's limits, once the thread is ready and
@@ -2409,7 +2479,7 @@ impl AppServer {
                 .map(ModeInfo::from)
                 .collect(),
             efforts: self.efforts_of(self.model.as_deref()),
-            commands: vec![],
+            commands: builtin_commands(),
             default_model: self.configured_model.clone(),
         });
         if self.signed_out {
@@ -2420,6 +2490,7 @@ impl AppServer {
             });
         }
         self.ask_rate_limits(out);
+        self.ask_skills(out);
     }
 
     /// An answer to a request this side sent.
@@ -2628,6 +2699,23 @@ impl AppServer {
                 }
                 out.replies.push((id.to_string(), reply));
             }
+            Sent::Review => {
+                // A review Codex did not start ends the turn the window was
+                // told of, unless that turn began all the same.
+                if let Err(error) = reply {
+                    if std::mem::take(&mut self.review_told) {
+                        self.interrupt_wanted = false;
+                        out.events.push(Event::TurnEnded {
+                            outcome: Outcome::Failed,
+                            error: Some(format!("Codex did not start the review: {error}")),
+                            total_cost_usd: None,
+                            duration_ms: None,
+                            usage: None,
+                            activity: None,
+                        });
+                    }
+                }
+            }
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
@@ -2690,6 +2778,37 @@ impl AppServer {
                     .push((key.to_string(), Ok(json!({ "unsettled": error })))),
                 (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
             },
+            Sent::Skills => {
+                // A Codex that cannot list them keeps the built-in commands.
+                if let Ok(result) = &reply {
+                    self.skills = Skills::read(result);
+                    out.events.push(Event::Commands {
+                        commands: self.skills.commands(),
+                    });
+                }
+            }
+            // Naming the thread is a turn of its own to the window, with no
+            // model asked, as a command of the terminal's is.
+            Sent::Rename(message, name) => match reply {
+                Ok(_) => {
+                    out.events.push(Event::TurnStarted {
+                        messages: vec![message],
+                    });
+                    out.events.push(Event::Titled { title: name });
+                    out.events.push(Event::TurnEnded {
+                        outcome: Outcome::Done,
+                        error: None,
+                        total_cost_usd: None,
+                        duration_ms: None,
+                        usage: None,
+                        activity: None,
+                    });
+                }
+                Err(error) => {
+                    out.events
+                        .push(Event::message(&message, MessageState::Dropped, Some(error)))
+                }
+            },
             Sent::GoalRead => {
                 // A Codex with no goals, or a read that fails, tells nothing.
                 if let (Ok(result), Some(thread)) = (&reply, self.own_thread()) {
@@ -2732,8 +2851,9 @@ impl AppServer {
             self.base = self.total;
             self.lasts = Tokens::default();
             // The window has this start already where it was told the
-            // offered command's turn is on its way.
-            if !shown || !messages.is_empty() {
+            // offered command's turn, or a review's, is on its way.
+            let reviewing = std::mem::take(&mut self.review_told);
+            if (!shown || !messages.is_empty()) && !reviewing {
                 out.events.push(Event::TurnStarted { messages });
             }
         }
@@ -2910,7 +3030,10 @@ impl AppServer {
             if matches!(&self.awaited, Some((Some(awaited), _)) if awaited == ended) {
                 let message = self.awaited.take().expect("matched above").1;
                 self.begin(ended, vec![message], out);
-            } else if self.offering.is_some() && self.starting.is_none() && self.awaited.is_none() {
+            } else if (self.offering.is_some() || self.review_told)
+                && self.starting.is_none()
+                && self.awaited.is_none()
+            {
                 self.begin(ended, vec![], out);
             }
         }
@@ -2977,6 +3100,11 @@ impl AppServer {
             )),
         };
         self.notice(NoticeLevel::Info, allowed, out);
+        self.review_item = None;
+        self.review_echo = Echo::None;
+        if let Some(review) = self.reviewed.take().filter(|_| outcome == Outcome::Done) {
+            out.events.push(Event::Reviewed { review });
+        }
         let end = Event::TurnEnded {
             outcome,
             error,
@@ -3128,6 +3256,35 @@ impl AppServer {
         true
     }
 
+    /// Takes an item that brackets a review, and says whether it was one.
+    /// The item that begins the review is told once, as it starts or as it
+    /// completes; the one that ends it holds the review, kept for the end
+    /// of the turn.
+    fn review_mode(&mut self, id: &str, item: &Value, out: &mut Reading) -> bool {
+        match item["type"].as_str() {
+            Some("enteredReviewMode") => {
+                if self.review_item.as_deref() != Some(id) {
+                    self.review_item = Some(id.to_string());
+                    out.events.push(Event::ReviewStarted {
+                        target: text(&item["review"]).unwrap_or_default(),
+                    });
+                }
+                true
+            }
+            Some("exitedReviewMode") => {
+                if let Some(review) = text(&item["review"]) {
+                    self.reviewed = Some(review);
+                }
+                if self.review_echo == Echo::None {
+                    self.review_echo = Echo::Awaited;
+                }
+                true
+            }
+            Some("agentMessage") => self.review_echo.takes(id),
+            _ => false,
+        }
+    }
+
     fn item_started(&mut self, item: &Value, turn: Option<String>, out: &mut Reading) {
         let Some(id) = item["id"].as_str() else {
             return;
@@ -3161,6 +3318,9 @@ impl AppServer {
             }
             return;
         }
+        if self.review_mode(id, item, out) {
+            return;
+        }
         self.start_call(id, item, out);
         self.follow_children(item, out);
     }
@@ -3171,6 +3331,9 @@ impl AppServer {
         };
         if let Some(shell) = self.user_shell(item) {
             shell.ended = Some(shell_ended(shell, item));
+            return;
+        }
+        if self.review_mode(id, item, out) {
             return;
         }
         match item["type"].as_str() {
@@ -3638,6 +3801,9 @@ impl AppServer {
                 if let (Some(block), Some(delta)) =
                     (params["itemId"].as_str(), params["delta"].as_str())
                 {
+                    if self.review_echo.takes(block) {
+                        return;
+                    }
                     out.events.push(Event::Text {
                         block: block.to_string(),
                         parent: None,
@@ -3775,6 +3941,11 @@ impl AppServer {
                 }
                 if changed && self.ready {
                     out.events.push(self.configured());
+                }
+            }
+            "skills/changed" => {
+                if self.ready {
+                    self.ask_skills(out);
                 }
             }
             "thread/compacted" => {
@@ -4412,7 +4583,16 @@ impl Driver for AppServer {
             .thread
             .clone()
             .ok_or("Codex has no thread to take the message yet")?;
-        let input = user_input(text, images)?;
+        if let Some(name) = renamed(text).filter(|_| images.is_empty()) {
+            if name.is_empty() {
+                return Err("Write the conversation's name after /rename".into());
+            }
+            let params = json!({ "threadId": thread, "name": name });
+            let sent = Sent::Rename(message.to_string(), name.to_string());
+            let (line, _) = self.request(sent, "thread/name/set", params);
+            return Ok(line);
+        }
+        let input = self.input(text, images)?;
         let mut params = json!({
             "threadId": thread,
             "input": input,
@@ -4438,7 +4618,10 @@ impl Driver for AppServer {
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else {
             return Err("no turn runs to send the message into".into());
         };
-        let input = user_input(text, images)?;
+        if renamed(text).is_some() && images.is_empty() {
+            return Err("Codex names the conversation once the turn ends".into());
+        }
+        let input = self.input(text, images)?;
         let params = json!({
             "threadId": thread,
             "input": input,
@@ -4555,6 +4738,7 @@ impl Driver for AppServer {
                 _ => {
                     // A turn on its way is stopped once it has an id.
                     self.interrupt_wanted = self.starting.is_some()
+                        || self.review_told
                         || self.awaited.is_some()
                         || self.held.is_some()
                         || self.offering.is_some();
@@ -4578,6 +4762,36 @@ impl Driver for AppServer {
                 Ok(Sending::Request {
                     line,
                     key: id.to_string(),
+                })
+            }
+            Control::Review { target } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                if self.turn.is_some()
+                    || self.starting.is_some()
+                    || self.awaited.is_some()
+                    || self.offering.is_some()
+                    || self.shell.is_some()
+                    || self.held.is_some()
+                    || self.review_told
+                {
+                    return Err("a turn runs".into());
+                }
+                let target = review_target(target)?;
+                let (line, _) = self.request(
+                    Sent::Review,
+                    "review/start",
+                    json!({ "threadId": thread, "delivery": "inline", "target": target }),
+                );
+                self.review_told = true;
+                // The turn is told as it goes, so a message sent meanwhile
+                // waits for the review.
+                Ok(Sending::Begun {
+                    line,
+                    events: vec![Event::TurnStarted { messages: vec![] }],
                 })
             }
             Control::SetModel(model) => {

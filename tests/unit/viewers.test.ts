@@ -41,6 +41,12 @@ vi.mock("$lib/core", () => ({
     async gitDiff() {
       return { lines: [], binary: false, truncated: false };
     },
+    async gitRangeStatus() {
+      return [];
+    },
+    async gitRangeDiff() {
+      return { lines: [], binary: false, truncated: false };
+    },
     async gitContent() {
       return { lines: ["one", "two", "three"], binary: false, truncated: false };
     },

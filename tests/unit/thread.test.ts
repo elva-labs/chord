@@ -1062,6 +1062,11 @@ describe("Chord's own tools in a step's title", () => {
     expect(own("settings_change", {}, { done: false })).toBe("Changing Chord's settings");
     expect(own("theme_save", { name: "dusk", label: "Dusk" })).toBe("Saved the theme “Dusk”");
     expect(own("styles_write", { css: "" })).toBe("Wrote Chord's stylesheet");
+    expect(own("harness_save", { manifest: { id: "kestrel" } }, { done: false })).toBe("Adding the harness “kestrel”");
+    expect(own("harness_save", { manifest: { id: "kestrel" }, replaces: "kestrel.toml" })).toBe(
+      "Changed the harness “kestrel”",
+    );
+    expect(own("harness_save", {})).toBe("Added a harness");
     expect(own("git_status", {}, { done: false })).toBe("Checking the git status");
     expect(own("git_log", {})).toBe("Read the git log");
     expect(own("git_commit", { message: "fix: a" })).toBe("Committed “fix: a”");

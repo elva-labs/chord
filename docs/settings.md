@@ -89,7 +89,7 @@ While the window is in the background, a system notification says when a session
 
 ## An agent changing them
 
-An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
+An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. It can also add or change a harness manifest you ask for, shown to you whole with the commands it runs, and written off: turning it on stays your step. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
 
 ## Where they are kept
 
