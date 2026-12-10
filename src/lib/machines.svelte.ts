@@ -42,6 +42,9 @@ export interface Restarting {
   shells: number;
   /** The conversations whose turn was running or waiting on the user. */
   busy: string[];
+  /** Which ask this is, so a later one is not ended by an earlier's
+      timer. */
+  asked: number;
 }
 
 const SEEN_KEY = "chord.machines.seen";
@@ -110,6 +113,9 @@ export function updateCommand(host: string): string {
 /** What an opening of a machine heard of its daemon. */
 export function heardDaemon(seen: RemoteDaemon) {
   machines.heard[seen.host] = seen;
+  // The opening that asked for the restart still found a daemon that
+  // refuses this app: no build there takes it.
+  if (seen.restarted === true && seen.refused !== null) delete machines.restarting[seen.host];
   machines.seen[seen.host] = { version: seen.version, at: seen.at };
   try {
     localStorage.setItem(SEEN_KEY, JSON.stringify(machines.seen));

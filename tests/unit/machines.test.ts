@@ -165,7 +165,7 @@ describe("an update that goes in by itself", () => {
     heardDaemon(seen());
     retireIdle(() => true);
     heardDaemon(seen({ waiting: "0.9.4" }));
-    machines.restarting[HOST] = { to: "0.9.4", sessions: 0, shells: 0, busy: [] };
+    machines.restarting[HOST] = { to: "0.9.4", sessions: 0, shells: 0, busy: [], asked: 1 };
     retireIdle(() => true);
     expect(calls).toEqual([]);
   });

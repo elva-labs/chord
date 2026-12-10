@@ -438,18 +438,31 @@ export async function answerRestart(yes: boolean) {
         (session.working || session.needs !== null),
     )
     .map((session) => session.key);
+  const asked = (restartAsks += 1);
   machines.restarting[host] = {
     to: heard?.waiting ?? heard?.version ?? "",
     sessions: counts.sessions,
     shells: counts.shells,
     busy,
+    asked,
   };
+  // The core asks for the restart only for as long as RESTART_HOLD; past
+  // it the machine is opened as usual, and the rows say so again.
+  setTimeout(() => {
+    if (machines.restarting[host]?.asked === asked) delete machines.restarting[host];
+  }, RESTART_HOLD);
   try {
     await core().remoteRestart(host);
   } catch {
     delete machines.restarting[host];
   }
 }
+
+/** How long a restart the user confirmed is waited for, as the core asks
+    for it. */
+export const RESTART_HOLD = 120_000;
+
+let restartAsks = 0;
 
 /** The menu item's line under Stop sessions. */
 export function stopLine(host: string): string {
@@ -507,6 +520,8 @@ export function heardState(news: RemoteState) {
     return;
   }
   if (news.state === "disconnected") {
+    // Letting go of a machine ends a restart asked of it.
+    delete machines.restarting[host];
     if (reconnect.hosts[host] === undefined) sessionStoreDisconnected(host);
     reconnect.hosts[host] = { state: "disconnected" };
     tick();

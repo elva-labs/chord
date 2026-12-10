@@ -51,17 +51,23 @@ pub const REMOTE_STATE: &str = "remote_state";
 
 /// What an opening heard of a host's daemon, each time one answers its
 /// hello, accepted or refused: `{ host, version, waiting, installed,
-/// refused, running, at }`. `version` is the daemon's build; `waiting`, the
-/// newer build on the machine that runs once this daemon ends, or null;
-/// `installed`, `brew` where Homebrew put the daemon there, or null;
-/// `refused`, the side to update where the two speak no protocol in
-/// common, `daemon` or `app`, or null; `running`, what a daemon that
-/// refused runs, `{ integrated, ptys }`, where it said; `at`, when, in
-/// milliseconds since the epoch.
+/// refused, running, restarted, at }`. `version` is the daemon's build;
+/// `waiting`, the newer build on the machine that runs once this daemon
+/// ends, or null; `installed`, `brew` where Homebrew put the daemon there,
+/// or null; `refused`, the side to update where the two speak no protocol
+/// in common, `daemon` or `app`, or null; `running`, what the daemon runs,
+/// `{ integrated, ptys }`, where it refused or a newer build waits and it
+/// said; `restarted`, whether the opening asked for an older daemon there
+/// to be restarted; `at`, when, in milliseconds since the epoch.
 pub const REMOTE_DAEMON: &str = "remote_daemon";
 
 /// How long a daemon has to answer whether it steps aside.
 const RETIRE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a restart the user confirmed is asked for by the tries that
+/// open the host again. Past it, what runs there is no longer what the
+/// user was shown, so the tries open it as usual.
+const RESTART_HOLD: Duration = Duration::from_secs(120);
 
 /// The longest wait between tries.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(30);
@@ -619,9 +625,11 @@ struct Host {
     /// What the latest opening that reached the daemon heard of it, as
     /// [`REMOTE_DAEMON`] tells it.
     seen: Option<Value>,
-    /// The user asked for the daemon there to be restarted on the build
-    /// the machine has, and no opening has done so yet.
-    restart: bool,
+    /// When the user asked for the daemon there to be restarted on the
+    /// build the machine has. Only the first opening that reaches a daemon
+    /// within [`RESTART_HOLD`] asks for it; that opening, a disconnect or
+    /// the hold running out ends the ask.
+    restart: Option<Instant>,
 }
 
 pub struct Remotes {
@@ -718,7 +726,7 @@ impl Remotes {
             }
         };
         let (opened, seen) = self.reach.reopen(host, &connection, false);
-        self.saw(host, seen);
+        self.saw(host, seen, false);
         let opened = opened.and_then(|_| {
             self.told_switches(&connection);
             // Going away before the host counts as connected is never
@@ -836,11 +844,13 @@ impl Remotes {
         Ok(json!({ "host": host, "version": version }))
     }
 
-    /// Keeps what an opening heard of a host's daemon, and tells the window.
-    fn saw(&self, host: &str, seen: Option<Value>) {
+    /// Keeps what an opening heard of a host's daemon, and whether it asked
+    /// for a restart, and tells the window.
+    fn saw(&self, host: &str, seen: Option<Value>, restarted: bool) {
         let Some(mut seen) = seen else {
             return;
         };
+        seen["restarted"] = Value::Bool(restarted);
         let at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
@@ -869,14 +879,20 @@ impl Remotes {
     /// that is newer: its connection is opened again with a hello that
     /// asks for it, which stops the daemon there and every session and
     /// terminal it runs, and the window hears it as a connection lost and
-    /// back. A host let go of is connected again for it.
-    pub fn restart(&self, host: &str) {
+    /// back. A host let go of is connected again for it. A host not known
+    /// here, or still opening for the first time, is not restarted.
+    pub fn restart(&self, host: &str) -> Result<(), String> {
         let standing = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             let Some(known) = hosts.get_mut(host) else {
-                return;
+                return Err(format!("{host} is not connected."));
             };
-            known.restart = true;
+            if known.standing == Standing::Opening {
+                return Err(format!(
+                    "{host} is still connecting. Restart it once it is connected."
+                ));
+            }
+            known.restart = Some(Instant::now());
             (
                 known.standing,
                 Arc::clone(&known.connection),
@@ -896,6 +912,7 @@ impl Remotes {
             }
             (Standing::Opening, _, _) => {}
         }
+        Ok(())
     }
 
     /// Asks the daemon on a connected host to step aside where it runs
@@ -950,6 +967,7 @@ impl Remotes {
                 return;
             };
             known.standing = Standing::Disconnected;
+            known.restart = None;
             known.round += 1;
             known.nudge.nudge();
             // Kept under the same lock as the standing, so the file follows
@@ -1243,10 +1261,21 @@ impl Remotes {
             .hosts
             .lock()
             .expect("hosts lock")
-            .get(host)
-            .is_some_and(|known| known.restart);
+            .get_mut(host)
+            .is_some_and(|known| {
+                known.restart = known.restart.filter(|asked| asked.elapsed() < RESTART_HOLD);
+                known.restart.is_some()
+            });
         let (answer, seen) = self.reach.reopen(host, &connection, restart);
-        self.saw(host, seen);
+        // An opening that reached a daemon, let in or refused, has asked
+        // for the restart; one that did not reach the machine asks again
+        // on the next try.
+        if restart && (answer.is_ok() || seen.is_some()) {
+            if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
+                known.restart = None;
+            }
+        }
+        self.saw(host, seen, restart);
         let answer = answer?;
         self.told_switches(&connection);
         let resumed = first || answer["resumed"] == true;
@@ -1275,7 +1304,6 @@ impl Remotes {
                         return Err(connection.explain("the connection closed"));
                     }
                     known.standing = Standing::Connected;
-                    known.restart = false;
                 }
                 // Let go of while the try ran.
                 _ => {
@@ -1300,7 +1328,7 @@ impl Host {
             told: None,
             keep: false,
             seen: None,
-            restart: false,
+            restart: None,
         }
     }
 }
@@ -2507,7 +2535,7 @@ mod standing_tests {
         let told = Arc::clone(&fake.told);
         let remotes = Remotes::with(Box::new(fake));
         remotes.connection("lab").unwrap();
-        remotes.restart("lab");
+        remotes.restart("lab").unwrap();
         until(|| {
             told.lock()
                 .unwrap()
@@ -2521,6 +2549,57 @@ mod standing_tests {
         back(&remotes);
         assert_eq!(*restarts.lock().unwrap(), [false, true, true, false]);
         remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_ends_with_a_disconnect_and_is_not_asked_by_a_later_connect() {
+        let fake = Fake {
+            plans: Mutex::new(
+                vec![
+                    Plan::Answers,
+                    Plan::Fails("no route to host"),
+                    Plan::Answers,
+                ]
+                .into(),
+            ),
+            ..Fake::default()
+        };
+        let restarts = Arc::clone(&fake.restarts);
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        remotes.restart("lab").unwrap();
+        until(|| restarts.lock().unwrap().len() == 2);
+        remotes.disconnect("lab");
+        remotes.connect("lab").unwrap();
+        assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_is_asked_by_one_opening_only() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Answers, Plan::Answers, Plan::Answers].into()),
+            ..Fake::default()
+        };
+        let restarts = Arc::clone(&fake.restarts);
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        remotes.restart("lab").unwrap();
+        back(&remotes);
+        drop_connection(&remotes);
+        back(&remotes);
+        assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_of_a_host_not_known_says_so() {
+        let (remotes, _, opens) = remotes(vec![]);
+        assert_eq!(
+            remotes.restart("lab"),
+            Err("lab is not connected.".to_string())
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), 0);
     }
 
     #[test]

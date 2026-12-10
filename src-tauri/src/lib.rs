@@ -3772,10 +3772,11 @@ fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
 
 /// Restarts the daemon on a host on the newer build the machine has: it
 /// stops every session and terminal there, and the window hears the host
-/// lost and back.
+/// lost and back. Says why where the host is not known here or is still
+/// connecting for the first time.
 #[tauri::command]
-fn remote_restart(remotes: State<'_, Arc<Remotes>>, host: String) {
-    remotes.restart(&host);
+fn remote_restart(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<(), String> {
+    remotes.restart(&host)
 }
 
 /// Asks the daemon on a connected host to step aside for the newer build

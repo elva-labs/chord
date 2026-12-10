@@ -1956,13 +1956,17 @@ export interface RemoteDaemon {
   /** A newer build on the machine's disk, which the daemon there, busy
       with sessions, has not stepped aside for; or null. */
   waiting: string | null;
-  /** How the daemon was put there: `brew` for Homebrew, else null. */
-  installed: "brew" | null;
+  /** How the daemon was put there: `brew` for Homebrew, `script` for the
+      install script or this app, null where it did not say. */
+  installed: "brew" | "script" | null;
   /** The side to update where the two speak nothing in common: the
       daemon, too old for this app, or this app, too old for it. */
   refused: "daemon" | "app" | null;
   /** What a daemon that refused runs, where a newer build waits. */
   running: { integrated: number; ptys: number } | null;
+  /** Whether the opening asked for the daemon to be restarted. An app
+      from before it says nothing. */
+  restarted?: boolean;
   /** When, in milliseconds since the epoch. */
   at: number;
 }
