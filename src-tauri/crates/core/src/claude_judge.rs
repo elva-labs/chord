@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::adapter::{prepare_process, process, CLAUDE_CONFIG_VAR};
 use crate::claude_harness::CLAUDE_CODE_HARNESS;
 use crate::env::find_on_path;
-use crate::judge::{RunCtx, Runner};
+use crate::judge::{Ran, RunCtx, Runner};
 use crate::short_lived::{Gone, Line, ShortLived};
 
 /// Safe mode as Claude Code's environment has it.
@@ -69,16 +69,25 @@ pub(crate) fn answer_of(line: &Value) -> Option<Result<Value, String>> {
     })
 }
 
+/// A model family's name as said to the user: "haiku" as "Haiku".
+fn family(model: &str) -> String {
+    let mut chars = model.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 impl Runner for ClaudeCodeJudge {
     /// Runs on the first small model the harness names: Claude Code takes
-    /// a model family's name for the account's current model of it.
+    /// a model family's name for the account's current model of it, which
+    /// is said with its first letter in capitals.
     fn answer(
         &self,
         ctx: &RunCtx,
         policy: &str,
         prompt: &str,
         schema: &str,
-    ) -> Result<Value, String> {
+    ) -> Result<Ran, String> {
         let model = ctx
             .models
             .first()
@@ -104,7 +113,10 @@ impl Runner for ClaudeCodeJudge {
                         continue;
                     };
                     if let Some(answer) = answer_of(&line) {
-                        return answer;
+                        return answer.map(|answer| Ran {
+                            answer,
+                            model: family(model),
+                        });
                     }
                 }
                 Ok(Line::Long(_)) => {}
@@ -220,7 +232,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             answer,
-            json!({"verdict": "not_met", "reason": "tests fail"})
+            Ran {
+                answer: json!({"verdict": "not_met", "reason": "tests fail"}),
+                model: "Haiku".into(),
+            }
         );
         let read =
             |end: &str| std::fs::read_to_string(format!("{}.{end}", seen.display())).unwrap();

@@ -697,6 +697,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "", file: "", base: "" },
       agentAlias: true,
       goalCheck: "{product} checks at each stop",
+      goalMetChecked: true,
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -742,6 +743,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "Codex profile", file: "{name}.config.toml", base: "config.toml" },
       agentAlias: true,
       goalCheck: "{product} checks its own work",
+      goalMetChecked: false,
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -792,6 +794,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "", file: "", base: "" },
       agentAlias: false,
       goalCheck: "",
+      goalMetChecked: false,
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),

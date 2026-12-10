@@ -1373,7 +1373,7 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   if (incomingRev !== undefined) {
     coreRevision.set(host, incomingRev);
   }
-  takeStoredGoals(host, rawIncoming.goals);
+  takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();
   const incoming = guardNewerPartialVersions(host, rawIncoming, baseForGuard);

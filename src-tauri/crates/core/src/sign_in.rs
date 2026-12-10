@@ -509,6 +509,7 @@ mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
 
     /// The same, with no sign-in command.
@@ -925,6 +926,7 @@ mod windows_tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status
