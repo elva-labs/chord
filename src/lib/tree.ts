@@ -54,13 +54,15 @@ function sortNodes(nodes: TreeNode[]) {
 }
 
 /** More changed files than this beneath a folder, and the folder stays
-    closed until opened: a folder of thousands of new files is one row, not
-    thousands. The folders in it decide for themselves, each by what it
-    holds. */
+    closed until opened, and so does every folder in it: a folder of
+    thousands of new files is one row, not thousands, and opening it shows
+    its own entries. A folder decides by what it holds only when no folder
+    around it holds more than this. */
 export const OPEN_AT_MOST = 200;
 
 /** Counts the changes beneath each folder and settles which open of
-    themselves: those holding a change and no more than `OPEN_AT_MOST`. */
+    themselves: those holding a change, with no more than `OPEN_AT_MOST`
+    beneath them or beneath any folder they are in. */
 function markChanges(node: TreeNode): number {
   if (!node.dir) {
     node.hasChange = node.entry?.status != null;
@@ -70,8 +72,14 @@ function markChanges(node: TreeNode): number {
   for (const child of node.children) count += markChanges(child);
   node.changes = count;
   node.hasChange = count > 0;
-  node.opens = node.hasChange && count <= OPEN_AT_MOST;
   return count;
+}
+
+function markOpens(node: TreeNode, flooded: boolean) {
+  if (!node.dir) return;
+  const over = flooded || (node.changes ?? 0) > OPEN_AT_MOST;
+  node.opens = node.hasChange && !over;
+  for (const child of node.children) markOpens(child, over);
 }
 
 /**
@@ -129,7 +137,10 @@ export function buildTree(entries: FileEntry[]): TreeNode[] {
   }
 
   sortNodes(roots);
-  for (const root of roots) markChanges(root);
+  for (const root of roots) {
+    markChanges(root);
+    markOpens(root, false);
+  }
   return compress(roots);
 }
 

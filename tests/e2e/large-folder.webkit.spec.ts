@@ -12,15 +12,13 @@ import { installFakeCore, openEveryFolder, paletteChoice } from "./fake";
 const TREE = "[data-testid='file-tree']";
 const BIG = ".claude/mockups/v2";
 
-/** 38 folders and 154 files in the big folder, each folder holding 8
-    folders of 40 files: 12,314 files, and one changed file elsewhere. */
+/** 192 folders in the big folder, each holding 64 files: 12,288 files,
+    each folder well short of the most the tree opens of itself, and one
+    changed file elsewhere. */
 function shape(): string[] {
   const all: string[] = ["src/main.ts"];
-  for (let file = 0; file < 154; file++) all.push(`${BIG}/shot-${file}.png`);
-  for (let dir = 0; dir < 38; dir++)
-    for (let sub = 0; sub < 8; sub++)
-      for (let file = 0; file < 40; file++)
-        all.push(`${BIG}/area-${dir}/part-${sub}/frame-${file}.png`);
+  for (let dir = 0; dir < 192; dir++)
+    for (let file = 0; file < 64; file++) all.push(`${BIG}/area-${dir}/frame-${file}.png`);
   return all;
 }
 
@@ -79,11 +77,12 @@ test("opening a folder of thousands shows its own entries, none of its folders o
     "aria-expanded",
     "false",
   );
-  await expect(row(page, `${BIG}/area-37`)).toHaveAttribute(
+  await expect(row(page, `${BIG}/area-1`)).toHaveAttribute(
     "aria-expanded",
     "false",
   );
-  await expect(page.locator(`${TREE} [aria-level='5']`)).toHaveCount(0);
+  // Its folders' files: none drawn.
+  await expect(page.locator(`${TREE} [aria-level='3']`)).toHaveCount(0);
   console.log(`open the folder: ${took.toFixed(0)} ms`);
   expect(took).toBeLessThan(500);
 });
@@ -105,11 +104,7 @@ test("closing a folder keeps what was open below it for when it opens again", as
     "aria-expanded",
     "true",
   );
-  // Forty changes each: the folders in it open of themselves.
-  await expect(row(page, `${BIG}/area-0/part-0`)).toHaveAttribute(
-    "aria-expanded",
-    "true",
-  );
+  await expect(row(page, `${BIG}/area-0/frame-0.png`)).toBeVisible();
 });
 
 test("Collapse all folders in the palette closes every folder, those open of themselves too", async ({
@@ -140,7 +135,7 @@ test("every folder open, the tree draws what is in view and scrolls within a fra
   // Every folder kept open for the project, as if each had been opened.
   const start = Date.now();
   await openEveryFolder(page, FILES, BIG);
-  await expect(row(page, `${BIG}/area-0/part-0/frame-0.png`)).toBeVisible();
+  await expect(row(page, `${BIG}/area-0/frame-0.png`)).toBeVisible();
   const painted = Date.now() - start;
 
   const tree = page.locator(TREE);
@@ -189,7 +184,7 @@ test("the tree stays where it was scrolled as its rows change, after a file is s
 }) => {
   await open(page);
   await openEveryFolder(page, FILES, BIG);
-  const selected = `${BIG}/area-0/part-0/frame-3.png`;
+  const selected = `${BIG}/area-0/frame-3.png`;
   await row(page, selected).click();
   await expect(row(page, selected)).toHaveAttribute("aria-selected", "true");
 
@@ -227,6 +222,23 @@ test("a read of the tree that did not move carries nothing", async ({ page }) =>
   expect(await sent()).toBe(before);
 });
 
+test("a read after one file changed carries that file alone, and the tree shows it", async ({
+  page,
+}) => {
+  await open(page);
+  const sent = () => page.evaluate(() => (window as unknown as { __treeSent?: number }).__treeSent ?? 0);
+  const before = await sent();
+  // The fake's fixture, changed in place as a spec would change it.
+  await page.evaluate(() => {
+    const fixture = (window as unknown as { __fixture: { fixture: { status: { path: string; add: number }[] } } })
+      .__fixture.fixture;
+    fixture.status.find((file) => file.path === "src/main.ts")!.add = 9;
+    (window as unknown as { __gitChanged: () => void }).__gitChanged();
+  });
+  await expect(row(page, "src/main.ts").getByTestId("tree-stat")).toHaveText("+9");
+  expect(await sent()).toBe(before + 1);
+});
+
 test("the field for a new file sits after the last row of its folder, out of view or not", async ({
   page,
 }) => {
@@ -236,15 +248,17 @@ test("the field for a new file sits after the last row of its folder, out of vie
   await page.locator(TREE).focus();
   await page.keyboard.press("ControlOrMeta+Shift+E");
   await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
-  // The folder's 328 rows run far past the rows drawn.
-  await row(page, `${BIG}/area-0`).click({ button: "right" });
+  // The folder's 12,480 rows run far past the rows drawn.
+  await row(page, BIG).click({ button: "right" });
   await page.getByTestId("row-menu-new-file").click();
   const field = page.getByTestId("name-row");
   await expect(page.getByTestId("name-field")).toBeFocused();
   await expect(field).toBeInViewport();
 
-  const last = row(page, `${BIG}/area-0/part-7/frame-9.png`);
-  const next = row(page, `${BIG}/area-1`);
+  // Sorted by name, area-99 is its last folder and frame-9 that folder's
+  // last file; src follows the big folder's chain.
+  const last = row(page, `${BIG}/area-99/frame-9.png`);
+  const next = row(page, "src");
   await expect(last).toBeVisible();
   await expect(next).toBeVisible();
   const above = (await last.boundingBox())!;
@@ -294,7 +308,7 @@ test("PageDown and PageUp move the cursor a view of rows at a time", async ({ pa
 test("each row says where it stands among its folder's rows", async ({ page }) => {
   await open(page);
   await row(page, BIG).click();
-  // 38 folders and 154 files.
+  // 192 folders.
   await expect(row(page, `${BIG}/area-0`)).toHaveAttribute("aria-posinset", "1");
   await expect(row(page, `${BIG}/area-0`)).toHaveAttribute("aria-setsize", "192");
   await expect(row(page, `${BIG}/area-1`)).toHaveAttribute("aria-posinset", "2");

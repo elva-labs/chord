@@ -117,7 +117,7 @@ describe("flatten", () => {
 });
 
 describe("folders open of themselves", () => {
-  it("are those holding a change, short of a flood of them", () => {
+  it("are those holding a change, short of a flood of them in it or around it", () => {
     const flood = Array.from({ length: OPEN_AT_MOST + 1 }, (_, i) =>
       file(`shots/set${i % 3}/frame${i}.png`, "A"),
     );
@@ -126,18 +126,17 @@ describe("folders open of themselves", () => {
     expect(byPath.get("src/lib")?.opens).toBe(true);
     expect(byPath.get("docs")?.opens).toBe(false);
     expect(byPath.get("shots")?.opens).toBe(false);
-    // Each folder in a flooded one decides by what it holds itself.
+    // Each holds fewer than the most, but the folder around it holds more.
     expect(byPath.get("shots/set0")?.changes).toBeLessThan(OPEN_AT_MOST);
-    expect(byPath.get("shots/set0")?.opens).toBe(true);
+    expect(byPath.get("shots/set0")?.opens).toBe(false);
   });
 
-  it("include a folder of a few changes inside a refactor of hundreds", () => {
-    const refactor = Array.from({ length: 250 }, (_, i) => file(`src/mod${i % 5}/f${i}.ts`, "M"));
-    const tree = buildTree([...refactor, file("src/lib/a.ts", "M"), file("src/lib/b.ts", "A")]);
-    const byPath = new Map(flatten(tree, openAll).map((row) => [row.node.path, row.node]));
-    expect(byPath.get("src")?.opens).toBe(false);
-    expect(byPath.get("src/lib")?.opens).toBe(true);
-    expect(byPath.get("src/mod0")?.opens).toBe(true);
+  it("keep every folder of a folder of thousands of new files closed, as in a folder of mockups", () => {
+    const shots = Array.from({ length: 192 * 64 }, (_, i) => file(`v2/area-${i % 192}/frame-${i}.png`, "A"));
+    const tree = buildTree([file("src/lib/a.ts", "M"), ...shots]);
+    const rows = flatten(tree, (node) => node.path === "v2" || (node.opens ?? false));
+    // Opened by hand, the folder shows its own 192 entries and no more.
+    expect(rows.filter((row) => row.node.path.startsWith("v2/"))).toHaveLength(192);
   });
 
   it("place each row among its folder's rows", () => {
