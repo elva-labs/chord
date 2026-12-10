@@ -159,3 +159,64 @@ fn a_line_longer_than_a_call_may_be_is_not_read() {
     let _ = conn.read_to_end(&mut answer);
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
 }
+
+#[test]
+fn a_process_in_no_session_is_refused_before_its_call_is_read() {
+    let home = Scratch::new("channel-refused");
+    let recorder = Arc::new(Recorder::default());
+    let secrets = Arc::new(Secrets::new(&home, recorder.clone()));
+    secrets.bind("pty-1", "tok");
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let harness = other.id();
+    secrets.set_harness(Arc::new(move |_| Some(harness)));
+    serve(&home, Arc::clone(&secrets)).unwrap();
+    let conn = connect(&home).unwrap();
+    let mut answer = Vec::new();
+    std::io::BufRead::read_until(&mut std::io::BufReader::new(&conn), b'\n', &mut answer).unwrap();
+    let answer: Answer = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer.error.as_deref(), Some(crate::secrets::NO_SESSION));
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+#[test]
+fn a_call_must_be_written_whole_within_one_deadline() {
+    let home = Scratch::new("channel-slow");
+    let (_secrets, recorder) = serving(&home);
+    let mut conn = connect(&home).unwrap();
+    let mut line = serde_json::to_vec(&ask("DB_PASSWORD")).unwrap();
+    line.push(b'\n');
+    // Each byte comes well within the deadline, the whole line after it.
+    let started = Instant::now();
+    for byte in &line[..7] {
+        let _ = conn.write_all(&[*byte]);
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+    assert!(started.elapsed() > CALL_WITHIN);
+    let _ = conn.write_all(&line[7..]);
+    let mut answer = Vec::new();
+    let _ = conn.read_to_end(&mut answer);
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    assert!(heard(&recorder, crate::secrets::SECRET_REQUEST).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_channel_listened_on_by_another_process_than_it_is_named_for_is_passed_over() {
+    let home = Scratch::new("channel-impostor");
+    let own = std::process::id();
+    let parent = ancestors(own)[1];
+    // This process listens where the parent's channel would be.
+    let path = socket_path(&home, parent).unwrap();
+    let _impostor = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    assert_eq!(
+        connect(&home).err(),
+        Some(crate::secrets::NO_SESSION.to_string())
+    );
+    let mine = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    assert!(!listens_as(&mine, parent));
+    assert!(listens_as(&mine, own));
+}

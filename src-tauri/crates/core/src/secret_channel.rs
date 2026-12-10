@@ -8,18 +8,25 @@
 //!
 //! The core asks the operating system which process is at the other end,
 //! and answers only one that descends from the harness of a session it
-//! started. The session is the one that harness runs: a call cannot name
-//! another. A call is one line in and one answer line out. Anything the
-//! tool server writes after its call, or the channel closing, ends the
+//! started. The session is settled as the connection is taken, before any
+//! of the call is read, and the process is pinned so that its pid naming
+//! another process by then is seen: the audit token's pid version on
+//! macOS, a pidfd on Linux (the process's start time on kernels without
+//! `SO_PEERPIDFD`), and a handle to the process on Windows. The session is
+//! the one that harness runs: a call cannot name another. A call is one
+//! line in, read within one deadline, and one answer line out. Anything
+//! the tool server writes after its call, or the channel closing, ends the
 //! call: an ask closes its card and a command is stopped.
+//!
+//! The tool server checks the other end too: a channel is used only where
+//! the process listening on it is the one it is named for.
 
 use std::io::{Read, Write};
 use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::Arc;
-#[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +57,9 @@ pub const CANCEL: &[u8] = b"{\"cancel\":true}\n";
 
 /// The most a call's line may be.
 const CALL_MOST: usize = 64 * 1024;
+
+/// How long a tool server has to write its whole call.
+const CALL_WITHIN: Duration = Duration::from_secs(5);
 
 /// One end of the channel.
 #[cfg(unix)]
@@ -87,6 +97,245 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
         at = parent;
     }
     line
+}
+
+/// The process at the other end of a channel: its pid as it connected,
+/// and what pins that pid to the process, so that the pid coming to name
+/// another process is seen.
+pub struct Peer {
+    pub pid: u32,
+    pin: Pin,
+}
+
+enum Pin {
+    /// The audit token's pid version.
+    #[cfg(target_os = "macos")]
+    Version(i32),
+    /// A pidfd, which refers to the process and no other.
+    #[cfg(target_os = "linux")]
+    Fd(std::os::fd::OwnedFd),
+    /// When the process started, in clock ticks after boot.
+    #[cfg(target_os = "linux")]
+    Started(u64),
+    /// A handle to the process, which keeps its pid from being given to
+    /// another while it is held.
+    #[cfg(windows)]
+    Handle(std::os::windows::io::OwnedHandle),
+}
+
+impl Peer {
+    /// The process at the other end of `stream`.
+    #[cfg(unix)]
+    pub fn of(stream: &std::os::unix::net::UnixStream) -> std::io::Result<Peer> {
+        peer::of(stream)
+    }
+
+    /// The process with id `pid` as it is now.
+    #[cfg(any(windows, test))]
+    pub fn now(pid: u32) -> Option<Peer> {
+        Some(Peer {
+            pid,
+            pin: peer::pin_now(pid)?,
+        })
+    }
+
+    /// The process with id `pid`, pinned to the process `pinned` is. A
+    /// peer whose pid has come to name another process.
+    #[cfg(test)]
+    pub(crate) fn moved(pid: u32, pinned: Peer) -> Peer {
+        Peer {
+            pid,
+            pin: pinned.pin,
+        }
+    }
+
+    /// Whether the pid still names the process that connected.
+    pub fn still(&self) -> bool {
+        peer::still(self.pid, &self.pin)
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod peer {
+    use super::{Peer, Pin};
+
+    /// `PROC_PIDUNIQIDENTIFIERINFO` and the `proc_uniqidentifierinfo` it
+    /// fills, from XNU's `sys/proc_info.h`.
+    const UNIQUE_INFO: libc::c_int = 17;
+
+    #[repr(C)]
+    struct UniqueInfo {
+        uuid: [u8; 16],
+        unique_id: u64,
+        parent_unique_id: u64,
+        version: i32,
+        reserved: [u32; 5],
+    }
+
+    pub(super) fn of(stream: &std::os::unix::net::UnixStream) -> std::io::Result<Peer> {
+        use std::os::fd::AsRawFd;
+        let mut token = [0u32; 8];
+        let mut len = std::mem::size_of_val(&token) as libc::socklen_t;
+        // SAFETY: `token` and `len` are valid for the size given; the
+        // audit token is eight 32-bit words.
+        let done = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERTOKEN,
+                token.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        if done != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // The token's words: audit user, uid, gid, real uid, real gid,
+        // pid, audit session and pid version.
+        let pid = token[5];
+        if pid == 0 {
+            return Err(std::io::Error::other("no peer process"));
+        }
+        Ok(Peer {
+            pid,
+            pin: Pin::Version(token[7] as i32),
+        })
+    }
+
+    fn version(pid: u32) -> Option<i32> {
+        let mut info = std::mem::MaybeUninit::<UniqueInfo>::zeroed();
+        let size = std::mem::size_of::<UniqueInfo>() as libc::c_int;
+        // SAFETY: `info` is valid for `size` bytes.
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                UNIQUE_INFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        // SAFETY: the call filled the whole struct where it says so.
+        (got == size).then(|| unsafe { info.assume_init() }.version)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pin_now(pid: u32) -> Option<Pin> {
+        version(pid).map(Pin::Version)
+    }
+
+    pub(super) fn still(pid: u32, pin: &Pin) -> bool {
+        let Pin::Version(pinned) = pin;
+        version(pid) == Some(*pinned)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod peer {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    use super::{Peer, Pin};
+
+    /// `SO_PEERPIDFD`, from Linux 6.5.
+    const SO_PEERPIDFD: libc::c_int = 77;
+
+    pub(super) fn of(stream: &std::os::unix::net::UnixStream) -> std::io::Result<Peer> {
+        let pid = crate::daemon::peer_pid(stream)?;
+        let mut fd: libc::c_int = -1;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `fd` and `len` are valid for the size given.
+        let done = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                SO_PEERPIDFD,
+                (&mut fd as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        let pin = if done == 0 && fd >= 0 {
+            // SAFETY: the kernel handed this process a new descriptor.
+            Pin::Fd(unsafe { OwnedFd::from_raw_fd(fd) })
+        } else {
+            Pin::Started(started(pid).ok_or_else(|| std::io::Error::other("no peer process"))?)
+        };
+        Ok(Peer { pid, pin })
+    }
+
+    /// When the process `pid` started: the 22nd field of its `stat`.
+    fn started(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, rest) = stat.rsplit_once(')')?;
+        rest.split_whitespace().nth(19)?.parse().ok()
+    }
+
+    #[cfg(test)]
+    pub(super) fn pin_now(pid: u32) -> Option<Pin> {
+        // SAFETY: pidfd_open takes a pid and flags and returns a new
+        // descriptor or -1.
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+        if fd >= 0 {
+            // SAFETY: as above, the descriptor is this process's own.
+            return Some(Pin::Fd(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }));
+        }
+        started(pid).map(Pin::Started)
+    }
+
+    pub(super) fn still(pid: u32, pin: &Pin) -> bool {
+        match pin {
+            // A pidfd answers signal 0 only while its process lives, and a
+            // pid is not given to another process while its own lives.
+            // SAFETY: the descriptor is open, and no siginfo is passed.
+            Pin::Fd(fd) => unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    fd.as_raw_fd(),
+                    0,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                ) == 0
+            },
+            Pin::Started(at) => started(pid) == Some(*at),
+        }
+    }
+}
+
+#[cfg(windows)]
+mod peer {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    use super::Pin;
+
+    pub(super) fn pin_now(pid: u32) -> Option<Pin> {
+        // SAFETY: OpenProcess takes plain values and returns a new handle
+        // or null.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: the handle is new and owned here.
+        Some(Pin::Handle(unsafe {
+            OwnedHandle::from_raw_handle(handle as _)
+        }))
+    }
+
+    pub(super) fn still(_pid: u32, pin: &Pin) -> bool {
+        let Pin::Handle(handle) = pin;
+        // SAFETY: the handle is open; a zero wait only asks whether the
+        // process has ended.
+        unsafe { WaitForSingleObject(handle.as_raw_handle() as _, 0) == WAIT_TIMEOUT }
+    }
 }
 
 /// Where the core with process id `core` listens for the secret calls of
@@ -134,7 +383,7 @@ pub fn serve(home: &Path, secrets: Arc<Secrets>) -> Result<(), String> {
                 if !own {
                     continue;
                 }
-                let peer = crate::daemon::peer_pid(&stream).ok();
+                let peer = Peer::of(&stream).ok();
                 let secrets = Arc::clone(&secrets);
                 std::thread::spawn(move || client(&secrets, stream, peer));
             }
@@ -172,8 +421,9 @@ fn sweep(path: &Path) {
 }
 
 /// Reaches the core that started this process's harness: the nearest
-/// process above this one with a channel open. Where none is, the process
-/// runs in no session Chord started.
+/// process above this one with a channel open, where the process listening
+/// on it is the one it is named for. Where none is, the process runs in no
+/// session Chord started.
 pub fn connect(home: &Path) -> Result<Conn, String> {
     for pid in ancestors(std::process::id()) {
         #[cfg(unix)]
@@ -184,7 +434,10 @@ pub fn connect(home: &Path) -> Result<Conn, String> {
             if !path.exists() {
                 continue;
             }
-            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+            let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) else {
+                continue;
+            };
+            if listens_as(&stream, pid) {
                 return Ok(stream);
             }
         }
@@ -192,23 +445,42 @@ pub fn connect(home: &Path) -> Result<Conn, String> {
         {
             let _ = home;
             if let Some(file) = pipe::open(&pipe_name(pid)) {
-                return Ok(file);
+                if pipe::served_by(&file) == Some(pid) {
+                    return Ok(file);
+                }
             }
         }
     }
     Err(crate::secrets::NO_SESSION.to_string())
 }
 
-/// Reads one line of at most [`CALL_MOST`] bytes a byte at a time, so
-/// nothing past it is taken from the channel.
-fn read_line(mut conn: &Conn) -> Option<Vec<u8>> {
-    let mut line = Vec::new();
+/// Whether the process at the other end of `stream` is `pid`, of this
+/// user.
+#[cfg(unix)]
+fn listens_as(stream: &std::os::unix::net::UnixStream, pid: u32) -> bool {
+    crate::daemon::peer_uid(stream).is_ok_and(|uid| uid == crate::daemon::own_uid())
+        && crate::daemon::peer_pid(stream).is_ok_and(|peer| peer == pid)
+}
+
+/// Reads one line of at most `most` bytes a byte at a time, so nothing
+/// past it is taken from the channel, all of it before `until`.
+#[cfg(unix)]
+pub(crate) fn read_line(
+    mut conn: &std::os::unix::net::UnixStream,
+    until: Instant,
+    most: usize,
+) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let mut line = zeroize::Zeroizing::new(Vec::new());
     let mut byte = [0u8; 1];
     loop {
+        let left = until.checked_duration_since(Instant::now())?;
+        if left.is_zero() || conn.set_read_timeout(Some(left)).is_err() {
+            return None;
+        }
         match conn.read(&mut byte) {
             Ok(0) => return None,
             Ok(_) if byte[0] == b'\n' => return Some(line),
-            Ok(_) if line.len() >= CALL_MOST => return None,
+            Ok(_) if line.len() >= most => return None,
             Ok(_) => line.push(byte[0]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return None,
@@ -216,33 +488,57 @@ fn read_line(mut conn: &Conn) -> Option<Vec<u8>> {
     }
 }
 
-/// Answers one tool server: reads its call, hands it to the secrets with
-/// the process at the other end, and writes the answer. Anything more it
-/// writes, or its end closing, cancels the call.
-fn client(secrets: &Arc<Secrets>, conn: Conn, peer: Option<u32>) {
-    #[cfg(unix)]
-    let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
-    let Some(line) = read_line(&conn) else { return };
-    #[cfg(unix)]
-    let _ = conn.set_read_timeout(None);
-    let answer = match serde_json::from_slice::<Call>(&line) {
-        Err(_) => Answer {
-            content: None,
-            error: Some("Chord could not read the secret call.".to_string()),
-        },
-        Ok(call) => {
-            let id = uuid::Uuid::new_v4().to_string();
-            if let Ok(watch) = conn.try_clone() {
-                let (secrets, id) = (Arc::clone(secrets), id.clone());
-                std::thread::spawn(move || {
-                    let mut heard = [0u8; 64];
-                    let _ = (&watch).read(&mut heard);
-                    secrets.cancel(&id);
-                });
-            }
-            secrets.call(peer, &id, &call)
+/// Reads one line of at most `most` bytes a byte at a time, all of it
+/// before `until`: a pending read is cancelled then.
+#[cfg(windows)]
+fn read_line(
+    mut conn: &std::fs::File,
+    until: Instant,
+    most: usize,
+) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    let reading = pipe::Deadline::start(conn, until);
+    let mut line = zeroize::Zeroizing::new(Vec::new());
+    let mut byte = [0u8; 1];
+    let read = loop {
+        if Instant::now() >= until {
+            break None;
+        }
+        match conn.read(&mut byte) {
+            Ok(0) => break None,
+            Ok(_) if byte[0] == b'\n' => break Some(()),
+            Ok(_) if line.len() >= most => break None,
+            Ok(_) => line.push(byte[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break None,
         }
     };
+    reading.end();
+    read.map(|()| line)
+}
+
+/// The answer a call gets from a process in no session Chord started.
+fn refused() -> Answer {
+    Answer {
+        content: None,
+        error: Some(crate::secrets::NO_SESSION.to_string()),
+    }
+}
+
+/// Answers one tool server: settles its session from the process at the
+/// other end before reading anything, reads its call, hands it to the
+/// secrets, and writes the answer. Anything more it writes, or its end
+/// closing, cancels the call.
+fn client(secrets: &Arc<Secrets>, conn: Conn, peer: Option<Peer>) {
+    let session = peer.as_ref().and_then(|peer| secrets.session_of(peer));
+    let answer = match session {
+        None => refused(),
+        Some(session) => match read_line(&conn, Instant::now() + CALL_WITHIN, CALL_MOST) {
+            None => return,
+            Some(line) => answer(secrets, &conn, &session, &line),
+        },
+    };
+    #[cfg(unix)]
+    let _ = conn.set_read_timeout(None);
     let mut out = serde_json::to_vec(&answer).unwrap_or_default();
     out.push(b'\n');
     let mut conn = conn;
@@ -252,6 +548,29 @@ fn client(secrets: &Arc<Secrets>, conn: Conn, peer: Option<u32>) {
     let _ = conn.shutdown(std::net::Shutdown::Both);
 }
 
+/// The answer to the call `line` from the session `session`, cancelled
+/// where the tool server writes more or closes its end first.
+fn answer(secrets: &Arc<Secrets>, conn: &Conn, session: &str, line: &[u8]) -> Answer {
+    let Ok(call) = serde_json::from_slice::<Call>(line) else {
+        return Answer {
+            content: None,
+            error: Some("Chord could not read the secret call.".to_string()),
+        };
+    };
+    #[cfg(unix)]
+    let _ = conn.set_read_timeout(None);
+    let id = uuid::Uuid::new_v4().to_string();
+    if let Ok(watch) = conn.try_clone() {
+        let (secrets, id) = (Arc::clone(secrets), id.clone());
+        std::thread::spawn(move || {
+            let mut heard = [0u8; 64];
+            let _ = (&watch).read(&mut heard);
+            secrets.cancel(&id);
+        });
+    }
+    secrets.call(Some(session), &id, &call)
+}
+
 /// Windows' named pipes, which tell the core the process id of the client
 /// at the other end.
 #[cfg(windows)]
@@ -259,34 +578,172 @@ mod pipe {
     use std::os::windows::io::FromRawHandle;
     use std::sync::Arc;
 
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::{Arc as Shared, Mutex};
+    use std::time::Instant;
+
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
+        CloseHandle, GetLastError, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
         INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+        TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+        GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::System::IO::CancelIoEx;
 
+    use super::Peer;
     use crate::secrets::Secrets;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// This process's user's SID, as a string.
+    fn own_sid() -> Option<String> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: the pseudo handle of this process needs no closing, and
+        // `token` is valid to write.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let mut size = 0u32;
+        // SAFETY: asking for the size with no buffer.
+        unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size) };
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(1)];
+        // SAFETY: `buffer` holds at least `size` bytes, aligned for
+        // TOKEN_USER.
+        let got = unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut size,
+            )
+        };
+        // SAFETY: the token is open and not used again.
+        unsafe { CloseHandle(token) };
+        if got == 0 {
+            return None;
+        }
+        // SAFETY: the call filled the buffer with a TOKEN_USER.
+        let user = unsafe { &*(buffer.as_ptr() as *const TOKEN_USER) };
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: the SID is valid while `buffer` lives, and `text` is
+        // valid to write.
+        if unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) } == 0 {
+            return None;
+        }
+        // SAFETY: `text` is a nul-terminated string the call allocated.
+        let length = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+        // SAFETY: `length` characters are there to read.
+        let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+        // SAFETY: allocated by the call with LocalAlloc.
+        unsafe { LocalFree(text.cast()) };
+        Some(sid)
+    }
+
+    /// A security descriptor that lets this process's user alone open or
+    /// add to the pipe, and nobody else at all.
+    struct OwnOnly(PSECURITY_DESCRIPTOR);
+
+    // SAFETY: the descriptor is only read once made, and freed once.
+    unsafe impl Send for OwnOnly {}
+
+    impl OwnOnly {
+        fn new() -> Option<OwnOnly> {
+            let sddl = wide(&format!("D:P(A;;GA;;;{})", own_sid()?));
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            // SAFETY: `sddl` is nul-terminated and `descriptor` valid to
+            // write.
+            let made = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                )
+            };
+            (made != 0).then_some(OwnOnly(descriptor))
+        }
+
+        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+            SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.0,
+                bInheritHandle: 0,
+            }
+        }
+    }
+
+    impl Drop for OwnOnly {
+        fn drop(&mut self) {
+            // SAFETY: allocated with LocalAlloc by the conversion.
+            unsafe { LocalFree(self.0.cast()) };
+        }
+    }
+
+    /// The process id of the server at the other end of the pipe `file`.
+    pub(super) fn served_by(file: &std::fs::File) -> Option<u32> {
+        let mut pid = 0u32;
+        // SAFETY: the handle is an open pipe and `pid` valid to write.
+        (unsafe { GetNamedPipeServerProcessId(file.as_raw_handle() as HANDLE, &mut pid) } != 0)
+            .then_some(pid)
+    }
+
+    /// Cancels a read on a pipe still pending at a deadline.
+    pub(super) struct Deadline {
+        reading: Shared<Mutex<bool>>,
+    }
+
+    impl Deadline {
+        pub(super) fn start(file: &std::fs::File, until: Instant) -> Deadline {
+            let reading = Shared::new(Mutex::new(true));
+            let handle = file.as_raw_handle() as usize;
+            let watch = Shared::clone(&reading);
+            std::thread::spawn(move || {
+                std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                let reading = watch.lock().unwrap_or_else(|e| e.into_inner());
+                if *reading {
+                    // SAFETY: the handle stays open while `reading` is
+                    // true, which `end` sets false under this lock before
+                    // the file can be closed.
+                    unsafe { CancelIoEx(handle as HANDLE, std::ptr::null()) };
+                }
+            });
+            Deadline { reading }
+        }
+
+        pub(super) fn end(self) {
+            *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        }
+    }
+
     /// A new instance of the pipe `name`, the first of them where `first`,
     /// which fails where another process holds the name already.
-    fn instance(name: &[u16], first: bool) -> Option<HANDLE> {
+    fn instance(name: &[u16], first: bool, own: &OwnOnly) -> Option<HANDLE> {
         let flags = if first {
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
         } else {
             PIPE_ACCESS_DUPLEX
         };
-        // SAFETY: `name` is a nul-terminated UTF-16 string that outlives
-        // the call, and no security attributes are passed.
+        let attributes = own.attributes();
+        // SAFETY: `name` is a nul-terminated UTF-16 string and the
+        // attributes point at a descriptor, both outliving the call.
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
@@ -296,7 +753,7 @@ mod pipe {
                 64 * 1024,
                 64 * 1024,
                 0,
-                std::ptr::null(),
+                &attributes,
             )
         };
         (handle != INVALID_HANDLE_VALUE).then_some(handle)
@@ -305,14 +762,15 @@ mod pipe {
     pub(super) fn serve(secrets: Arc<Secrets>) -> Result<(), String> {
         let text = super::pipe_name(std::process::id());
         let name = wide(&text);
+        let own = OwnOnly::new().ok_or_else(|| format!("could not secure the pipe {text}"))?;
         let first =
-            instance(&name, true).ok_or_else(|| format!("could not open the pipe {text}"))?;
+            instance(&name, true, &own).ok_or_else(|| format!("could not open the pipe {text}"))?;
         // A handle is an address-sized integer, sent to the thread as one.
         let first = first as usize;
         std::thread::spawn(move || {
             let mut next = Some(first as HANDLE);
             loop {
-                let handle = match next.take().or_else(|| instance(&name, false)) {
+                let handle = match next.take().or_else(|| instance(&name, false, &own)) {
                     Some(handle) => handle,
                     None => {
                         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -329,8 +787,9 @@ mod pipe {
                 }
                 let mut pid = 0u32;
                 // SAFETY: `handle` is a connected pipe and `pid` is valid.
-                let peer =
-                    (unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } != 0).then_some(pid);
+                let peer = (unsafe { GetNamedPipeClientProcessId(handle, &mut pid) } != 0)
+                    .then(|| Peer::now(pid))
+                    .flatten();
                 // SAFETY: the file takes over the handle, which nothing
                 // else closes.
                 let file = unsafe { std::fs::File::from_raw_handle(handle as _) };

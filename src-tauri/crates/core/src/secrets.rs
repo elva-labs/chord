@@ -264,8 +264,9 @@ impl Secrets {
     }
 
     /// The session whose harness `peer` descends from: the nearest bound
-    /// session process above it.
-    pub fn session_of(&self, peer: u32) -> Option<String> {
+    /// session process above it, where the peer's pid still names the
+    /// process that connected once its parents are read.
+    pub fn session_of(&self, peer: &crate::secret_channel::Peer) -> Option<String> {
         let harness = lock(&self.harness).clone()?;
         let bound: Vec<(String, String)> = lock(&self.bound)
             .processes
@@ -276,16 +277,17 @@ impl Secrets {
             .into_iter()
             .filter_map(|(id, token)| harness(&id).map(|pid| (pid, token)))
             .collect();
-        crate::secret_channel::ancestors(peer)
+        let session = crate::secret_channel::ancestors(peer.pid)
             .into_iter()
-            .find_map(|pid| harnesses.get(&pid).cloned())
+            .find_map(|pid| harnesses.get(&pid).cloned())?;
+        peer.still().then_some(session)
     }
 
-    /// Answers a secret call from the process `peer` as the call `id`: for
-    /// the session whose harness that process descends from, and no other.
-    /// An ask waits for the user, a run for its command.
-    pub fn call(&self, peer: Option<u32>, id: &str, call: &Call) -> Answer {
-        let Some(session) = peer.and_then(|peer| self.session_of(peer)) else {
+    /// Answers a secret call as the call `id` for `session`, the session
+    /// the caller was found in, and no other. An ask waits for the user, a
+    /// run for its command.
+    pub fn call(&self, session: Option<&str>, id: &str, call: &Call) -> Answer {
+        let Some(session) = session.filter(|session| !session.trim().is_empty()) else {
             return error(NO_SESSION);
         };
         if call
@@ -296,8 +298,8 @@ impl Secrets {
             return error(NO_SESSION);
         }
         match call.tool.as_str() {
-            ASK_TOOL => self.ask(id, &session, call),
-            RUN_TOOL => self.run(id, &session, call),
+            ASK_TOOL => self.ask(id, session, call),
+            RUN_TOOL => self.run(id, session, call),
             _ => error(format!("{} is not a secret tool.", call.tool)),
         }
     }
@@ -652,6 +654,8 @@ impl Secrets {
                 .map(|(_, value)| value.clone())
                 .expect("every name used is held")
         };
+        // Only the askpass on Unix returns early from it.
+        #[cfg_attr(windows, allow(clippy::redundant_closure_call))]
         let ran = (|| {
             #[cfg(unix)]
             let askpass = match &plan.askpass {
@@ -1249,6 +1253,8 @@ struct Askpass {
     token: Zeroizing<String>,
     /// The process id of the run's shell, once it starts.
     root: Arc<OnceLock<u32>>,
+    /// The value, until it is given or the run ends.
+    value: Arc<Mutex<Option<Zeroizing<String>>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     serving: Option<std::thread::JoinHandle<()>>,
 }
@@ -1295,28 +1301,27 @@ impl Askpass {
         let token = fresh_token();
         let root = Arc::new(OnceLock::new());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let value = Arc::new(Mutex::new(Some(value)));
         let serving = {
-            let (stop, token, root) = (Arc::clone(&stop), token.clone(), Arc::clone(&root));
-            std::thread::spawn(move || {
-                let mut value = Some(value);
-                loop {
-                    if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                        return;
+            let (stop, token, root, value) = (
+                Arc::clone(&stop),
+                Arc::new(token.clone()),
+                Arc::clone(&root),
+                Arc::clone(&value),
+            );
+            std::thread::spawn(move || loop {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let (token, root, value) =
+                            (Arc::clone(&token), Arc::clone(&root), Arc::clone(&value));
+                        std::thread::spawn(move || {
+                            answer_askpass(stream, &token, &value, root.get().copied());
+                        });
                     }
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let given = answer_askpass(
-                                stream,
-                                &token,
-                                value.as_ref().map(|value| value.as_str()),
-                                root.get().copied(),
-                            );
-                            if given {
-                                value = None;
-                            }
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(20)),
-                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             })
         };
@@ -1326,6 +1331,7 @@ impl Askpass {
             wrapper,
             token,
             root,
+            value,
             stop,
             serving: Some(serving),
         })
@@ -1356,60 +1362,60 @@ impl Drop for Askpass {
         if let Some(serving) = self.serving.take() {
             let _ = serving.join();
         }
+        lock(&self.value).take();
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
 /// The most a helper's question may be.
 #[cfg(unix)]
-const ASKED_MOST: u64 = 16 * 1024;
+const ASKED_MOST: usize = 16 * 1024;
+
+/// How long a helper has to write its question.
+#[cfg(unix)]
+const ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 /// Answers one helper: the value, after `1`, for a process of this user
 /// under the run's shell `root`, with the run's token and a password
 /// prompt, while the value is still there to give; `0` for anything else.
-/// Whether the value was given.
+/// The value is given once: it is taken from `value` as it is given.
 #[cfg(unix)]
 fn answer_askpass(
     stream: std::os::unix::net::UnixStream,
     token: &str,
-    value: Option<&str>,
+    value: &Mutex<Option<Zeroizing<String>>>,
     root: Option<u32>,
-) -> bool {
+) {
     let mut stream = stream;
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(ASKED_WITHIN));
     let own = crate::daemon::peer_uid(&stream).is_ok_and(|uid| uid == crate::daemon::own_uid());
-    let under_run = root.is_some_and(|root| {
-        crate::daemon::peer_pid(&stream)
-            .is_ok_and(|peer| crate::secret_channel::ancestors(peer).contains(&root))
+    let peer = crate::secret_channel::Peer::of(&stream).ok();
+    let under_run = root.zip(peer).is_some_and(|(root, peer)| {
+        crate::secret_channel::ancestors(peer.pid).contains(&root) && peer.still()
     });
-    let mut line = Zeroizing::new(Vec::new());
-    let read = std::io::BufRead::read_until(
-        &mut std::io::BufReader::new(Read::take(&stream, ASKED_MOST)),
-        b'\n',
-        &mut line,
-    );
-    let asked: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
+    let line = crate::secret_channel::read_line(&stream, Instant::now() + ASKED_WITHIN, ASKED_MOST);
+    let asked: Value = line
+        .as_deref()
+        .and_then(|line| serde_json::from_slice(line).ok())
+        .unwrap_or(Value::Null);
     let let_in = own
         && under_run
-        && read.is_ok()
         && same_token(
             asked["token"].as_str().unwrap_or_default().as_bytes(),
             token.as_bytes(),
         )
         && password_prompt(asked["prompt"].as_str().unwrap_or_default());
-    match value.filter(|_| let_in) {
+    let given = if let_in { lock(value).take() } else { None };
+    match given {
         Some(value) => {
             let mut reply = Zeroizing::new(Vec::with_capacity(value.len() + 1));
             reply.push(b'1');
             reply.extend_from_slice(value.as_bytes());
             let _ = stream.write_all(&reply);
-            true
         }
         None => {
             let _ = stream.write_all(b"0");
-            false
         }
     }
 }

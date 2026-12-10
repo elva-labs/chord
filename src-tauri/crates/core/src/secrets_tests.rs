@@ -1,6 +1,7 @@
 use super::*;
 use crate::events::testing::Recorder;
 use crate::scratch::Scratch;
+use crate::secret_channel::Peer;
 
 const CANARY: &str = "c4n4ry/s3cr3t+v4lue?&\"";
 
@@ -423,20 +424,21 @@ fn an_ask_from_no_session_s_harness_or_with_a_bad_name_is_refused() {
     let bench = bench("refused");
     let call = ask_call("DB_PASSWORD");
     let own = std::process::id();
+    let me = || Peer::now(own).unwrap();
     assert_eq!(
         bench.secrets.call(None, "k-1", &call).error.as_deref(),
         Some(NO_SESSION)
     );
-    assert_eq!(
-        bench.secrets.call(Some(own), "k-1", &call).error.as_deref(),
-        Some(NO_SESSION),
-        "no harness is known"
-    );
+    assert_eq!(bench.secrets.session_of(&me()), None, "no harness is known");
     bench.secrets.set_harness(Arc::new(move |_| Some(own)));
     assert_eq!(
-        bench.secrets.call(Some(own), "k-1", &call).error.as_deref(),
-        Some(NO_SESSION),
+        bench.secrets.session_of(&me()),
+        None,
         "no session process is bound"
+    );
+    assert_eq!(
+        bench.secrets.call(Some(" "), "k-1", &call).error.as_deref(),
+        Some(NO_SESSION)
     );
     bench.ask("k-2", "tok", "db-password");
     assert!(bench.answer("k-2").unwrap().error.is_some());
@@ -458,20 +460,50 @@ fn a_call_acts_for_the_session_whose_harness_the_caller_descends_from() {
         "pty-2" => Some(theirs),
         _ => None,
     }));
-    assert_eq!(bench.secrets.session_of(own).as_deref(), Some("tok"));
-    assert_eq!(bench.secrets.session_of(theirs).as_deref(), Some("other"));
+    let session_of = |pid: u32| bench.secrets.session_of(&Peer::now(pid).unwrap());
+    assert_eq!(session_of(own).as_deref(), Some("tok"));
+    assert_eq!(session_of(theirs).as_deref(), Some("other"));
     // A process the harness started is in its session.
     let mut child = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
-    assert_eq!(bench.secrets.session_of(child.id()).as_deref(), Some("tok"));
+    assert_eq!(session_of(child.id()).as_deref(), Some("tok"));
     for process in [&mut harness, &mut child] {
         let _ = process.kill();
         let _ = process.wait();
     }
     bench.secrets.ended("pty-1");
-    assert_eq!(bench.secrets.session_of(own), None);
+    assert_eq!(session_of(own), None);
+}
+
+#[test]
+fn a_peer_whose_pid_has_come_to_name_another_process_is_in_no_session() {
+    let bench = bench("moved");
+    let own = std::process::id();
+    bench.secrets.bind("pty-1", "tok");
+    bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+    // The process that connected, pinned as it was then.
+    let mut gone = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let connected = Peer::now(gone.id()).unwrap();
+    assert!(connected.still());
+    let _ = gone.kill();
+    let _ = gone.wait();
+    assert!(!connected.still(), "an ended process is not still there");
+    // Its pid now names a process under the session's harness: this one.
+    let moved = Peer::moved(own, connected);
+    assert!(!moved.still());
+    assert_eq!(bench.secrets.session_of(&moved), None);
+    assert_eq!(
+        bench
+            .secrets
+            .session_of(&Peer::now(own).unwrap())
+            .as_deref(),
+        Some("tok")
+    );
 }
 
 #[test]
