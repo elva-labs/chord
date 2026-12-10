@@ -197,7 +197,7 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       say: {
         before: "The program found as ",
         code: binary,
-        after: ` is a different one from ${name}: its version output is not what the manifest expects. Chord does not start it.`,
+        after: ` is a different program from ${name}: its version is not what the manifest expects, so Chord does not start it. Remove or rename it, or put ${name} ahead of it on the PATH.`,
       },
     };
   }

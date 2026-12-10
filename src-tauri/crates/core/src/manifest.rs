@@ -168,6 +168,40 @@ fn code(text: &str) -> String {
 /// ones the settings listed.
 pub const CHANGED: &str = "the file changed; check it again";
 
+/// How a program's version output tells it from another of the same name:
+/// the arguments that print the version, and what the output must match.
+#[derive(Debug, Clone)]
+pub struct Identity {
+    pub args: Vec<String>,
+    pub pattern: regex::Regex,
+}
+
+impl Identity {
+    /// The identity for `pattern`, or what is wrong with it. The expression
+    /// is bounded in length and in compiled size.
+    pub fn new(args: &[String], pattern: &str) -> Result<Self, (String, Option<String>)> {
+        if pattern.chars().count() > MAX_PATTERN {
+            return Err((format!("is longer than {MAX_PATTERN} characters"), None));
+        }
+        let pattern = regex::RegexBuilder::new(pattern)
+            .size_limit(1 << 20)
+            .build()
+            .map_err(|error| {
+                let said = error.to_string();
+                let said = said.lines().last().unwrap_or("").trim();
+                let said = said.strip_prefix("error: ").unwrap_or(said);
+                (
+                    "is not a regular expression".to_string(),
+                    Some(said.to_string()),
+                )
+            })?;
+        Ok(Self {
+            args: args.to_vec(),
+            pattern,
+        })
+    }
+}
+
 /// What is on the PATH under a manifest's program name.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Located {
@@ -177,24 +211,52 @@ pub enum Located {
     /// A program whose version output does not match the manifest's
     /// pattern, so it is another program of the same name.
     Other(PathBuf),
+    /// A program whose version could not be read: it did not start or did
+    /// not answer in time.
+    Unchecked(PathBuf),
+}
+
+impl Located {
+    /// The program, or why it is not to be started: `product` names the
+    /// harness and `binary` the program it looks for.
+    pub fn program(self, binary: &str, product: &str) -> Result<PathBuf, String> {
+        match self {
+            Located::Is(path) => Ok(path),
+            Located::None => Err(format!(
+                "{binary} was not found on your PATH. Install {product}, or check that it is on the PATH \
+                 your login shell sets up."
+            )),
+            Located::Other(path) => Err(format!(
+                "`{}` is not {product}: its version does not match what {product} prints. \
+                 Remove or rename it, or put {product} ahead of it on the PATH.",
+                path.display()
+            )),
+            Located::Unchecked(path) => Err(format!(
+                "`{}` could not be checked for being {product}: its version did not print in time. \
+                 Try again.",
+                path.display()
+            )),
+        }
+    }
 }
 
 type Verdicts =
     std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>, u64, String), bool>;
 
-/// Finds `binary` on the PATH. Given the version arguments and the pattern,
-/// the program found must print a version that matches. A verdict is kept
-/// for as long as the file is the same, so the program runs once.
+/// Finds `binary` on the PATH. Given an identity, the program found must
+/// print a version that matches it. A verdict from a run that finished is
+/// kept for as long as the file is the same, so the program runs once; a
+/// run that failed to start or to answer is not kept.
 pub fn locate(
     vars: &std::collections::HashMap<String, String>,
     binary: &str,
-    check: Option<(&[String], &str)>,
+    identity: Option<&Identity>,
 ) -> Located {
     static KEPT: std::sync::OnceLock<std::sync::Mutex<Verdicts>> = std::sync::OnceLock::new();
     let Some(path) = crate::env::find_on_path(vars, binary) else {
         return Located::None;
     };
-    let Some((args, pattern)) = check else {
+    let Some(identity) = identity else {
         return Located::Is(path);
     };
     let meta = std::fs::metadata(&path).ok();
@@ -202,17 +264,23 @@ pub fn locate(
         path.clone(),
         meta.as_ref().and_then(|meta| meta.modified().ok()),
         meta.as_ref().map_or(0, std::fs::Metadata::len),
-        format!("{pattern}\n{}", args.join("\n")),
+        format!(
+            "{}\n{}",
+            identity.pattern.as_str(),
+            identity.args.join("\n")
+        ),
     );
     let kept = KEPT.get_or_init(Default::default);
     let known = kept.lock().ok().and_then(|kept| kept.get(&key).copied());
-    let matches = known.unwrap_or_else(|| {
-        let matches = prints(&path, args, pattern, vars);
+    let Some(matches) = known.or_else(|| {
+        let matches = prints(&path, identity, vars)?;
         if let Ok(mut kept) = kept.lock() {
             kept.insert(key, matches);
         }
-        matches
-    });
+        Some(matches)
+    }) else {
+        return Located::Unchecked(path);
+    };
     if matches {
         Located::Is(path)
     } else {
@@ -220,21 +288,27 @@ pub fn locate(
     }
 }
 
-/// Whether `program` run with `args` prints something `pattern` matches.
+/// Whether `program` run with the identity's arguments prints a version
+/// that matches, or None where the run did not finish. What it prints to
+/// standard output is matched as one text, with `\r\n` as `\n` and the
+/// end trimmed.
 fn prints(
     program: &Path,
-    args: &[String],
-    pattern: &str,
+    identity: &Identity,
     vars: &std::collections::HashMap<String, String>,
-) -> bool {
-    let Ok(pattern) = regex::Regex::new(pattern) else {
-        return false;
-    };
+) -> Option<bool> {
+    let folder = ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|key| vars.get(*key))
+        .map_or_else(std::env::temp_dir, PathBuf::from);
     let mut command = crate::adapter::process(program, vars);
-    crate::adapter::prepare_process(&mut command, &std::env::temp_dir(), vars);
-    command.args(args).stdout(std::process::Stdio::piped());
-    crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))
-        .is_some_and(|(status, text)| status.success() && pattern.is_match(&text))
+    crate::adapter::prepare_process(&mut command, &folder, vars);
+    command
+        .args(&identity.args)
+        .stdout(std::process::Stdio::piped());
+    let (status, text) = crate::setup::run_until(&mut command, std::time::Duration::from_secs(5))?;
+    let text = text.replace("\r\n", "\n");
+    Some(status.success() && identity.pattern.is_match(text.trim_end()))
 }
 
 /// A harness as its manifest describes it.
@@ -378,15 +452,17 @@ impl Manifest {
         })
     }
 
+    /// How the program's version output is held to `version_pattern`,
+    /// where there is one.
+    pub fn identity(&self) -> Option<Identity> {
+        self.version_pattern
+            .as_deref()
+            .and_then(|pattern| Identity::new(&self.version, pattern).ok())
+    }
+
     /// The program on the PATH, held to `version_pattern` where there is one.
     pub fn locate(&self, vars: &std::collections::HashMap<String, String>) -> Located {
-        locate(
-            vars,
-            &self.binary,
-            self.version_pattern
-                .as_deref()
-                .map(|pattern| (self.version.as_slice(), pattern)),
-        )
+        locate(vars, &self.binary, self.identity().as_ref())
     }
 
     /// The command its version is checked with, as the settings show it.
@@ -662,26 +738,16 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
         .unwrap_or_else(|| vec!["--version".into()]);
     let version_pattern = top.str("version_pattern")?;
     if let Some(pattern) = &version_pattern {
-        let line = text
-            .lines()
-            .position(|line| line.trim_start().starts_with("version_pattern"))
-            .map_or(String::new(), |index| format!(" on line {}", index + 1));
-        if pattern.chars().count() > MAX_PATTERN {
-            return Err(format!(
-                "{} is longer than {MAX_PATTERN} characters{line}",
-                code("version_pattern")
-            ));
-        }
-        if let Err(error) = regex::RegexBuilder::new(pattern)
-            .size_limit(1 << 20)
-            .build()
-        {
-            let said = error.to_string();
-            let said = said.lines().last().unwrap_or("").trim();
-            return Err(format!(
-                "{} is not a regular expression{line}: {said}",
-                code("version_pattern")
-            ));
+        if let Err((said, detail)) = Identity::new(&version, pattern) {
+            let line = text
+                .lines()
+                .position(|line| {
+                    let key = line.trim_start().trim_start_matches(['"', '\'']);
+                    key.starts_with("version_pattern")
+                })
+                .map_or(String::new(), |index| format!(" on line {}", index + 1));
+            let detail = detail.map_or(String::new(), |detail| format!(": {detail}"));
+            return Err(format!("{} {said}{line}{detail}", code("version_pattern")));
         }
     }
     let oldest = match top.str("oldest")? {
@@ -1644,6 +1710,17 @@ pub fn list(
         .map(|found| {
             let on = is_on(&switches, &found);
             let manifest = found.manifest.as_ref().ok();
+            // A file that is off only has its program searched for: its
+            // commands are not approved, so none is run.
+            let located = manifest.map(|manifest| {
+                if on {
+                    manifest.locate(vars)
+                } else {
+                    crate::env::find_on_path(vars, &manifest.binary)
+                        .map_or(Located::None, Located::Is)
+                }
+            });
+            let located = located.as_slice();
             let error = match &found.manifest {
                 Err(error) => Some(error.clone()),
                 Ok(manifest) => taken(registry, manifest, ids[&manifest.id]),
@@ -1665,18 +1742,14 @@ pub fn list(
                         .adapter_for(&manifest.id)
                         .is_some_and(|harness| harness.source() == Some(found.file.as_str()))
                 }),
-                found: manifest
-                    .and_then(|manifest| match manifest.locate(vars) {
-                        Located::Is(path) => Some(path),
-                        _ => None,
-                    })
-                    .map(|path| path.to_string_lossy().to_string()),
-                other: manifest
-                    .and_then(|manifest| match manifest.locate(vars) {
-                        Located::Other(path) => Some(path),
-                        _ => None,
-                    })
-                    .map(|path| path.to_string_lossy().to_string()),
+                found: located.iter().find_map(|located| match located {
+                    Located::Is(path) => Some(path.to_string_lossy().to_string()),
+                    _ => None,
+                }),
+                other: located.iter().find_map(|located| match located {
+                    Located::Other(path) => Some(path.to_string_lossy().to_string()),
+                    _ => None,
+                }),
                 version: manifest.map(Manifest::version_command),
                 sign_in: manifest.map(Manifest::sign_in_command),
                 sign_in_browser: manifest.and_then(Manifest::sign_in_browser_command),

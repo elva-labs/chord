@@ -181,6 +181,16 @@ test("one that is on but not on the PATH says so", async ({ page }) => {
   await expect(grok.getByRole("switch")).toHaveAttribute("aria-checked", "true");
 });
 
+test("one whose program is another one of the same name says so and offers no version", async ({ page }) => {
+  await openSetup(page, "other");
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("A different program");
+  await expect(grok.locator(".ic")).toHaveClass(/need/);
+  await expect(grok.locator(".say")).toContainText("is a different program from Grok Build");
+  await expect(grok.locator(".say")).toContainText("Chord does not start it");
+  await expect(grok.locator(".v")).toHaveCount(0);
+});
+
 test("a file changed since it was turned on, and not run, is off until turned on again", async ({ page }) => {
   await openSetup(page, "changed");
   const grok = row(page, "grok.toml");

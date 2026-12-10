@@ -14,7 +14,7 @@ product = "Grok Build"
 name = "Grok"
 binary = "grok"
 version = ["--version"]
-version_pattern = '^grok \d+\.\d+\.\d+'
+version_pattern = '^grok [0-9]+\.[0-9]+\.[0-9]+'
 dir_var = "GROK_HOME"
 default_dir = ".grok"
 # On Windows, xAI's line is

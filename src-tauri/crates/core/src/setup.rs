@@ -502,6 +502,29 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn a_manifest_program_that_prints_another_version_form_is_not_found() {
+        let home = Scratch::new("setup-other-home");
+        let bin = Scratch::new("setup-other-bin");
+        let manifest = crate::manifest::parse(crate::manifest::tests::GROK, "grok").unwrap();
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new("grok.toml", manifest),
+            ))
+            .unwrap();
+        program(&bin, "grok", "echo 1.1.7");
+        let checked = check_with(&registry, &home, &vars(&bin), true, &no_keychain);
+        let other = by_id(&checked, "grok");
+        assert_eq!((other.path.as_ref(), other.version.as_ref()), (None, None));
+        program(&bin, "grok", "echo 'grok 0.2.5 (abc1234) [stable]'");
+        let checked = check_with(&registry, &home, &vars(&bin), true, &no_keychain);
+        let found = by_id(&checked, "grok");
+        assert!(found.path.is_some());
+        assert_eq!(found.version.as_deref(), Some("0.2.5"));
+    }
+
+    #[cfg(unix)]
     fn by_id<'a>(setup: &'a Setup, id: &str) -> &'a Check {
         setup.checks.iter().find(|check| check.id == id).unwrap()
     }

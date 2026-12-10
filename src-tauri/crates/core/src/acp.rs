@@ -283,9 +283,9 @@ pub struct Trust {
 /// An agent that speaks ACP, as its profile describes it.
 pub struct Acp {
     profile: &'static Profile,
-    /// The arguments that print the program's version and the pattern that
-    /// version must match, for a program another of the same name could be.
-    identity: Option<(&'static [String], &'static str)>,
+    /// What the program's version output must match, for a program
+    /// another of the same name could be.
+    identity: Option<&'static crate::manifest::Identity>,
 }
 
 impl Acp {
@@ -296,12 +296,10 @@ impl Acp {
         }
     }
 
-    /// Holds the program to a version output that matches `pattern`.
-    pub const fn identified(self, pattern: &'static str, args: &'static [String]) -> Self {
-        Self {
-            identity: Some((args, pattern)),
-            ..self
-        }
+    /// Holds the program to a version output that matches `identity`, where
+    /// one is given.
+    pub const fn identified(self, identity: Option<&'static crate::manifest::Identity>) -> Self {
+        Self { identity, ..self }
     }
 }
 
@@ -312,25 +310,8 @@ impl Protocol for Acp {
 
     fn command(&self, launch: &Launch) -> Result<Prepared, String> {
         let profile = self.profile;
-        let binary = match crate::manifest::locate(launch.env, profile.binary, self.identity) {
-            crate::manifest::Located::Is(path) => path,
-            crate::manifest::Located::Other(path) => {
-                return Err(format!(
-                    "{} on your PATH is a different program from {}: its version output does \
-                     not match what {} prints",
-                    path.display(),
-                    profile.label,
-                    profile.label
-                ))
-            }
-            crate::manifest::Located::None => {
-                return Err(format!(
-                    "{} was not found on your PATH. Install {}, or check that it is on the PATH \
-                     your login shell sets up.",
-                    profile.binary, profile.label
-                ))
-            }
-        };
+        let binary = crate::manifest::locate(launch.env, profile.binary, self.identity)
+            .program(profile.binary, profile.label)?;
         if launch.resume && launch.session.is_none() {
             return Err(format!(
                 "there is no {} conversation to resume",

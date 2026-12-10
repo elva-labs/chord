@@ -464,3 +464,79 @@ fn a_session_id_is_checked_where_a_template_takes_one() {
         .unwrap_err()
         .contains("is not a session id"));
 }
+
+/// A folder holding a `grok` that prints a bare version, as the community
+/// grok-cli does, and leaves `started` beside it when run with anything
+/// else.
+#[cfg(unix)]
+fn other_grok(dir: &Path) -> HashMap<String, String> {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.1.7; exit 0; fi\ntouch \"$(dirname \"$0\")/started\"\n",
+    )
+    .unwrap();
+    HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_is_another_one_is_never_started() {
+    let dir = Scratch::new("manifest-other-program");
+    let env = other_grok(&dir);
+    let started = dir.join("bin/started");
+    let grok = harness(GROK, "grok");
+    assert_eq!(grok.detect(&env), None);
+    let said = "is not Grok Build: its version does not match what Grok Build prints";
+
+    let start = Start::empty();
+    let Err(refused) = grok.launch(&ctx(&dir, &env, &start), "s") else {
+        panic!("a terminal session of another program started");
+    };
+    assert!(
+        refused.contains(said) && refused.ends_with("on the PATH."),
+        "{refused}"
+    );
+    assert!(!refused.contains("was not found"), "{refused}");
+
+    let launch = crate::integrated::Launch {
+        registry: crate::adapter::test_registry(),
+        project: &dir,
+        env: &env,
+        session: None,
+        token: None,
+        resume: false,
+        model: None,
+        mode: None,
+        effort: None,
+        config_dir: None,
+        tool_server: None,
+        orchestrator: false,
+        instructions: None,
+        start_only: false,
+        resume_at: None,
+        reads_only: false,
+        home: None,
+        start: &start,
+    };
+    let Err(refused) = grok.integrated().unwrap().command(&launch) else {
+        panic!("a conversation with another program started");
+    };
+    assert!(refused.contains(said), "{refused}");
+
+    let held = crate::rewind::Held::new(None);
+    let registry = crate::adapter::Registry::default();
+    let description = grok.describe().clone();
+    let ctx = crate::records::RecordsCtx::new(&registry, &description, &dir, None, &env, &held);
+    assert!(grok.records().unwrap().list(&ctx, &dir).is_empty());
+    assert!(grok
+        .records()
+        .unwrap()
+        .history(&ctx, &dir, None, "s")
+        .is_err());
+    assert!(
+        !started.exists(),
+        "another program was started with `agent stdio`"
+    );
+}

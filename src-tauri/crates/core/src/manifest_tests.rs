@@ -718,18 +718,26 @@ fn a_version_pattern_is_bounded_and_must_compile() {
     assert_eq!(parse(FULL, "kestrel").unwrap().version_pattern, None);
 }
 
+fn grok_identity() -> Identity {
+    Identity::new(&["--version".to_string()], "^grok [0-9]+\\.[0-9]+").unwrap()
+}
+
+#[cfg(unix)]
+fn path_of(bin: &Path) -> HashMap<String, String> {
+    HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
+}
+
 #[cfg(unix)]
 #[test]
 fn a_program_whose_version_does_not_match_is_another_one() {
     let home = Scratch::new("manifest-version-pattern");
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
-    let args = vec!["--version".to_string()];
-    let check = Some((args.as_slice(), "^grok \\d+\\.\\d+"));
+    let vars = path_of(&bin);
+    let identity = grok_identity();
     crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 1.1.7\n").unwrap();
     assert_eq!(
-        locate(&vars, "grok", check),
+        locate(&vars, "grok", Some(&identity)),
         Located::Other(bin.join("grok"))
     );
     assert_eq!(locate(&vars, "grok", None), Located::Is(bin.join("grok")));
@@ -738,6 +746,128 @@ fn a_program_whose_version_does_not_match_is_another_one() {
         "#!/bin/sh\necho 'grok 0.2.5 (abc1234) [alpha]'\n",
     )
     .unwrap();
-    assert_eq!(locate(&vars, "grok", check), Located::Is(bin.join("grok")));
-    assert_eq!(locate(&vars, "absent", check), Located::None);
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "absent", Some(&identity)), Located::None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_output_is_matched_as_one_text_with_its_line_ends_and_end_trimmed() {
+    let home = Scratch::new("manifest-version-text");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\nprintf 'grok 0.2.5\\r\\n\\r\\n'\n",
+    )
+    .unwrap();
+    let ends = Identity::new(&["--version".to_string()], "^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&ends)),
+        Located::Is(bin.join("grok"))
+    );
+    let lines = Identity::new(&["--version".to_string()], "(?m)^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&lines)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_did_not_finish_is_not_remembered_as_another_program() {
+    let home = Scratch::new("manifest-version-unchecked");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    let identity = grok_identity();
+    // A program that cannot start: it names an interpreter that is not there.
+    crate::executable::write(bin.join("grok"), "#!/nonexistent/interpreter\n").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Unchecked(bin.join("grok"))
+    );
+    let said = Located::Unchecked(bin.join("grok"))
+        .program("grok", "Grok Build")
+        .unwrap_err();
+    assert!(
+        said.contains("could not be checked") && !said.contains("is not Grok Build"),
+        "{said}"
+    );
+    // The same file, once it runs, is judged on what it prints.
+    crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 'grok 0.2.5'\n").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_says_why_without_the_engine_s_prefix() {
+    let said = error(
+        &FULL.replace("oldest = ", "version_pattern = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(!said.contains("error:"), "{said}");
+    assert!(
+        said.contains("is not a regular expression on line 6: unclosed"),
+        "{said}"
+    );
+    let quoted = error(
+        &FULL.replace("oldest = ", "\"version_pattern\" = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(quoted.contains("on line 6"), "{quoted}");
+}
+
+/// A manifest of a program `grok`, turned on or left off, with a pattern.
+#[cfg(unix)]
+fn listed_with_other_grok(on: bool) -> (Listed, Scratch) {
+    let home = Scratch::new(if on {
+        "manifest-list-on"
+    } else {
+        "manifest-list-off"
+    });
+    write(&home, "grok.toml", GROK);
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\necho 1.1.7\n",
+    )
+    .unwrap();
+    let vars = path_of(&bin);
+    let empty = crate::adapter::Registry::default();
+    if on {
+        let hash = list(&home, &empty, &vars).remove(0).hash;
+        set(&home, "grok.toml", true, hash.as_deref()).unwrap();
+    }
+    let listed = list(&home, &empty, &vars).remove(0);
+    (listed, home)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_names_another_program_of_the_same_name_only_for_a_file_that_is_on() {
+    let (on, _home) = listed_with_other_grok(true);
+    assert_eq!(on.found, None);
+    assert!(on
+        .other
+        .as_deref()
+        .is_some_and(|path| path.ends_with("bin/grok")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_runs_no_program_of_a_file_that_is_off() {
+    let (off, home) = listed_with_other_grok(false);
+    assert!(off.found.is_some() && off.other.is_none());
+    assert!(
+        !home.join("bin/ran").exists(),
+        "the listing ran a program of a file that is off"
+    );
 }
