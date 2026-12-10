@@ -457,22 +457,42 @@ test.describe("plugins", () => {
 
     await row.getByTestId("plugin").click();
     const ask = source.getByTestId("plugin-ask");
-    await expect(ask.getByTestId("plugin-ask-tells")).toContainText(
-      "It may also write to the sessions it heard from: those that ran one of the commands it hears, called one of its tools, or whose section you ran one of its actions on.",
+    // Each sentence is whole, with a space after its full stop.
+    const said = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+    expect(said(await ask.locator("p").first().textContent())).toBe(
+      "github runs node with your privileges: 2 tools, 1 section, a wide view, runs node. Hears when a session runs gh pr create, gh pr merge, and is told that command's own words, its folder and whether it worked; its output too, unless another command in the same line prints.",
     );
-    await expect(ask.getByTestId("plugin-ask-tells")).toContainText("It never starts a session or brings one on screen this way.");
-    await expect(ask.getByTestId("plugin-ask-tells")).toContainText(
-      "It says: Writes to those sessions when a pull request they watch changes. Turn it on?",
+    expect(said(await ask.getByTestId("plugin-ask-tells").textContent())).toBe(
+      "It may also write to the sessions it heard from. Those are the ones that ran one of the commands it hears, called one of its tools, or whose section you ran one of its actions on. It can put a line in such a session's conversation, shown as the github plugin's and sent to the agent as your message would be, and a session put away is resumed with it. It never starts a session or brings one on screen this way. Turn it on?",
+    );
+    await expect(ask.getByTestId("plugin-ask-tells").locator("strong")).toHaveText(
+      "It may also write to the sessions it heard from.",
     );
     // The question is asked once, at its end.
-    await expect(ask).toContainText("Turn it on?");
-    expect((await ask.textContent())!.match(/Turn it on\?/g)).toHaveLength(1);
+    expect(said(await ask.textContent()).match(/Turn it on\?/g)).toHaveLength(1);
     await page.getByTestId("plugin-agree").click();
     await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "true");
 
-    // Trusted before it came to write, it is asked again.
+    // Turned off and on, its leave holds and nothing is asked.
     await row.getByTestId("plugin").click();
     await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "false");
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "true");
+    await expect(ask).toHaveCount(0);
+
+    // Leave the core no longer holds is asked for again, whatever the
+    // window remembers.
+    await page.evaluate(() => {
+      const w = window as unknown as { __pluginSources: { id: string; plugins: { tellsAllowed?: boolean }[] }[] };
+      w.__pluginSources.find((s) => s.id === "src-1")!.plugins[0].tellsAllowed = false;
+    });
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "false");
+    await row.getByTestId("plugin").click();
+    await expect(ask.getByTestId("plugin-ask-tells")).toBeVisible();
+    await ask.getByTestId("plugin-cancel").click();
+
+    // Trusted before it came to write, it is asked again.
     await page.evaluate(() => localStorage.setItem("chord.plugins.trusted", JSON.stringify(["src-1/github"])));
     await row.getByTestId("plugin").click();
     await expect(ask.getByTestId("plugin-ask-tells")).toBeVisible();
