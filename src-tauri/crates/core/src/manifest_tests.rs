@@ -85,6 +85,16 @@ resume = ["--resume", "{session}"]
 /// The Grok Build manifest Chord gives as an example.
 pub(crate) const GROK: &str = include_str!("../fixtures/manifests/grok.toml");
 
+/// The page in the docs that gives users the Grok Build manifest.
+const GROK_DOCS: &str = include_str!("../../../../docs/grok.md");
+
+#[test]
+fn the_docs_give_the_grok_manifest_the_tests_load() {
+    let (_, rest) = GROK_DOCS.split_once("```toml\n").expect("a toml block");
+    let (block, _) = rest.split_once("```").expect("the toml block's end");
+    assert_eq!(block, GROK);
+}
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
