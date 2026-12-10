@@ -13,89 +13,21 @@ search and hooks as one here; the work happens on the machine the path names.
 [architecture](architecture.md) describes. The desktop app wraps one core in
 Tauri commands; the daemon wraps the same core in lines on stdio.
 
-**The daemon**, `chord-remote serve`, is what ssh runs. It speaks one JSON
+**The daemon** is what ssh runs, `chord-remote serve`. It speaks one JSON
 object a line: requests in, answers and events out, with a pty's bytes as
 base64 in an event of their own. Method names and parameters are the
 desktop app's own command names and arguments, so the app forwards what its
 window asked for as it is. Each request gets a thread, so a slow
-`git status` never holds up a keystroke. By default it runs the core in its
-own process with stdout as its one client, and ends when stdin does, with
-every session it was running. This is how the desktop app connects.
-
-**The daemon that outlives ssh**, `chord-remote daemon`, serves the same
-lines on a socket, and outlives any one connection: when ssh drops, its
-sessions keep running. A connection reaches it when its first line, the
-`hello`, asks for it with `daemon: true`; `serve` is then a front. It finds
-the daemon's socket, starts the daemon where nothing answers there, sends
-it the hello, and copies bytes between its own stdin and stdout and the
-socket until either side closes. Where the daemon closes the connection
-before answering, as one that is ending does, the front tries again. A
-pairing's key can run only `serve`, so that is all it needs. Two logins at
-once start one daemon: a front holds a lock while it starts one, and the
-daemon holds another for its life. A daemon starting waits a few seconds
-for one that is ending to let go of that lock. A front waits at most thirty
-seconds for the daemon it started to say it listens, and fails then rather
-than hang; each start, the way it was started, and how it went are noted in
-the daemon's log.
-
-The daemon keeps its socket, its locks, a record of itself (pid, an id for
-this run of it, its version and protocol range) and its log in `run` under
-the app's folder there, which has to be the user's own folder and not a
-symlink, and is closed to other users. Where that path is too long for a
-socket, the socket is in a folder of the user's own under `/tmp`, named for
-the user and the home, whatever `TMPDIR` says, so every login finds the
-same one. Only a process of the same user may connect: the
-daemon asks the OS for the uid at the other end of every connection and
-closes any other. Reaching `serve` already takes an ssh login as the user.
-It is started in a session of its own, so the login ending does not take it
-along; under systemd it is started in a scope of the user's own, which
-outlives the login where the user has lingering on. Where the system ends
-every process of a login all the same, the sessions end with it as they did
-before there was a daemon.
-
-The daemon keeps the environment of the login that started it, except for
-the variables that belong to that one ssh login: `SSH_CONNECTION`,
-`SSH_CLIENT` and `SSH_TTY` are left out. Its `SSH_AUTH_SOCK` names a link
-beside its socket, which each login with a forwarded agent points at its
-own, so what the daemon starts reaches the agent of the latest such login.
-
-The first request on a connection is the `hello`. It may name the run of the
-daemon and the number of the last event the client heard; where that is
-this run and the hub still holds what came after, the client is sent that
-first and then what is live, and the answer says it resumed. Otherwise the
-answer lists what runs, the integrated sessions with their conversations
-and the ptys with the offsets their rings hold, so the client catches up
-from the sessions themselves. The answer always carries the run's id and a
-`seq`: the events sent after the answer follow on from that number. It is
-where the client resumed from, 0 for the first client of a run, which is
-sent every event from the run's start, and the latest event otherwise.
-`chord-remote status` and `stop` are not clients: they neither take that
-first replay nor count as attached.
-
-With nobody attached, an integrated session that is not at work stops once
-the idle limit has passed for it, counted from the later of the moment it
-was last at work and the moment the last client left. At work means a turn
-runs or is coming, a command of the user's runs or waits, a subagent works
-or the conversation is being compacted; a session waiting on the user's
-answer is not at work. A terminal at its shell prompt closes after the same
-limit, and one running a command is never closed by it. An agent run in a
-terminal rather than integrated is at work whenever it writes output or is
-written to, and closes by the same rule once neither has happened for the
-limit. A terminal is hung
-up on first, and killed outright, with its process group, where it is still
-there a few seconds later. The limit is twelve
-hours; a client may ask for a longer one in its hello, and the daemon keeps
-the longest any client asked for. A client that comes back hears an
-`idle_stopped` event for each, or finds them listed in the hello's answer.
-With nothing running and nobody attached for ten minutes, the daemon exits.
-
-`chord-remote stop`, run on the machine, stops the daemon and every session
-it runs, and `chord-remote status` says what it runs. When the daemon there
-is older than the `serve` that reaches it, as after an update, it is
-replaced if it runs nothing, no sign-in included, and used as it is
-otherwise, its sessions untouched. A newer one is always used as it is, and
-the hello's protocol range decides whether they speak. Windows has no
-daemon that outlives ssh: `serve` there always runs the core itself.
+`git status` never holds up a keystroke. The desktop's first line on every
+connection is a `hello` asking for the daemon that stays, and `serve` is
+then only a front: it reaches that daemon on a socket on the machine, as
+[the daemon that stays](#the-daemon-that-stays) describes, and copies bytes
+between its own stdin and stdout and the socket until either side closes.
+A pairing's key can run only `serve`, so that is all it needs. A hello
+that does not ask for the daemon, as some tests send, gets the core run in
+`serve`'s own process, which ends when stdin does, with every session it
+was running; on Windows, which has no daemon that stays, `serve` always
+runs it so.
 
 **The hub** stands between the daemon's core and its clients. Answers go
 only to the client that asked, under the id it gave. Every event goes to
@@ -126,6 +58,136 @@ new one, and picks up where it was, as
 or `ssh://host#pty-1` means the connection to `host`, opened the first time
 it is named. What has no path to route by, a session's title, the end of
 watching, is asked of every open connection.
+
+## The daemon that stays
+
+The daemon, `chord-remote daemon`, keeps a machine's sessions and terminals
+running between connections. Each connection to it is one client of its
+hub, and a connection going away is one client leaving: an agent goes on
+with its turn while the laptop that started it sleeps, and the window picks
+it up when it connects again.
+
+### How it is found
+
+The daemon keeps its socket, its locks, a record of itself (its pid, an id
+for this run of it, its version and its protocol range) and its log in
+`run` under the app's folder on the machine, `~/.chord/run`. That folder
+has to be the user's own and not a symlink, and is closed to other users.
+Where its path is too long for a socket, the socket is in a folder of the
+user's own under `/tmp`, named for the user and the home, whatever
+`TMPDIR` says, so every login finds the same one.
+
+`serve` connects to the socket and sends the hello. When nothing answers
+there, it starts the daemon, waits for it to say it listens, and connects
+then. Two logins at once start one daemon: a front holds a lock while it
+starts one, and the daemon holds another for its life. A daemon starting
+waits a few seconds for one that is ending to let go of that lock, and a
+front whose connection the daemon closes before answering, as one that is
+ending does, tries again. A front waits at most thirty seconds for the
+daemon it started, and fails then rather than hang. Each start, the way it
+was started and how it went are noted in the daemon's log, which is the
+first place to look when a machine will not connect.
+
+The daemon is started in a session of its own, so the login that started
+it ending does not take it along. It keeps that login's environment except
+for the variables that belong to one ssh login: `SSH_CONNECTION`,
+`SSH_CLIENT` and `SSH_TTY` are left out. Its `SSH_AUTH_SOCK` names a link
+beside its socket, which each login with a forwarded agent points at its
+own, so what the daemon starts reaches the agent of the latest such login.
+
+Only a process of the same user may connect: the daemon asks the operating
+system for the uid at the other end of every connection and closes any
+other. Reaching `serve` already takes an ssh login as the user, through a
+pairing's key or the user's own, so the socket adds no secret of its own.
+
+### What a connection is sent first
+
+The hello may name the run of the daemon and the number of the last event
+the client heard. Where that is this run and the hub still holds what came
+after, the client is sent that first and then what is live, and the answer
+says it resumed. Otherwise the answer lists what runs, the integrated
+sessions with their conversations and the ptys with the offsets their
+rings hold, so the client catches up from the sessions themselves. The
+answer always carries the run's id and a `seq`: the events sent after the
+answer follow on from that number. It is where the client resumed from, 0
+for the first client of a run, which is sent every event from the run's
+start, and the latest event otherwise. The answer also lists the other
+clients connected, by the name each gave. `chord-remote status` and `stop`
+are not clients: they neither take that first replay nor count as
+connected.
+
+### The idle limit
+
+With nobody connected, an integrated session that is not at work stops
+once twelve hours have passed for it, counted from the later of the moment
+it was last at work and the moment the last client left. At work means a
+turn runs or is coming, a command of the user's runs or waits, a subagent
+works or the conversation is being compacted; a session waiting on the
+user's answer is not at work. A terminal at its shell prompt closes after
+the same twelve hours, and one running a command is never closed by it. An
+agent run in a terminal rather than integrated is at work whenever it
+writes output or is written to, and closes by the same rule once neither
+has happened for the limit. A terminal is hung up on first, and killed
+outright with its process group where it is still there a few seconds
+later.
+
+A client may ask for a longer limit in its hello, and the daemon keeps the
+longest any client asked for. A client that connects afterwards hears an
+`idle_stopped` event for each session and terminal the limit ended, or
+finds them listed in the hello's answer, and the window says on each row
+that it was stopped after the limit. With nothing running and nobody
+connected for ten minutes, the daemon exits.
+
+### Stopping it
+
+`chord-remote stop`, run on the machine, stops the daemon and every session
+and terminal it runs. `chord-remote status` says whether it runs, and
+when it does, its version and protocol range, how many clients are
+connected, how many sessions and terminals it runs, and its idle limit. From the desktop, Stop sessions in the menu of
+any project on the machine stops them all there, as
+[below](#when-the-connection-goes-away) describes, and leaves the daemon to
+exit once it is empty.
+
+Taking a pairing back by removing its line from `authorized_keys` stops
+new connections through that key. It does not stop a daemon already
+running or its sessions; `chord-remote stop` does.
+
+### Logging out on Linux
+
+Some Linux systems end every process of a user's login when the login
+ends, whatever session it started: systemd-logind does when
+`KillUserProcesses=yes` is set, which a few distributions do by default.
+So where systemd runs for the user, the daemon is started in a scope of
+the user's own through `systemd-run`, outside the login's. That scope
+outlives the login only while the user has another login open or has
+lingering on. Lingering is turned on once, on the machine, with
+
+```
+loginctl enable-linger
+```
+
+Without it, on such a system, the daemon and its sessions end when the
+last login to the machine ends, and the desktop's next connection finds a
+new run of the daemon and shows those sessions as ended while it was away.
+Where the system leaves a login's processes alone, the default on most
+distributions and on macOS, the daemon outlives the login as it is.
+
+Windows has no daemon that stays: `serve` there always runs the core
+itself, and its sessions end with the connection.
+
+### Updating it
+
+Putting a new build on the machine, by the install script, Homebrew or the
+desktop over ssh, replaces the file and leaves a running daemon as it is.
+The next `serve`, the new build, reads the running daemon's record. When
+that daemon is older and runs nothing, no sign-in included, it is asked to
+exit and the new build starts in its place, so a machine takes an update
+by itself the next time it is idle. When it runs something, it is used as
+it is, its sessions untouched, for as long as the two protocol ranges meet,
+as [versions](#versions) describes. It goes on running the older build
+until it runs nothing and a connection comes, or until `chord-remote stop`
+ends it and its sessions. A daemon newer than the `serve` that reaches it
+is always used as it is.
 
 ## Getting onto a machine
 
@@ -201,6 +263,16 @@ not know `hello`; the desktop then asks its version with `ping` and connects
 only when it is exactly the app's own, saying to update the daemon when it
 is not. How the numbers change from release to release is in
 [releases](release.md#the-protocol-between-the-desktop-and-the-daemon).
+
+A machine the user's own ssh reaches gets a newer daemon from the desktop
+when its own is older, as [getting onto a machine](#getting-onto-a-machine)
+describes. A paired machine is updated there, with the install line or
+Homebrew, as [installing](#installing-the-daemon-on-a-machine) describes.
+Either way a daemon still running sessions goes on running the older
+build, as [updating it](#updating-it) describes. Where that older build's
+range does not meet the desktop's, the desktop does not connect to it
+until it is stopped with `chord-remote stop` on the machine, which ends
+its sessions, or exits by itself once the idle limit has ended them.
 
 The daemon was called `agent-workbench-remote` before Chord, and kept its files in `~/.agent-workbench`. On a machine with that folder, the daemon moves it over the way the desktop does its own, as [settings](reference/settings.md#an-install-from-before-chord) describes, and rewrites a pairing's line in `authorized_keys` to run it under its new name, the line's other options kept. The old build is removed once no line there runs it. It does so when the desktop puts it there over ssh, when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever it is run with `connect` or `serve`. A machine that gets it through Homebrew, and that was paired before, is moved over by running `chord-remote migrate` once there. When the move cannot finish, `chord-remote migrate` says why and exits with an error, which the desktop shows when it is the one that put the daemon there.
 
@@ -306,6 +378,51 @@ A machine whose first connection of the app's run fails is Reconnecting
 from then on, with the same tries and the same line as one that was lost,
 and what waits on it is taken up when a try succeeds. A machine opening,
 or being tried, holds up no other machine's calls.
+
+## Several computers on one machine
+
+Two desktops, say a laptop and a desktop at home, can be connected to one
+machine at once, and both act on the same sessions. Each says who it is in
+its hello: an id it keeps across its runs, and the computer's name. The
+name is for saying who did what, not for trust, which is the ssh login's.
+
+Every event goes to every computer, and a request from any is taken. A
+session or shell started on one shows on the other, under each project it
+has open on that machine, as an ordinary row that is unread until opened;
+nothing opens a project by itself. What the other computer did is named
+where it shows: a message sent from it reads "from" its name beside the
+time, an answer to a question or a permission reads "on" its name, and a
+session it stopped says "Stopped from" its name. What this computer did
+itself is shown as it always is.
+
+| Both computers… | What happens |
+| --- | --- |
+| send a message | Both go, in the order the machine took them; the second waits for the turn the first started. |
+| answer the same question or permission | The first answer wins. The other's card closes into the answered line, with no error, even when its own answer was on its way. |
+| take back a waiting message | Only the computer that sent it can, since its words go back into that composer. Send now works from either. |
+| stop, interrupt or rewind | Done once; both follow it. |
+| type into one terminal | The bytes interleave, as two people at one terminal. |
+| use one terminal at different sizes | The terminal takes the size of the window that last typed or clicked in it, or pressed Fit here. The other draws it at that size, top left, and says it is sized for the window on the other computer, with Fit here. |
+| watch files | The machine watches every file either one has open. |
+
+**An agent's calls.** The calls an agent makes to the window, such as
+starting or messaging another session, waiting on one, asking the user, or
+the browser and settings tools, are carried out by one computer only, its
+conductor: the computer that started the run, while it is connected, and
+otherwise the one connected longest. The other shows the call: the row of
+a session waiting on an ask there says "Waiting for you on" the
+conductor's name, and the step reads as done from there once it is. When
+the conductor leaves, its calls wait 45 seconds for it to come back, which
+covers a reconnect, and are then handed to the next. A run's board lives
+in the window of the computer that conducts it, so the other shows the
+run's sessions but not its board. Only a desktop whose hello says it
+conducts is chosen; a call made while none such is connected goes to
+every computer there.
+
+**Stopping and quitting.** A session is the machine's, so stopping it
+stops it for both. The project's menu says which other computers are
+connected, and the Stop sessions and quit questions say that they are
+following the sessions too.
 
 ## What is not there yet
 
