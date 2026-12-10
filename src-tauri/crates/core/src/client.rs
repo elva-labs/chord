@@ -66,6 +66,15 @@ impl Stderr {
 
 pub type OnEvent = Box<dyn Fn(&str, Value) + Send + Sync>;
 
+/// The `about` beside an answer on its line, where it has one.
+fn about_of(line: &str) -> Option<Value> {
+    let mut answer = serde_json::from_str::<Value>(line).ok()?;
+    answer
+        .get_mut("about")
+        .map(Value::take)
+        .filter(Value::is_object)
+}
+
 /// Run when a pty's bytes jump past the ones sent before: the terminal is
 /// to be reset and put in the modes given, as escape sequences, before the
 /// bytes that follow.
@@ -113,6 +122,9 @@ pub struct Connection {
     outputs: Mutex<Outputs>,
     alive: AtomicBool,
     peer: Mutex<Option<Peer>>,
+    /// What the answer to the latest opening's hello said of the far end's
+    /// daemon besides the answer, accepted or refused.
+    about: Mutex<Option<Value>>,
     place: Mutex<Place>,
     on_event: Arc<OnEvent>,
 }
@@ -218,6 +230,7 @@ impl Connection {
             outputs: Mutex::new(Outputs::default()),
             alive: AtomicBool::new(false),
             peer: Mutex::new(None),
+            about: Mutex::new(None),
             place: Mutex::new(Place::default()),
             on_event: Arc::new(on_event),
         })
@@ -250,6 +263,7 @@ impl Connection {
             });
             let opening = self.opening.fetch_add(1, Ordering::SeqCst) + 1;
             self.place.lock().expect("place lock").hello = None;
+            *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
             opening
         };
@@ -274,6 +288,7 @@ impl Connection {
                         let mut present = None;
                         if place.hello == Some(id) {
                             place.hello = None;
+                            *self.about.lock().expect("about lock") = about_of(&line);
                             if let Some(answer) = result.as_ref().filter(|_| error.is_none()) {
                                 place.settle(answer);
                                 present = answer.get("clients").filter(|c| c.is_array()).cloned();
@@ -475,6 +490,14 @@ impl Connection {
     /// What the first exchange of the latest opening settled, once it has.
     pub fn peer(&self) -> Option<Peer> {
         self.peer.lock().expect("peer lock").clone()
+    }
+
+    /// What the far end's answer to the latest opening's hello said of its
+    /// daemon besides the answer, accepted or refused: `waiting`, a newer
+    /// build there that runs once this daemon ends; `running`, what a
+    /// daemon that refused runs; `installed`, how its build was put there.
+    pub fn about(&self) -> Option<Value> {
+        self.about.lock().expect("about lock").clone()
     }
 
     /// Whether the far end keeps its sessions when the connection goes: it
@@ -898,5 +921,32 @@ mod tests {
         assert_eq!(heard[0].1["clients"][0]["label"], "studio");
         assert_eq!(heard[1].0, "tick");
         connection.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_hello_answer_says_of_the_daemon_is_kept_accepted_or_refused() {
+        let connection = Connection::open(
+            &mut once(
+                r#"sleep 0.3; echo '{"id":1,"error":"too old","about":{"waiting":"0.9.4","running":{"integrated":2,"ptys":1}}}'; sleep 5"#,
+            ),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        assert!(connection.about().is_none());
+        assert!(connection.hello(json!({}), Duration::from_secs(5)).is_err());
+        let about = connection.about().unwrap();
+        assert_eq!(about["waiting"], "0.9.4");
+        assert_eq!(about["running"]["integrated"], 2);
+        connection.close();
+
+        let plain = Connection::open(
+            &mut once(r#"sleep 0.3; echo '{"id":1,"result":{"protocol":1}}'; sleep 5"#),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        plain.hello(json!({}), Duration::from_secs(5)).unwrap();
+        assert!(plain.about().is_none());
+        plain.close();
     }
 }
