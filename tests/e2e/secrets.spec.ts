@@ -133,6 +133,7 @@ test.describe("an ask in an integrated session", () => {
     await expect(page.getByTestId("secret-name")).toHaveText("DB_PASSWORD");
     await expect(page.getByTestId("secret-why")).toHaveText(WHY);
     await expect(page.getByTestId("secret-note")).toContainText("Chord holds it in memory for this session");
+    await expect(page.getByTestId("secret-note")).toContainText("asking you first wherever it asks before shell commands");
 
     // In the agent pane, standing over the composer.
     const pane = await box(page.locator(AGENT));
@@ -291,8 +292,12 @@ test.describe("an ask in an integrated session", () => {
       .toBe("function");
     await field.press("End");
     await page.keyboard.type("Then read the logs.");
+    await expect(page.getByTestId("composer-checking")).toHaveText(
+      "Checking the message for secrets before it goes.",
+    );
     await page.evaluate(() => (window as unknown as { __secretSwapRelease: () => void }).__secretSwapRelease());
     await expect.poll(() => sent(page)).toContain("try {{secret:DB_PASSWORD}} again");
+    await expect(page.getByTestId("composer-checking")).toHaveCount(0);
     await expect(field).toHaveValue("Then read the logs.");
     expect((await sent(page)).some((text) => text.includes("logs") || text.includes(VALUE))).toBe(false);
     await expect(page.getByTestId("composer-notice")).toHaveCount(0);
@@ -307,7 +312,7 @@ test.describe("an ask in an integrated session", () => {
     const before = (await sent(page)).length;
     await field.press("Enter");
     await expect(page.getByTestId("composer-notice")).toHaveText(
-      "Chord could not check the message for a secret it holds, so it was not sent.",
+      "Chord could not check the message for secrets, so it was not sent.",
       { timeout: 10_000 },
     );
     await expect(field).toHaveValue("Look at the migration again.");
@@ -323,7 +328,7 @@ test.describe("an ask in an integrated session", () => {
     const before = (await sent(page)).length;
     await field.press("Enter");
     await expect(page.getByTestId("composer-notice")).toHaveText(
-      "Chord could not check the message for a secret it holds, so it was not sent.",
+      "Chord could not check the message for secrets, so it was not sent.",
     );
     await expect(field).toHaveValue("Look at the migration again.");
     expect((await sent(page)).length).toBe(before);

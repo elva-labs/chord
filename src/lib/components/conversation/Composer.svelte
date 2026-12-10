@@ -554,6 +554,10 @@
   let checked: string | null = null;
   /** A check of the message is out to the core: Enter waits on it. */
   let checking = false;
+  /** The check has been out long enough to say so under the field. */
+  let checkingSlow = $state(false);
+  /** How long a check is out before the field says it is checking. */
+  const CHECKING_SAID_AFTER = 300;
   $effect(() => {
     if (swapped !== null && !hasPlaceholder(link.draft)) swapped = null;
   });
@@ -595,7 +599,7 @@
   async function checkDraft(draft: string): Promise<{ text: string; rest: string } | null> {
     const result = await swapOut(draft);
     if (result === "failed" || (result === "unknown" && holdsSecrets)) {
-      notice = "Chord could not check the message for a secret it holds, so it was not sent.";
+      notice = "Chord could not check the message for secrets, so it was not sent.";
       return null;
     }
     if (!link.draft.startsWith(draft)) {
@@ -1028,8 +1032,11 @@
     if (checking) return true;
     if (ready && hasWords && !unlisted && checked !== link.draft) {
       checking = true;
+      const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
       void checkDraft(link.draft).then((ok) => {
         checking = false;
+        clearTimeout(slow);
+        checkingSlow = false;
         if (ok === null) {
           after?.(false);
           return;
@@ -2092,6 +2099,8 @@
           ? "Sends once the images are read."
           : `Sends once ${agent} is ready.`}
     </p>
+  {:else if checkingSlow}
+    <p class="hint" data-testid="composer-checking">Checking the message for secrets before it goes.</p>
   {:else if notice !== null}
     <p class="hint" data-testid="composer-notice"><Plain text={notice} /></p>
   {:else if swapped !== null}
