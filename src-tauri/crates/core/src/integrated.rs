@@ -4071,6 +4071,19 @@ fn ask_to_end(child: &Child) -> bool {
     false
 }
 
+/// Whether the agent has ended, leaving it unreaped where the system allows
+/// it, so its pid is not given to another process before its wait.
+#[cfg(unix)]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    crate::secret_channel::ended(child.id(), false)
+}
+
+/// On Windows the child's handle keeps its pid until the child is dropped.
+#[cfg(not(unix))]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
+}
+
 /// Waits for the child to end, then for the last of its output and of its
 /// stderr, within one `DRAIN` between them. Asked to
 /// end it, the waiter asks the agent to end, and kills it and its group
@@ -4083,10 +4096,16 @@ fn wait(
     tail_done: Receiver<()>,
 ) -> Option<std::process::ExitStatus> {
     let mut deadline: Option<std::time::Instant> = None;
+    // The agent's pid leaves the session before the agent is reaped, while
+    // no other process can have been given it.
+    let forget = || live.machine.lock().expect("machine lock").agent = None;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
+        match ended(&mut child) {
+            Ok(true) => {
+                forget();
+                break child.wait().ok();
+            }
+            Ok(false) => {
                 let asked = killed.recv_timeout(POLL).is_ok();
                 if asked && deadline.is_none() {
                     if ask_to_end(&child) {
@@ -4100,6 +4119,7 @@ fn wait(
                 }
             }
             Err(_) => {
+                forget();
                 kill_tree(&mut child);
                 break child.wait().ok();
             }

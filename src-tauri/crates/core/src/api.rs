@@ -1585,10 +1585,7 @@ impl Core {
                     let (ptys, integrated) =
                         (Arc::clone(&self.sessions), Arc::clone(&self.integrated));
                     secrets.set_harness(Arc::new(move |id: &str| {
-                        crate::pty::pid(&ptys, id)
-                            .ok()
-                            .flatten()
-                            .or_else(|| integrated.agent_pid(id))
+                        crate::pty::harness_pid(&ptys, id).or_else(|| integrated.agent_pid(id))
                     }));
                     if let Err(error) = crate::secret_channel::serve(home, Arc::clone(secrets)) {
                         eprintln!("chord: secrets cannot be asked for here: {error}");

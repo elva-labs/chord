@@ -9,13 +9,14 @@
 //! The core asks the operating system which process is at the other end,
 //! and answers only one that descends from the harness of a session it
 //! started, and only while that harness is still a child of the core that
-//! has not ended, so a harness's pid given to another process after it is
-//! reaped names no session. The session is settled as the connection is
-//! taken, before any of the call is read, and the process is pinned so
-//! that its pid naming another process by then is seen: the audit token's
-//! pid version on macOS, a pidfd on Linux (the process's start time on
-//! kernels without `SO_PEERPIDFD`), and a handle to the process on
-//! Windows. The pin holds from the moment the core takes the connection.
+//! has not ended. A harness's pid leaves its session before the core reaps
+//! the harness, so a pid given to another process after that, even another
+//! child of the core, names no session. The session is settled as the
+//! connection is taken, before any of the call is read, and the process is
+//! pinned so that its pid naming another process by then is seen: the
+//! audit token's pid version on macOS, a pidfd on Linux (the process's
+//! start time on kernels without `SO_PEERPIDFD`), and a handle to the
+//! process on Windows. The pin holds from the moment the core takes the connection.
 //! Only Linux's `SO_PEERPIDFD` records the process at `connect`: on macOS,
 //! Windows and Linux without it, a process that connected and ended
 //! before it was taken could have its pid given to another by then, a race
@@ -117,19 +118,30 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
 /// that names a process this one did not start.
 #[cfg(unix)]
 pub fn own_child(pid: u32) -> bool {
-    // SAFETY: a zeroed siginfo is a valid one for waitid to fill, and
-    // WNOWAIT leaves the child to be reaped by its own wait.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    // SAFETY: waitid filled `info`, or left it zeroed.
-    result == 0 && unsafe { info.si_pid() } == 0
+    matches!(ended(pid, false), Ok(false))
+}
+
+/// Whether this process's child `pid` has ended, leaving it unreaped so
+/// that its pid is not given to another process until its own wait reaps
+/// it. With `block`, waits for it to end. An error where `pid` is no child
+/// of this process, or no longer one.
+#[cfg(unix)]
+pub fn ended(pid: u32, block: bool) -> std::io::Result<bool> {
+    let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
+    loop {
+        // SAFETY: a zeroed siginfo is a valid one for waitid to fill, and
+        // WNOWAIT leaves the child to be reaped by its own wait.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) };
+        if result == 0 {
+            // SAFETY: waitid filled `info`, or left it zeroed.
+            return Ok(unsafe { info.si_pid() } != 0);
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// On Windows the core holds a handle to each harness until the session
