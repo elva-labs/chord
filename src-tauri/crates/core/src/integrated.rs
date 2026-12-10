@@ -2213,7 +2213,6 @@ impl Tracker {
         }
     }
 
-    /// The questions of an open question request.
     /// How a message of the user's settles `request` in place of an
     /// answer, if it can: a question as answered in the chat, a page
     /// offered to open as left unopened. A permission of any other kind
@@ -2232,6 +2231,7 @@ impl Tracker {
         })
     }
 
+    /// The questions of an open question request.
     fn questions(&self, request: &str) -> Option<&[Question]> {
         self.asking.iter().find_map(|asked| match asked {
             Event::QuestionAsked {

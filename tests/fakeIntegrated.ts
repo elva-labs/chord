@@ -156,14 +156,14 @@ export interface FakeIntegrated {
       in. False when none runs. */
   signedIn(id?: string, outcome?: SignInOutcome): boolean;
   /** With `answering`, each question or page offered to open that is
-      named and open in a session whose harness takes a message in place of an answer and interrupts to
-      send now, and that is not holding, is settled by the message right
-      after it is sent, as the core does for Claude Code. In one whose
-      harness steers instead, with a running turn that waits on those
-      questions alone, no command of the user's waiting or running and no
-      record of one on its way, the waiting messages are steered into the
-      turn, and the questions are settled once they are taken, as the core
-      does for Codex. */
+      named and open in a session whose harness takes a message in place
+      of an answer and interrupts to send now, and that is not holding, is
+      settled by the message right after it is sent, as the core does for
+      Claude Code. In one whose harness steers instead, with a running
+      turn that waits on those questions alone, no command of the user's
+      waiting or running and no record of one on its way, the waiting
+      messages are steered into the turn, and the questions are settled
+      once they are taken, as the core does for Codex. */
   send(
     id: string,
     message: string,

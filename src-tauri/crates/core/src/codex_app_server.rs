@@ -1691,7 +1691,6 @@ fn described(permissions: &Value) -> String {
     }
 }
 
-/// What a question tool asks, from its request.
 /// Where signing in again to the MCP server `server` stands, with the
 /// command that signs in to it from a terminal.
 fn sign_in(server: String, state: SignInState, error: Option<String>) -> Event {
@@ -1707,6 +1706,7 @@ fn sign_in(server: String, state: SignInState, error: Option<String>) -> Event {
     }
 }
 
+/// What a question tool asks, from its request.
 fn questions(params: &Value) -> (Vec<Question>, Vec<String>) {
     params["questions"]
         .as_array()
