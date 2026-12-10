@@ -1112,18 +1112,23 @@ Setup tab reads the folder with. A file the loader refuses, an id a
 built-in harness has, a manifest larger than a manifest needs, or a call
 that asks for the harness turned on is refused before the user is
 troubled. A new file is only written where no file has its name; a file
-already there is changed only when the call names it, and a change that
-leaves it as it is is refused. The user is shown the product, the program
+already there is changed only when the call names it and it is a plain
+file in the folder, not a link, and a change that leaves it as it is is
+refused. The user is shown the product, the program
 and where the file goes, then the commands a session runs, in Chord, in a
 terminal and resumed, first and largest, and then the whole file. A change
-shows each command it moves as it was, struck, over what it will be, and
-the file with the lines it takes out and puts in marked where they stand.
+shows each command it moves as it was, struck, over what it will be,
+below them any other line the Setup tab lists for the harness that the
+change moves, such as its mode, sign-in or environment, and the file with
+the lines it takes out and puts in marked where they stand.
 Allowing it writes the file as it was shown, and only over the file as it
 was when it was shown. A new file is off, and a changed one goes off as any
 change to a file does; turning it on is the user's own step in the Setup
 tab, and takes effect when Chord next starts. Undoing removes a file added,
-or puts back the one a change replaced, while the file is still as it was
-written.
+with any switch the user gave it meanwhile, or puts back the one a change
+replaced, while the file is still as it was written. A file put back is on
+again if it was on before the change, since its switch still holds those
+bytes.
 
 The settings an agent changes are those of the machine the window runs
 on, whichever machine the agent runs on.
