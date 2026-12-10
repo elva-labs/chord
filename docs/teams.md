@@ -257,9 +257,12 @@ still stands, the gate shows the rounds that led to it. Once the plan or
 the change moves on, so the approval is out of date or the waiver no
 longer covers it, the rounds start over and the next change is reviewed
 with all of them unused. Asks and allowed rounds from before a pass in a
-folder carry to no other folder. Only a gate's latest waiver is kept, so a
-folder that an earlier waiver let through and a later one did not name
-counts from its latest approval.
+folder carry to no other folder. A pass in the folder they carry to ends
+them only when they already counted there, so moving the work of a folder
+that waits for the user into one the gate approved while that folder was
+judged on its own leaves the gate waiting for the user. A folder an
+earlier waiver let through counts from that waiver even once a later
+waiver, which did not name it, replaced it.
 
 Gates are never taken away from a run, and none of the run's tools waives
 one or allows it a round: the user waives a gate in the window, with a
@@ -510,7 +513,7 @@ lead "I allowed Reviewer another round on the change." as from the user,
 after its turn where it is at work. While the allowed round is read the
 line says so, the gate's row says "Round 4, allowed by you after it asked
 for changes 3 times", then "Approved in a 4th round you allowed", and its
-record notes when the round was allowed. A gate whose waiver was for an
+record notes when the latest round that counts was allowed. A gate whose waiver was for an
 earlier plan or change reads as its verdicts have it, Waiting or Out of
 date, says under it that it was waived for an earlier one, offers Waive
 again, and its record says the same. A kept gate reads Approved, kept,
