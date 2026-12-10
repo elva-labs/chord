@@ -89,6 +89,11 @@ pub const FRESH_FOR: Duration = Duration::from_secs(60);
 /// request's `request_uri`, which the issuer may make shorter.
 pub const LINK_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
+/// The error a sign-in that names its account is answered with when the
+/// GitHub user who signed in has no account. The issuer creates nothing
+/// and issues no code.
+const NO_ACCOUNT: &str = "no_account";
+
 /// The issuer configured for this process: in a debug build
 /// [`ISSUER_VARIABLE`] when it is set, otherwise, and always in a release
 /// build, [`DEFAULT_ISSUER`].
@@ -140,8 +145,9 @@ pub enum Error {
     /// because keys made here may have reached the account unconfirmed.
     /// Nothing was changed.
     KeyNotKept,
-    /// The sign-in named another account than the one asked for, and
-    /// nothing of it was kept.
+    /// The sign-in named another account than the one asked for, or the
+    /// GitHub user who signed in has no account, and nothing of it was
+    /// kept.
     OtherAccount,
 }
 
@@ -165,9 +171,7 @@ impl fmt::Display for Error {
             Error::KeyNotKept => f.write_str(
                 "signing out would delete an account key that has not been kept anywhere else",
             ),
-            Error::OtherAccount => {
-                f.write_str("the sign-in was for another account than this machine's")
-            }
+            Error::OtherAccount => f.write_str("the sign-in was not for this machine's account"),
         }
     }
 }
@@ -190,8 +194,11 @@ pub struct SignInOptions {
     /// The access token this machine holds, as a hint that the new tokens
     /// keep its device id. The issuer ignores a hint it does not accept.
     pub device_token: Option<Zeroizing<String>>,
-    /// The account the sign-in must name. One that names another is
-    /// [`Error::OtherAccount`], and nothing is kept of it.
+    /// The account the sign-in must name, sent to the issuer as
+    /// `only_account`, which then creates no account for a GitHub user who
+    /// has none and answers `no_account`. That answer, or a sign-in that
+    /// names another account, is [`Error::OtherAccount`], and nothing is
+    /// kept of it.
     pub only_account: Option<Id>,
 }
 
@@ -328,7 +335,9 @@ impl Client {
     /// refresh token the account held before is revoked, as far as the
     /// issuer can be reached, and the sign-in succeeds either way. When
     /// `options` names the account it must be and the issuer named
-    /// another, the new refresh token is revoked and nothing is kept.
+    /// another, the new refresh token is revoked and nothing is kept; when
+    /// the issuer answers that the GitHub user has no account, there is
+    /// nothing to keep. Both are [`Error::OtherAccount`].
     pub fn sign_in(
         &self,
         options: &SignInOptions,
@@ -349,12 +358,16 @@ impl Client {
             state: &secrets.state,
             issuer: &self.issuer,
             issuer_required: endpoints.iss_in_response,
+            named: options.only_account.is_some(),
         };
         let answer = loopback.wait(&expected, &pages, Instant::now() + lifetime, cancel);
         loopback.linger(pages);
         let code = match answer? {
             Answer::Code(code) => code,
             Answer::Denied => return Err(Error::Cancelled),
+            Answer::Error(code) if code == NO_ACCOUNT && options.only_account.is_some() => {
+                return Err(Error::OtherAccount)
+            }
             Answer::Error(code) => return Err(Error::Refused(code)),
         };
 
