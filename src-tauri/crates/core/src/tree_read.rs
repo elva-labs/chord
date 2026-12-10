@@ -10,6 +10,12 @@
 //!
 //! A newer read of a tree stops an older one that is still counting the
 //! lines of untracked files: its answer would be dropped anyway.
+//!
+//! One answer is kept per tree, the latest given to anyone. Two windows on
+//! one tree, or two desktops on one machine's core, each find the other's
+//! version kept and get whole answers, as does a window that dropped an
+//! answer the core had already kept. That is correct and costs only what
+//! the read cost before it sent what changed.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
+use serde_json::{json, Value};
 
+use crate::client::Lacking;
 use crate::git::{self, ChangedFile};
 
 /// One part of a read: the whole of it, or what changed since `version`.
@@ -119,6 +127,42 @@ pub fn read(
     Ok(TreeRead { status, files })
 }
 
+/// The read through `call`, a connection to another machine's core. A core
+/// without `git_tree` is read whole through `git_status` and `git_files`,
+/// at version 0, which no read is ever at; `lacking` remembers it has no
+/// such read, so later reads ask it no more.
+pub fn read_remote(
+    call: impl Fn(&str, Value) -> Result<Value, String>,
+    lacking: &Lacking,
+    root: &str,
+    status_since: Option<u64>,
+    files_since: Option<u64>,
+    all: bool,
+) -> Result<Value, String> {
+    const METHOD: &str = "git_tree";
+    if !lacking.has(METHOD) {
+        let params = json!({
+            "root": root,
+            "statusSince": status_since,
+            "filesSince": files_since,
+            "all": all,
+        });
+        match call(METHOD, params) {
+            Err(error) if crate::protocol::unknown_method(&error) => lacking.note(METHOD),
+            answer => return answer,
+        }
+    }
+    let whole =
+        |entries: Value| json!({ "version": 0, "full": entries, "added": [], "removed": [] });
+    let status = call("git_status", json!({ "root": root }))?;
+    let files = if all {
+        whole(call("git_files", json!({ "root": root }))?)
+    } else {
+        Value::Null
+    };
+    Ok(json!({ "status": whole(status), "files": files }))
+}
+
 /// The answer for one part, and `kept` brought to it.
 fn part<T: Clone + PartialEq>(
     kept: &mut Option<(u64, Vec<T>)>,
@@ -203,6 +247,53 @@ mod tests {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    /// A core from before `git_tree`: it answers the two plain reads and
+    /// says it has no other, and the calls made are noted.
+    fn older_core(
+        calls: &Mutex<Vec<String>>,
+    ) -> impl Fn(&str, Value) -> Result<Value, String> + '_ {
+        move |method, _| {
+            calls.lock().unwrap().push(method.to_string());
+            match method {
+                "git_status" => Ok(
+                    json!([{ "path": "a.txt", "status": "A", "add": 1, "del": 0, "binary": false }]),
+                ),
+                "git_files" => Ok(json!(["a.txt"])),
+                other => Err(format!("{} {other}", crate::protocol::NO_SUCH_METHOD)),
+            }
+        }
+    }
+
+    #[test]
+    fn an_older_core_is_read_whole_and_asked_for_the_new_read_once() {
+        let calls = Mutex::new(Vec::new());
+        let lacking = Lacking::default();
+        let first = read_remote(older_core(&calls), &lacking, "/r", None, None, true).unwrap();
+        assert_eq!(first["status"]["version"], 0);
+        assert_eq!(first["status"]["full"][0]["path"], "a.txt");
+        assert_eq!(first["files"]["full"], json!(["a.txt"]));
+        let again =
+            read_remote(older_core(&calls), &lacking, "/r", Some(0), Some(0), false).unwrap();
+        assert_eq!(again["files"], Value::Null);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["git_tree", "git_status", "git_files", "git_status"]
+        );
+    }
+
+    #[test]
+    fn a_core_with_the_new_read_is_asked_for_it_alone() {
+        let calls = Mutex::new(Vec::new());
+        let call = |method: &str, params: Value| {
+            calls.lock().unwrap().push(method.to_string());
+            Ok(params)
+        };
+        let answer = read_remote(call, &Lacking::default(), "/r", Some(4), None, true).unwrap();
+        assert_eq!(answer["statusSince"], 4);
+        assert_eq!(answer["filesSince"], Value::Null);
+        assert_eq!(*calls.lock().unwrap(), ["git_tree"]);
     }
 
     #[test]

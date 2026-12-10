@@ -282,6 +282,12 @@ fn untracked_counts_all(
 /// what it was probed for, and its modification time and size when read.
 /// A status read runs whenever the tree moves, and a folder of thousands of
 /// new files does not change between most of them.
+///
+/// A file rewritten within one tick of the filesystem's clock, to the same
+/// size and a different number of lines, keeps its old count until it
+/// changes again. A deleted file's count stays until the cache is full and
+/// starts again empty, which on trees past `COUNTED_KEPT` new files happens
+/// on every read and counts them all, as with no cache.
 type Counted = HashMap<(PathBuf, bool), (std::time::SystemTime, u64, (u32, u32, bool))>;
 static COUNTED: std::sync::Mutex<Option<Counted>> = std::sync::Mutex::new(None);
 

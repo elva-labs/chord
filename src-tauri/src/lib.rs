@@ -1423,7 +1423,7 @@ async fn git_files(
 
 /// The file tree's read of a tree, as what changed since the versions the
 /// window holds. A machine whose core has no such read answers the whole
-/// status and listing, at version 0, which no read is ever at.
+/// status and listing (see `read_remote`).
 #[tauri::command]
 async fn git_tree(
     core: State<'_, Arc<Core>>,
@@ -1441,27 +1441,14 @@ async fn git_tree(
             .and_then(value),
         Route::Remote { host, rest } => {
             let connection = remotes.connection(&host)?;
-            let params = json!({
-                "root": rest,
-                "statusSince": status_since,
-                "filesSince": files_since,
-                "all": all,
-            });
-            match connection.call("git_tree", params) {
-                Err(error) if chord_core::protocol::unknown_method(&error) => {
-                    let whole = |entries: Value| {
-                        json!({ "version": 0, "full": entries, "added": [], "removed": [] })
-                    };
-                    let status = connection.call("git_status", json!({ "root": rest }))?;
-                    let files = if all {
-                        whole(connection.call("git_files", json!({ "root": rest }))?)
-                    } else {
-                        Value::Null
-                    };
-                    Ok(json!({ "status": whole(status), "files": files }))
-                }
-                answer => answer,
-            }
+            chord_core::tree_read::read_remote(
+                |method, params| connection.call(method, params),
+                &connection.lacking,
+                &rest,
+                status_since,
+                files_since,
+                all,
+            )
         }
     })
     .await

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   absolute,
@@ -19,6 +20,7 @@ import {
   setMode,
   setQuery,
   SEARCH_DELAY,
+  SUPERSEDED,
   visible,
   files,
   isOpen,
@@ -262,12 +264,31 @@ describe("refresh", () => {
     ]);
   });
 
-  it("drops a read a newer one stopped, without an error", async () => {
+  it("asks once more when a read from elsewhere stopped its own", async () => {
+    let asked = 0;
     fake.tree = async () => {
-      throw new Error("superseded by a newer read");
+      asked += 1;
+      if (asked === 1) throw new Error(SUPERSEDED);
+      return { status: part(1, { full: [change("a.txt")] }), files: null };
+    };
+    await refresh();
+    expect(asked).toBe(2);
+    expect(files.changed.map((file) => file.path)).toEqual(["a.txt"]);
+    expect(files.error).toBeNull();
+  });
+
+  it("drops a read stopped twice, without an error", async () => {
+    fake.tree = async () => {
+      throw new Error(SUPERSEDED);
     };
     await refresh();
     expect(files.error).toBeNull();
+  });
+
+  // The window knows the core's error by its words.
+  it("knows the core's words for a read a newer one stopped", () => {
+    const git = readFileSync(`${process.cwd()}/src-tauri/crates/core/src/git.rs`, "utf8");
+    expect(git).toContain(`pub const SUPERSEDED: &str = "${SUPERSEDED}";`);
   });
 
   it("reads the changed files from the core", async () => {

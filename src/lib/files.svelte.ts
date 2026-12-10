@@ -315,13 +315,13 @@ export function refresh(): Promise<void> {
   return reading;
 }
 
+/** The core's error for a tree read a newer read of the same tree
+    stopped. */
+export const SUPERSEDED = "superseded by a newer read";
+
 /** The versions of the status and the listing the window holds, as the
     core numbered them, and the listing itself: the core sends what changed
     since them. Null holds nothing yet. */
-/** The core's error for a tree read a newer read of the same tree
-    stopped. */
-const SUPERSEDED = "superseded by a newer read";
-
 let statusVersion: number | null = null;
 let filesVersion: number | null = null;
 let listing: string[] = [];
@@ -372,9 +372,17 @@ async function readTree() {
   const all = files.everythingLoaded || files.scope === "all";
   let answer: TreeRead;
   try {
-    answer = await readParts(root, all);
+    try {
+      answer = await readParts(root, all);
+    } catch (error) {
+      // A newer read stopped this one. One of this window's own lands in
+      // its place; one from elsewhere, another window on the tree or
+      // another desktop on its machine, answers that one instead, so this
+      // window asks once more.
+      if (read !== treeRead || !String(error).includes(SUPERSEDED)) throw error;
+      answer = await readParts(root, all);
+    }
   } catch (error) {
-    // A newer read stopped this one; its answer is the one that lands.
     if (read !== treeRead || String(error).includes(SUPERSEDED)) return;
     files.changed = [];
     files.error = String(error);
