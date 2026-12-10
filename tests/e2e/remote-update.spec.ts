@@ -34,7 +34,7 @@ test.describe("an update waiting on a machine", () => {
     await expect(toast(page)).toBeVisible();
     await expect(toast(page)).toContainText("Update waiting on lab");
     await expect(toast(page)).toContainText(
-      "Chord 0.9.4 is there. 1 session in demo runs on 0.9.3 until they end, then it updates by itself.",
+      "Chord 0.9.4 is there. 1 session in demo runs on 0.9.3 until it ends, then it updates by itself.",
     );
     // Over the top right, under the panes' heads, clear of the window's
     // edge.

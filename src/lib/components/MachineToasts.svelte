@@ -53,7 +53,7 @@
       const runs = whatRuns(host);
       return runs === null
         ? `Chord ${waiting} is there. It updates by itself once nothing runs there.`
-        : `Chord ${waiting} is there. ${runs} ${verb(runs, "runs", "run")} on ${version} until they end, then it updates by itself.`;
+        : `Chord ${waiting} is there. ${runs} ${verb(runs, "runs", "run")} on ${version} until ${verb(runs, "it ends", "they end")}, then it updates by itself.`;
     }
     if (kind === "restart") {
       const runs = runningOn(host);
