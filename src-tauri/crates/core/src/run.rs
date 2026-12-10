@@ -4132,13 +4132,23 @@ pub fn verdict(
                 )
                 .map_err(failed)?;
             if approved {
+                // A place whose approval stands, or is kept, takes verdicts
+                // past its limit, carried asks counted; a pass there counts
+                // none of the folders carried to it, whose asks then go on
+                // counting there.
+                let hidden = read_folder.as_deref().is_some_and(|read| {
+                    gate.folders.iter().any(|place| {
+                        same(&place.folder, read)
+                            && place.asks >= gate.gate.rounds.saturating_add(place.allowed)
+                    })
+                });
                 runs.record_pass(
                     &member.lead,
                     gate.gate.id,
                     read_folder.as_deref(),
                     Some(runs.conn.last_insert_rowid()),
                     None,
-                    &gate.carried,
+                    if hidden { &[] } else { &gate.carried },
                 )?;
             }
         }

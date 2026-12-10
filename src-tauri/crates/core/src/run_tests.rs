@@ -4611,6 +4611,98 @@ fn moving_work_into_a_place_approved_while_its_own_place_was_judged_keeps_its_ro
 }
 
 #[test]
+fn a_second_approval_where_an_approval_stands_keeps_the_rounds_carried_there() {
+    let (home, dir) = started("pass-again", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    write(&trees[0], "src/a.rs", "// a\n");
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Approved, ROUNDS, false)],
+        "A's approval stands, so A is not at its limit"
+    );
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "an approval given past the limit counted none of B's asks"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
+fn an_approval_where_a_keep_stands_keeps_the_rounds_carried_there() {
+    let (home, dir) = started("pass-kept", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["a", "b"]);
+    for round in 1..=ROUNDS {
+        write(&trees[1], "src/b.rs", &format!("// round {round}\n"));
+        asked_in(home.path(), &trees[1]).unwrap();
+    }
+    write(&trees[0], "src/a.rs", "// a\n");
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// a, renamed\n");
+    test_keep(
+        home.path(),
+        "lead",
+        1,
+        Some(&trees[0]),
+        &read_now(home.path(), Some(&trees[0])),
+        "A rename.",
+    )
+    .unwrap();
+    git(
+        &dir,
+        &["worktree", "remove", "--force", &trees[1].to_string_lossy()],
+    );
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(
+        standings,
+        [(Standing::Kept, ROUNDS, false)],
+        "the keep stands, so A is not at its limit"
+    );
+    given_in(home.path(), Some(&trees[0])).unwrap();
+    write(&trees[0], "src/a.rs", "// b's work moved here\n");
+    let gate = change_gate(home.path());
+    let standings: Vec<(Standing, u32, bool)> = gate
+        .folders
+        .iter()
+        .map(|f| (f.standing, f.asks, f.at_limit))
+        .collect();
+    assert_eq!(standings, [(Standing::OutOfDate, ROUNDS, true)]);
+    assert!(
+        gate.at_limit,
+        "an approval given past the limit counted none of B's asks"
+    );
+    let _ = std::fs::remove_dir_all(&trees[0]);
+}
+
+#[test]
 fn an_earlier_waiver_of_a_place_still_starts_its_rounds_over_after_a_later_one() {
     let (home, dir) = started("pass-earlier", QUICK_FIX, &[("rev", "Reviewer", true)]);
     let p = developers(home.path(), &dir, &["p"]).remove(0);
