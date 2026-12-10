@@ -290,6 +290,17 @@ export const noopCore = (): Core => {
     onRemoteState: listening,
     onIdleStopped: listening,
     onPtyTruncated: listening,
+    gitRangeDiff: nothing,
+    gitRangeStatus: nothing,
+    gitReviewTargets: nothing,
+    integratedReview: nothing,
+    integratedSignIn: nothing,
+    manifestCheck: nothing,
+    manifestFolder: nothing,
+    manifestHarnessSet: nothing,
+    manifestHarnesses: nothing,
+    manifestUndo: nothing,
+    manifestWrite: nothing,
   } satisfies Core;
 };
 
