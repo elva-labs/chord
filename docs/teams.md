@@ -262,7 +262,14 @@ them only when they already counted there, so moving the work of a folder
 that waits for the user into one the gate approved while that folder was
 judged on its own leaves the gate waiting for the user. A folder an
 earlier waiver let through counts from that waiver even once a later
-waiver, which did not name it, replaced it.
+waiver, which did not name it, replaced it. A folder whose approval or keep
+stands takes verdicts even when the asks carried to it reach its limit,
+but an approval given there then ends none of them: they go on counting
+there, so work moved in from a folder that waits for the user still waits
+for the user. An approval in a folder below its limit ends the asks
+carried to it, since Chord cannot tell whether the work they came with is
+already there, so work moved in after it from a folder that asked fewer
+times than the limit starts with all its rounds unused.
 
 Gates are never taken away from a run, and none of the run's tools waives
 one or allows it a round: the user waives a gate in the window, with a
@@ -295,7 +302,10 @@ waiver names the run and the gate it was given in, so one an older Chord
 leaves behind when it removes a run passes no gate of a later run. A run
 an older Chord ended and began again is the same run to it, so a waiver
 given before it ended still stands there, for what it covers, and so does
-a round the user allowed before it ended.
+a round the user allowed before it ended. Where a Chord from before
+passes begins an ended run again, it drops the run's waivers but keeps the
+passes they recorded, so a later Chord counts a gate's rounds there from a
+waiver that no longer stands.
 
 ### Another round
 
@@ -496,12 +506,13 @@ builder at work again puts the line back on Build. While the lead is not
 running no step is marked, except a recorded hand-over that stands, which
 reads Done · handed over without a live lead. Where nobody is at work on
 an approval that holds, the line gives why it holds, and when none holds
-and the lead kept an approval, that it did and why. A gate that waits for the
-user is named on the line, with Another round and Waive beside it. The step is read from the
-plan, the gates, what changed in the run's folders and which of its
-sessions are at work, so it goes back to Build while the builder fixes
-what a review found. Closed, the line is one line high: a sentence it has
-no room for is cut, and shown whole on hover and in the opened flow.
+and the lead kept an approval, that it did and why. A gate that waits for
+the user is named on the line, with Another round and Waive beside it. The
+step is read from the plan, the gates, what changed in the run's folders
+and which of its sessions are at work, so it goes back to Build while the
+builder fixes what a review found. Closed, the line is one line high: a
+sentence it has no room for is cut, and shown whole on hover and in the
+opened flow.
 
 The line opens to the team's flow, top to bottom: who plans, with the plan
 to open, each approval with how it stands, who builds and on which model,
@@ -513,31 +524,31 @@ lead "I allowed Reviewer another round on the change." as from the user,
 after its turn where it is at work. While the allowed round is read the
 line says so, the gate's row says "Round 4, allowed by you after it asked
 for changes 3 times", then "Approved in a 4th round you allowed", and its
-record notes when the latest round that counts was allowed. A gate whose waiver was for an
-earlier plan or change reads as its verdicts have it, Waiting or Out of
-date, says under it that it was waived for an earlier one, offers Waive
-again, and its record says the same. A kept gate reads Approved, kept,
-beside a check in a shield rather than an approval's bare check and not in
-its colour. The lead's reason for a keep shows under the gate, naming the
-folder kept in where the gate is judged in more than one. A gate with a
-verdict opens its record: which agent approved or asked for changes on
-what, the findings, the follow-ups, the lead's keep and when it was made,
-how many times it asked for changes, in the folder it asked most in where
-it is judged in several, and the rest behind Details, with Copy summary. A
-gate judged in several folders lists how it stands in each, and names a
-folder where it waits for the user. A member whose lead has no row in the
-window offers End run, which asks first and then ends the run by its lead,
-and says so when the run cannot be ended. The line is read again when the
-run moves, once for a burst of moves, after a waiver, an allowed round or
-End run, when the session comes into sight and when a turn ends. A running
-lead that has been spoken to and whose chip names a team, read to be in no
-run, says on the line that nothing is held. Where the window read it in
-its run, the line says the run has ended and holds again from the
-session's next start. Where the run cannot be read, the line keeps what it
-last read of it. With nothing read, a lead spoken to whose chip names a
-team, or a session the window read in a run, says on the line that the
-team's run cannot be read and why. End run says, when it asks, that the
-run holds again if its lead is started again.
+record notes when the latest round that counts was allowed. A gate whose
+waiver was for an earlier plan or change reads as its verdicts have it,
+Waiting or Out of date, says under it that it was waived for an earlier
+one, offers Waive again, and its record says the same. A kept gate reads
+Approved, kept, beside a check in a shield rather than an approval's bare
+check and not in its colour. The lead's reason for a keep shows under the
+gate, naming the folder kept in where the gate is judged in more than one.
+A gate with a verdict opens its record: which agent approved or asked for
+changes on what, the findings, the follow-ups, the lead's keep and when it
+was made, how many times it asked for changes, in the folder it asked most
+in where it is judged in several, and the rest behind Details, with Copy
+summary. A gate judged in several folders lists how it stands in each, and
+names a folder where it waits for the user. A member whose lead has no row
+in the window offers End run, which asks first and then ends the run by
+its lead, and says so when the run cannot be ended. The line is read again
+when the run moves, once for a burst of moves, after a waiver, an allowed
+round or End run, when the session comes into sight and when a turn ends.
+A running lead that has been spoken to and whose chip names a team, read
+to be in no run, says on the line that nothing is held. Where the window
+read it in its run, the line says the run has ended and holds again from
+the session's next start. Where the run cannot be read, the line keeps
+what it last read of it. With nothing read, a lead spoken to whose chip
+names a team, or a session the window read in a run, says on the line that
+the team's run cannot be read and why. End run says, when it asks, that
+the run holds again if its lead is started again.
 
 While a lead waits on approvals nobody is reading, the line gives the
 reason its stop is held for, so a Codex lead sent back to work is going on
