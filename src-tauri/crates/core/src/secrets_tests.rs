@@ -431,6 +431,7 @@ fn an_ask_from_no_session_s_harness_or_with_a_bad_name_is_refused() {
     );
     assert_eq!(bench.secrets.session_of(&me()), None, "no harness is known");
     bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+    bench.secrets.own_any_harness();
     assert_eq!(
         bench.secrets.session_of(&me()),
         None,
@@ -460,6 +461,7 @@ fn a_call_acts_for_the_session_whose_harness_the_caller_descends_from() {
         "pty-2" => Some(theirs),
         _ => None,
     }));
+    bench.secrets.own_any_harness();
     let session_of = |pid: u32| bench.secrets.session_of(&Peer::now(pid).unwrap());
     assert_eq!(session_of(own).as_deref(), Some("tok"));
     assert_eq!(session_of(theirs).as_deref(), Some("other"));
@@ -483,6 +485,7 @@ fn a_peer_whose_pid_has_come_to_name_another_process_is_in_no_session() {
     let own = std::process::id();
     bench.secrets.bind("pty-1", "tok");
     bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+    bench.secrets.own_any_harness();
     // The process that connected, pinned as it was then.
     let mut gone = std::process::Command::new("sleep")
         .arg("30")
@@ -504,6 +507,58 @@ fn a_peer_whose_pid_has_come_to_name_another_process_is_in_no_session() {
             .as_deref(),
         Some("tok")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn only_a_child_of_the_core_that_has_not_ended_is_a_harness() {
+    use crate::secret_channel::own_child;
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert!(own_child(child.id()));
+    let _ = child.kill();
+    let until = Instant::now() + Duration::from_secs(5);
+    while own_child(child.id()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!own_child(child.id()), "an ended child, not yet reaped");
+    let _ = child.wait();
+    assert!(!own_child(child.id()), "a reaped child");
+    assert!(!own_child(std::process::id()), "this process");
+    assert!(!own_child(1), "a process this one did not start");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reaped_harness_s_pid_still_in_the_table_names_no_session() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let bench = bench("reaped");
+    bench.secrets.bind("pty-1", "tok");
+    let mut harness = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = harness.id();
+    let named = Arc::new(AtomicU32::new(pid));
+    let table = Arc::clone(&named);
+    bench
+        .secrets
+        .set_harness(Arc::new(move |_| Some(table.load(Ordering::SeqCst))));
+    let caller = Peer::now(pid).unwrap();
+    assert_eq!(bench.secrets.session_of(&caller).as_deref(), Some("tok"));
+    // The harness ends and is reaped while the table still names it.
+    let _ = harness.kill();
+    let _ = harness.wait();
+    assert_eq!(bench.secrets.session_of(&caller), None);
+    // Its pid given to another process, which calls: this process stands
+    // in for it, a process the core did not start whose pid the table
+    // names, pinned as itself.
+    named.store(std::process::id(), Ordering::SeqCst);
+    let reused = Peer::now(std::process::id()).unwrap();
+    assert!(reused.still());
+    assert_eq!(bench.secrets.session_of(&reused), None);
 }
 
 #[test]
@@ -895,6 +950,7 @@ mod runs {
             &home,
             Path::new("/no/chord-remote"),
             Zeroizing::new(CANARY.to_string()),
+            |_| true,
         )
         .unwrap();
         // This test stands for the run's shell.
@@ -951,6 +1007,7 @@ mod runs {
             &home,
             Path::new("/no/chord-remote"),
             Zeroizing::new(CANARY.to_string()),
+            crate::secret_channel::own_child,
         )
         .unwrap();
         let mut shell = std::process::Command::new("sleep")
@@ -969,6 +1026,7 @@ mod runs {
             &home,
             Path::new("/no/chord-remote"),
             Zeroizing::new(CANARY.to_string()),
+            crate::secret_channel::own_child,
         )
         .unwrap();
         let token = unstarted.token.to_string();
@@ -976,6 +1034,23 @@ mod runs {
             ask_askpass(&unstarted.socket, &token, "user@host's password:").unwrap(),
             b"0",
             "nothing is given before the run's shell starts"
+        );
+        // A process under a pid that is not the core's own unended child,
+        // as the run's shell's pid given to another process once reaped:
+        // this process stands in for it.
+        let reused = Askpass::open(
+            &home,
+            Path::new("/no/chord-remote"),
+            Zeroizing::new(CANARY.to_string()),
+            crate::secret_channel::own_child,
+        )
+        .unwrap();
+        reused.root.set(std::process::id()).unwrap();
+        let token = reused.token.to_string();
+        assert_eq!(
+            ask_askpass(&reused.socket, &token, "user@host's password:").unwrap(),
+            b"0",
+            "a run's shell that is no longer the core's"
         );
     }
 
@@ -999,6 +1074,8 @@ mod runs {
         let own = std::process::id();
         bench.secrets.bind("pty-1", "tok");
         bench.secrets.set_harness(Arc::new(move |_| Some(own)));
+        bench.secrets.own_any_harness();
+        bench.secrets.own_any_harness();
         crate::secret_channel::serve(&bench.home, Arc::clone(&bench.secrets)).unwrap();
         bench.hold("tok", "DB_PASSWORD", CANARY);
         bench.ask("k-2", "tok", "DB_PASSWORD");

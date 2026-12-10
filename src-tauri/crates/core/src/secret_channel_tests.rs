@@ -78,6 +78,7 @@ fn serving(home: &Path) -> (Arc<Secrets>, Arc<Recorder>) {
     secrets.bind("pty-1", "tok");
     let own = std::process::id();
     secrets.set_harness(Arc::new(move |_| Some(own)));
+    secrets.own_any_harness();
     serve(home, Arc::clone(&secrets)).unwrap();
     (secrets, recorder)
 }
@@ -219,4 +220,55 @@ fn a_channel_listened_on_by_another_process_than_it_is_named_for_is_passed_over(
     let mine = std::os::unix::net::UnixStream::connect(&path).unwrap();
     assert!(!listens_as(&mine, parent));
     assert!(listens_as(&mine, own));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_start_time_stands_in_for_a_pidfd_only_on_a_kernel_without_one() {
+    let error = |code| Some(std::io::Error::from_raw_os_error(code));
+    let pinned = peer::pin_from(-1, -1, error(libc::ENOPROTOOPT), || Some(7)).unwrap();
+    assert!(matches!(pinned, Pin::Started(7)));
+    for code in [libc::EINVAL, libc::ESRCH, libc::EPERM] {
+        assert!(
+            peer::pin_from(-1, -1, error(code), || Some(7)).is_err(),
+            "{code}"
+        );
+    }
+}
+
+/// A peer that connected and ended before the core took the connection is
+/// no peer: the kernel refuses its pidfd, or gives one for a process that
+/// is gone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_that_ended_before_it_was_taken_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let home = Scratch::new("channel-ended");
+    let path = home.join("ended.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // SAFETY: the address is plain data, filled before the fork.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (to, from) in address.sun_path.iter_mut().zip(path.as_os_str().as_bytes()) {
+        *to = *from as libc::c_char;
+    }
+    // SAFETY: the child makes only async-signal-safe calls before _exit.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        unsafe {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            let done = libc::connect(
+                fd,
+                (&address as *const libc::sockaddr_un).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            libc::_exit(if done == 0 { 0 } else { 1 });
+        }
+    }
+    let mut status = 0;
+    // SAFETY: `child` is this process's own child.
+    unsafe { libc::waitpid(child, &mut status, 0) };
+    assert_eq!(libc::WEXITSTATUS(status), 0, "the child connected");
+    let (stream, _) = listener.accept().unwrap();
+    assert!(Peer::of(&stream).map_or(true, |peer| !peer.still()));
 }

@@ -3633,6 +3633,7 @@ mod tests {
         secrets.bind("p-1", token);
         let own = std::process::id();
         secrets.set_harness(Arc::new(move |_| Some(own)));
+        secrets.own_any_harness();
         crate::secret_channel::serve(home, Arc::clone(&secrets)).unwrap();
         (secrets, recorder)
     }

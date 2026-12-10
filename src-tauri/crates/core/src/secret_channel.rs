@@ -8,12 +8,19 @@
 //!
 //! The core asks the operating system which process is at the other end,
 //! and answers only one that descends from the harness of a session it
-//! started. The session is settled as the connection is taken, before any
-//! of the call is read, and the process is pinned so that its pid naming
-//! another process by then is seen: the audit token's pid version on
-//! macOS, a pidfd on Linux (the process's start time on kernels without
-//! `SO_PEERPIDFD`), and a handle to the process on Windows. The session is
-//! the one that harness runs: a call cannot name another. A call is one
+//! started, and only while that harness is still a child of the core that
+//! has not ended, so a harness's pid given to another process after it is
+//! reaped names no session. The session is settled as the connection is
+//! taken, before any of the call is read, and the process is pinned so
+//! that its pid naming another process by then is seen: the audit token's
+//! pid version on macOS, a pidfd on Linux (the process's start time on
+//! kernels without `SO_PEERPIDFD`), and a handle to the process on
+//! Windows. The pin holds from the moment the core takes the connection.
+//! Only Linux's `SO_PEERPIDFD` records the process at `connect`: on macOS,
+//! Windows and Linux without it, a process that connected and ended
+//! before it was taken could have its pid given to another by then, a race
+//! a process able to stop the core could try to win. The session is the
+//! one that harness runs: a call cannot name another. A call is one
 //! line in, read within one deadline, and one answer line out. Anything
 //! the tool server writes after its call, or the channel closing, ends the
 //! call: an ask closes its card and a command is stopped.
@@ -61,6 +68,11 @@ const CALL_MOST: usize = 64 * 1024;
 /// How long a tool server has to write its whole call.
 const CALL_WITHIN: Duration = Duration::from_secs(5);
 
+/// How many times a tool server opens a core's pipe before it moves on,
+/// where each instance it opens is served by another process.
+#[cfg(windows)]
+const PIPE_TRIES: usize = 5;
+
 /// One end of the channel.
 #[cfg(unix)]
 pub type Conn = std::os::unix::net::UnixStream;
@@ -97,6 +109,35 @@ pub fn ancestors(pid: u32) -> Vec<u32> {
         at = parent;
     }
     line
+}
+
+/// Whether `pid` names a child of this process that has not ended: a
+/// harness this core started and has not reaped, whose pid no other
+/// process can have been given. An ended child is not one, nor is a pid
+/// that names a process this one did not start.
+#[cfg(unix)]
+pub fn own_child(pid: u32) -> bool {
+    // SAFETY: a zeroed siginfo is a valid one for waitid to fill, and
+    // WNOWAIT leaves the child to be reaped by its own wait.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // SAFETY: waitid filled `info`, or left it zeroed.
+    result == 0 && unsafe { info.si_pid() } == 0
+}
+
+/// On Windows the core holds a handle to each harness until the session
+/// leaves its table, so a harness's pid is not given to another process
+/// while the table names it.
+#[cfg(windows)]
+pub fn own_child(_pid: u32) -> bool {
+    true
 }
 
 /// The process at the other end of a channel: its pid as it connected,
@@ -253,13 +294,34 @@ mod peer {
                 &mut len,
             )
         };
-        let pin = if done == 0 && fd >= 0 {
+        let error = (done != 0).then(std::io::Error::last_os_error);
+        Ok(Peer {
+            pid,
+            pin: pin_from(done, fd, error, || started(pid))?,
+        })
+    }
+
+    /// The pin `SO_PEERPIDFD` gave: its pidfd, or on a kernel without the
+    /// option the start time of the process the pid names now. Any other
+    /// error, such as a peer already reaped, refuses the peer: the start
+    /// time then would be that of whatever process has the pid since.
+    pub(super) fn pin_from(
+        done: libc::c_int,
+        fd: libc::c_int,
+        error: Option<std::io::Error>,
+        start: impl FnOnce() -> Option<u64>,
+    ) -> std::io::Result<Pin> {
+        if done == 0 && fd >= 0 {
             // SAFETY: the kernel handed this process a new descriptor.
-            Pin::Fd(unsafe { OwnedFd::from_raw_fd(fd) })
-        } else {
-            Pin::Started(started(pid).ok_or_else(|| std::io::Error::other("no peer process"))?)
-        };
-        Ok(Peer { pid, pin })
+            return Ok(Pin::Fd(unsafe { OwnedFd::from_raw_fd(fd) }));
+        }
+        match error {
+            Some(error) if error.raw_os_error() == Some(libc::ENOPROTOOPT) => start()
+                .map(Pin::Started)
+                .ok_or_else(|| std::io::Error::other("no peer process")),
+            Some(error) => Err(error),
+            None => Err(std::io::Error::other("no peer process")),
+        }
     }
 
     /// When the process `pid` started: the 22nd field of its `stat`.
@@ -444,9 +506,19 @@ pub fn connect(home: &Path) -> Result<Conn, String> {
         #[cfg(windows)]
         {
             let _ = home;
-            if let Some(file) = pipe::open(&pipe_name(pid)) {
+            // A pipe can have instances from more than one process, and
+            // any free one is opened: one served by another process is
+            // passed over and the name tried again before moving on.
+            for attempt in 0..PIPE_TRIES {
+                let Some(file) = pipe::open(&pipe_name(pid)) else {
+                    break;
+                };
                 if pipe::served_by(&file) == Some(pid) {
                     return Ok(file);
+                }
+                drop(file);
+                if attempt + 1 < PIPE_TRIES {
+                    std::thread::sleep(Duration::from_millis(50));
                 }
             }
         }

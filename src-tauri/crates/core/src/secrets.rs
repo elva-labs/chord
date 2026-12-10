@@ -183,6 +183,10 @@ pub struct Secrets {
     /// The process id of a bound session process's harness, by the
     /// session process's id, while it runs.
     harness: Mutex<Option<Harness>>,
+    /// Whether a harness's pid still names the harness: a child of this
+    /// core that has not ended. A pid stays in the session table a little
+    /// after its harness is reaped, when another process can be given it.
+    owned: Mutex<fn(u32) -> bool>,
 }
 
 /// Finds the process id of a session process's harness by its id.
@@ -216,6 +220,7 @@ impl Secrets {
             grace: Mutex::new(END_KEPT),
             helper: Mutex::default(),
             harness: Mutex::default(),
+            owned: Mutex::new(crate::secret_channel::own_child),
         }
     }
 
@@ -277,10 +282,18 @@ impl Secrets {
             .into_iter()
             .filter_map(|(id, token)| harness(&id).map(|pid| (pid, token)))
             .collect();
-        let session = crate::secret_channel::ancestors(peer.pid)
+        let (harness, session) = crate::secret_channel::ancestors(peer.pid)
             .into_iter()
-            .find_map(|pid| harnesses.get(&pid).cloned())?;
-        peer.still().then_some(session)
+            .find_map(|pid| harnesses.get(&pid).map(|token| (pid, token.clone())))?;
+        let owned = *lock(&self.owned);
+        (owned(harness) && peer.still()).then_some(session)
+    }
+
+    /// Takes any pid as a harness this core started, for tests whose
+    /// harness is the test process itself.
+    #[cfg(test)]
+    pub(crate) fn own_any_harness(&self) {
+        *lock(&self.owned) = |_| true;
     }
 
     /// Answers a secret call as the call `id` for `session`, the session
@@ -659,7 +672,12 @@ impl Secrets {
         let ran = (|| {
             #[cfg(unix)]
             let askpass = match &plan.askpass {
-                Some(name) => Some(Askpass::open(&self.home, &self.helper()?, value(name))?),
+                Some(name) => Some(Askpass::open(
+                    &self.home,
+                    &self.helper()?,
+                    value(name),
+                    *lock(&self.owned),
+                )?),
                 None => None,
             };
             let env: Vec<(String, Zeroizing<String>)> = plan
@@ -1261,7 +1279,14 @@ struct Askpass {
 
 #[cfg(unix)]
 impl Askpass {
-    fn open(home: &Path, helper: &Path, value: Zeroizing<String>) -> Result<Askpass, String> {
+    /// Opens the run's askpass socket. `owned` says whether the run's
+    /// shell is still a child of the core that has not ended.
+    fn open(
+        home: &Path,
+        helper: &Path,
+        value: Zeroizing<String>,
+        owned: fn(u32) -> bool,
+    ) -> Result<Askpass, String> {
         use std::os::unix::fs::DirBuilderExt;
         let tag: String = fresh_token()[..16].to_string();
         let run = crate::home::dir(home).join("run");
@@ -1318,7 +1343,7 @@ impl Askpass {
                         let (token, root, value) =
                             (Arc::clone(&token), Arc::clone(&root), Arc::clone(&value));
                         std::thread::spawn(move || {
-                            answer_askpass(stream, &token, &value, root.get().copied());
+                            answer_askpass(stream, &token, &value, root.get().copied(), owned);
                         });
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
@@ -1376,7 +1401,8 @@ const ASKED_MOST: usize = 16 * 1024;
 const ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 /// Answers one helper: the value, after `1`, for a process of this user
-/// under the run's shell `root`, with the run's token and a password
+/// under the run's shell `root` while `owned` says the core has not reaped
+/// it, with the run's token and a password
 /// prompt, while the value is still there to give; `0` for anything else.
 /// The value is given once: it is taken from `value` as it is given.
 #[cfg(unix)]
@@ -1385,6 +1411,7 @@ fn answer_askpass(
     token: &str,
     value: &Mutex<Option<Zeroizing<String>>>,
     root: Option<u32>,
+    owned: fn(u32) -> bool,
 ) {
     let mut stream = stream;
     let _ = stream.set_nonblocking(false);
@@ -1392,7 +1419,7 @@ fn answer_askpass(
     let own = crate::daemon::peer_uid(&stream).is_ok_and(|uid| uid == crate::daemon::own_uid());
     let peer = crate::secret_channel::Peer::of(&stream).ok();
     let under_run = root.zip(peer).is_some_and(|(root, peer)| {
-        crate::secret_channel::ancestors(peer.pid).contains(&root) && peer.still()
+        crate::secret_channel::ancestors(peer.pid).contains(&root) && owned(root) && peer.still()
     });
     let line = crate::secret_channel::read_line(&stream, Instant::now() + ASKED_WITHIN, ASKED_MOST);
     let asked: Value = line
