@@ -167,6 +167,23 @@ export async function waive(key: string, gate: number, reason: string, seen: Run
   return null;
 }
 
+/** Allows another round of a gate of the session's run, in every place it
+    waits for the user in, for `seen`, what the window showed of it.
+    Answers why the core refused, or null. A refusal reads the run again
+    before it answers, as a waiver's does. */
+export async function allowRound(key: string, gate: number, seen: RunSeen): Promise<string | null> {
+  const session = byKey(key);
+  if (session === null) return "That session is gone.";
+  try {
+    await core().runAllowRound(session.project, session.token, gate, seen);
+  } catch (error) {
+    await readRun(key, true);
+    return error instanceof Error ? error.message : String(error);
+  }
+  await readRun(key);
+  return null;
+}
+
 /** Ends the run the session is in, by its lead's token. Answers why the
     core refused, or null once it is ended. */
 export async function endRun(key: string): Promise<string | null> {
