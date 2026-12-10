@@ -116,6 +116,12 @@ clients connected, by the name each gave. `chord-remote status` and `stop`
 are not clients: they neither take that first replay nor count as
 connected.
 
+Beside the answer, accepted or refused, an `about` says what else is known
+of the daemon: `installed` is `brew` where Homebrew put it there, and the
+front adds `waiting`, its own version, where the daemon it reached is older
+than the build on the disk, and, where that daemon refused the hello,
+`running`, how many sessions and terminals it runs.
+
 ### The idle limit
 
 With nobody connected, an integrated session that is not at work stops
@@ -188,6 +194,29 @@ as [versions](#versions) describes. It goes on running the older build
 until it runs nothing and a connection comes, or until `chord-remote stop`
 ends it and its sessions. A daemon newer than the `serve` that reaches it
 is always used as it is.
+
+A hello with `restart: true` asks the front to stop an older daemon first,
+with every session and terminal it runs, as `chord-remote stop` does, so
+the build on the disk answers. A daemon of the same build or a newer one is
+never stopped for it.
+
+The desktop says so once per machine. While a busy older daemon is kept, a
+toast at the window's top right says an update waits there, what runs on
+the older build and that it updates by itself once nothing runs, with
+Restart and Later. It shows the first time an app start finds that on the
+machine; Later puts it away until the app starts again, and a reconnect
+does not bring it back, though a change in what it says does. Settings has
+a Remote machines tab listing every paired machine and every host a
+project is on, with its Chord version, what runs there and what to do.
+Restart asks first, counting what stops on the machine across its
+projects; the connection is then opened again with a hello that asks for
+the restart. Each conversation that ran there is taken up again on the new
+daemon as Resume would, with a line in its thread, and its shells close.
+The sessions keep working throughout while an update waits, so nothing in
+the sessions pane changes for it. When the last session on a machine with
+an update waiting ends while the window is connected, the desktop asks the
+daemon to step aside with `daemon_retire`, and the next connection starts
+the new build.
 
 ## Getting onto a machine
 
@@ -269,10 +298,23 @@ when its own is older, as [getting onto a machine](#getting-onto-a-machine)
 describes. A paired machine is updated there, with the install line or
 Homebrew, as [installing](#installing-the-daemon-on-a-machine) describes.
 Either way a daemon still running sessions goes on running the older
-build, as [updating it](#updating-it) describes. Where that older build's
-range does not meet the desktop's, the desktop does not connect to it
-until it is stopped with `chord-remote stop` on the machine, which ends
-its sessions, or exits by itself once the idle limit has ended them.
+build, as [updating it](#updating-it) describes.
+
+When the ranges do not meet, the machine's rows stay dimmed and say what
+is needed, since its sessions cannot be used from this app, and an opened
+session says why where its composer was. The toast and the machine's row
+in Settings say what to do:
+
+- **Needs a restart.** The daemon is too old and a newer build is on the
+  machine. Restart, which asks first, stops it and its sessions and starts
+  the new build.
+- **Needs an update.** The daemon is too old and so is the build on the
+  machine, as on a paired machine updated by nobody. The desktop cannot put
+  a build there, so it shows the command to run there, Homebrew's where
+  Homebrew installed it and the install line otherwise, with Copy and Try
+  again. Pairing with such a machine shows the same under Connect.
+- **Needs this app updated.** The machine runs a newer Chord than this app,
+  so Chord here is the one to update.
 
 The daemon was called `agent-workbench-remote` before Chord, and kept its files in `~/.agent-workbench`. On a machine with that folder, the daemon moves it over the way the desktop does its own, as [settings](reference/settings.md#an-install-from-before-chord) describes, and rewrites a pairing's line in `authorized_keys` to run it under its new name, the line's other options kept. The old build is removed once no line there runs it. It does so when the desktop puts it there over ssh, when the install script puts it there, when it is asked with `chord-remote migrate`, and whenever it is run with `connect` or `serve`. A machine that gets it through Homebrew, and that was paired before, is moved over by running `chord-remote migrate` once there. When the move cannot finish, `chord-remote migrate` says why and exits with an error, which the desktop shows when it is the one that put the daemon there.
 
