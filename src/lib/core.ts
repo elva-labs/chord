@@ -606,6 +606,12 @@ export interface IntegratedStartOptions {
       end. The start answers once the fork is ready, and fails with the
       harness's words where it refuses. */
   fork?: ForkFrom;
+  /** The session is a fork nothing was said in yet, started again, as
+      after a restart: where it was forked from. The core forks that again,
+      under the id `session` names where its harness takes one, or resumes
+      the fork where its harness kept it, and keeps it as a fork once
+      something is said in it. */
+  forked?: SessionFork;
 }
 
 /** What a fork goes on from: the running session, by the id its start

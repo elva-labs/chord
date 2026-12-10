@@ -328,6 +328,10 @@ struct IntegratedStartParams {
     /// message it forks before.
     #[serde(default)]
     fork: Option<crate::api::ForkFrom>,
+    /// For a fork nothing was said in yet, started again, where it was
+    /// forked from.
+    #[serde(default)]
+    forked: Option<crate::api::UnsaidFork>,
 }
 
 #[derive(Deserialize)]
@@ -1058,6 +1062,10 @@ pub fn dispatch(
         }
         "integrated_start" => {
             let p: IntegratedStartParams = parse(params)?;
+            let fork = p
+                .fork
+                .map(crate::api::Forking::From)
+                .or(p.forked.map(crate::api::Forking::Again));
             value(core.integrated_start(
                 &p.agent,
                 &p.project,
@@ -1085,7 +1093,7 @@ pub fn dispatch(
                 p.joining,
                 p.wrap_up_at,
                 p.account,
-                p.fork,
+                fork,
             )?)
         }
         "integrated_trust" => {

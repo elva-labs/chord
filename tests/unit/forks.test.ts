@@ -10,7 +10,7 @@ import {
 } from "$lib/integrated.svelte";
 import { Conversation } from "$lib/conversation.svelte";
 import { modelName } from "$lib/thread";
-import { byKey, close, create, reset as resetSessions, sessions } from "$lib/sessions.svelte";
+import { byKey, close, create, reopened, reset as resetSessions, sessions, wake } from "$lib/sessions.svelte";
 import {
   canFork,
   canForkAt,
@@ -25,8 +25,10 @@ import {
   isFork,
   isForking,
   resetForks,
+  unsaidForkOf,
 } from "$lib/forks.svelte";
-import { takeStoredForks } from "$lib/forkStore.svelte";
+import { keepFork, takeStoredForks } from "$lib/forkStore.svelte";
+import { knowWorkflows } from "$lib/workflows.svelte";
 import { choicesOf, openBack, pickBack, resetBack } from "$lib/rewind.svelte";
 import { resetGoingOn } from "$lib/goingOn.svelte";
 import { fakeIntegrated, type FakeIntegrated, type FakeIntegratedOptions } from "../fakeIntegrated";
@@ -253,6 +255,43 @@ describe("forking from the window", () => {
     expect(forkLinesOf(key, () => {}).map((line) => line.text)).toEqual([expect.stringMatching(/^Forked here, /)]);
     close(row.key);
     expect(forkLinesOf(key, () => {})).toEqual([]);
+  });
+
+  it("starts a fork nothing was said in again as the fork it was after a restart, until the store holds it", async () => {
+    const key = await started();
+    await said(key, "One.");
+    const second = await said(key, "Two.");
+    const parent = byKey(key)!.id!;
+    const row = fork(key, second)!;
+    await launch(row.key);
+    const id = byKey(row.key)!.id!;
+    const unsaid = unsaidForkOf(row.key)!;
+    expect(unsaid).toMatchObject({ from: parent, message: second });
+    // The window starts again, as after a restart, with the fork's row
+    // and where it was forked from on record; the core keeps the
+    // original's transcript.
+    stopListening();
+    resetSessions();
+    resetIntegrated();
+    resetForks();
+    stopListening = await listenIntegrated();
+    const back = reopened(PROJECT, id, "claude-code", null, null, null, "integrated", null, false);
+    keepFork(null, id, unsaid);
+    knowWorkflows();
+    wake(back.key);
+    await launch(back.key);
+    const start = fake.calls.findLast((call) => call.method === "start")!;
+    expect(start.options).toMatchObject({ session: id, forked: unsaid });
+    expect((start.options as { fork?: unknown }).fork).toBeUndefined();
+    expect(byKey(back.key)!.id).toBe(id);
+    expect(isFork(byKey(back.key)!)).toBe(true);
+    // Its thread shows what it goes on from, as far as the message.
+    await expect.poll(() => kinds(back.key)).toEqual(["you:One.", "agent"]);
+    // Once something is said in it the store holds it, and it starts as
+    // any other conversation.
+    takeStoredForks(null, { [id]: unsaid });
+    expect(unsaidForkOf(back.key)).toBeNull();
+    expect(isFork(byKey(back.key)!)).toBe(true);
   });
 
   it("is offered at rest only, and greyed with the way to fork in a terminal", async () => {

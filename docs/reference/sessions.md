@@ -1504,9 +1504,11 @@ gains `Forked here` and the time at the point forked, with Go to the fork.
 The harness keeps nothing of the fork until something is said in it, so
 until then the messages it goes on from offer neither Go back to here nor
 Fork from here, and the fork offers no Fork of its own; from then they are
-the fork's own. Both lines come back after a restart once something was
-said in the fork; a fork closed before that leaves no line in the
-original. Where the fork fails, no row is left: the original comes back on
+the fork's own. A fork still open with nothing said in it comes back after
+a restart as the same fork, its thread showing what it goes on from as far
+as the point forked, as [forking](../integrated.md#forking) describes. Both
+lines come back after a restart once something was said in the fork; a
+fork closed before that leaves no line in the original. Where the fork fails, no row is left: the original comes back on
 screen with a notice above its composer saying Could not fork, why, and
 that the conversation is as it was, with Try again and Dismiss.
 

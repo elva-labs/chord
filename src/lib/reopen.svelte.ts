@@ -1,4 +1,5 @@
-import type { HarnessId } from "$lib/core";
+import type { HarnessId, SessionFork } from "$lib/core";
+import { keepFork, startedForks, storedForks } from "$lib/forkStore.svelte";
 import type { SessionKind } from "$lib/sessionKind.svelte";
 import { isProfileName } from "$lib/codexProfiles.svelte";
 import { isStoredHarness } from "$lib/harness.svelte";
@@ -120,6 +121,9 @@ interface Open {
   /** The pty of a terminal session on another machine, which runs on
       there after the app ends and is shown again when it opens. */
   pty?: string;
+  /** Where a fork nothing was said in yet was forked from, which its next
+      start forks again. A fork the session store holds has none. */
+  fork?: SessionFork;
 }
 
 const isPluginStart = (start: unknown): start is PluginStart => {
@@ -196,6 +200,27 @@ function writeShells(shells: KeptShell[]) {
   }
 }
 
+/** Where a row was forked from, where it is a fork nothing was said in
+    yet, which the session store does not hold until something is. */
+function forkOf(session: Session): { fork?: SessionFork } {
+  if (session.kind !== "integrated" || session.id === null) return {};
+  const host = hostOf(session.project);
+  if (storedForks(host)?.has(session.id) === true) return {};
+  const fork = startedForks(host)?.get(session.id);
+  return fork === undefined ? {} : { fork: { ...fork } };
+}
+
+const isFork = (fork: unknown): fork is SessionFork => {
+  if (typeof fork !== "object" || fork === null) return false;
+  const { from, at, message } = fork as Record<string, unknown>;
+  return (
+    typeof from === "string" &&
+    from !== "" &&
+    typeof at === "number" &&
+    (message === undefined || typeof message === "string")
+  );
+};
+
 /** When a row was last active, as the record keeps it, when that is
     known. */
 function activeOf(session: Session): { active?: number } {
@@ -234,6 +259,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     plugin,
     active,
     pty,
+    fork,
   } = entry as Record<string, unknown>;
   return (
     typeof project === "string" &&
@@ -254,7 +280,8 @@ function isOpenEntry(entry: unknown): entry is Open {
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
     (pty === undefined || (typeof pty === "string" && pty.startsWith(`ssh://`))) &&
-    (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))
+    (plugin === undefined || (isPluginStart(plugin) && plugin.project === project)) &&
+    (fork === undefined || (isFork(fork) && kind === "integrated"))
   );
 }
 
@@ -357,6 +384,8 @@ export function reopen(
     if (entry.over === true) cameBackOver(row.key);
     if (entry.moves !== undefined) recordMove(row.key, entry.moves);
     if (entry.plugin !== undefined) pluginStarted(row.key, entry.plugin);
+    // A fork nothing was said in comes back as the fork it was.
+    if (entry.fork !== undefined && entry.id !== null) keepFork(hostOf(entry.project), entry.id, entry.fork);
     // A window reloaded while the core still runs the session takes it up
     // where it is; after a restart there is nothing to take up, and the
     // row waits to be resumed like any other.
@@ -450,6 +479,7 @@ export function reopen(
             ...movesOf(session),
             ...pluginOf(session),
             ...ptyOf(session),
+            ...forkOf(session),
             ...(session.kind === "integrated"
               ? { handle: handleOf(session.key) ?? keptHandle(session.key), spoken: session.engaged, token: session.token }
               : {}),

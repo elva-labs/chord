@@ -1640,9 +1640,10 @@ export async function installFakeCore(
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
           // The core keeps where a fork came from in the session store once
           // something is said in it.
-          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          const forking = options.fork !== undefined || options.forked !== undefined;
+          const forked = id === null || !forking ? undefined : integrated().forked.get(id);
           if (id !== null && forked !== undefined)
-            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>

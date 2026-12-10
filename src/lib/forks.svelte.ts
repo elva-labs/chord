@@ -36,8 +36,11 @@ import { clock } from "$lib/thread";
  * and says why above the original's composer.
  *
  * The core forks, and keeps where each fork came from in the session
- * store of the machine it runs on; the window takes that from each of the
- * store's snapshots, so both lines stand after a restart. A session in a
+ * store of the machine it runs on once something is said in it; the
+ * window takes that from each of the store's snapshots, so both lines
+ * stand after a restart. Until then the fork's row keeps it, through a
+ * restart too, and its start forks the original again from the same
+ * point, so it comes back as the fork it was. A session in a
  * terminal does not fork from Chord: its menu names the command that
  * forks it in its terminal, where its harness has one.
  */
@@ -243,10 +246,27 @@ export function forkStart(key: string): ForkFrom | null {
   return on.message === null ? { run: handle } : { run: handle, message: on.message };
 }
 
+/** Where a row was forked from, where it is a fork nothing was said in
+    yet: one started here, or brought back with its row after a restart,
+    that the store does not hold. Its start forks that again. */
+export function unsaidForkOf(key: string): SessionFork | null {
+  const row = byKey(key);
+  if (row === null || row.id === null || forking.has(key)) return null;
+  const host = hostOf(row.project);
+  if (storedForks(host)?.has(row.id) === true) return null;
+  return startedForks(host)?.get(row.id) ?? null;
+}
+
 /** The fork's row started: it is kept as a fork of its original at once,
     ahead of the store's next snapshot, and a fork from a message has
-    that message in its composer to edit. */
-export function forkStarted(key: string, conversation: string | null) {
+    that message in its composer to edit. A fork started again is kept
+    as the fork it was, under the conversation it is on now. */
+export function forkStarted(key: string, conversation: string | null, again: SessionFork | null = null) {
+  if (again !== null) {
+    const row = byKey(key);
+    if (row !== null && conversation !== null) keepFork(hostOf(row.project), conversation, again);
+    return;
+  }
   const on = forking.get(key);
   if (on === undefined) return;
   forking.delete(key);
@@ -431,7 +451,7 @@ function originalMessage(project: string, fork: SessionFork): Message | undefine
 }
 
 // The start of a fork's row forks, through these.
-onForks({ start: forkStart, started: forkStarted, failed: forkFailed });
+onForks({ start: forkStart, again: unsaidForkOf, started: forkStarted, failed: forkFailed });
 
 /** Test seam. */
 export function resetForks() {

@@ -158,7 +158,8 @@ export interface FakeIntegrated {
       one, refused as the core refuses it: one not at rest, a harness that
       cannot fork, or cannot at a message, and a message not in its
       transcript. The fork's transcript is the original's as far as the
-      message, or whole; the original is left as it was. */
+      message, or whole; the original is left as it was. With `forked` it
+      starts a fork nothing was said in again, under the id it names. */
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** A sign-in runs until the test ends it through `signedIn`, or the
@@ -1028,6 +1029,13 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (fake.everyStart.has(folder) && !passes.delete(folder))
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
       if (startOptions.fork !== undefined) return forkOf(startOptions);
+      // A fork nothing was said in, started again, goes on under its own id
+      // as the fork it was.
+      if (startOptions.forked !== undefined && startOptions.session !== undefined)
+        fake.forked.set(startOptions.session, {
+          from: startOptions.forked.from,
+          message: startOptions.forked.message ?? null,
+        });
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);

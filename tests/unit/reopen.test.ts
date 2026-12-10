@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { conductor, PUT_AWAY_AFTER, resetConductor, startedFor, unheard, watchStops } from "$lib/conductor.svelte";
 import { childrenOf } from "$lib/orchestrator.svelte";
 import { pluginStarted, pluginStartOf, resetPluginStarts } from "$lib/pluginStarts.svelte";
+import { keepFork, resetForkStore, startedForks, takeStoredForks } from "$lib/forkStore.svelte";
 import { reopen, settleWhen, startup } from "$lib/reopen.svelte";
 import {
   activeSession,
@@ -108,6 +109,7 @@ beforeEach(() => {
   resetWorkspace();
   resetConductor();
   resetPluginStarts();
+  resetForkStore();
   workspace.open.push(repo(A), repo(B));
   workspace.active = A;
 });
@@ -229,6 +231,20 @@ describe("keeping the record", () => {
       project: A,
       request: "req-1",
     });
+  });
+
+  it("keeps where a fork nothing was said in was forked from, until the store holds it", () => {
+    stop = reopen();
+    const fork = create(A, null, "claude-code", null, null, null, null, undefined, "integrated");
+    started(fork.key, "pty-fork", "the-fork");
+    keepFork(null, "the-fork", { from: "the-original", at: 5, message: "m-2" });
+    flushSync();
+    expect((record().open[0] as { fork?: object }).fork).toEqual({ from: "the-original", at: 5, message: "m-2" });
+    // Once something is said in it the store holds it, and the row no
+    // longer does.
+    takeStoredForks(null, { "the-fork": { from: "the-original", at: 5, message: "m-2" } });
+    flushSync();
+    expect((record().open[0] as { fork?: object }).fork).toBeUndefined();
   });
 
   it("keeps the model a session said it ran on, beside the one chosen for it", () => {
@@ -519,6 +535,21 @@ describe("coming back", () => {
     wake(row.key);
     await launch(row.key, 80, 24, () => {});
     expect(spawned.at(-1)).toMatchObject({ session: "one", pluginStart: "req-1" });
+  });
+
+  it("brings a fork nothing was said in back as the fork it was, and drops a fork entry it cannot read", () => {
+    const fork = { from: "the-original", at: 5, message: "m-2" };
+    onRecord(
+      [
+        { ...entry(A, "one"), kind: "integrated", fork },
+        { ...entry(A, "two"), kind: "integrated", fork: { at: 5 } },
+        { ...entry(A, "three"), fork },
+      ],
+      null,
+    );
+    stop = reopen();
+    expect(forProject(A).map((session) => session.id)).toEqual(["one"]);
+    expect(startedForks(null)?.get("one")).toEqual(fork);
   });
 
   it("drops an entry whose plugin's start names another project", () => {

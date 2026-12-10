@@ -5900,6 +5900,11 @@ pub(crate) mod tests {
         steers: bool,
     }
 
+    /// A driver that answers as [`Minting`]'s does.
+    pub(crate) fn fake_driver() -> Box<dyn Driver> {
+        fake()
+    }
+
     fn fake() -> Box<Fake> {
         Box::new(Fake {
             model: "haiku".into(),
