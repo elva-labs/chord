@@ -2,6 +2,7 @@
 //! and what each command writes.
 
 use super::*;
+use crate::integrated::ReviewTarget;
 
 const M1: &str = "11111111-1111-4111-8111-111111111111";
 const M2: &str = "22222222-2222-4222-8222-222222222222";
@@ -259,7 +260,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
             "model/list",
             "config/read",
             "thread/start",
-            "account/rateLimits/read"
+            "account/rateLimits/read",
+            "skills/list"
         ]
     );
     assert_eq!(lines[0]["params"]["clientInfo"]["name"], "chord");
@@ -349,7 +351,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     assert_eq!(efforts, &["low", "medium", "high"]);
     let modes: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
-    assert!(commands.is_empty());
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review"]);
 }
 
 /// Starts a session whose `model/list` answers its first page with a
@@ -1524,6 +1527,40 @@ fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
 }
 
 #[test]
+fn a_form_field_left_blank_that_is_not_required_is_left_out_of_the_answer() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "required": ["title"], "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "notes": {"type": "string", "title": "Notes"}
+    }});
+    let out = events(&mut driver, &[form_request(24, schema)]);
+    let Event::QuestionAsked { questions, .. } = &out[..].first().unwrap() else {
+        panic!("{out:?}");
+    };
+    // The fields come sorted, as the request's line gives them.
+    let optional: Vec<(Option<&str>, bool)> = questions
+        .iter()
+        .map(|q| (q.header.as_deref(), q.optional))
+        .collect();
+    assert_eq!(optional, [(Some("Notes"), true), (Some("Title"), false)]);
+    let error = driver
+        .reply("24", Some(&[vec!["Some notes".into()], vec![]]))
+        .unwrap_err();
+    assert!(error.contains("Title has no answer"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("24", Some(&[vec![], vec!["Crash".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 24, "result": {"action": "accept", "content": {"title": "Crash"}}})
+    );
+}
+
+#[test]
 fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
     let mut driver = ready();
     turn(&mut driver, M1);
@@ -2057,6 +2094,369 @@ fn a_message_is_steered_into_the_turn_that_runs_and_taken_once_codex_answers() {
         reading.unsteered,
         [(M1.to_string(), Some("turn is not steerable".to_string()))]
     );
+}
+
+/// The answer to the skills read a ready session asked for, with one
+/// skill for the project.
+fn skills_listed(driver: &mut AppServer, id: &Value) -> Vec<Event> {
+    events(
+        driver,
+        &[
+            json!({"id": id, "result": {"data": [{"cwd": "/work/demo", "errors": [], "skills": [
+                {"name": "release", "path": "/work/demo/.agents/skills/release/SKILL.md",
+                 "description": "Cut a release", "enabled": true, "scope": "repo"}
+            ]}]}}),
+        ],
+    )
+}
+
+#[test]
+fn a_ready_session_lists_codex_s_commands_and_then_the_project_s_skills() {
+    let mut driver = fresh();
+    let (lines, out) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let Some(Event::Ready { commands, .. }) = out.iter().find(|e| matches!(e, Event::Ready { .. }))
+    else {
+        panic!("not ready: {out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review"]);
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .expect("skills asked for");
+    assert_eq!(asked["params"], json!({"cwds": ["/work/demo"]}));
+    let out = skills_listed(&mut driver, &asked["id"]);
+    let [Event::Commands { commands }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review", "release"]);
+    assert!(commands[3].skill);
+
+    // A change Codex reports asks for them again.
+    let reading = read(&mut driver, notification("skills/changed", json!({})));
+    let again = written(&reading.writes);
+    assert_eq!(again[0]["method"], "skills/list");
+    // A list that fails keeps what was listed.
+    let out = events(
+        &mut driver,
+        &[json!({"id": again[0]["id"], "error": {"code": -32601, "message": "no"}})],
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_message_that_starts_with_a_skill_goes_with_the_skill_s_file() {
+    let mut driver = fresh();
+    let (lines, _) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .unwrap();
+    skills_listed(&mut driver, &asked["id"]);
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/release 1.2.0", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "turn/start");
+    assert_eq!(
+        line["params"]["input"],
+        json!([
+            {"type": "text", "text": "/release 1.2.0", "text_elements": []},
+            {"type": "skill", "name": "release",
+             "path": "/work/demo/.agents/skills/release/SKILL.md"}
+        ])
+    );
+    // A slash and a name Codex did not list goes as words alone.
+    events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"turn": {"id": "turn-1"}}}),
+            completed("completed"),
+        ],
+    );
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/etc is odd", &[]).unwrap()).unwrap();
+    assert_eq!(line["params"]["input"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rename_names_the_thread_in_a_turn_of_its_own() {
+    let mut driver = ready();
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/rename Fix the login", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "thread/name/set");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "name": "Fix the login"})
+    );
+    let out = events(&mut driver, &[json!({"id": line["id"], "result": {}})]);
+    assert_eq!(
+        out,
+        [
+            Event::TurnStarted {
+                messages: vec![M1.into()]
+            },
+            Event::Titled {
+                title: "Fix the login".into()
+            },
+            Event::TurnEnded {
+                outcome: Outcome::Done,
+                error: None,
+                total_cost_usd: None,
+                duration_ms: None,
+                usage: None,
+                activity: None,
+            },
+        ]
+    );
+
+    // One Codex refuses is dropped with its words, and one with no name
+    // is refused before it goes.
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/rename Again", &[]).unwrap()).unwrap();
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no thread"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::message(
+            M2,
+            MessageState::Dropped,
+            Some("no thread".into())
+        )]
+    );
+    assert!(driver.message(M2, "/rename  ", &[]).is_err());
+
+    // While a turn runs it waits for the turn to end.
+    turn(&mut driver, M1);
+    assert!(driver.steer(M2, "/rename Later", &[]).is_err());
+}
+
+/// Asks for a review, and gives the line it writes and the events the
+/// window is told at once.
+fn review(driver: &mut AppServer, target: ReviewTarget) -> (Value, Vec<Event>) {
+    match driver.control(&Control::Review { target }) {
+        Ok(Sending::Begun { line, events }) => (serde_json::from_str(&line).unwrap(), events),
+        other => panic!("a review begins a turn: {other:?}"),
+    }
+}
+
+/// The events of a turn's course: its start and end, and the review's.
+fn course(out: Vec<Event>) -> Vec<Event> {
+    out.into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::TurnStarted { .. }
+                    | Event::TurnEnded { .. }
+                    | Event::ReviewStarted { .. }
+                    | Event::Reviewed { .. }
+                    | Event::Text { .. }
+            )
+        })
+        .collect()
+}
+
+fn ended(outcome: Outcome, error: Option<&str>) -> Event {
+    Event::TurnEnded {
+        outcome,
+        error: error.map(str::to_string),
+        total_cost_usd: None,
+        duration_ms: Some(547),
+        usage: None,
+        activity: None,
+    }
+}
+
+#[test]
+fn a_review_is_a_turn_of_its_own_told_as_it_goes_with_the_review_at_its_end() {
+    let mut driver = ready();
+    let (line, told) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "delivery": "inline",
+               "target": {"type": "uncommittedChanges"}})
+    );
+    assert_eq!(told, [Event::TurnStarted { messages: vec![] }]);
+    let entered = json!({"type": "enteredReviewMode", "id": "r-1", "review": "current changes"});
+    let exited = json!({"type": "exitedReviewMode", "id": "r-2",
+                        "review": "[P1] Names with commas break the row"});
+    let out = events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"reviewThreadId": THREAD,
+                   "turn": {"id": "turn-1", "status": "inProgress", "items": []}}}),
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item("item/started", entered.clone()),
+            item("item/completed", entered),
+            item("item/started", exited.clone()),
+            item("item/completed", exited),
+            // Codex says the review again as an agent message.
+            item(
+                "item/started",
+                json!({"type": "agentMessage", "id": "m-1", "text": ""}),
+            ),
+            notification(
+                "item/agentMessage/delta",
+                json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "m-1",
+                       "delta": "[P1] Names with commas break the row"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "[P1] Names with commas break the row"}),
+            ),
+            completed("completed"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "current changes".into()
+            },
+            Event::Reviewed {
+                review: "[P1] Names with commas break the row".into()
+            },
+            ended(Outcome::Done, None),
+        ],
+        "the start was told already, each bracket once, and the message that says the review again not at all"
+    );
+
+    // Once it is over another can be asked for.
+    let (line, _) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+}
+
+#[test]
+fn a_review_stopped_or_refused_tells_no_review() {
+    let mut driver = ready();
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::BaseBranch {
+            branch: "main".into(),
+        },
+    );
+    assert_eq!(
+        line["params"]["target"],
+        json!({"type": "baseBranch", "branch": "main"})
+    );
+    let out = events(
+        &mut driver,
+        &[
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "enteredReviewMode", "id": "r-1", "review": "changes against 'main'"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "exitedReviewMode", "id": "r-2", "review": "Reviewer failed to output a response."}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "Review was interrupted. Please re-run /review and wait for it to complete."}),
+            ),
+            completed("interrupted"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "changes against 'main'".into()
+            },
+            ended(Outcome::Interrupted, None),
+        ]
+    );
+
+    // Codex refusing the review ends the turn the window was told of.
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::Commit {
+            sha: "4e1a9c2".into(),
+            title: None,
+        },
+    );
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no such commit"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::TurnEnded {
+            outcome: Outcome::Failed,
+            error: Some("Codex did not start the review: no such commit".into()),
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        }]
+    );
+}
+
+#[test]
+fn a_review_waits_for_a_session_at_rest_and_a_target_with_something_in_it() {
+    let mut driver = fresh();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::UncommittedChanges
+        })
+        .is_err());
+    let mut driver = ready();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::Custom {
+                instructions: " ".into()
+            }
+        })
+        .is_err());
+    turn(&mut driver, M1);
+    assert_eq!(
+        driver
+            .control(&Control::Review {
+                target: ReviewTarget::UncommittedChanges
+            })
+            .unwrap_err(),
+        "a turn runs"
+    );
+}
+
+#[test]
+fn a_review_stopped_before_codex_starts_it_is_stopped_once_it_does() {
+    let mut driver = ready();
+    review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert!(matches!(
+        driver.control(&Control::Interrupt),
+        Ok(Sending::Local { .. })
+    ));
+    let out = read(
+        &mut driver,
+        notification(
+            "turn/started",
+            json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+        ),
+    );
+    assert!(out.events.is_empty(), "{:?}", out.events);
+    let writes = written(&out.writes);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["method"], "turn/interrupt");
 }
 
 #[test]

@@ -599,6 +599,7 @@ the same way.
 | Stop command | Stops the user's command that runs. Fails when it does not run. |
 | Withdraw | Takes back a message, or a command of the user's, the harness has not taken yet, which then ends as withdrawn. Fails once the harness has taken it, or once the command runs. |
 | Compact | Compacts the conversation, the way the harness does it, with what the summary should keep where the harness takes that. Claude Code is sent a compact command as a message of its own, with those words after it, and Codex is asked to compact its thread, refusing words since it takes none; either way the turn it starts names no message of the window's. Antigravity CLI is sent its own compact command alone, between turns and once the conversation has a turn done behind it, refusing words since it takes none; the turn is told as it is sent, so a message sent meanwhile waits for it. |
+| Review | Asks the harness to review code, for a harness that reviews: the changes not committed, the branch against a base branch, one commit, or the user's own words saying what to look at. Codex is asked to review in its thread, and the turn the review runs in names no message of the window's; it is told as it is sent, so a message sent meanwhile waits for it. Fails while a turn runs, before the harness is ready, for a harness that does not review, and with no branch, commit or words where the target needs them. |
 | Answer | Answers a permission request with one of the choices it offered. |
 | Reply | Answers a question the harness asked: for each question, the options picked or, where the question takes them, the user's own words. It can also decline to answer. |
 | Configure | Switches the model, the mode or the effort, each that is given, all within 45 seconds, which is less than a call to another machine waits. A change that would be asked for once that time is up is not asked for at all. Answers with what the session now runs on. Codex takes the change with the next message. |
@@ -676,15 +677,20 @@ runs without asking, whatever the reason, is not seen (see
 A question the harness asks the user is a request of its own, answered with
 a reply rather than a permission: each question with its options, whether
 more than one may be picked, whether the user may answer in words of their
-own, and whether the answer is a secret, such as a password, that is not
-to be shown. A reply to a question that takes no words of the user's own
-names only its options. Claude Code's questions all take the user's own
-words, and none is secret. Codex's may be secret, and may offer options
-alone; none lets more than one option be picked, and one with no options
-takes the user's own words. Declining a Codex question answers none of it,
-and Codex may stop waiting for an answer after a while, which arrives as
-withdrawn. Asking to go ahead with a plan is a permission, which allowing
-grants; the plan itself arrives as a plan event first.
+own, whether the answer is a secret, such as a password, that is not to be
+shown, and whether the question may be left blank. A reply to a question
+that takes no words of the user's own names only its options, and one left
+blank is an empty list. Claude Code's questions all take the user's own
+words, none is secret, and each wants an answer. Codex's may be secret, and
+may offer options alone; none lets more than one option be picked, one with
+no options takes the user's own words, and each wants an answer. An
+Antigravity question comes as a form. A field the form does not list as
+required may be left blank and is then left out of what goes back; a listed
+field must be answered, a listed field with choices by one of them.
+Declining a Codex question answers none of it, and Codex may stop waiting
+for an answer after a while, which arrives as withdrawn. Asking to go ahead
+with a plan is a permission, which allowing grants; the plan itself arrives
+as a plan event first.
 
 ## Events
 
@@ -712,7 +718,16 @@ naming the session and its kind:
   calls it by, `mcp__`, the server and the prompt joined by two
   underscores, each with what is not a letter, a digit, an underscore or a
   dash made an underscore; it counts as a command with the server as its
-  source, and goes once a turn's start does not name it. Codex lists none.
+  source, and goes once a turn's start does not name it. Codex's
+  app-server takes no slash commands, so the core lists the three of its
+  terminal's that it has a method for, compact, rename and review, then the skills
+  Codex lists for the project, those turned off left out, and lists them
+  again whenever Codex says its skills changed. A message that starts with
+  a slash and a skill's name goes as it was written, with the skill's file
+  named beside it, so that Codex reads the skill. Compact goes as the
+  core's own compaction, rename names Codex's thread as a turn of its
+  own in which no model is asked, and review goes as the core's own review
+  of the target the window picks.
 - **configured**: the model, the mode or the effort changed. Claude Code
   says nothing in its stream of a model or an effort that a slash command
   such as `/model` or `/effort` sets, so after a turn that ran a command
@@ -720,8 +735,7 @@ naming the session and its kind:
   changed. Codex says when a thread's settings change; an effort it sets
   to none is the model's own default, and the chip shows that one.
 - **titled**: the user named the conversation through the harness's own
-  rename command, with the name. Codex, which takes no slash commands
-  here, never says it.
+  rename command, with the name.
 - **message**: a sent message went to the harness with nothing ahead of it,
   is queued behind a running turn, was taken into the running turn, was
   dropped and will not be answered, because the harness refused, discarded
@@ -773,6 +787,13 @@ naming the session and its kind:
   the context window was full, or **compact failed**, with the harness's
   reason where it gives one, when the conversation is left as it was. A
   compaction is over with the turn it runs in either way.
+- **review started**, with the harness's words for what it reviews, just
+  after the start of the turn the review runs in; and **reviewed**, with
+  the review the harness wrote, just before that turn's end, for a turn
+  that ended done and for none that ended any other way. Codex follows the
+  end of a review with an agent message that says the review again, or
+  that it was interrupted; that message is not told, live or read back,
+  since the review is told on its own.
 - **context**: how much of the model's context window the conversation
   takes, and how big the window is, where the harness says.
 - **limits**: the usage limits of the account the session runs under,
@@ -1588,8 +1609,11 @@ and No, and a field with a list of values offers their titles, one or
 more picked. Every question opens with the MCP server that asks, and says
 what its field takes where the form sets it: a number's range, the length
 of text, how many picks, or the format of a date, a date and time, an
-email address or a web address. A form with no fields offers only
-Continue. Answers the form does not take, a word where it wants a number,
+email address or a web address. A field the form does not list as
+required may be left blank, and is then left out of what goes back; every
+field may be when the form lists none. A required field that takes several
+picks and may hold none may be left blank too, and goes back as an empty
+list. A form with no fields offers only Continue. Answers the form does not take, a word where it wants a number,
 text too long, a whole number too large to send exactly, or text plainly
 not in the format asked for, are turned back with why, and the question
 stays open. Declining the question

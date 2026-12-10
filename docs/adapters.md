@@ -13,6 +13,8 @@ runs in; the [settings](reference/settings.md#agents) keep them.
 
 This page describes the contract a harness keeps, for someone adding a
 built-in one, and then what the three built-in harnesses do within it.
+A harness can also be added from a manifest file without a build;
+[Grok Build](grok.md) is given as one.
 
 ## The contract
 
@@ -189,7 +191,7 @@ capability, with what the window does with it:
 | `compactsAtFigure` | A run compacts at the context figure Chord gives it and keeps its cache for as long as Chord says. | Gives it the figure and the cache lifetime, and tells a conversation to wrap up its turn at the figure where going on from notes is on. | yes | no | no |
 | `coldAfterMinutes`, `startedColdAfterMinutes` | The minutes at rest after which a conversation's prompt cache is taken to have lapsed, and the same for a conversation another session started. Empty where it is never taken to have. | Judges a conversation cold by them. | 58 and 4 | 58, none | none, none |
 | `messageClosesQuestions` | A message sent while a conversation waits on a question of its own settles the question and is read in that turn. | Sends the message as the answer. | yes | yes | no |
-| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | no | yes |
+| `commands` | A conversation takes slash commands, listed once ready. | Offers them in the composer and sends one as a command. | yes | yes | yes |
 | `hasProfiles` | A session can run under a named profile of its configuration. | Asks which profile when a session starts, and hands a starter's profile to a session it starts on the same harness and account. | no | yes | no |
 | `listsModels` | It lists its models at run time, under names of its own. | Reads its list and shows its models by the list's names. | no | yes | yes |
 | `defaultModelOnly` | The one model Chord names for it is `default`, its own configured one. | Starts a session on `default` with no model, and names on a row the model the harness says it runs on. | no | yes | no |

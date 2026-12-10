@@ -254,6 +254,7 @@ fn parts(registry: &Registry) -> Vec<String> {
             (caps.goes_on_after_limit, "goes_on_after_limit"),
             (caps.commands, "commands"),
             (caps.compacts_when_asked, "compacts_when_asked"),
+            (caps.reviews, "reviews"),
             (caps.message_closes_questions, "message_closes_questions"),
             (caps.knows_subagents, "knows_subagents"),
             (caps.subagent_threads, "subagent_threads"),
@@ -1123,11 +1124,16 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
 }
 
 /// The manifest harnesses the suite holds to the contract: one with every
-/// part a manifest can fill in, and one that runs only in a terminal.
+/// part a manifest can fill in, one that runs only in a terminal, and the
+/// Grok Build example Chord gives.
 fn with_manifests() -> Registry {
     use crate::manifest::{parse, tests};
     let mut registry = Registry::default();
-    for (id, text) in [("kestrel", tests::FULL), ("wren", tests::TERMINAL_ONLY)] {
+    for (id, text) in [
+        ("kestrel", tests::FULL),
+        ("wren", tests::TERMINAL_ONLY),
+        ("grok", tests::GROK),
+    ] {
         let manifest = parse(text, id).unwrap();
         registry
             .register(std::sync::Arc::new(
@@ -1142,19 +1148,23 @@ fn with_manifests() -> Registry {
 fn a_manifest_harness_keeps_the_contract() {
     let registry = with_manifests();
     let mut complaints = Vec::new();
-    for id in ["kestrel", "wren"] {
+    for id in ["kestrel", "wren", "grok"] {
         complaints.extend(about(id, descriptions(&registry)));
         complaints.extend(about(id, parts(&registry)));
         #[cfg(unix)]
         {
             complaints.extend(about(id, commands(&registry)));
             // The built-in harnesses' conversations are played by the test
-            // above; only the manifest's is played here.
+            // above; only the manifest's is played here. Grok's is played
+            // by an agent that offers no mode, as Grok's offers none.
             complaints.extend(about(
                 id,
                 conversations(
                     &registry,
-                    |harness| harness.source().and_then(|_| stand_in(harness)),
+                    |harness| match harness.id() {
+                        "grok" => Some(crate::acp::stand_in::one_turn_without_modes as StandIn),
+                        _ => harness.source().and_then(|_| stand_in(harness)),
+                    },
                     PATIENCE,
                 ),
             ));

@@ -82,6 +82,19 @@ new = ["--session", "{session}"]
 resume = ["--resume", "{session}"]
 "#;
 
+/// The Grok Build manifest Chord gives as an example.
+pub(crate) const GROK: &str = include_str!("../fixtures/manifests/grok.toml");
+
+/// The page in the docs that gives users the Grok Build manifest.
+const GROK_DOCS: &str = include_str!("../../../../docs/grok.md");
+
+#[test]
+fn the_docs_give_the_grok_manifest_the_tests_load() {
+    let (_, rest) = GROK_DOCS.split_once("```toml\n").expect("a toml block");
+    let (block, _) = rest.split_once("```").expect("the toml block's end");
+    assert_eq!(block, GROK);
+}
+
 fn error(text: &str, stem: &str) -> String {
     parse(text, stem).unwrap_err()
 }
@@ -169,6 +182,8 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         (&FULL.replace("from = \"none\"", "from = \"usage\""), "kestrel", "`limits.from` is `usage`"),
         (&FULL.replace("new = []", "new = [\"-s\", \"{session}\"]"), "kestrel", "mints its own ids"),
         (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"look\""), "kestrel", "`look`, which is not among the modes"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"plan\"\nmodes = false"), "kestrel", "`conversation.modes` is false"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "modes = \"none\""), "kestrel", "`conversation.modes` is not true or false"),
         (&FULL.replace("standing = 2", "standing = 7"), "kestrel", "`modes[1].standing` is 7, which is not from 0 to 5"),
         (&FULL.replace("asks_first = true", "asks_first = false"), "kestrel", "0 modes say `asks_first`"),
         (&FULL.replace("mode = [\"--permission-mode\", \"{mode}\"]\n", ""), "kestrel", "`terminal.mode` is missing"),
@@ -604,4 +619,54 @@ fn a_listing_shows_every_command_the_switch_approves() {
     ] {
         assert!(json[key].is_string(), "{key}: {json}");
     }
+}
+
+#[test]
+fn the_grok_example_loads_turns_on_and_is_offered() {
+    let home = Scratch::new("manifest-grok");
+    write(&home, "grok.toml", GROK);
+    let empty = crate::adapter::Registry::default();
+    let listed = list(&home, &empty, &HashMap::new());
+    let [grok] = listed.as_slice() else {
+        panic!("{listed:#?}")
+    };
+    assert_eq!(grok.error, None);
+    assert_eq!(
+        grok.conversation.as_deref(),
+        Some("grok --permission-mode default agent stdio")
+    );
+    assert_eq!(grok.terminal.as_deref(), Some("grok"));
+    assert_eq!(grok.resume.as_deref(), Some("grok -r {session}"));
+    assert_eq!(grok.version.as_deref(), Some("grok --version"));
+    assert_eq!(grok.sign_in.as_deref(), Some("grok login"));
+    assert_eq!(grok.env.as_deref(), Some("GROK_CLAUDE_HOOKS_ENABLED=false"));
+    assert!(grok.integrated && !grok.heard && grok.hooks_file.is_none());
+    set(&home, "grok.toml", true, grok.hash.as_deref()).unwrap();
+
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    let harness = registry.adapter_for("grok").unwrap();
+    assert_eq!(harness.source(), Some("grok.toml"));
+    let described = harness.describe();
+    assert_eq!(described.product, "Grok Build");
+    assert_eq!(described.dir_var, "GROK_HOME");
+    assert_eq!(described.default_dir, ".grok");
+    let caps = described.caps;
+    assert!(caps.integrated && caps.resumable && caps.titles && caps.compacts_when_asked);
+    assert!(caps.mints_own_id && !caps.heard);
+    assert_eq!(caps.send_now, SendNow::Interrupts);
+    let modes: Vec<(&str, u8, bool, bool)> = described
+        .modes
+        .iter()
+        .map(|mode| (mode.id.as_ref(), mode.standing, mode.startable, mode.kept))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("default", 1, true, true),
+            ("auto", 4, true, true),
+            ("bypassPermissions", 5, false, false),
+        ]
+    );
+    assert!(harness.integrated().is_some() && harness.records().is_some());
+    assert!(harness.installer().is_none());
 }

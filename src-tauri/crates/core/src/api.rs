@@ -2965,6 +2965,21 @@ impl Core {
         .map(|_| ())
     }
 
+    /// Has the agent review code on the target given, in a turn of its
+    /// own. Comes back once asked; the review's events follow.
+    pub fn integrated_review(
+        &self,
+        id: &str,
+        target: crate::integrated::ReviewTarget,
+    ) -> Result<(), String> {
+        crate::integrated::control(
+            &self.integrated,
+            id,
+            &crate::integrated::Control::Review { target },
+        )
+        .map(|_| ())
+    }
+
     /// Starts signing in to an MCP server the session's agent uses, for an
     /// agent that signs in to its servers itself: the page the user signs
     /// in on, for the window to open in the browser. How it ends comes as
@@ -3761,6 +3776,11 @@ impl Core {
         git::status(root)
     }
 
+    /// The branches and commits a review of the folder's code can look at.
+    pub fn git_review_targets(&self, root: &Path) -> Result<git::ReviewTargets, String> {
+        git::review_targets(root)
+    }
+
     pub fn git_files(&self, root: &Path) -> Result<Vec<String>, String> {
         git::list_files(root)
     }
@@ -3787,6 +3807,25 @@ impl Core {
 
     pub fn git_diff(&self, root: &Path, file: &str) -> Result<git::FileDiff, String> {
         git::diff(root, file)
+    }
+
+    /// The files a range of commits changes; see [`git::Range`].
+    pub fn git_range_status(
+        &self,
+        root: &Path,
+        range: &git::Range,
+    ) -> Result<Vec<git::ChangedFile>, String> {
+        git::range_status(root, range)
+    }
+
+    /// How a range of commits changes a file; see [`git::Range`].
+    pub fn git_range_diff(
+        &self,
+        root: &Path,
+        range: &git::Range,
+        file: &str,
+    ) -> Result<git::FileDiff, String> {
+        git::range_diff(root, range, file)
     }
 
     pub fn git_content(&self, root: &Path, file: &str) -> Result<git::FileContent, String> {

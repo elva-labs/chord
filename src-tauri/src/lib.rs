@@ -569,6 +569,25 @@ async fn integrated_compact(
 }
 
 #[tauri::command]
+async fn integrated_review(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    target: chord_core::integrated::ReviewTarget,
+) -> Result<Value, String> {
+    let told = target.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_review",
+        move |rest| json!({ "id": rest, "target": told }),
+        move |core, id| core.integrated_review(id, target.clone()),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn integrated_sign_in(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1476,6 +1495,23 @@ async fn session_title(
 }
 
 #[tauri::command]
+async fn git_review_targets(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_review_targets",
+        |rest| json!({ "root": rest }),
+        |core, root| core.git_review_targets(Path::new(root)),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn git_status(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1544,6 +1580,45 @@ async fn git_diff(
         "git_diff",
         move |rest| json!({ "root": rest, "file": file }),
         move |core, root| core.git_diff(Path::new(root), &f),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+) -> Result<Value, String> {
+    let r = range.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_status",
+        move |rest| json!({ "root": rest, "range": range }),
+        move |core, root| core.git_range_status(Path::new(root), &r),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_diff(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+    file: String,
+) -> Result<Value, String> {
+    let (r, f) = (range.clone(), file.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_diff",
+        move |rest| json!({ "root": rest, "range": range, "file": file }),
+        move |core, root| core.git_range_diff(Path::new(root), &r, &f),
     )
     .await
 }
@@ -4091,9 +4166,12 @@ pub fn run() {
             hook_install,
             hook_uninstall,
             git_status,
+            git_review_targets,
             git_files,
             git_grep,
             git_diff,
+            git_range_status,
+            git_range_diff,
             git_content,
             file_read,
             file_write,
@@ -4121,6 +4199,7 @@ pub fn run() {
             integrated_run,
             integrated_stop_command,
             integrated_compact,
+            integrated_review,
             integrated_sign_in,
             integrated_answer,
             integrated_reply,
