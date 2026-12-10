@@ -8497,10 +8497,10 @@ pub(crate) mod tests {
         crate::integrated::stop(&core.integrated, &parent.id).unwrap();
     }
 
-    /// A harness that forks, whose records keep only `s-kept`, say where
-    /// a fork goes on from by the conversation and message, hold every
-    /// entry but `e-gone` and no message `m-gone`, and whose sessions write
-    /// how each was launched in their folder.
+    /// A harness that forks, whose records keep only the ids ending
+    /// `-kept`, say where a fork goes on from by the conversation and
+    /// message, hold every entry but `e-gone` and no message `m-gone`, and
+    /// whose sessions write how each was launched in their folder.
     #[cfg(unix)]
     struct Reforking(&'static adapter::Description);
     /// [`Reforking`] forking at a message too and taking the ids Chord
@@ -8563,7 +8563,7 @@ pub(crate) mod tests {
             session: &str,
             take: &crate::records::TakeUp,
         ) -> crate::going_on::GoingOn {
-            if session == "s-kept" {
+            if session.ends_with("-kept") {
                 crate::going_on::whole()
             } else {
                 crate::going_on::missing(take.notes)
@@ -8709,6 +8709,7 @@ pub(crate) mod tests {
             // The fork waits on its agent to be ready, which another thread
             // says once its run is there, with the id it runs under: the
             // one Chord chose, or a new one where the agent makes its own.
+            // An agent of an id beginning `s-dies` ends before it is ready.
             let sessions = Arc::clone(&core.integrated);
             let before = sessions.ids();
             let named = if agent == "reminting" {
@@ -8720,7 +8721,11 @@ pub(crate) mod tests {
                 let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
                     if let Some(id) = sessions.ids().into_iter().find(|id| !before.contains(id)) {
-                        crate::integrated::tests::ready(&sessions, &id, &named);
+                        if named.starts_with("s-dies") {
+                            crate::integrated::stop(&sessions, &id).unwrap();
+                        } else {
+                            crate::integrated::tests::ready(&sessions, &id, &named);
+                        }
                         return;
                     }
                     assert!(std::time::Instant::now() < by, "the fork did not start");
@@ -8839,6 +8844,20 @@ pub(crate) mod tests {
                 crate::records::cannot_fork_at("Reminting"),
             ),
         ];
+        // A fork whose agent ends before it is ready, made again or
+        // resumed, goes on fresh too, and says why.
+        for session in ["s-dies", "s-dies-kept"] {
+            let fresh = again("reforking", session, unsaid(None, Some("e-1")));
+            assert!(fresh.unforked.is_some());
+            assert_eq!(fresh.fork, None);
+            assert_ne!(fresh.session_id.as_deref(), Some(session));
+            assert!(
+                launched().ends_with("resume=false fork=None at=None"),
+                "{}",
+                launched()
+            );
+            crate::integrated::stop(&core.integrated, &fresh.id).unwrap();
+        }
         for (agent, refused, why) in refusals {
             let fresh = again(agent, "s-5", refused);
             assert_eq!(fresh.unforked.as_deref(), Some(why.as_str()));

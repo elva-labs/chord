@@ -297,13 +297,13 @@ describe("forking from the window", () => {
   /** Starts the window again, as after a restart, with the fork's row
       and where it was forked from on record; the core keeps what it
       kept. Answers the fork's row, started. */
-  async function restarted(id: string, unsaid: SessionFork) {
+  async function restarted(id: string, unsaid: SessionFork, agent: HarnessId = "claude-code") {
     stopListening();
     resetSessions();
     resetIntegrated();
     resetForks();
     stopListening = await listenIntegrated();
-    const back = reopened(PROJECT, id, "claude-code", null, null, null, "integrated", null, false);
+    const back = reopened(PROJECT, id, agent, null, null, null, "integrated", null, false);
     keepFork(null, id, unsaid);
     knowWorkflows();
     wake(back.key);
@@ -318,12 +318,29 @@ describe("forking from the window", () => {
     await launch(row.key);
     const id = byKey(row.key)!.id!;
     const unsaid = unsaidForkOf(row.key)!;
+    expect(unsaid.entry).toBeDefined();
     // The original goes on after the fork was made.
     await new Promise((resolve) => setTimeout(resolve, 5));
     await said(key, "Two.");
     const back = await restarted(id, unsaid);
     expect(fake.calls.findLast((call) => call.method === "start")!.options).toMatchObject({ forked: unsaid });
     await expect.poll(() => kinds(back.key)).toEqual(["you:One.", "agent"]);
+  });
+
+  it("shows all the original says for a fork from the end its harness names no point for", async () => {
+    const key = await started("antigravity");
+    await said(key, "One.");
+    const row = fork(key, null)!;
+    await launch(row.key);
+    const id = byKey(row.key)!.id!;
+    const unsaid = unsaidForkOf(row.key)!;
+    expect(unsaid.entry).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await said(key, "Two.");
+    // Antigravity CLI forks it again from the original's end as it is
+    // now, which the thread shows whole.
+    const back = await restarted(id, unsaid, "antigravity");
+    await expect.poll(() => kinds(back.key)).toEqual(["you:One.", "agent", "you:Two.", "agent"]);
   });
 
   it("follows a fork started again under a new id, as an agent that makes its own names it", async () => {

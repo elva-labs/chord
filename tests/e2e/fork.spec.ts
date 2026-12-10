@@ -256,7 +256,7 @@ test.describe("forking a conversation", () => {
     const [again] = await starts();
     expect(again.session).toBe(forkId);
     expect(again.fork).toBeUndefined();
-    expect(again.forked).toEqual({ from, at: expect.any(Number), message: second });
+    expect(again.forked).toEqual({ from, at: expect.any(Number), message: second, entry: expect.any(String) });
     const forkRow = rows(page).filter({ has: page.getByTestId("fork-glyph") });
     await expect(forkRow).toHaveCount(1);
     await expect(forkRow.getByTestId("fork-glyph")).toHaveAttribute("title", `Forked from ${name}`);

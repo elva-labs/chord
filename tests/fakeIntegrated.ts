@@ -2084,7 +2084,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     fake.forked.set(id, { from: conversation, message: from.message ?? null });
     fake.calls.push({ method: "start", options: startOptions, id: started.id });
     announce(started.id);
-    return { ...started, sessionId: id };
+    // Claude Code names the entry a fork goes on from, also from the end.
+    const entry = parent.agent === "claude-code" ? { entry: `${conversation}@${at}` } : {};
+    const message = from.message === undefined ? {} : { message: from.message };
+    const fork = { from: conversation, at: Date.now(), ...message, ...entry };
+    return { ...started, sessionId: id, fork };
   }
 
   /** A fork nothing was said in, started again: it goes on as the fork it

@@ -45,8 +45,10 @@ export function layEarlier(
   wait = EARLIER_WAIT,
   spoken = true,
   /** For a fork nothing was said in, where it was forked: the items read
-      end before the message it was forked before, or at the time it was
-      forked from the end. */
+      end before the message it was forked before, or, for a fork from the
+      end made again from the point it was first made at, at the time it
+      was forked. A fork from the end with no such point goes on from the
+      original's end as it is, and all of it is read. */
   forked: SessionFork | null = null,
 ): Promise<void> {
   const id = session.resumedFrom ?? session.id;
@@ -95,7 +97,7 @@ export function layEarlier(
       history = null;
       why = typeof error === "string" ? error : error instanceof Error ? error.message : null;
     }
-    if (history !== null && forked !== null) {
+    if (history !== null && forked !== null && (forked.message !== undefined || forked.entry !== undefined)) {
       const { message, at } = forked;
       const cut = history.items.findIndex((item) =>
         message === undefined ? item.at > at : item.event.type === "message" && item.event.message === message,
