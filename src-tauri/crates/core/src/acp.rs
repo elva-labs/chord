@@ -161,7 +161,8 @@ pub enum ReadsOnly {
     Mode(&'static str),
     /// By refusing every edit the agent asks about. It holds only in a
     /// mode in which the agent asks before each edit, and nothing checks
-    /// that the agent is in one; no profile is held this way.
+    /// that the agent is in one. A manifest harness with no
+    /// `reads_only_mode` is held this way.
     RefusingEdits,
 }
 
