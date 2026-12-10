@@ -32,11 +32,12 @@ import { watchRoot, workspace } from "$lib/workspace.svelte";
  * and a Markdown file with no diff opens rendered. A picture git calls
  * binary, an image or a PDF, is shown as one whatever the view.
  *
- * In place of the working tree, the pane can list a range of commits: a
- * branch's own changes against a base branch, or one commit's. While it
- * does, the list and every diff come from that range, the pane says which
- * it is, and the scope, a file opened from elsewhere, or the way back puts
- * the working tree's changes in its place again.
+ * In place of the working tree, the pane can list a range: the changes
+ * since the head left a base branch, uncommitted ones included, or one
+ * commit's. While it does, the list and every diff come from that range,
+ * the pane says which it is, and the scope, a lines search, a file opened
+ * from elsewhere, or the way back puts the working tree's changes in its
+ * place again.
  *
  * Everything here comes from the core. The core holds no state of its own for
  * this: the watcher says the tree moved and the pane asks again, because
@@ -339,7 +340,9 @@ async function readTree() {
 
   if (files.everythingLoaded || files.scope === "all")
     await loadEverything(read);
-  if (read === treeRead && files.range !== null) await loadRange(read);
+  // A commit's changes stay as they are; changes against a branch run to
+  // the working tree, so they move with it.
+  if (read === treeRead && files.range?.type === "base") await loadRange(read);
   // The open file may have been changed by the agent, so its diff is stale.
   if (read === treeRead && files.selected !== null) await loadSelected();
   // The files moved, so what matched may have too.
@@ -418,6 +421,8 @@ export async function showRangeChanges(range: GitRange) {
   rangeShown += 1;
   files.range = range;
   files.inRange = [];
+  // A range lists files by path; a lines search is of the working tree.
+  setMode("files");
   deselect();
   enterReview();
   if (!(await loadRange(null))) return;
@@ -481,8 +486,12 @@ export function setQuery(query: string) {
 export function setMode(mode: SearchMode) {
   if (files.mode === mode) return;
   files.mode = mode;
-  if (mode === "lines") scheduleSearch();
-  else {
+  if (mode === "lines") {
+    // Lines are searched in the working tree, so a range listed in its
+    // place would name files the hits are not from.
+    void leaveRange();
+    scheduleSearch();
+  } else {
     files.hits = [];
     files.hitsTruncated = false;
   }

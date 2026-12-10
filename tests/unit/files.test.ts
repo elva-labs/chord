@@ -645,15 +645,36 @@ describe("a range of commits", () => {
     expect(rangeSaid(COMMIT)).toBe("Commit 4e1a9c2");
   });
 
-  it("is read again with the working tree, which does not take its place", async () => {
+  it("against a branch is read again with the working tree, which does not take its place", async () => {
     await refresh();
-    await showRangeChanges(COMMIT);
+    await showRangeChanges(BASE);
     fake.inRange = [changed("src/export/csv.ts")];
     await refresh();
     expect(files.changed.map((file) => file.path)).toContain("src/lib.rs");
     expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts"]);
     expect(files.diff?.lines[0].text).toBe("+ src/export/csv.ts");
     expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(2);
+  });
+
+  it("of a commit is not read again when the working tree moves", async () => {
+    await refresh();
+    await showRangeChanges(COMMIT);
+    await refresh();
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+    expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(1);
+  });
+
+  it("gives way to a lines search, and a range shown during one lists paths", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    setMode("lines");
+    await Promise.resolve();
+    expect(files.range).toBeNull();
+    expect(files.mode).toBe("lines");
+
+    await showRangeChanges(COMMIT);
+    expect(files.range).toEqual(COMMIT);
+    expect(files.mode).toBe("files");
   });
 
   it("goes back to the working tree's changes, keeping a file they list too", async () => {

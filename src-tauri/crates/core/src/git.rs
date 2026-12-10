@@ -344,10 +344,10 @@ fn patch_lines(diff: &git2::Diff) -> FileDiff {
     }
 }
 
-/// Commits whose changes the diff view shows in place of the working
-/// tree's: those the head has on top of where it left a branch, as
-/// `branch...HEAD` reads them, or one commit's own, against its first
-/// parent, or against nothing for a commit with none.
+/// Changes the diff view shows in place of the working tree's: those since
+/// the head left a branch, from their merge base to the working tree and
+/// index, as `git diff <merge base>` reads them, or one commit's own,
+/// against its first parent, or against nothing for a commit with none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Range {
@@ -355,17 +355,39 @@ pub enum Range {
     Commit { sha: String },
 }
 
-/// The trees a range's changes run between: from none where the commit
-/// has no parent.
-fn range_trees<'r>(
-    repo: &'r Repository,
-    range: &Range,
-) -> Result<(Option<git2::Tree<'r>>, git2::Tree<'r>), String> {
+/// The commit a branch's changes are counted from: its upstream where that
+/// has commits the local branch lacks, as Codex's own review picks it.
+fn base_commit<'r>(repo: &'r Repository, branch: &str) -> Result<git2::Commit<'r>, String> {
     let commit = |spec: &str| {
         repo.revparse_single(spec)
             .and_then(|object| object.peel_to_commit())
             .map_err(|_| format!("{spec} is not a commit here"))
     };
+    let local = commit(&format!("refs/heads/{branch}")).or_else(|_| commit(branch))?;
+    let upstream = repo
+        .find_branch(branch, git2::BranchType::Local)
+        .and_then(|local| local.upstream())
+        .and_then(|upstream| upstream.get().peel_to_commit())
+        .ok();
+    Ok(match upstream {
+        Some(upstream)
+            if repo
+                .graph_ahead_behind(local.id(), upstream.id())
+                .is_ok_and(|(_, behind)| behind > 0) =>
+        {
+            upstream
+        }
+        _ => local,
+    })
+}
+
+/// The trees a range's changes run between: from none where the commit
+/// has no parent, and to the working tree and index, as `git diff <sha>`
+/// reads them, where the new side is none.
+fn range_trees<'r>(
+    repo: &'r Repository,
+    range: &Range,
+) -> Result<(Option<git2::Tree<'r>>, Option<git2::Tree<'r>>), String> {
     let tree = |commit: &git2::Commit<'r>| commit.tree().map_err(|e| e.message().to_string());
     match range {
         Range::Base { branch } => {
@@ -373,47 +395,59 @@ fn range_trees<'r>(
                 .head()
                 .and_then(|head| head.peel_to_commit())
                 .map_err(|_| "there are no commits yet".to_string())?;
-            let base = commit(&format!("refs/heads/{branch}")).or_else(|_| commit(branch))?;
+            let base = base_commit(repo, branch)?;
             let fork = repo
                 .merge_base(base.id(), head.id())
                 .map_err(|_| format!("{branch} shares no history with the head"))?;
             let fork = repo
                 .find_commit(fork)
                 .map_err(|e| e.message().to_string())?;
-            Ok((Some(tree(&fork)?), tree(&head)?))
+            Ok((Some(tree(&fork)?), None))
         }
         Range::Commit { sha } => {
-            let commit = commit(sha)?;
+            let commit = repo
+                .revparse_single(sha)
+                .and_then(|object| object.peel_to_commit())
+                .map_err(|_| format!("{sha} is not a commit here"))?;
             let parent = match commit.parent(0) {
                 Ok(parent) => Some(tree(&parent)?),
                 Err(_) => None,
             };
-            Ok((parent, tree(&commit)?))
+            Ok((parent, Some(tree(&commit)?)))
         }
     }
 }
 
-/// The diff of a range, of `file` alone where one is named.
+/// The diff of a range, with renames found, of `paths` alone where any are
+/// named. Untracked files are left out, as `git diff <sha>` leaves them.
 fn range_diff_of<'r>(
     repo: &'r Repository,
     range: &Range,
-    file: Option<&str>,
+    paths: &[&str],
 ) -> Result<git2::Diff<'r>, String> {
     let (old, new) = range_trees(repo, range)?;
     let mut options = DiffOptions::new();
     options.context_lines(3);
-    if let Some(file) = file {
-        options.pathspec(inside_worktree(file)?);
+    for path in paths {
+        options.pathspec(inside_worktree(path)?);
     }
-    repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options))
-        .map_err(|e| format!("could not diff: {}", e.message()))
+    let mut diff = match new {
+        Some(new) => repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options)),
+        None => repo.diff_tree_to_workdir_with_index(old.as_ref(), Some(&mut options)),
+    }
+    .map_err(|e| format!("could not diff: {}", e.message()))?;
+    let mut similar = git2::DiffFindOptions::new();
+    similar.renames(true).copies(false);
+    diff.find_similar(Some(&mut similar))
+        .map_err(|e| format!("could not find renames: {}", e.message()))?;
+    Ok(diff)
 }
 
 /// The files a range changes, as [`status`] lists the working tree's, by
 /// path.
 pub fn range_status(root: &Path, range: &Range) -> Result<Vec<ChangedFile>, String> {
     let repo = open(root)?;
-    let diff = range_diff_of(&repo, range, None)?;
+    let diff = range_diff_of(&repo, range, &[])?;
     let mut files = Vec::new();
     for (index, delta) in diff.deltas().enumerate() {
         let file = match delta.status() {
@@ -451,7 +485,24 @@ pub fn range_status(root: &Path, range: &Range) -> Result<Vec<ChangedFile>, Stri
 /// How a range changes `file`, as [`diff`] shows the working tree's.
 pub fn range_diff(root: &Path, range: &Range, file: &str) -> Result<FileDiff, String> {
     let repo = open(root)?;
-    let diff = range_diff_of(&repo, range, Some(file))?;
+    inside_worktree(file)?;
+    // A renamed file is diffed against the path it had, which only the
+    // whole range's diff knows.
+    let renamed = range_diff_of(&repo, range, &[])?
+        .deltas()
+        .find(|delta| {
+            delta.status() == git2::Delta::Renamed
+                && delta.new_file().path().and_then(Path::to_str) == Some(file)
+        })
+        .and_then(|delta| {
+            delta
+                .old_file()
+                .path()
+                .and_then(Path::to_str)
+                .map(str::to_string)
+        });
+    let paths: Vec<&str> = std::iter::once(file).chain(renamed.as_deref()).collect();
+    let diff = range_diff_of(&repo, range, &paths)?;
     Ok(patch_lines(&diff))
 }
 
@@ -2031,8 +2082,12 @@ mod tests {
         git(&["add", "-A"]);
         git(&["commit", "-qm", "Main"]);
         git(&["checkout", "-q", "feature"]);
-        // Nor is a change not committed.
-        write(&dir, "a.txt", "dirty\n");
+        // A change not committed is, staged or not, as `git diff <sha>` has
+        // it, but an untracked file is not.
+        write(&dir, "a.txt", "one\ntwo\ndirty\n");
+        write(&dir, "staged.txt", "staged\n");
+        git(&["add", "staged.txt"]);
+        write(&dir, "untracked.txt", "untracked\n");
 
         let listed = |range: &Range| -> Vec<(String, String, u32, u32)> {
             range_status(&dir, range)
@@ -2047,9 +2102,10 @@ mod tests {
         assert_eq!(
             listed(&base),
             [
-                ("a.txt".into(), "M".into(), 1, 0),
+                ("a.txt".into(), "M".into(), 2, 0),
                 ("b.txt".into(), "A".into(), 1, 0),
                 ("gone.txt".into(), "D".into(), 0, 1),
+                ("staged.txt".into(), "A".into(), 1, 0),
             ]
         );
         let diff = range_diff(&dir, &base, "a.txt").unwrap();
@@ -2059,7 +2115,7 @@ mod tests {
             .filter(|l| l.kind == "add")
             .map(|l| l.text.as_str())
             .collect();
-        assert_eq!(added, ["two"]);
+        assert_eq!(added, ["two", "dirty"]);
 
         let commit = Range::Commit { sha: second };
         assert_eq!(listed(&commit), [("a.txt".into(), "M".into(), 1, 0)]);
@@ -2077,6 +2133,89 @@ mod tests {
 
         assert!(range_status(&dir, &Range::Commit { sha: "f00d".into() }).is_err());
         assert!(range_diff(&dir, &base, "../a.txt").is_err());
+    }
+
+    #[test]
+    fn a_range_shows_a_renamed_file_as_one_rename() {
+        let dir = repo("range-rename");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        write(&dir, "old.txt", text);
+        commit(&dir);
+        git(&["mv", "old.txt", "new.txt"]);
+        write(&dir, "new.txt", &format!("{text}seven\n"));
+        git(&["commit", "-qam", "Move"]);
+        let moved = Range::Commit {
+            sha: head_sha(&dir),
+        };
+
+        let listed: Vec<_> = range_status(&dir, &moved)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.status, f.add, f.del))
+            .collect();
+        assert_eq!(listed, [("new.txt".into(), "R".into(), 1, 0)]);
+        let added: Vec<_> = range_diff(&dir, &moved, "new.txt")
+            .unwrap()
+            .lines
+            .into_iter()
+            .filter(|l| l.kind == "add")
+            .map(|l| l.text)
+            .collect();
+        assert_eq!(
+            added,
+            ["seven"],
+            "the rename's own change, not the whole file"
+        );
+    }
+
+    #[test]
+    fn a_branch_s_range_counts_from_its_upstream_where_that_is_ahead() {
+        let dir = repo("range-upstream");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        let behind = head_sha(&dir);
+        write(&dir, "upstream.txt", "merged\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Merged upstream"]);
+        // The remote's main has the merged commit; the local main does not.
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "feature.txt", "mine\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Mine"]);
+        git(&["update-ref", "refs/heads/main", &behind]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ]);
+        git(&["config", "branch.main.remote", "origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+
+        let base = Range::Base {
+            branch: "main".into(),
+        };
+        let paths: Vec<_> = range_status(&dir, &base)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, ["feature.txt"]);
     }
 
     #[test]

@@ -590,14 +590,18 @@ in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
 
-Show changes under a code review can list a range of commits in place of
-the working tree's changes: a branch's own changes against the base branch
-it was reviewed against, or one commit's changes against its parent. A line
-under the field names it, "Changes against main" or "Commit 4e1a9c2", with
-Back to working tree beside it. While it shows, the tree lists the files
-the range changed and the viewer shows each as its diff in the range. Going
-back, picking a scope in the menu, entering editor mode, or opening a file
-from elsewhere lists the working tree's changes again.
+Show changes under a code review can list what the review looked at in
+place of the working tree's changes: everything since the head left the
+base branch it was reviewed against, uncommitted changes to tracked files
+included, as `git diff <merge base>` shows it, or one commit's changes
+against its parent. Where the base branch's upstream has commits the local
+branch lacks, the merge base is taken with the upstream, as Codex takes it.
+A line under the field names it, "Changes against main" or "Commit 4e1a9c2",
+with Back to working tree beside it. While it shows, the tree lists the
+files the range changed, a renamed file as one rename, and the viewer shows
+each as its diff in the range. Going back, picking a scope in the menu,
+switching the field to lines, entering editor mode, or opening a file from
+elsewhere lists the working tree's changes again.
 
 ## Inside the tree
 

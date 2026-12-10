@@ -1934,9 +1934,10 @@ export interface ReviewTargets {
   commits: { sha: string; subject: string; time: number }[];
 }
 
-/** Commits whose changes the diff view shows in place of the working
-    tree's: those the head has on top of a branch, as `branch...HEAD` reads
-    them, or one commit's own, against its first parent. */
+/** Changes the diff view shows in place of the working tree's: a
+    branch's merge base with the head against the working tree and index,
+    as `git diff <merge base>` reads them, or one commit's own, against its
+    first parent. */
 export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
 
 export interface ChangedFile {
