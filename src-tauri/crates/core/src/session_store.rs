@@ -52,7 +52,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::events::{self, Sink};
-use crate::goals::{Goal, GoalChanged, GoalCleared, GoalGone, Owed, GOAL_CHANGED, GOAL_CLEARED};
+use crate::goals::{
+    Checked, Goal, GoalChanged, GoalCleared, GoalGone, Owed, GOAL_CHANGED, GOAL_CLEARED,
+};
 
 /// The file's name under Chord's home directory.
 pub const FILE: &str = "sessions.json";
@@ -132,9 +134,25 @@ pub struct SessionData {
     /// rather than taken up again as its session next starts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub gone_goals: BTreeMap<String, GoalGone>,
+    /// The checks of each conversation's goals, those replaced or cleared
+    /// too, oldest first and bounded, by conversation id, until a while
+    /// after its goal is no longer active. Written even where empty, so a
+    /// window tells this core from one that keeps no checks.
+    #[serde(default)]
+    pub goal_checks: BTreeMap<String, Vec<Checked>>,
     /// Preserves top-level fields written by a newer version of Chord.
     #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Records in `data` the checks of `goal`, conversation `id`'s, as it is
+/// written in place of `before`.
+fn record_checks(data: &mut SessionData, id: &str, before: Option<&Goal>, goal: &Goal) {
+    let log = data.goal_checks.entry(id.to_string()).or_default();
+    crate::goals::record_checks(log, before, goal);
+    if log.is_empty() {
+        data.goal_checks.remove(id);
+    }
 }
 
 impl Default for SessionData {
@@ -153,6 +171,7 @@ impl Default for SessionData {
             tombstones: BTreeMap::new(),
             goals: BTreeMap::new(),
             gone_goals: BTreeMap::new(),
+            goal_checks: BTreeMap::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -963,6 +982,7 @@ impl SessionStore {
         held.tombstones.clear();
         held.goals.clear();
         held.gone_goals.clear();
+        held.goal_checks.clear();
         held.revision = 0;
 
         let _guard = self
@@ -1205,10 +1225,15 @@ impl SessionStore {
         let changed: Vec<&String> = owed
             .iter()
             .filter(|(id, debt)| {
-                settled
+                let before = settled.goals.get(*id).cloned();
+                let applied = settled
                     .goals
                     .get_mut(*id)
-                    .is_some_and(|goal| debt.apply(goal, now))
+                    .is_some_and(|goal| debt.apply(goal, now));
+                if let Some(goal) = settled.goals.get(*id).cloned().filter(|_| applied) {
+                    record_checks(&mut settled, id, before.as_ref(), &goal);
+                }
+                applied
             })
             .map(|(id, _)| id)
             .collect();
@@ -1292,11 +1317,15 @@ impl SessionStore {
             // was left by a Chord that stopped before it heard back: the
             // goal waits for the user instead of counting a try that may
             // not have gone.
+            let before = data.goals.get(id).cloned();
             let changed = data
                 .goals
                 .get_mut(id)
                 .is_some_and(|goal| debt.apply(goal, now_secs()));
             if changed {
+                if let Some(goal) = data.goals.get(id).cloned() {
+                    record_checks(&mut data, id, before.as_ref(), &goal);
+                }
                 data.revision = data.revision.saturating_add(1);
                 write_atomic_resolved(&target, &render(&data)?).map_err(|error| {
                     if debt.went {
@@ -1343,6 +1372,19 @@ impl SessionStore {
         if next == kept {
             return Ok(next);
         }
+        if let Some(goal) = &next {
+            record_checks(&mut data, id, kept.as_ref(), goal);
+        }
+        let now = now_secs();
+        let goals = &data.goals;
+        data.goal_checks.retain(|conversation, log| {
+            let goal = if conversation == id {
+                next.as_ref()
+            } else {
+                goals.get(conversation)
+            };
+            !log.is_empty() && !crate::goals::checks_lapsed(log, goal, now)
+        });
         match (&next, kept) {
             (Some(goal), _) => {
                 data.goals.insert(id.to_string(), goal.clone());
@@ -1378,6 +1420,17 @@ impl SessionStore {
             }
         }
         Ok(next)
+    }
+
+    /// The kept checks of the goals of conversation `id`, oldest first.
+    pub fn goal_checks(&self, id: &str) -> Result<Vec<Checked>, String> {
+        Ok(self
+            .get()?
+            .data
+            .goal_checks
+            .get(id)
+            .cloned()
+            .unwrap_or_default())
     }
 
     /// Tells the window of the store as `data` has it, and of the goal of
@@ -2516,6 +2569,64 @@ mod tests {
         assert_eq!(events[1].1, serde_json::json!({ "conversation": "s1" }));
         assert!(store.get().unwrap().data.goals.is_empty());
         assert!(store.edit_goal("", |_| Ok(Some(goal("ship")))).is_err());
+    }
+
+    #[test]
+    fn the_checks_of_a_conversation_s_goals_outlast_a_goal_set_again_or_cleared() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        store.edit_goal("s1", |_| Ok(Some(goal("ship")))).unwrap();
+        let checked = |reason: &'static str, at: u64| {
+            store
+                .edit_goal("s1", |kept| {
+                    let mut goal = kept.unwrap();
+                    goal.not_met(reason, at, &crate::goals::Anchor::default());
+                    Ok(Some(goal))
+                })
+                .unwrap();
+        };
+        let now = now_secs();
+        checked("no tests", now);
+        checked("one fails", now);
+        let words = |store: &SessionStore| -> Vec<(u32, String)> {
+            store
+                .goal_checks("s1")
+                .unwrap()
+                .into_iter()
+                .map(|check| (check.n, check.reason))
+                .collect()
+        };
+        assert_eq!(
+            words(&store),
+            [(1, "no tests".to_string()), (2, "one fails".to_string())]
+        );
+        // A goal set in its place keeps them, and its own follow.
+        store.edit_goal("s1", |_| Ok(Some(goal("other")))).unwrap();
+        checked("still none", now);
+        assert_eq!(words(&store).len(), 3);
+        assert_eq!(words(&store)[2], (1, "still none".to_string()));
+        // Cleared, they stay too.
+        store.edit_goal("s1", |_| Ok(None)).unwrap();
+        assert_eq!(words(&store).len(), 3);
+    }
+
+    #[test]
+    fn the_checks_of_a_goal_no_longer_active_go_after_a_while() {
+        let (_home, _sink, store) = make_store();
+        store.hand_over(SessionData::default()).unwrap();
+        let old = now_secs() - crate::goals::CHECKS_LINGER - 10;
+        store
+            .edit_goal("s1", |_| {
+                let mut goal = goal("ship");
+                goal.not_met("no tests", old, &crate::goals::Anchor::default());
+                Ok(Some(goal))
+            })
+            .unwrap();
+        assert_eq!(store.goal_checks("s1").unwrap().len(), 1);
+        store.edit_goal("s1", |_| Ok(None)).unwrap();
+        // The next write of any goal lets them go.
+        store.edit_goal("s2", |_| Ok(Some(goal("other")))).unwrap();
+        assert!(store.goal_checks("s1").unwrap().is_empty());
     }
 
     #[test]

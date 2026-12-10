@@ -228,6 +228,21 @@ describe("the card's checks", () => {
       }),
     ]);
   });
+
+  it("titles what stops its agent taking the conversation here", () => {
+    const text = "Quit Antigravity CLI on this machine first.";
+    const shown = checkLines(
+      checks([{ kind: "notReadyHere", harness: "antigravity", level: "refuse", text, id: "x" }]),
+      "/u/sam/chord",
+      false,
+    );
+    expect(shown).toEqual([
+      expect.objectContaining({
+        title: `${harnessName("antigravity")} cannot take its conversation here yet`,
+        line: expect.objectContaining({ text }),
+      }),
+    ]);
+  });
 });
 
 describe("the run's words", () => {

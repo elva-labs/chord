@@ -72,6 +72,44 @@ impl CarryCtx<'_> {
         Ok(self.state_dir.join("carry").join(format!("{key}.json")))
     }
 
+    /// The version the harness program at `binary` prints, read again only
+    /// when the program changed or three minutes have passed.
+    pub fn version_of(&self, binary: &Path) -> Option<Version> {
+        use std::collections::BTreeMap;
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, CachedVersion>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Mutex::default);
+        let meta = std::fs::metadata(binary).ok()?;
+        let held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = held.get(binary).filter(|c| {
+            c.modified == meta.modified().ok()
+                && c.length == meta.len()
+                && c.read_at.elapsed() < Duration::from_secs(180)
+        }) {
+            return cached.version.clone();
+        }
+        drop(held);
+        let fallback = std::env::temp_dir();
+        let cwd = if self.account_dir.is_dir() {
+            self.account_dir
+        } else {
+            &fallback
+        };
+        let version = crate::setup::version_of(binary, cwd, self.vars).map(Version::new);
+        let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(
+            binary.to_path_buf(),
+            CachedVersion {
+                modified: meta.modified().ok(),
+                length: meta.len(),
+                read_at: Instant::now(),
+                version: version.clone(),
+            },
+        );
+        version
+    }
+
     /// Forgets the receipt of a placing once its conversation has resumed;
     /// a resumed conversation is never unplaced. A receipt kept for another
     /// placing of the same conversation stays.
@@ -89,6 +127,14 @@ impl CarryCtx<'_> {
         }
         std::fs::remove_file(path).map_err(|e| Error::io("discard placement receipt", e))
     }
+}
+
+/// A harness program's version as last read, with what its file was then.
+struct CachedVersion {
+    modified: Option<std::time::SystemTime>,
+    length: u64,
+    read_at: std::time::Instant,
+    version: Option<Version>,
 }
 
 /// A harness's own versioned handle on a conversation, opaque to everything
@@ -1492,6 +1538,31 @@ pub trait Carry: Send + Sync {
     /// when placement must be refused.
     fn can_place(&self, from: &Version, here: &Version) -> CanPlace;
 
+    /// Whether `conversation`, once placed, can go on in `folder` on this
+    /// machine, or the plain-words reason it cannot, which the card shows
+    /// as the harness not carrying it. Pure and side-effect free. A harness
+    /// whose conversations go on in any folder keeps the default, yes.
+    fn goes_on_in(&self, _conversation: &Conversation, _folder: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether this machine is ready to have `conversation` placed into
+    /// `ctx.account_dir`, or the plain-words reason it is not. The card asks
+    /// with no `carried`, before anything moves; the run asks again with the
+    /// carried conversation once it is fetched, before the work is taken
+    /// in, so a copy here can be weighed against it. Read-only: it writes,
+    /// moves and removes nothing. [`Self::place`] still refuses on its own
+    /// whatever this would. A harness with nothing to ask keeps the
+    /// default, yes.
+    fn ready_here(
+        &self,
+        _ctx: &CarryCtx,
+        _conversation: &Conversation,
+        _carried: Option<&Carried>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Returns the files and harness-produced snapshots that make up
     /// `conversation` under `ctx.account_dir`, with how each entry grows.
     ///
@@ -1569,9 +1640,23 @@ pub trait Carry: Send + Sync {
     /// placement untouched, runs no hooks, and is safe to call again once
     /// already undone. What it leaves because it changed is named in an
     /// [`Error::Conflict`]. The caller never calls this after resuming the
-    /// conversation, and discards the receipt
-    /// ([`CarryCtx::discard_receipt`]) once it has resumed.
+    /// conversation, and calls [`Self::keep`] once it has resumed.
     fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error>;
+
+    /// Whether two handles name one conversation: the one placed and the one
+    /// read back from this machine's folders. A harness whose handle holds a
+    /// path that may be spelt more than one way compares it as one.
+    fn same_conversation(&self, one: &Conversation, other: &Conversation) -> bool {
+        one == other
+    }
+
+    /// Keeps a placing for good once its conversation has resumed or its
+    /// home is claimed: nothing undoes it after this. The receipt is
+    /// discarded ([`CarryCtx::discard_receipt`]), and a harness that kept
+    /// earlier copies of replaced files for an undo removes them.
+    fn keep(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), Error> {
+        ctx.discard_receipt(placed)
+    }
 }
 
 #[cfg(test)]

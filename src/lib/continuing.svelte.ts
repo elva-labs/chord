@@ -737,6 +737,9 @@ export function checkLines(checks: ContinueChecks, project: string, snapshotSays
       case "cannotCarry":
         shown.push({ line, title: `${harnessName(line.harness)} cannot carry its conversation` });
         break;
+      case "notReadyHere":
+        shown.push({ line, title: `${harnessName(line.harness)} cannot take its conversation here yet` });
+        break;
       case "noAccount":
         shown.push({ line, title: `The account ${line.account} is not here`, action: "account" });
         break;

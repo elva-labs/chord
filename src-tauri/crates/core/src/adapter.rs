@@ -268,6 +268,10 @@ pub struct Description {
     /// runs, with `{product}` for its name. Empty for a harness that runs
     /// no goals of its own.
     pub goal_check: Cow<'static, str>,
+    /// A goal it runs itself is found met by a check at the end of a turn,
+    /// which the thread draws as a check. False where it says only that the
+    /// goal is met, and for a harness that runs no goals of its own.
+    pub goal_met_checked: bool,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
@@ -2048,6 +2052,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
+    goal_met_checked: false,
     caps: Caps {
         resumable: true,
         acp: true,

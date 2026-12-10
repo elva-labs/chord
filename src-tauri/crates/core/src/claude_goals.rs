@@ -178,7 +178,8 @@ pub(crate) enum Entry {
     Said(GoalSaid, Option<u64>),
     Command(String),
     Wrote,
-    Worked,
+    /// The agent's message, by its id where it has one.
+    Worked(Option<String>),
 }
 
 /// How the transcript writes the goal command a message carried.
@@ -194,7 +195,9 @@ pub(crate) fn entry(entry: &Value) -> Option<Entry> {
         return None;
     }
     match entry["type"].as_str()? {
-        "assistant" if entry["message"]["model"] != "<synthetic>" => Some(Entry::Worked),
+        "assistant" if entry["message"]["model"] != "<synthetic>" => Some(Entry::Worked(
+            entry["message"]["id"].as_str().map(str::to_string),
+        )),
         "user" if entry["isMeta"] != true && entry["isSynthetic"] != true => {
             let content = &entry["message"]["content"];
             let text = match content {
@@ -228,6 +231,7 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
     let mut held: Option<Held> = None;
     let mut pending = false;
     let mut unclaimed = false;
+    let mut worked: Option<&String> = None;
     for entry in entries {
         if let Entry::Command(by) = entry {
             if let Some(held) = held.as_mut().filter(|_| unclaimed) {
@@ -247,7 +251,10 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
                 pending = false;
                 continue;
             }
-            Entry::Worked => {
+            Entry::Worked(message) => {
+                if message.is_some() {
+                    worked = message.as_ref();
+                }
                 if let Some(held) = held.as_mut().filter(|held| pending && held.ended.is_none()) {
                     held.tries = held.tries.saturating_add(1);
                 }
@@ -279,6 +286,7 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
                 going.checks = going.checks.saturating_add(1);
                 going.check = Some(reason.clone());
                 going.check_at = *at;
+                going.check_after = worked.cloned();
                 pending = true;
             }
             GoalSaid::Met { objective, .. }
@@ -295,6 +303,7 @@ pub(crate) fn held(entries: &[Entry]) -> Option<Held> {
                 if going.ended.is_none() {
                     going.ended = Some(Box::new(said.clone()));
                     going.ended_at = *at;
+                    going.ended_after = worked.cloned();
                 }
             }
             _ => {}
@@ -723,6 +732,26 @@ mod tests {
             (held.checks, held.tries, held.check.as_deref()),
             (4, 1, Some("four"))
         );
+    }
+
+    #[test]
+    fn a_check_and_an_end_follow_the_agent_s_last_message_before_them() {
+        let said = |record: Value| entry(&status(record)).unwrap();
+        let work = |id: &str| {
+            entry(&json!({"type":"assistant","message":{"id":id,"model":"m","content":[]}}))
+                .unwrap()
+        };
+        let entries = [
+            said(json!({"type":"goal_status","met":false,"sentinel":true,"condition":"ship"})),
+            work("msg_1"),
+            said(json!({"type":"goal_status","met":false,"condition":"ship","reason":"no"})),
+            work("msg_2"),
+            work("msg_3"),
+            said(json!({"type":"goal_status","met":true,"condition":"ship","reason":"done"})),
+        ];
+        let held = held(&entries).unwrap();
+        assert_eq!(held.check_after.as_deref(), Some("msg_1"));
+        assert_eq!(held.ended_after.as_deref(), Some("msg_3"));
     }
 
     #[test]

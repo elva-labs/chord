@@ -96,6 +96,9 @@ pub enum Check {
     NoHarness { harness: Option<String> },
     /// The harness cannot carry a conversation to another machine.
     CannotCarry { harness: String },
+    /// The harness cannot have the conversation placed on this machine
+    /// until something here changes, as it says.
+    NotReadyHere { harness: String },
     /// The harness account it ran under is not on this machine.
     NoAccount { account: String },
     /// Its conversation has not reached the account.
@@ -995,6 +998,63 @@ impl Inner {
             }
         }
 
+        // A harness may keep a conversation to one folder: asked about the
+        // folder it would go on in here.
+        if let (
+            Some(carry),
+            Some(id),
+            Some(conversation),
+            Some(origin),
+            Some(project),
+            Some(planned),
+        ) = (
+            harness.and_then(|harness| harness.carry()),
+            carrying.harness.as_deref(),
+            carrying.conversation.as_ref(),
+            carrying.origin.as_ref(),
+            project.as_ref(),
+            plan.as_ref(),
+        ) {
+            let repo = crate::git::workdir(project).unwrap_or_else(|_| project.clone());
+            let (_, folder) = folder_here(
+                origin,
+                view.worktree.as_deref(),
+                project,
+                &repo,
+                &planned.dir,
+                false,
+            );
+            if let Err(text) = carry.goes_on_in(conversation, &folder) {
+                lines.push(line(
+                    Check::CannotCarry { harness: id.into() },
+                    Level::Refuse,
+                    text,
+                ));
+            }
+        }
+
+        // What on this machine stops the conversation being placed, read
+        // before anything moves.
+        if let (Some(carry), Some(id), Some(conversation), Some(dir)) = (
+            harness.and_then(|harness| harness.carry()),
+            carrying.harness.as_deref(),
+            carrying.conversation.as_ref(),
+            account_dir.as_ref(),
+        ) {
+            let ctx = CarryCtx {
+                account_dir: dir,
+                state_dir: &crate::home::dir(&self.home),
+                vars: &crate::env::environment().vars,
+            };
+            if let Err(text) = carry.ready_here(&ctx, conversation, None) {
+                lines.push(line(
+                    Check::NotReadyHere { harness: id.into() },
+                    Level::Refuse,
+                    text,
+                ));
+            }
+        }
+
         let not_carried = match &view.snapshot {
             _ if view.snapshot_removed => Some(NotCarried::Removed),
             None => Some(NotCarried::None),
@@ -1231,7 +1291,7 @@ impl Inner {
         let undo = |unsure: Unsure| self.undo_waiting(token, unsure).left;
         Ok(match claim {
             Ok(Claim::Claimed) => {
-                self.claimed(&unsure.account_dir, &placed.1);
+                self.claimed(&unsure.account_dir, &placed.0, &placed.1);
                 let continued = unsure.continued.clone();
                 // A record that cannot be removed stays listed, done with,
                 // and is read back after a restart as ending, so only
@@ -1298,15 +1358,12 @@ impl Inner {
         }
         // With the account's folder gone, no receipt of it is kept here.
         let account_there = unsure.account_dir.exists();
-        if let (Some((_, placed)), None, true) = (&unsure.placed, &unsure.settled, account_there) {
-            let ctx = CarryCtx {
-                account_dir: &unsure.account_dir,
-                state_dir: &crate::home::dir(&self.home),
-                vars: &crate::env::environment().vars,
-            };
-            if let Err(error) = ctx.discard_receipt(placed) {
+        if let (Some((harness, placed)), None, true) =
+            (&unsure.placed, &unsure.settled, account_there)
+        {
+            if let Err(error) = self.keep_placing(&unsure.account_dir, harness, placed) {
                 self.settle_unsure(token, Some(unsure));
-                return Err(error.to_string());
+                return Err(error);
             }
         }
         self.settle_done(token, unsure)
@@ -1507,7 +1564,7 @@ impl Inner {
         // the checkout when the session ran in one.
         let folder = Path::new(&unsure.continued.folder);
         match carry.conversation(&ctx, &placed.session, folder) {
-            Ok(found) if found == placed.conversation => Ok(None),
+            Ok(found) if carry.same_conversation(&found, &placed.conversation) => Ok(None),
             Ok(_) => Ok(Some(
                 "The conversation in the harness account here is not the one continuing placed"
                     .into(),
@@ -1615,17 +1672,34 @@ impl Inner {
         }
     }
 
-    /// Keeps the placing of a run whose home is claimed for good, and lets
-    /// the runner write the home.
-    fn claimed(&self, account_dir: &Path, placed: &Placed) {
+    /// Keeps a placing for good through its harness's carry part, or, where
+    /// this Chord no longer carries for that harness, by discarding its
+    /// receipt.
+    fn keep_placing(
+        &self,
+        account_dir: &Path,
+        harness: &str,
+        placed: &Placed,
+    ) -> Result<(), String> {
         let ctx = CarryCtx {
             account_dir,
             state_dir: &crate::home::dir(&self.home),
             vars: &crate::env::environment().vars,
         };
+        let registry = self.settings.registry();
+        match registry.adapter_for(harness).and_then(|h| h.carry()) {
+            Some(carry) => carry.keep(&ctx, placed),
+            None => ctx.discard_receipt(placed),
+        }
+        .map_err(|error| error.to_string())
+    }
+
+    /// Keeps the placing of a run whose home is claimed for good, and lets
+    /// the runner write the home.
+    fn claimed(&self, account_dir: &Path, harness: &str, placed: &Placed) {
         // A receipt left behind is only ever read to undo a placing, and
         // nothing undoes one whose home is claimed.
-        let _ = ctx.discard_receipt(placed);
+        let _ = self.keep_placing(account_dir, harness, placed);
         if let Some(runner) = self.slot().runner.as_ref() {
             runner.wake();
         }
@@ -1945,6 +2019,9 @@ impl Run<'_> {
             state_dir: &state_dir,
             vars,
         };
+        carry
+            .ready_here(&ctx, &carried.conversation, Some(&carried))
+            .map_err(Stop::Failed)?;
         let check = Check::Placing {
             harness: harness_id.clone(),
         };
@@ -2087,14 +2164,26 @@ impl Run<'_> {
         *step = Step::Placing;
         self.stop_if_cancelled()?;
         self.tell(Step::Placing, StepState::Started, None, None);
-        let (project_root, folder) =
-            folder_here(&origin, view.worktree.as_deref(), project, &repo, &checkout);
+        let (project_root, folder) = folder_here(
+            &origin,
+            view.worktree.as_deref(),
+            project,
+            &repo,
+            &checkout,
+            true,
+        );
         let target = Target {
             project_root: project_root.clone(),
             folder: folder.clone(),
             home: self.inner.home.clone(),
             platform: Platform::current(),
             agreed,
+        };
+        let (state_dir, vars) = self.ctx();
+        let ctx = CarryCtx {
+            account_dir: &self.account_dir,
+            state_dir: &state_dir,
+            vars,
         };
         let placed = carry
             .place(&ctx, &carried, &origin, &target, &mut |_| Ok(()))
@@ -2159,7 +2248,8 @@ impl Run<'_> {
             Err(reason) => return Err(Stop::Unsure(reason, carrying.home, Box::new(continued))),
         }
         self.tell(Step::Home, StepState::Done, None, None);
-        self.inner.claimed(&self.account_dir, &placed);
+        self.inner
+            .claimed(&self.account_dir, &continued.harness, &placed);
         self.laid = None;
         self.placed = None;
         Ok(continued)
@@ -2270,17 +2360,37 @@ fn below(path: &str, base: &str, platform: Platform) -> Option<Vec<String>> {
     rest.iter().all(|part| part != "..").then_some(rest)
 }
 
+/// The path with links resolved in as much of it as is there, and the rest
+/// joined on as given.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = dunce::canonicalize(at) {
+            return rest.iter().rev().fold(real, |done, part| done.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 /// The project's folder and the session's folder here, for a session that
 /// ran in `origin` with its checkout at `worktree` from the repository's
-/// root, its work now in `checkout`.
+/// root, its work in `checkout`, laid there already or not yet.
 fn folder_here(
     origin: &Origin,
     worktree: Option<&str>,
     project: &Path,
     repo: &Path,
     checkout: &Path,
+    laid: bool,
 ) -> (PathBuf, PathBuf) {
-    let clean = |path: &Path| dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let clean = |path: &Path| resolved(path);
     let in_repo: Vec<String> = clean(project)
         .strip_prefix(clean(repo))
         .map(|rest| {
@@ -2298,8 +2408,11 @@ fn folder_here(
     };
     // A folder is kept only when, with its links resolved, it is still in
     // the checkout: the work laid may hold a link to a folder elsewhere.
+    // Before the work is laid, a folder it brings is not there yet, so it
+    // is kept where it would lie in the checkout; the run asks again once
+    // the work is laid.
     let root = clean(checkout);
-    let inside = |at: &PathBuf| at.is_dir() && clean(at).starts_with(&root);
+    let inside = |at: &PathBuf| (!laid || at.is_dir()) && clean(at).starts_with(&root);
     let project_here = Some(join(checkout, &in_repo))
         .filter(inside)
         .unwrap_or_else(|| checkout.to_path_buf());
