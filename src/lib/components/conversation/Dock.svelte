@@ -581,12 +581,17 @@
     return `Answer ${list} to send`;
   }
 
+  /** Whether Send is offered: always, but for a question answered by its
+      one pick while no words of the user's own are typed. */
+  function offersSend(questions: Question["questions"]): boolean {
+    return !direct(questions) || (own[0] ?? "").trim() !== "";
+  }
+
   /** A question's answers: sending what is picked or typed, where it is
       not answered by picking, and leaving it unanswered. */
   function replies(questions: Question["questions"]): AskChoice[] {
-    const sends = !direct(questions) || (own[0] ?? "").trim() !== "";
     return [
-      ...(sends
+      ...(offersSend(questions)
         ? [
             {
               id: "send",
@@ -904,7 +909,7 @@
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="questions body" onkeydown={(e) => onQuestionKey(e, questions)}>
         <!-- Why Send is dim, for those who cannot reach it while it is. -->
-        <span class="why" id="send-why-{sessionKey}" data-testid="question-send-why">{waitingOn(questions) ?? ""}</span>
+        <span class="why" id="send-why-{sessionKey}" data-testid="question-send-why">{offersSend(questions) ? (waitingOn(questions) ?? "") : ""}</span>
         {#each questions as question, at (at)}
           <div class="question" data-testid="question">
             <p class="ask">

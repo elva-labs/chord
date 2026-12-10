@@ -211,6 +211,13 @@ pub(super) fn form(params: &Value) -> Result<(Vec<Question>, Form), String> {
         let other = Some(format!("{key}{OTHER}"))
             .filter(|other| properties.get(other).is_some_and(|p| p["type"] == "string"));
         let optional = !listed(key) && !other.as_deref().is_some_and(listed);
+        // The window sends picks or words, never both, so a form that
+        // requires both cannot be answered.
+        if listed(key) && other.as_deref().is_some_and(listed) && chooses(property) {
+            return Err(format!(
+                "the question {key:?} requires both a choice and words of the user's own"
+            ));
+        }
         // A question whose choice is required takes no words of the user's
         // own, and one whose own words alone are required takes only those.
         let other = other.filter(|_| !listed(key));
@@ -706,6 +713,15 @@ mod tests {
         );
         let (questions, _) = super::form(&agy_form()).unwrap();
         assert!(questions[0].optional && questions[0].other);
+    }
+
+    #[test]
+    fn a_form_that_requires_both_a_choice_and_own_words_is_not_read() {
+        let mut both = agy_form();
+        both["requestedSchema"]["required"] = json!(["q1", "q1_other"]);
+        assert!(form(&both)
+            .unwrap_err()
+            .contains("requires both a choice and words"));
     }
 
     #[test]

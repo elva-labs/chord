@@ -711,6 +711,27 @@ describe("a question the session's agent waits on", () => {
     expect(why()).toHaveTextContent(/^$/);
   });
 
+  it("gives no reason for Send where a lone question is answered by its pick", async () => {
+    const session = await integrated("Pick a team");
+    sessions.active = session.key;
+    render(Dock, { sessionKey: session.key, agent: "Codex", active: true });
+    fake.startTurn(handleOf(session.key)!);
+    fake.question(handleOf(session.key)!, [
+      {
+        header: "Team",
+        question: "Which team?",
+        options: [
+          { label: "Core", description: null },
+          { label: "Docs", description: null },
+        ],
+        multiple: false,
+      },
+    ]);
+    flushSync();
+    expect(screen.queryByTestId("question-send")).toBeNull();
+    expect(screen.getByTestId("question-send-why")).toHaveTextContent(/^$/);
+  });
+
   it("sends what is given to an optional question as to any other", async () => {
     const { handle, request } = await form();
     await fireEvent.input(screen.getAllByTestId("question-words")[0], { target: { value: "Crash" } });
