@@ -156,22 +156,47 @@ pub fn render(fields: &Json, heading: &str) -> Result<String, String> {
     Ok(format!("{heading}\n{document}"))
 }
 
-/// The commands a harness starts a session with, as the settings show
-/// them.
+/// What a harness runs, as the settings show it: the commands it starts
+/// a session with first, then the arguments a start adds, its checks and
+/// sign-in commands, its hooks file and what its conversation sets in the
+/// environment, where it has each.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commands {
     pub conversation: Option<String>,
     pub terminal: String,
     pub resume: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+    pub prompt: Option<String>,
+    pub version: Option<String>,
+    pub sign_in: Option<String>,
+    pub sign_in_browser: Option<String>,
+    pub status: Option<String>,
+    pub hooks_file: Option<String>,
+    pub env: Option<String>,
 }
 
 impl Commands {
     fn of(manifest: &Manifest) -> Self {
+        let template = |pick: fn(&manifest::Terminal) -> &Option<Vec<String>>| {
+            manifest::template(Some(manifest), pick)
+        };
         Self {
             conversation: manifest.conversation_command(),
             terminal: manifest.terminal_command(),
             resume: manifest.resume_command(),
+            model: template(|terminal| &terminal.model),
+            effort: template(|terminal| &terminal.effort),
+            mode: template(|terminal| &terminal.mode),
+            prompt: template(|terminal| &terminal.prompt),
+            version: Some(manifest.version_command()),
+            sign_in: Some(manifest.sign_in_command()),
+            sign_in_browser: manifest.sign_in_browser_command(),
+            status: manifest.status_command(),
+            hooks_file: manifest.hooks.as_ref().map(|hooks| hooks.file.clone()),
+            env: manifest.env_line(),
         }
     }
 }
@@ -222,6 +247,18 @@ fn file_stem(file: &str) -> Result<&str, String> {
             !stem.is_empty() && !stem.contains(['/', '\\']) && *stem != "." && *stem != ".."
         })
         .ok_or_else(|| format!("{} is not a manifest's file name", code(file)))
+}
+
+/// Refuses `file` at `path` where it is a link or anything but a plain
+/// file: a change or an undo writes only a file that is in the folder
+/// itself. A file that is not there passes.
+fn plain(path: &Path, file: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_file() => Err(format!(
+            "{file} is a link or not a plain file, so Chord does not write it; the user can change it themselves"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Checks `fields`, a manifest's keys, as the file they would be written
@@ -282,6 +319,7 @@ pub fn check(
             ));
         }
         Some(_) => {
+            plain(&path, &file)?;
             let found = manifest::read_one(&path);
             let Some(hash) = found.hash.clone() else {
                 let why = found.manifest.err().unwrap_or_default();
@@ -290,8 +328,11 @@ pub fn check(
             if found.manifest.as_ref().is_ok_and(|was| *was == manifest) {
                 return Err(format!("Nothing to change: {file} is already so."));
             }
-            let text =
-                String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default()).to_string();
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if manifest::hash(&bytes) != hash {
+                return Err(format!("{file} changed while it was read; try again"));
+            }
+            let text = String::from_utf8_lossy(&bytes).to_string();
             let on = manifest::is_on(&manifest::switches(home), &found);
             Some(Previous {
                 text,
@@ -330,10 +371,11 @@ pub fn check(
 /// Writes `text`, checked as `hash`, to `file` in the manifests' folder on
 /// the machine whose home is `home`. A new file, `previous` none, is
 /// created only where no file has that name, and any switch its id still
-/// has is cleared first, so it is off. A change, `previous` the hash of the
-/// file it replaces, is written only over those bytes; its switch stays,
-/// holding the old bytes' hash, so it is off, unless it holds the new
-/// bytes' hash, which is cleared.
+/// has is cleared once it is, so it is off. A change, `previous` the hash
+/// of the file it replaces, is written only over those bytes, and only
+/// where the file is a plain file in the folder, never through a link; its
+/// switch stays, holding the old bytes' hash, so it is off, unless it holds
+/// the new bytes' hash, which is cleared.
 pub fn write(
     home: &Path,
     file: &str,
@@ -359,9 +401,6 @@ pub fn write(
                     dir.display()
                 ));
             }
-            if switches.on.remove(&manifest.id).is_some() {
-                manifest::save_switches(home, &switches)?;
-            }
             use std::io::Write;
             let mut created = std::fs::OpenOptions::new()
                 .write(true)
@@ -377,10 +416,18 @@ pub fn write(
             created
                 .write_all(text.as_bytes())
                 .and_then(|()| created.sync_all())
-                .map_err(|error| format!("could not write {}: {error}", path.display()))
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            if switches.on.remove(&manifest.id).is_some() {
+                if let Err(error) = manifest::save_switches(home, &switches) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(error);
+                }
+            }
+            Ok(())
         }
         Some(previous) => {
             let moved = || format!("{file} changed meanwhile. Nothing was written.");
+            plain(&path, file).map_err(|why| format!("{why}. Nothing was written."))?;
             let bytes = std::fs::read(&path).map_err(|_| moved())?;
             if manifest::hash(&bytes) != previous {
                 return Err(moved());
@@ -390,7 +437,7 @@ pub fn write(
                 switches.on.remove(&manifest.id);
                 manifest::save_switches(home, &switches)?;
             }
-            if crate::hook::write_whole_over(&path, text, Some(&old))? {
+            if crate::hook::write_whole_at(&path, text, Some(&old))? {
                 Ok(())
             } else {
                 Err(moved())
@@ -400,23 +447,33 @@ pub fn write(
 }
 
 /// Takes back a write of `file`, while its bytes still hash as `hash`, the
-/// hash of what was written: an added file is removed, and a changed one
-/// gets back `previous`, the text it had. A file that moved since is left
-/// as it is.
+/// hash of what was written: an added file is removed, with any switch
+/// its id was given meanwhile, and a changed one gets back `previous`, the
+/// text it had, and so is on again where its switch still holds that
+/// text's hash. A file that moved since, or is now a link, is left as it
+/// is.
 pub fn undo(home: &Path, file: &str, hash: &str, previous: Option<&str>) -> Result<(), String> {
-    file_stem(file)?;
+    let stem = file_stem(file)?;
     let path = manifest::folder(home).join(file);
     let moved = || format!("{file} changed since it was written, so it was left as it is");
+    plain(&path, file).map_err(|_| moved())?;
     let bytes = std::fs::read(&path).map_err(|_| moved())?;
     if manifest::hash(&bytes) != hash {
         return Err(moved());
     }
     match previous {
-        None => std::fs::remove_file(&path)
-            .map_err(|error| format!("could not remove {}: {error}", path.display())),
+        None => {
+            std::fs::remove_file(&path)
+                .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+            let mut switches = manifest::switches(home);
+            if switches.on.remove(stem).is_some() {
+                manifest::save_switches(home, &switches)?;
+            }
+            Ok(())
+        }
         Some(text) => {
             let now = String::from_utf8(bytes).map_err(|_| moved())?;
-            if crate::hook::write_whole_over(&path, text, Some(&now))? {
+            if crate::hook::write_whole_at(&path, text, Some(&now))? {
                 Ok(())
             } else {
                 Err(moved())

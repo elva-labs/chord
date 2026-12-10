@@ -539,6 +539,12 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
             code(&id)
         ));
     }
+    if is_device(&id) {
+        return Err(format!(
+            "the id {} is a name Windows keeps for a device, so its file cannot be written there; pick another",
+            code(&id)
+        ));
+    }
     if id != stem {
         return Err(format!(
             "the id {} differs from the file's name; name the file {}",
@@ -1036,6 +1042,17 @@ fn is_id(id: &str) -> bool {
                 && word
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+}
+
+/// Whether `id` is a name Windows keeps for a device, which opens the
+/// device for a file of that name whatever its extension.
+fn is_device(id: &str) -> bool {
+    matches!(id, "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| {
+            id.strip_prefix(prefix).is_some_and(|digit| {
+                digit.len() == 1 && digit != "0" && digit.as_bytes()[0].is_ascii_digit()
+            })
         })
 }
 
@@ -1567,7 +1584,7 @@ pub fn list(
 
 /// The arguments a terminal template of `manifest` adds to a start, as the
 /// settings show them, where it has the template.
-fn template(
+pub(crate) fn template(
     manifest: Option<&Manifest>,
     pick: impl Fn(&Terminal) -> &Option<Vec<String>>,
 ) -> Option<String> {

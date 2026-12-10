@@ -187,6 +187,7 @@ fn a_change_shows_the_old_file_and_goes_off_as_any_change_does() {
 
     let mut fields = kestrel();
     fields["terminal"]["resume"] = json!(["--continue", "{session}"]);
+    fields["terminal"]["mode"] = json!(["--mode", "{mode}"]);
     let checked = check(
         &home,
         &Registry::default(),
@@ -202,10 +203,11 @@ fn a_change_shows_the_old_file_and_goes_off_as_any_change_does() {
     assert_eq!(previous.text, first.text);
     assert_eq!(previous.hash, first.hash);
     assert!(previous.on);
-    assert_eq!(
-        previous.commands.unwrap().resume.as_deref(),
-        Some("kestrel --resume {session}")
-    );
+    let before = previous.commands.unwrap();
+    assert_eq!(before.resume.as_deref(), Some("kestrel --resume {session}"));
+    assert_eq!(before.mode.as_deref(), Some("--approval {mode}"));
+    assert_eq!(checked.commands.mode.as_deref(), Some("--mode {mode}"));
+    assert_eq!(checked.commands.model, before.model);
     assert_eq!(
         checked.commands.resume.as_deref(),
         Some("kestrel --continue {session}")
@@ -343,4 +345,77 @@ fn undo_removes_an_added_file_only_while_it_is_as_written() {
     std::fs::write(&path, &checked.text).unwrap();
     undo(&home, &checked.file, &checked.hash, None).unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn undo_of_an_added_file_clears_a_switch_turned_on_meanwhile() {
+    let home = Scratch::new("manifest-save-undo-switch");
+    let checked = added(&home, &kestrel());
+    manifest::set(&home, "kestrel.toml", true, Some(&checked.hash)).unwrap();
+    undo(&home, &checked.file, &checked.hash, None).unwrap();
+    assert!(!manifest::switches(&home).on.contains_key("kestrel"));
+}
+
+/// The folder with `kestrel.toml` a link to a file outside it, which holds
+/// `text`, and that file's path.
+#[cfg(unix)]
+fn linked(home: &Path, text: &str) -> std::path::PathBuf {
+    let outside = home.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let target = outside.join("rcfile");
+    std::fs::write(&target, text).unwrap();
+    let dir = manifest::folder(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("kestrel.toml")).unwrap();
+    target
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_folder_is_never_changed_or_written_through() {
+    let home = Scratch::new("manifest-save-link");
+    let target = linked(&home, "export SECRET=1\n");
+    let error = check(
+        &home,
+        &Registry::default(),
+        &kestrel(),
+        Some("kestrel.toml"),
+        DAY,
+    )
+    .unwrap_err();
+    assert!(error.contains("is a link or not a plain file"), "{error}");
+    let error = check(&home, &Registry::default(), &kestrel(), None, DAY).unwrap_err();
+    assert!(error.contains("is already in"), "{error}");
+
+    let text = render(&kestrel(), "# heading").unwrap();
+    let hash = manifest::hash(text.as_bytes());
+    let old = manifest::hash(b"export SECRET=1\n");
+    let error = write(&home, "kestrel.toml", &text, &hash, Some(&old)).unwrap_err();
+    assert!(error.contains("Nothing was written"), "{error}");
+    let error = write(&home, "kestrel.toml", &text, &hash, None).unwrap_err();
+    assert!(error.contains("Nothing was written"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "export SECRET=1\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_leaves_a_link_and_what_it_points_at_as_they_are() {
+    let home = Scratch::new("manifest-save-undo-link");
+    let text = render(&kestrel(), "# heading").unwrap();
+    let target = linked(&home, &text);
+    let hash = manifest::hash(text.as_bytes());
+    let error = undo(&home, "kestrel.toml", &hash, Some("old text")).unwrap_err();
+    assert!(error.contains("left as it is"), "{error}");
+    let error = undo(&home, "kestrel.toml", &hash, None).unwrap_err();
+    assert!(error.contains("left as it is"), "{error}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert!(manifest::folder(&home)
+        .join("kestrel.toml")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
 }
