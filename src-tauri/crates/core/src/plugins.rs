@@ -271,6 +271,10 @@ pub struct Action {
     pub help: Option<String>,
 }
 
+/// A plugin that hears a command: whether it tells sessions, where its
+/// input goes, and which parts of the line it hears.
+type Listener = (Key, bool, Arc<Mutex<ChildStdin>>, Vec<usize>);
+
 /// The most an action's dialog title may hold, in characters.
 const ACTION_TITLE_MOST: usize = 60;
 
@@ -5107,7 +5111,7 @@ impl Inner {
             (session, pty.project.clone(), cwd)
         };
         let parts = command_parts(ran.command);
-        let listening: Vec<(Key, bool, Arc<Mutex<ChildStdin>>, Vec<usize>)> = {
+        let listening: Vec<Listener> = {
             let running = self.running.lock().expect("plugins lock");
             running
                 .iter()
@@ -9261,8 +9265,9 @@ commands = ["gh pr create"]
             .contains_key(&(added.id.clone(), "watch".to_string())));
         plugins.remove(&added.id).unwrap();
         assert!(plugins.inner.heard_from.lock().unwrap().is_empty());
-        let on_disk = std::fs::read_to_string(crate::home::dir(&home).join("plugins").join(HEARD_FILE))
-            .unwrap();
+        let on_disk =
+            std::fs::read_to_string(crate::home::dir(&home).join("plugins").join(HEARD_FILE))
+                .unwrap();
         assert_eq!(on_disk, "[]");
     }
 
@@ -9274,7 +9279,10 @@ commands = ["gh pr create"]
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         assert!(plugins.inner.may_tell(&key, "s-1", at(0)));
-        assert!(!plugins.inner.may_tell(&key, "s-1", at(9)), "within the gap");
+        assert!(
+            !plugins.inner.may_tell(&key, "s-1", at(9)),
+            "within the gap"
+        );
         // Another session, and another plugin, count apart.
         assert!(plugins.inner.may_tell(&key, "s-2", at(9)));
         let other: Key = ("src".to_string(), "other".to_string());
@@ -9282,7 +9290,9 @@ commands = ["gh pr create"]
         for n in 1..TELL_MOST as u64 {
             assert!(plugins.inner.may_tell(&key, "s-1", at(n * 10)), "line {n}");
         }
-        assert!(!plugins.inner.may_tell(&key, "s-1", at(TELL_MOST as u64 * 10)));
+        assert!(!plugins
+            .inner
+            .may_tell(&key, "s-1", at(TELL_MOST as u64 * 10)));
         // An hour after the first, its place is free again.
         assert!(plugins.inner.may_tell(&key, "s-1", at(60 * 60)));
         assert!(!plugins.inner.may_tell(&key, "s-1", at(60 * 60 + 5)));
@@ -9392,7 +9402,9 @@ commands = ["gh pr create"]
         assert_eq!(told[0]["icon"], "watch");
         assert_eq!(told[0]["word"], "check failed");
         assert_eq!(told[1]["word"], serde_json::Value::Null);
-        plugins.inner.marked("src", "github", &serde_json::json!({ "session": "s-1" }));
+        plugins
+            .inner
+            .marked("src", "github", &serde_json::json!({ "session": "s-1" }));
         assert_eq!(marks()[2]["icon"], serde_json::Value::Null);
         assert_eq!(marks()[2]["word"], serde_json::Value::Null);
     }
