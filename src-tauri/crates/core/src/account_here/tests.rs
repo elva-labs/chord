@@ -939,6 +939,43 @@ fn a_sign_in_that_ran_out_stops_the_sync_and_says_so() {
 }
 
 #[test]
+fn a_removal_another_call_heard_first_stops_the_sync_and_says_so() {
+    let world = World::new(true);
+    world.running();
+    world.server.state().removed.insert(id(2));
+    // The runner's read of the feed is answered only once the version
+    // announcement has heard the refusal and dropped the session, so the
+    // runner hears that the session changed under its call.
+    let store = world.store.clone();
+    world.server.hook(move |sent| {
+        if sent.path().starts_with("/v1/changes") {
+            for _ in 0..3_000 {
+                if store
+                    .load()
+                    .unwrap()
+                    .is_none_or(|record| record.tokens().is_none())
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+    world.clock.advance(60_000);
+    world.here.focused();
+    world.here.inner().watch();
+    until("stopped", || world.here.inner().runner().is_none());
+    assert_eq!(
+        world.here.overview().sync,
+        SyncView::Stopped {
+            reason: Some(Reason::Removed),
+            error: Some("this machine was removed from the account".into()),
+        }
+    );
+    until("the settings let go", || world.settings.listening() == 0);
+}
+
+#[test]
 fn every_overview_carries_a_higher_number_than_the_one_before() {
     let world = World::new(true);
     world.here.inner().watch();
