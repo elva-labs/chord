@@ -174,8 +174,8 @@ session and an in-Chord one on the same account show the same figures,
 and the newest wins whoever read them. A share is rounded, and reads 100%
 only when the window is used up.
 
-A window near its end, as the harness reads it, or from 80% used where the
-harness gives no reading, takes the theme's warning tone in a heavier weight.
+A window from 80% used, whatever the harness reads, or near its end below
+that where the harness says warning, takes the theme's warning tone in a heavier weight.
 One used up takes the error tone and says when it resets. A window whose
 reset time has passed reads as reset until new figures come. The bar
 shows the figures alone; how old they are is said in the popover and in
