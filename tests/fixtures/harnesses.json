@@ -167,7 +167,8 @@
       "base": ""
     },
     "agentAlias": true,
-    "goalCheck": "{product} checks at each stop"
+    "goalCheck": "{product} checks at each stop",
+    "goalMetChecked": true
   },
   {
     "id": "codex",
@@ -304,7 +305,8 @@
       "base": "config.toml"
     },
     "agentAlias": true,
-    "goalCheck": "{product} checks its own work"
+    "goalCheck": "{product} checks its own work",
+    "goalMetChecked": false
   },
   {
     "id": "antigravity",
@@ -425,6 +427,7 @@
       "base": ""
     },
     "agentAlias": false,
-    "goalCheck": ""
+    "goalCheck": "",
+    "goalMetChecked": false
   }
 ]

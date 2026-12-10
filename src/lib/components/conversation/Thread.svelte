@@ -23,7 +23,7 @@
   import Started from "./Started.svelte";
   import ReviewCard from "./ReviewCard.svelte";
   import type { ReviewTarget } from "$lib/core";
-  import { checksSaid, lineSaid, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -204,6 +204,13 @@
     const next = new Set(checksOpen);
     if (!next.delete(id)) next.add(id);
     checksOpen = next;
+  }
+  /** The lines Chord sent shown whole, by check line and place in it. */
+  let sentOpen = $state(new Set<string>());
+  function toggleSent(id: string) {
+    const next = new Set(sentOpen);
+    if (!next.delete(id)) next.add(id);
+    sentOpen = next;
   }
 
 
@@ -1530,6 +1537,24 @@
       <ol data-testid="goal-checks-list">
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
+          {#if check.sent !== null}
+            {@const line = sentFolded(check.sent)}
+            {@const whole = sentOpen.has(`${group.id}:${at}`)}
+            <li data-testid="goal-check-sent">
+              <span></span><span class="sent"
+                >Chord sent{#if !whole}: <q><Plain text={line.folded} /></q>{/if}{#if line.more}<button
+                    class="link"
+                    tabindex="-1"
+                    data-thread-item
+                    onclick={() => toggleSent(`${group.id}:${at}`)}
+                    aria-expanded={whole}
+                    data-testid="goal-check-sent-more">{whole ? "Less" : "More"}</button
+                  >{/if}{#if whole}<span class="whole" data-testid="goal-check-sent-whole"
+                    ><Sent text={check.sent.trim()} mentions={[]} find="" /></span
+                  >{/if}</span
+              >
+            </li>
+          {/if}
         {/each}
       </ol>
     {/if}
@@ -2552,6 +2577,20 @@
   .chk li q {
     quotes: none;
     color: var(--ink);
+  }
+
+  .chk li .sent {
+    color: var(--ink-3);
+  }
+
+  .chk li .sent q {
+    color: var(--ink-2);
+  }
+
+  .chk li .sent .whole {
+    display: block;
+    margin-top: 3px;
+    color: var(--ink-2);
   }
 
   .divider .undo {

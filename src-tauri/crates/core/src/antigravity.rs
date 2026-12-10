@@ -396,6 +396,7 @@ pub const ANTIGRAVITY_HARNESS: Description = Description {
     profiles: crate::adapter::ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
+    goal_met_checked: false,
     caps: Caps {
         mints_own_id: true,
         resumable: true,
