@@ -2,3 +2,5 @@
 src-tauri/crates/core/fixtures/** text eol=lf
 # The Grok page's toml block is compared byte for byte with its fixture.
 docs/grok.md text eol=lf
+# The manifest page's least manifest is loaded by the core's tests.
+docs/manifests.md text eol=lf

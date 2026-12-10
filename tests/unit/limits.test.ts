@@ -145,13 +145,16 @@ describe("what a report says", () => {
     expect(shownPercent(-0.2)).toBe(0);
   });
 
-  it("takes the agent's reading of how near its end a window is, else 80% and over", () => {
+  it("warns from 80% whatever the agent reads, and below it where the agent says warning", () => {
     expect(toneOf(window({ kind: "session", percent: 79.9 }))).toBe("normal");
     expect(toneOf(window({ kind: "session", percent: 80 }))).toBe("warn");
-    // The agent's own reading stands over the share.
-    expect(toneOf(window({ kind: "session", percent: 90, severity: "normal" }))).toBe("normal");
+    // Reads with and without a severity give one tone at one share.
+    expect(toneOf(window({ kind: "session", percent: 83, severity: "normal" }))).toBe("warn");
+    expect(toneOf(window({ kind: "session", percent: 83, severity: null }))).toBe("warn");
+    expect(toneOf(window({ kind: "session", percent: 40, severity: "normal" }))).toBe("normal");
     expect(toneOf(window({ kind: "session", percent: 40, severity: "warning" }))).toBe("warn");
     expect(toneOf(window({ kind: "session", percent: 97, severity: "reached" }))).toBe("error");
+    expect(toneOf(window({ kind: "session", percent: 50, severity: "reached" }))).toBe("error");
     // At 100% it is at its end whatever the agent reads.
     expect(toneOf(window({ kind: "session", percent: 100, severity: "normal" }))).toBe("error");
     expect(toneOf(window({ kind: "session", percent: 100 }))).toBe("error");
@@ -176,10 +179,14 @@ describe("what a report says", () => {
     expect(
       pick([window({ kind: "session", percent: 11 }), window({ kind: "weekly", percent: 34 }), window({ kind: "weeklyScoped", model: "Fable", percent: 52 })]),
     ).toBe("weeklyScoped");
-    // A window the agent reads as near its end beats a fuller one it does not.
+    // A window the agent reads as near its end beats a fuller one below 80%.
+    expect(
+      pick([window({ kind: "session", percent: 60, severity: "warning" }), window({ kind: "weekly", percent: 70, severity: "normal" })]),
+    ).toBe("session");
+    // Of two that warn, the fuller one stands.
     expect(
       pick([window({ kind: "session", percent: 60, severity: "warning" }), window({ kind: "weekly", percent: 85, severity: "normal" })]),
-    ).toBe("session");
+    ).toBe("weekly");
     // Reached beats near; level shares go to the first.
     expect(pick([window({ kind: "session", percent: 92 }), window({ kind: "weekly", percent: 100 })])).toBe("weekly");
     expect(pick([window({ kind: "session", percent: 40 }), window({ kind: "weekly", percent: 40 })])).toBe("session");
