@@ -171,9 +171,7 @@ impl fmt::Display for Error {
             Error::KeyNotKept => f.write_str(
                 "signing out would delete an account key that has not been kept anywhere else",
             ),
-            Error::OtherAccount => {
-                f.write_str("the sign-in was for another account than this machine's")
-            }
+            Error::OtherAccount => f.write_str("the sign-in was not for this machine's account"),
         }
     }
 }
@@ -198,9 +196,9 @@ pub struct SignInOptions {
     pub device_token: Option<Zeroizing<String>>,
     /// The account the sign-in must name, sent to the issuer as
     /// `only_account`, which then creates no account for a GitHub user who
-    /// has none and answers `no_account`. Either answer, or one that names
-    /// another account, is [`Error::OtherAccount`], and nothing is kept of
-    /// it.
+    /// has none and answers `no_account`. That answer, or a sign-in that
+    /// names another account, is [`Error::OtherAccount`], and nothing is
+    /// kept of it.
     pub only_account: Option<Id>,
 }
 
