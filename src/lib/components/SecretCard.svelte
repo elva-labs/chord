@@ -150,8 +150,8 @@
       {#if host !== null}<b class="warn" data-testid="secret-remote">This session runs on {host}.</b> Giving it sends the
         value there over SSH, where Chord holds it in memory until the session ends or you forget it.{:else}Chord holds it
         in memory for this session, until you forget it or the session ends.{/if}
-      <Plain text={who} /> can run commands with it through Chord, asking you first wherever it asks before shell
-      commands, and never sees the value.
+      <Plain text={who} /> can run commands with it through Chord, asking you first if it asks before using Chord's
+      tools, and never sees the value.
     </p>
   </div>
   {#snippet actions()}

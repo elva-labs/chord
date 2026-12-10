@@ -1641,10 +1641,14 @@ ends after ten minutes, and the agent is told it timed out and to say it
 can ask again when the user is ready; a value typed after that is not kept.
 
 The agent uses a secret with `secret_run`, which takes a command and the
-names it needs. Chord shows no card of its own for a run. The harness asks before each run as its permission rules
-say for a tool that runs a command, so in a mode that asks before shell
-commands the user is asked for every run, and in one that asks for nothing
-nobody is (see [hooks](../hooks.md)). The core runs the command through the
+names it needs. Chord shows no card of its own for a run. The harness asks
+before each run as its permission rules say for Chord's `secret_run` tool,
+which can differ from its rules for its own shell commands: in Claude Code,
+`mcp__chord__secret_run` or `mcp__chord__*` among the allowed tools means
+runs are never asked while Bash still is. In a mode that asks for nothing,
+nobody is asked (see [hooks](../hooks.md)). That ask is the harness's, in
+front of its own tool call: a process under the session's harness can call
+Chord's channel itself, without being asked. The core runs the command through the
 user's shell in the session's folder, with the user's login environment, no
 input, and a timeout of two minutes unless the call asks for up to ten. The
 command runs outside any sandbox the harness keeps its own shell commands

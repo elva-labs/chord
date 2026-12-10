@@ -133,7 +133,7 @@ test.describe("an ask in an integrated session", () => {
     await expect(page.getByTestId("secret-name")).toHaveText("DB_PASSWORD");
     await expect(page.getByTestId("secret-why")).toHaveText(WHY);
     await expect(page.getByTestId("secret-note")).toContainText("Chord holds it in memory for this session");
-    await expect(page.getByTestId("secret-note")).toContainText("asking you first wherever it asks before shell commands");
+    await expect(page.getByTestId("secret-note")).toContainText("asking you first if it asks before using Chord's tools");
 
     // In the agent pane, standing over the composer.
     const pane = await box(page.locator(AGENT));
