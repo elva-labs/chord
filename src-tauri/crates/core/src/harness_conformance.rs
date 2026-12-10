@@ -1144,12 +1144,16 @@ fn a_manifest_harness_keeps_the_contract() {
         {
             complaints.extend(about(id, commands(&registry)));
             // The built-in harnesses' conversations are played by the test
-            // above; only the manifest's is played here.
+            // above; only the manifest's is played here. Grok's is played
+            // by an agent that offers no mode, as Grok's offers none.
             complaints.extend(about(
                 id,
                 conversations(
                     &registry,
-                    |harness| harness.source().and_then(|_| stand_in(harness)),
+                    |harness| match harness.id() {
+                        "grok" => Some(crate::acp::stand_in::one_turn_without_modes as StandIn),
+                        _ => harness.source().and_then(|_| stand_in(harness)),
+                    },
                     PATIENCE,
                 ),
             ));

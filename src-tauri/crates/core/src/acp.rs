@@ -188,6 +188,10 @@ pub struct Profile {
     /// The harness's mode table: the agent's modes Chord knows, which of
     /// them it starts and switches to, and in what words.
     pub modes: &'static [PermissionMode],
+    /// The agent offers no mode, and the arguments it is started with hold
+    /// it in the table's asks-first mode, so that is the mode it is taken
+    /// to be in.
+    pub modeless: bool,
     /// The mode the agent's own terminal starts a conversation in when
     /// none is named, as the user's settings under the home give it, where
     /// the agent's ACP server opens in another whatever those settings
@@ -890,18 +894,21 @@ impl AcpDriver {
     /// not hold, ends the start, naming both. Where the mode it is to be on
     /// came from the user's settings, the session goes on in the agent's
     /// own unasked, as the agent's terminal would where it cannot be put
-    /// in that mode.
+    /// in that mode. So does one to be in the asks-first mode where the
+    /// agent offers no mode at all, since none of its modes asks sooner.
     fn opened_mode(&mut self, out: &mut Reading) -> bool {
         let refused = self.mode_refused.take();
         let Some(wanted) = self.mode_for_agent() else {
             return true;
         };
-        let current = self.config.current(Setting::Mode);
+        let current = self.current_mode();
         let from_settings = std::mem::take(&mut self.mode_from_settings);
         if current.as_deref() == Some(wanted.as_str()) {
             return true;
         }
-        if from_settings && self.held_by_mode().is_none() {
+        let asks_first = table(self.profile, &wanted).is_some_and(|mode| mode.asks_first);
+        let unoffered = self.config.mode.is_none() && asks_first;
+        if (from_settings || unoffered) && self.held_by_mode().is_none() {
             self.wanted_mode = None;
             return true;
         }
@@ -945,6 +952,19 @@ impl AcpDriver {
                 false
             }
         }
+    }
+
+    /// The mode the agent is on: the one it says, else, for a profile whose
+    /// agent offers none, the table's asks-first mode.
+    fn current_mode(&self) -> Option<String> {
+        self.config.current(Setting::Mode).or_else(|| {
+            self.profile
+                .modes
+                .iter()
+                .find(|mode| mode.asks_first)
+                .filter(|_| self.profile.modeless && self.config.mode.is_none())
+                .map(|mode| mode.id.to_string())
+        })
     }
 
     /// The mode the agent is to be on: the one that holds reading only
@@ -1089,7 +1109,7 @@ impl AcpDriver {
     /// or is put back in; else the agent's own, where it is one of the
     /// table's; unknown otherwise.
     fn told_mode(&self) -> Option<String> {
-        let current = self.config.current(Setting::Mode)?;
+        let current = self.current_mode()?;
         if self.held_by_mode().is_some() {
             return self.wanted_mode.clone();
         }

@@ -170,6 +170,8 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         (&FULL.replace("from = \"none\"", "from = \"usage\""), "kestrel", "`limits.from` is `usage`"),
         (&FULL.replace("new = []", "new = [\"-s\", \"{session}\"]"), "kestrel", "mints its own ids"),
         (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"look\""), "kestrel", "`look`, which is not among the modes"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"plan\"\nmodes = false"), "kestrel", "`conversation.modes` is false"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "modes = \"none\""), "kestrel", "`conversation.modes` is not true or false"),
         (&FULL.replace("standing = 2", "standing = 7"), "kestrel", "`modes[1].standing` is 7, which is not from 0 to 5"),
         (&FULL.replace("asks_first = true", "asks_first = false"), "kestrel", "0 modes say `asks_first`"),
         (&FULL.replace("mode = [\"--permission-mode\", \"{mode}\"]\n", ""), "kestrel", "`terminal.mode` is missing"),
@@ -617,7 +619,10 @@ fn the_grok_example_loads_turns_on_and_is_offered() {
         panic!("{listed:#?}")
     };
     assert_eq!(grok.error, None);
-    assert_eq!(grok.conversation.as_deref(), Some("grok agent stdio"));
+    assert_eq!(
+        grok.conversation.as_deref(),
+        Some("grok --permission-mode default agent stdio")
+    );
     assert_eq!(grok.terminal.as_deref(), Some("grok"));
     assert_eq!(grok.resume.as_deref(), Some("grok -r {session}"));
     assert_eq!(grok.version.as_deref(), Some("grok --version"));
@@ -646,10 +651,7 @@ fn the_grok_example_loads_turns_on_and_is_offered() {
         modes,
         [
             ("default", 1, true, true),
-            ("acceptEdits", 2, true, true),
-            ("plan", 0, true, false),
             ("auto", 4, true, true),
-            ("dontAsk", 1, true, true),
             ("bypassPermissions", 5, false, false),
         ]
     );

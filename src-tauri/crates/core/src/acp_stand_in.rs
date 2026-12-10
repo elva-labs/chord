@@ -204,6 +204,26 @@ pub(crate) fn one_turn(
     binary: &str,
     given: &crate::harness_conformance::Given,
 ) -> HashMap<String, String> {
+    played(dir, binary, given, true)
+}
+
+/// The same conversation, played by an agent that offers no mode at all,
+/// as Grok Build's ACP agent offers none: it says no modes and no mode
+/// option, and is put in no mode, whatever it was given.
+pub(crate) fn one_turn_without_modes(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+) -> HashMap<String, String> {
+    played(dir, binary, given, false)
+}
+
+fn played(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+    modes: bool,
+) -> HashMap<String, String> {
     let opens = match given.resume {
         None => r#"expect "method":"session/new""#.to_string(),
         Some(_) => [
@@ -241,7 +261,10 @@ pub(crate) fn one_turn(
                 ),
             );
         }
-        options
+        match options.find(r#",{"id":"mode""#) {
+            Some(at) if !modes => format!("{}]", &options[..at]),
+            _ => options,
+        }
     };
     let set = |id: &str, value: &str, then: String| {
         [
@@ -253,11 +276,18 @@ pub(crate) fn one_turn(
         ]
         .join("\n")
     };
+    let said_modes = if modes {
+        format!(
+            r#""modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"#
+        )
+    } else {
+        String::new()
+    };
     let mut scenario = vec![
         handshake(LOAD_ONLY_CAPS),
         opens,
         format!(
-            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}}}"#,
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}",{said_modes}"configOptions":{}}}}}"#,
             offering(opening_model, opening_mode)
         ),
     ];
@@ -266,7 +296,7 @@ pub(crate) fn one_turn(
         now_model = model;
         scenario.push(set("model", model, offering(model, opening_mode)));
     }
-    if given.mode.is_some() {
+    if given.mode.is_some() && modes {
         scenario.push(set("mode", mode, offering(now_model, mode)));
     }
     scenario.extend([

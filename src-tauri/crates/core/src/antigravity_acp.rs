@@ -58,6 +58,7 @@ pub static ANTIGRAVITY: Profile = Profile {
         tier: Some(&["antigravity", "tier"]),
     },
     modes: crate::antigravity::ANTIGRAVITY_MODES,
+    modeless: false,
     settings_mode: Some(crate::antigravity::user_mode),
     reads_only: ReadsOnly::Mode("plan"),
     asks_commands: &["default", "accept-edits"],
