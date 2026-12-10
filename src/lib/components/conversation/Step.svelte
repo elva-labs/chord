@@ -525,6 +525,20 @@
     color: var(--del);
   }
 
+  /* A hidden value's pill sits in the output's lines as a word does, on
+     their baseline. */
+  .output :global(.secret-pill) {
+    display: inline;
+    padding-block: 2px;
+    line-height: inherit;
+  }
+
+  .output :global(.secret-pill svg) {
+    display: inline-block;
+    margin-right: 3px;
+    vertical-align: -1px;
+  }
+
   .thinking {
     color: var(--ink-2);
     font-size: var(--conv-small);

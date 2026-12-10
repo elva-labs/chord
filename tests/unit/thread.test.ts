@@ -35,6 +35,7 @@ import {
   span,
   speaker,
   startedIds,
+  stepInput,
   stepTitle,
   tokens,
   toHear,
@@ -1501,6 +1502,15 @@ describe("Chord's secret tools as steps", () => {
     expect(phraseText(stepTitle(ask))).toBe("Asked for DB_PASSWORD");
     expect(secretsNamed(ask)).toEqual(["DB_PASSWORD"]);
     expect(phraseText(stepTitle(call({ tool: "mcp", name: "mcp__chord__secret_ask", input: {} })))).toBe("Asked for a secret");
+  });
+
+  it("leaves out of the step's input the names its row already says", () => {
+    const env = run({ command: "npm run db:migrate", env: ["DB_PASSWORD"] });
+    expect(stepInput(env, stepTitle(env))).toBeNull();
+    const more = run({ command: "x", env: ["A", "B"], stdin: "C", timeout_s: 30 });
+    expect(stepInput(more, stepTitle(more))).toEqual({ fields: [{ name: "timeout s", value: "30" }] });
+    const ask = call({ tool: "mcp", name: "mcp__chord__secret_ask", input: { name: "DB_PASSWORD", why: "the migration" } });
+    expect(stepInput(ask, stepTitle(ask))).toEqual({ fields: [{ name: "why", value: "the migration" }] });
   });
 
   it("names the secrets of Chord's own calls only", () => {

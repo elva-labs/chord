@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import { tick } from "svelte";
   import { answerSecret, remoteOf, type SecretAsk } from "$lib/secrets.svelte";
-  import { SHORTEST_SECRET } from "$lib/secretText";
+  import { SHORTEST_SECRET, longEnough } from "$lib/secretText";
   import AskCard from "$lib/components/AskCard.svelte";
   import AskChoices, { type AskChoice } from "$lib/components/AskChoices.svelte";
   import SecretPill from "$lib/components/SecretPill.svelte";
@@ -54,7 +54,7 @@
 
   let name = $derived(ask.request.name);
   let host = $derived(remoteOf(ask.request.cwd));
-  let enough = $derived(value.length >= SHORTEST_SECRET);
+  let enough = $derived(longEnough(value));
 
   function give() {
     if (!armed || ask.answering || !enough) return;
@@ -220,6 +220,11 @@
   .show:hover,
   .show:focus-visible {
     color: var(--ink);
+  }
+
+  .show:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 0;
   }
 
   .note {

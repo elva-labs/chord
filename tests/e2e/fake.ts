@@ -653,11 +653,17 @@ export async function installFakeCore(
       const secretsTell = (session: string) =>
         secretsChangedTo?.({ session, names: Object.keys(secretValues[session] ?? {}).sort() });
       // A test makes a session hold a value as a give would, by the
-      // session's id or token.
-      (window as unknown as Record<string, unknown>).__secretHold = (session: string, name: string, value: string) => {
+      // session's id or token; `untold` leaves the window unaware, as
+      // when it missed the change.
+      (window as unknown as Record<string, unknown>).__secretHold = (
+        session: string,
+        name: string,
+        value: string,
+        untold = false,
+      ) => {
         const token = secretToken(session);
         (secretValues[token] ??= {})[name] = value;
-        secretsTell(token);
+        if (!untold) secretsTell(token);
       };
 
       // The embedded browser's tabs, kept the way the Rust model keeps

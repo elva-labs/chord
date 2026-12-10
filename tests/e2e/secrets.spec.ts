@@ -52,17 +52,26 @@ async function ask(page: Page, over: { id?: string; session?: string; cwd?: stri
   );
 }
 
-async function hold(page: Page, session: string, name = "DB_PASSWORD", value = VALUE) {
+async function hold(page: Page, session: string, name = "DB_PASSWORD", value = VALUE, untold = false) {
   await page.evaluate(
-    ([session, name, value]) =>
-      (window as unknown as { __secretHold: (s: string, n: string, v: string) => void }).__secretHold(
-        session,
-        name,
-        value,
+    ([session, name, value, untold]) =>
+      (window as unknown as { __secretHold: (s: string, n: string, v: string, u: boolean) => void }).__secretHold(
+        session as string,
+        name as string,
+        value as string,
+        untold as boolean,
       ),
-    [session, name, value],
+    [session, name, value, untold] as const,
   );
 }
+
+/** The composer's text and selection. */
+const selection = (field: Locator) =>
+  field.evaluate((area: HTMLTextAreaElement) => ({
+    value: area.value,
+    start: area.selectionStart,
+    end: area.selectionEnd,
+  }));
 
 /** Nothing on the page holds the value: not its markup, nor a field. */
 async function valueNowhere(page: Page) {
@@ -145,6 +154,9 @@ test.describe("an ask in an integrated session", () => {
     await expect(field).toHaveAttribute("type", "password");
 
     await field.fill("abc");
+    await expect(page.getByTestId("secret-give")).toBeDisabled();
+    // Two emoji are two characters, as the core counts them.
+    await field.fill("🔑🔑");
     await expect(page.getByTestId("secret-give")).toBeDisabled();
     await field.fill(VALUE);
     await expect(page.getByTestId("secret-give")).toBeEnabled();
@@ -256,6 +268,105 @@ test.describe("an ask in an integrated session", () => {
     expect((await sent(page)).some((text) => text.includes(VALUE))).toBe(false);
   });
 
+  test("checks a message with the core even when the window knows of no secret", async ({ page }) => {
+    await hold(page, "int-1", "DB_PASSWORD", VALUE, true);
+    await expect(page.getByTestId("session-secrets")).toHaveCount(0);
+    const field = page.getByTestId("composer-input");
+    await field.fill(`try ${VALUE} again`);
+    await field.press("Enter");
+    await expect.poll(() => sent(page)).toContain("try {{secret:DB_PASSWORD}} again");
+    expect((await sent(page)).some((text) => text.includes(VALUE))).toBe(false);
+  });
+
+  test("keeps the caret out of a placeholder in the composer", async ({ page }) => {
+    // "a " is 0-2, the placeholder 2-24, " b" 24-26.
+    const text = "a {{secret:DB_PASSWORD}} b";
+    const field = page.getByTestId("composer-input");
+    await field.fill(text);
+    const pill = page.getByTestId("composer-secret");
+    await expect(pill).toBeVisible();
+    await field.press("Home");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 2, end: 2 });
+    // One key steps over it, either way, and no key stops inside it.
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 24, end: 24 });
+    await page.keyboard.press("ArrowLeft");
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 2, end: 2 });
+    for (let step = 0; step < 4; step++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.type("Z");
+    await expect(field).toHaveValue("a {{secret:DB_PASSWORD}} bZ");
+
+    // A click inside it puts the caret at its nearer edge.
+    await field.fill(text);
+    const at = await box(pill);
+    await page.mouse.click(at.x + 6, at.y + at.height / 2);
+    await expect.poll(async () => (await selection(field)).start).toBe(2);
+    await page.mouse.click(at.x + at.width - 4, at.y + at.height / 2);
+    await expect.poll(async () => (await selection(field)).start).toBe(24);
+  });
+
+  test("takes a placeholder out whole with Backspace and Delete", async ({ page }) => {
+    const text = "a {{secret:DB_PASSWORD}} b";
+    const field = page.getByTestId("composer-input");
+    await field.fill(text);
+    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(24, 24));
+    await page.keyboard.press("Backspace");
+    await expect(field).toHaveValue("a  b");
+    await expect(page.getByTestId("composer-secret")).toHaveCount(0);
+
+    await field.fill(text);
+    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(2, 2));
+    await page.keyboard.press("Delete");
+    await expect(field).toHaveValue("a  b");
+
+    // Undo brings it back whole.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(text);
+
+    // A deletion the browser reaches into it with takes the rest too.
+    await field.fill(text);
+    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(25, 25));
+    await page.keyboard.press("Alt+Backspace");
+    await expect
+      .poll(async () => {
+        const { value } = await selection(field);
+        return /[{}]/.test(value.replace("{{secret:DB_PASSWORD}}", ""));
+      })
+      .toBe(false);
+  });
+
+  test("takes a placeholder whole into a selection that cuts into it", async ({ page }) => {
+    const text = "a {{secret:DB_PASSWORD}} b";
+    const field = page.getByTestId("composer-input");
+    await field.fill(text);
+    await field.press("Home");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Shift+ArrowRight");
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 0, end: 24 });
+    // Shrinking back lets it go whole.
+    await page.keyboard.press("Shift+ArrowLeft");
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 0, end: 2 });
+
+    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(5, 12));
+    await expect.poll(() => selection(field)).toEqual({ value: text, start: 2, end: 24 });
+    await page.keyboard.type("x");
+    await expect(field).toHaveValue("a x b");
+
+    // A drag from inside it out takes it whole.
+    await field.fill(text);
+    const at = await box(page.getByTestId("composer-secret"));
+    const fieldAt = await box(field);
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(fieldAt.x + fieldAt.width - 4, at.y + at.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await selection(field)).start).toBe(2);
+    await expect.poll(async () => (await selection(field)).end).toBe(26);
+  });
+
   test("forgets a secret from the palette", async ({ page }) => {
     await hold(page, "int-1");
     await expect(page.getByTestId("session-secrets")).toBeVisible();
@@ -315,6 +426,47 @@ test.describe("the session menu's secrets", () => {
     });
   }
 
+  test("flips the submenu left at the window's right edge, and keeps it inside a short window", async ({ page }) => {
+    await page.setViewportSize({ width: 700, height: 420 });
+    await integrated(page);
+    const names = ["A_KEY", "B_KEY", "C_KEY", "D_KEY", "E_KEY", "F_KEY", "G_KEY", "H_KEY", "I_KEY"];
+    for (const name of names) await hold(page, "int-1", name, `value-of-${name.toLowerCase()}`);
+    await expect(page.getByTestId("session-secrets")).toHaveAttribute("title", /Holds 9 secrets/);
+
+    await page.getByTestId("session-row").first().click({ button: "right" });
+    await page.getByTestId("session-menu-secrets").hover();
+    const sub = page.getByTestId("session-submenu");
+    await expect(sub).toBeVisible();
+    // Taller than the room under its item: held inside the window.
+    let subAt = await box(sub);
+    let menuAt = await box(page.getByTestId("session-menu"));
+    expect(subAt.height).toBeGreaterThan(420 - (await box(page.getByTestId("session-menu-secrets"))).y);
+    expect(subAt.x).toBeGreaterThanOrEqual(menuAt.x + menuAt.width - 1);
+    expect(subAt.y).toBeGreaterThanOrEqual(0);
+    expect(subAt.y + subAt.height).toBeLessThanOrEqual(420);
+
+    // A menu at the window's right edge goes no further than the rows
+    // reach in any layout, so the test stands it there: the submenu goes
+    // on its left.
+    await page.getByTestId("session-menu").evaluate((menu: HTMLElement) => {
+      menu.style.left = `${innerWidth - menu.offsetWidth - 8}px`;
+    });
+    await expect
+      .poll(async () => {
+        const [menu, at] = [await box(page.getByTestId("session-menu")), await box(sub)];
+        return at.x + at.width <= menu.x + 1;
+      })
+      .toBe(true);
+    subAt = await box(sub);
+    menuAt = await box(page.getByTestId("session-menu"));
+    expect(menuAt.x + menuAt.width + subAt.width).toBeGreaterThan(700);
+    expect(subAt.x).toBeGreaterThanOrEqual(0);
+    expect(subAt.y).toBeGreaterThanOrEqual(0);
+    expect(subAt.y + subAt.height).toBeLessThanOrEqual(420);
+    await expect(sub.getByRole("menuitem")).toHaveCount(names.length);
+    await expect(page.getByTestId("session-menu-forget-I_KEY")).toBeInViewport({ ratio: 1 });
+  });
+
   test("walks the submenu with the keyboard", async ({ page }) => {
     await integrated(page);
     await hold(page, "int-1");
@@ -363,12 +515,24 @@ test.describe("an ask in a terminal session", () => {
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute("data-place", "over");
     await expect(page.getByTestId("secret-session")).toBeVisible();
-    const at = await box(card);
-    const viewport = page.viewportSize()!;
-    expect(at.x).toBeGreaterThan(0);
-    expect(at.x + at.width).toBeLessThan(viewport.width);
-    expect(at.y + at.height).toBeLessThan(viewport.height);
-    expect(Math.abs(at.x + at.width / 2 - viewport.width / 2)).toBeLessThan(2);
+    // Whole inside the agent pane, low in its middle, at full height and
+    // in a short window.
+    for (const height of [900, 500]) {
+      await page.setViewportSize({ width: 1440, height });
+      await expect
+        .poll(async () => {
+          const pane = await box(page.locator(AGENT));
+          const at = await box(card);
+          return (
+            at.x >= pane.x &&
+            at.x + at.width <= pane.x + pane.width &&
+            at.y >= pane.y &&
+            at.y + at.height <= pane.y + pane.height - 8 &&
+            Math.abs(at.x + at.width / 2 - (pane.x + pane.width / 2)) < 2
+          );
+        })
+        .toBe(true);
+    }
 
     await page.waitForTimeout(SETTLE);
     await page.getByTestId("secret-field").fill(VALUE);

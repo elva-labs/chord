@@ -1338,8 +1338,16 @@ export function stepInput(part: ToolCall, title: Phrase): StepInput {
   const record = value as Record<string, unknown>;
   if (part.tool === "command" && typeof record.command === "string") return { command: record.command };
   const said = new Set([inputPath(value), title.object].filter((known) => known !== null));
+  const named = new Set((title.secrets ?? []).flatMap((use) => use.names));
+  const namesSaid = (field: unknown) => {
+    const listed = Array.isArray(field) ? field : [field];
+    return named.size > 0 && listed.length > 0 && listed.every((name) => typeof name === "string" && named.has(name));
+  };
   const fields = Object.entries(record)
-    .filter(([, field]) => field !== null && field !== undefined && field !== "" && !said.has(field as string))
+    .filter(
+      ([, field]) =>
+        field !== null && field !== undefined && field !== "" && !said.has(field as string) && !namesSaid(field),
+    )
     .map(([name, field]) => ({
       name: name.replace(/_/g, " "),
       value: typeof field === "string" ? field : JSON.stringify(field, null, 2),
