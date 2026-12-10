@@ -121,6 +121,7 @@ pub mod manifest;
 pub mod manifest_harness;
 mod manifest_hooks;
 mod manifest_records;
+pub mod manifest_save;
 pub mod mcp;
 pub mod media_copies;
 pub mod migrate;

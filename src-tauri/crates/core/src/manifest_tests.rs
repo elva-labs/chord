@@ -167,6 +167,8 @@ fn a_manifest_that_does_not_read_says_what_is_wrong() {
         ("id = \"wren\n", "wren", "not valid TOML on line 1"),
         (TERMINAL_ONLY, "other", "differs from the file's name"),
         (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"Wren\"\nproduct"), "Wren", "is not lowercase"),
+        (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"nul\"\nproduct"), "nul", "a name Windows keeps for a device"),
+        (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"com1\"\nproduct"), "com1", "a name Windows keeps for a device"),
         (&format!("{TERMINAL_ONLY}\ncolour = \"red\""), "wren", "colour` is not a key Chord knows"),
         (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"/bin/wren\""), "wren", "is not a program's name"),
         (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"wren;rm\""), "wren", "is not a program's name"),

@@ -471,6 +471,19 @@ function workbenchPhrase(
     }
     case "styles_write":
       return say("Writing Chord's stylesheet", "Wrote Chord's stylesheet", "write Chord's stylesheet");
+    case "harness_save": {
+      const manifest = (input as Record<string, unknown> | null)?.manifest;
+      const id = field(manifest, "id");
+      const changing = field(input, "replaces") !== null;
+      if (id === null) {
+        return changing
+          ? say("Changing a harness", "Changed a harness", "change a harness")
+          : say("Adding a harness", "Added a harness", "add a harness");
+      }
+      return changing
+        ? name("Changing the harness", "Changed the harness", "change the harness", shown(id))
+        : name("Adding the harness", "Added the harness", "add the harness", shown(id));
+    }
     case "git_status":
       return say("Checking the git status", "Checked the git status", "check the git status");
     case "git_log":

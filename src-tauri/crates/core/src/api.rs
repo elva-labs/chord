@@ -1615,6 +1615,44 @@ impl Core {
         crate::manifest::set(home, file, on, hash)
     }
 
+    /// Checks a manifest an agent asked to save, as its keys, on this
+    /// machine: the file it would be written to and its text, or why it
+    /// will not do. See the manifest_save module.
+    pub fn manifest_check(
+        &self,
+        fields: &serde_json::Value,
+        replaces: Option<&str>,
+        today: &str,
+    ) -> Result<crate::manifest_save::Checked, String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::check(home, &self.registry, fields, replaces, today)
+    }
+
+    /// Writes a manifest as it was checked: a new file, or a change over
+    /// the file whose hash is `previous`. It is off either way.
+    pub fn manifest_write(
+        &self,
+        file: &str,
+        text: &str,
+        hash: &str,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::write(home, file, text, hash, previous)
+    }
+
+    /// Takes back a manifest written as `hash`: removes it, or puts back
+    /// `previous`, the text it had.
+    pub fn manifest_undo(
+        &self,
+        file: &str,
+        hash: &str,
+        previous: Option<&str>,
+    ) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest_save::undo(home, file, hash, previous)
+    }
+
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
         let adapter = self
             .registry
