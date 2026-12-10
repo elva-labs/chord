@@ -2397,6 +2397,7 @@ mod tests {
 
     /// The sizes told of `pty`, each with the label of the client that
     /// set it.
+    #[cfg(unix)]
     fn sized(lines: &[Value], pty: &str) -> Vec<(u64, u64, String)> {
         events(lines)
             .into_iter()
