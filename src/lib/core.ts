@@ -2267,6 +2267,8 @@ export interface Run {
 export interface RunMember {
   token: string;
   agent: string;
+  /** The harness's id for the session, once known. */
+  session?: string | null;
 }
 
 /** A gate of a run: one of the team's, or one the lead added. */
@@ -2322,6 +2324,14 @@ export interface RunVerdict {
 export interface RunWaiver {
   gate: number;
   reason: string;
+  at: number;
+}
+
+/** The user's allowance of another round of a gate that waited for them,
+    on the plan, or in one folder of the change. */
+export interface RunAllowance {
+  gate: number;
+  folder: string | null;
   at: number;
 }
 
@@ -2393,10 +2403,17 @@ export interface RunGateState {
   /** How many times it asked for changes: to the plan, or to the change
       in the folder it asked most in, which is what its rounds count. */
   asks: number;
-  /** Whether it holds only where it asked as many times as its rounds,
-      on the plan or in every folder it holds in, so it waits for the
-      user, who waives it or sends the lead on. */
+  /** Whether it holds only where it asked as many times as its rounds
+      and the rounds the user allowed past them, on the plan or in every
+      folder it holds in, so it waits for the user, who allows another
+      round or waives it. */
   atLimit: boolean;
+  /** How many rounds the user allowed past its rounds: on the plan, or in
+      the folder it allowed most in. A core from before allowances sends
+      none. */
+  allowed?: number;
+  /** The user's allowances of another round, the earliest first. */
+  allowances?: RunAllowance[];
   /** The line that says why it stands as it does. */
   reason: string;
   verdict: RunVerdict | null;
@@ -2409,7 +2426,7 @@ export interface RunGateState {
   /** How a gate on the change stands in each place it is judged in, how
       many times it asked for changes there, and whether it waits for the
       user there. */
-  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean }[];
+  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean; allowed?: number }[];
 }
 
 /** A team's run as the window reads it. */
@@ -3945,6 +3962,10 @@ export interface Core {
       is what the window showed of the run; the waiver is refused when the
       plan or a change the gate judges moved on from it. */
   runWaive(project: string, token: string, gate: number, reason: string, seen: RunSeen): Promise<RunWaiver>;
+  /** Allows another round of a gate of the run the session `token` is
+      in, in every place it waits for the user in, for `seen`, what the
+      window showed of the run. */
+  runAllowRound(project: string, token: string, gate: number, seen: RunSeen): Promise<RunAllowance[]>;
   /** Something was written to a team's run that can change how its gates
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
@@ -4832,6 +4853,8 @@ const tauriCore: Core = {
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
   runWaive: (project, token, gate, reason, seen) =>
     invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
+  runAllowRound: (project, token, gate, seen) =>
+    invoke<RunAllowance[]>("run_allow_round", { project, token, gate, seen }),
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },
@@ -5447,6 +5470,9 @@ const detachedCore: Core = {
     return null;
   },
   async runWaive() {
+    throw new Error("not connected to Chord's core");
+  },
+  async runAllowRound() {
     throw new Error("not connected to Chord's core");
   },
   async onRunChanged() {

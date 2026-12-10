@@ -2486,6 +2486,58 @@ export async function installFakeCore(
           run.line = open.length === 0 ? count : `${count} · ${open[0].reason}`;
           return waiver;
         },
+        runAllowRound: async (_project: string, token: string, gate: number, seen: unknown) => {
+          const w = window as unknown as {
+            __runs?: Record<string, unknown>;
+            __allowed?: { token: string; gate: number }[];
+            __allowRoundFails?: string;
+          };
+          if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
+          if (w.__allowRoundFails !== undefined) throw new Error(w.__allowRoundFails);
+          type Shown = {
+            plan: { hash: string } | null;
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
+          };
+          const now = w.__runs[token] as Shown;
+          const showing = {
+            plan: now.plan?.hash ?? null,
+            changes: now.places.map((place) => ({
+              folder: place.folder,
+              change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
+            })),
+          };
+          if (JSON.stringify(showing) !== JSON.stringify(seen))
+            throw new Error(
+              "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.",
+            );
+          // The gate stands as the core would have it: its limit raised by
+          // one, so it takes a verdict again.
+          type Held = {
+            gate: { id: number; who: string; when: string; rounds: number };
+            atLimit: boolean;
+            asks: number;
+            allowed?: number;
+            allowances?: { gate: number; folder: string | null; at: number }[];
+            reason: string;
+          };
+          const run = w.__runs[token] as { gates: Held[]; waitsForTheUser: boolean };
+          const held = run.gates.find((one) => one.gate.id === gate);
+          if (held === undefined) throw new Error(`The run has no gate ${gate}.`);
+          if (!held.atLimit) throw new Error(`${held.gate.who}'s gate does not wait for the user, so it needs no other round: ${held.reason}.`);
+          (w.__allowed ??= []).push({ token, gate });
+          const allowance = { gate, folder: held.gate.when === "plan" ? null : now.places[0]?.folder ?? null, at: Math.floor(Date.now() / 1000) };
+          const next = held.asks + 1;
+          const nth = `${next}${next % 10 === 1 && next % 100 !== 11 ? "st" : next % 10 === 2 && next % 100 !== 12 ? "nd" : next % 10 === 3 && next % 100 !== 13 ? "rd" : "th"}`;
+          Object.assign(held, {
+            atLimit: false,
+            allowed: (held.allowed ?? 0) + 1,
+            allowances: [...(held.allowances ?? []), allowance],
+            reason: `the user allowed ${held.gate.who} a ${nth} round on the ${held.gate.when}`,
+          });
+          run.waitsForTheUser = false;
+          return [allowance];
+        },
         onRunChanged: async (handler: (changed: { lead: string }) => void) => {
           (window as unknown as Record<string, unknown>).__runChanged = handler;
           return () => {};

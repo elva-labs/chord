@@ -4,12 +4,26 @@
   import type { Conversation } from "$lib/conversation.svelte";
   import { core, type GateStanding, type RunGateState, type RunSeen, type Team } from "$lib/core";
   import { clock } from "$lib/limits.svelte";
-  import { endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
-  import { approvals, builder, holds, past, planner, saying, waitingOnYou, type Step } from "$lib/runSteps";
+  import { allowRound, endRun, hadRun, leadGone, readRun, runs, seenOf, stepNow, unread, waive, workingOf } from "$lib/runs.svelte";
+  import {
+    allowedRound,
+    approvals,
+    builder,
+    forYou,
+    holds,
+    inAllowedRound,
+    ordinal,
+    past,
+    planner,
+    roundLine,
+    saying,
+    waitingOnYou,
+    type Step,
+  } from "$lib/runSteps";
   import { byKey, byToken, modelLabel, select, sessionModelName } from "$lib/sessions.svelte";
   import { STEP_NAMES, trackOf } from "$lib/teamFlow";
   import { teamSummary } from "$lib/teams.svelte";
-  import { linkOf, teamTakesNow } from "$lib/integrated.svelte";
+  import { linkOf, send, teamTakesNow } from "$lib/integrated.svelte";
   import { heldBefore, switchAsks } from "$lib/teamSwitch.svelte";
   import RunFollow from "../RunFollow.svelte";
   import TeamFlow from "../TeamFlow.svelte";
@@ -36,7 +50,10 @@
    * reason on its row, naming the folder where it is judged in several, and
    * in its record. An approval that holds is waived from its row, saying
    * why in no more than the core takes, and one that waits for the user
-   * from the closed line as well. Where the run's lead has no row, the run
+   * from the closed line as well, where it is also allowed another round
+   * with one click, which the lead is then told as from the user. A round
+   * the user allowed is said on the closed line while it is read, on the
+   * gate's row, and in its record. Where the run's lead has no row, the run
    * is ended from here once the user says so, and a refusal of either is
    * said where it was asked. A pick in the composer that leaves a run on
    * and not handed over, for another team, an agent or no agent, is asked
@@ -96,6 +113,9 @@
   /** What the gates showed when the user was asked why, which the waiver
       names: work that moves while they write is refused, and read again. */
   let seen: RunSeen | null = null;
+  /** Why the core refused another round, and where it was asked: the
+      closed line, or the gate's row. */
+  let roundRefused = $state<{ gate: number; line: boolean; why: string } | null>(null);
   /** The gate whose record is open, by id. */
   let record = $state<number | null>(null);
   /** Whether ending the run is being asked, and why the core refused it. */
@@ -300,6 +320,20 @@
     field?.focus();
   }
 
+  /** Allows the gate another round for what the gates show now, and tells
+      the lead as from the user, after its turn where it is at work. */
+  async function anotherRound(gate: RunGateState, line = false) {
+    if (run === null) return;
+    roundRefused = null;
+    const lead = byToken(run.run.lead);
+    const said = await allowRound(sessionKey, gate.gate.id, seenOf(run));
+    if (said !== null) {
+      roundRefused = { gate: gate.gate.id, line, why: said };
+      return;
+    }
+    if (lead !== null) send(lead.key, roundLine(gate));
+  }
+
   function back() {
     const to = from;
     from = null;
@@ -482,6 +516,16 @@
   /** The session that gave the verdict, where it still has a row. */
   let giver = $derived(shown?.verdict ? byToken(shown.verdict.token) : null);
 
+  /** What a gate's row says of a round the user allowed: the one being
+      read, or the approval it ended in. */
+  function allowedSaid(gate: RunGateState): string | null {
+    const round = allowedRound(gate);
+    if (round === null) return null;
+    if (holds(gate) && inAllowedRound(gate)) return `Round ${round}, allowed by you after it asked for changes ${times(round - 1)}`;
+    if (gate.standing === "approved") return `Approved in a ${ordinal(round)} round you allowed`;
+    return null;
+  }
+
   /** The record's foot: how often the gate asked for changes, in the folder it asked most in where it is judged in several, and what puts its approval out of date. */
   let foot = $derived.by(() => {
     if (shown === null) return "";
@@ -522,6 +566,15 @@
   </form>
 {/snippet}
 
+{#snippet roundProblem()}
+  <div class="wpop" data-testid="gate-round-ask">
+    <p class="refused" role="alert" data-testid="gate-round-problem">{roundRefused?.why}</p>
+    <div class="acts">
+      <button type="button" class="quiet" onclick={() => (roundRefused = null)}>Close</button>
+    </div>
+  </div>
+{/snippet}
+
 {#snippet gateRow(gate: RunGateState)}
   <li class="fr gt {gate.standing}" class:todo={later(gate)} class:current={current === gate.gate.id} aria-current={current === gate.gate.id ? "step" : undefined} data-testid="gate-row" data-standing={gate.standing}>
     <span class="nd">
@@ -530,6 +583,9 @@
     <span class="k">{STEP_NAMES.approves}</span>
     <span class="w"><b>{gate.gate.who}</b>{#if gate.gate.touches?.length}<code title={gate.gate.touches.join(", ")}>{gate.gate.touches.join(", ")}</code>{/if}</span>
     <span class="e">
+      {#if holds(gate) && gate.atLimit}
+        <button type="button" class="wv" onclick={() => void anotherRound(gate)} data-testid="gate-another-round">Another round</button>
+      {/if}
       {#if holds(gate)}
         <button type="button" class="wv" onclick={(event) => void askWhy(gate.gate.id, event)} data-testid="gate-waive">Waive</button>
       {/if}
@@ -545,13 +601,15 @@
     </span>
     {#if gate.gate.added}<span class="gsub">Added by the lead</span>{/if}
     {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
-    {#if holds(gate) && gate.atLimit}<span class="gsub">{gate.reason}</span>
+    {#if holds(gate) && gate.atLimit}<span class="gsub" data-testid="gate-limit">{forYou(gate.reason)}</span>
+    {:else if allowedSaid(gate) !== null}<span class="gsub" data-testid="gate-allowed">{allowedSaid(gate)}</span>
     {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
     {#if gate.folders.length > 1}
       {#each gate.folders as place (place.folder)}
         <span class="gsub" title={place.folder}><span class="place">{base(place.folder)}</span>: {place.atLimit ? "waits for you" : WORDS[place.standing].toLowerCase()}</span>
       {/each}
     {/if}
+    {#if roundRefused !== null && roundRefused.gate === gate.gate.id && !roundRefused.line}{@render roundProblem()}{/if}
     {#if waiving === gate.gate.id && !fromLine}{@render waiveForm()}{/if}
   </li>
 {/snippet}
@@ -633,6 +691,7 @@
         <span class="now" title={step === "done" && run.handedOver ? `${said.what}: ${run.handedOver.line}` : `${said.who} ${said.what}`.trim()} data-testid="gate-line-why">{#if said.who !== ""}<b>{said.who}</b>{" "}{/if}{said.what}</span>
       </button>
       {#if limit !== null && !open}
+        <button type="button" class="wv shown" onclick={() => void anotherRound(limit!, true)} data-testid="run-another-round">Another round</button>
         <button type="button" class="wv shown" onclick={(event) => void askWhy(limit!.gate.id, event, true)} data-testid="run-waive">Waive</button>
       {/if}
       {#if gone}
@@ -649,6 +708,7 @@
         <Icon name={open ? "down" : "upc"} size={12} />
       </button>
     </div>
+    {#if roundRefused !== null && roundRefused.line}{@render roundProblem()}{/if}
     {#if waiving !== null && fromLine}{@render waiveForm()}{/if}
     {#if asked !== null}
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -787,12 +847,20 @@
           <b>{reviewed(shown)}</b>
           <span>· {at(verdict.at)}</span>
         </p>
+        {@const allowance = shown.allowances?.at(-1)}
+        {@const round = allowedRound(shown)}
+        {#if allowance !== undefined && round !== null}
+          <p class="note" data-testid="gate-record-allowed">
+            <b>You allowed a {ordinal(round)} round, {at(allowance.at)}.</b>
+            It asked for changes {times(round - 1)} before it.
+          </p>
+        {/if}
         <p class="vd" data-testid="gate-record-verdict">
           {#if shown.standing === "kept"}
             <b>Approved on an earlier change.</b> No reviewer has seen the change since; the lead kept the approval for it.
           {:else}
             <b>{shown.standing === "outOfDate" ? "Out of date." : verdict.approved ? "Approved." : "Asked for changes."}</b>
-            {shown.reason}
+            {forYou(shown.reason)}
           {/if}
         </p>
         {#if verdict.findings.trim() !== ""}
@@ -826,7 +894,7 @@
           </table>
         {/if}
       {:else if shown.standing !== "waived"}
-        <p class="vd">{shown.reason}</p>
+        <p class="vd">{forYou(shown.reason)}</p>
       {/if}
       {#if shown.gate.added}
         <p class="what"><Icon name="shield" size={13} /><span>Added by the lead.</span></p>
@@ -1052,6 +1120,19 @@
 
     .toggle > .trk:not(:has(.live)) .s.last.done {
       display: inline-flex;
+    }
+
+    /* A gate that waits for the user offers two answers, which a narrow
+       column puts on a row of their own under the line it keeps whole. */
+    .gbar:has(> .wv) {
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      row-gap: 0;
+      padding-bottom: 5px;
+    }
+
+    .gbar:has(> .wv) > .toggle {
+      flex-basis: 100%;
     }
   }
 
