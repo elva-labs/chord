@@ -2052,10 +2052,9 @@ impl Core {
                 env: Some((project, vars)),
             },
         )?;
-        let through_cmd = cfg!(windows)
-            && adapter
-                .detect(vars)
-                .is_some_and(|binary| env::is_shell_script(&binary));
+        let through_cmd = adapter
+            .detect(vars)
+            .is_some_and(|binary| crate::cmd_shim::through_cmd(&binary, vars));
         // The workbench hears a terminal's turns end through the hooks in
         // the folder it runs in, and only then can it write to the agent
         // once a session it started stops or asks after the turn ended.

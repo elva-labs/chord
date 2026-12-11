@@ -168,7 +168,7 @@ impl ManifestHarness {
             })?);
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut command = program(binary, &args, ctx.env);
+        let mut command = program(binary, &args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         Ok(Surface::Pty(command))

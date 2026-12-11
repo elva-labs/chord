@@ -725,9 +725,10 @@ after them where it follows one: in a terminal on its command line, in
 Chord in the message that starts or resumes its thread. A model that takes
 up the server's tools reads it twice. A thread begun without them reads
 them only once Codex next compacts it, as [under a
-workflow](#under-a-workflow) describes. On Windows a Codex installed as a
-script is given none of it, since the command interpreter would take what
-the server says for commands of its own.
+workflow](#under-a-workflow) describes. On Windows a Codex that runs
+through the command interpreter, a script that is not npm's shim, is given
+none of it, since what the server says runs over several lines and the
+interpreter's line holds none.
 
 Codex passes a server the variables its entry names from 0.47.0 on. An
 older Codex takes the entry without a word and passes the server none of
@@ -822,17 +823,15 @@ in-Chord session is given the server whatever its configuration says, as
 [sessions in Chord](integrated.md) describes. A machine with no tool
 server does not start a session under a workflow, and says why.
 
-On Windows a harness installed as a script runs through the command
-interpreter, which ends a command at its first line break. Claude Code's
-command line holds only file names there. Codex would lose all but the
-first line of a workflow's instructions, so a Codex session under a
-workflow is refused in a terminal on Windows, saying so, and runs in Chord,
-where nothing of the workflow is on its command line. A session with no
-workflow starts as the table above says. The interpreter also takes the
-first and the last quote off a line with more than two, which cuts short a
-script path with a space in it, and the settings that name the tool server
-to Codex hold quotes. So a Codex installed as a script is not told the
-server on Windows: it starts the server from its own configuration, which
+On Windows a harness installed as a script that is not npm's shim runs
+through the command interpreter, which ends a command at its first line
+break, so no argument holding one reaches it. Claude Code's command line
+holds only file names there. A Codex session under a workflow is refused
+in a terminal on Windows however Codex is installed, saying so, and runs in
+Chord, where nothing of the workflow is on its command line. A session with
+no workflow starts as the table above says. A Codex that runs through the
+interpreter is not told the server either: it starts the server from its
+own configuration, which
 passes the server none of the session's variables, and every call the
 session makes names no session. Chord takes such a call for one
 from [an agent it did not start](orchestrator.md#who-is-calling). Its tools

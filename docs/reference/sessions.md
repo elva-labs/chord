@@ -2035,7 +2035,8 @@ and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,
 told to wait for the user when nothing else goes with it. Where the
-harness's command runs through the Windows command interpreter, a first
+harness's command runs through the Windows command interpreter, as a
+script other than an npm shim does, a first
 prompt too long or with characters it would read as its own goes in a
 file of the session's own, readable by the user alone, and the agent is
 told to read it.
