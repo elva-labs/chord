@@ -3,6 +3,7 @@ import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
 import { actionFor, type Action } from "$lib/keymap";
 import {
   canPreview,
+  collapseAll,
   effectiveView,
   files,
   matches,
@@ -76,6 +77,7 @@ import {
   projectLabel,
   resumeChat,
   startSession,
+  watchRoot,
   workspace,
 } from "$lib/workspace.svelte";
 import { liveUnder, touch } from "$lib/projects.svelte";
@@ -152,6 +154,7 @@ export type CommandId =
   | "preview"
   | "source"
   | "wrap"
+  | "collapseFolders"
   | "setup"
   | "welcome"
   | "forgetSecret";
@@ -464,6 +467,7 @@ const COMMAND_LABELS = {
   source: "Show source",
   wrapOn: "Turn word wrap on",
   wrapOff: "Turn word wrap off",
+  collapseFolders: "Collapse all folders",
   open: "Open project",
   remote: "Open remote project",
   setup: "Check setup",
@@ -731,6 +735,8 @@ export function commandItems(query: string): PaletteItem[] {
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
+    // The file tree's, while a project's files are listed.
+    ...(watchRoot() === null ? [] : [command("collapseFolders", COMMAND_LABELS.collapseFolders)]),
     // Each secret the session on screen holds, forgotten on its own.
     ...forgetCommands(),
     command("open", COMMAND_LABELS.open),
@@ -1629,6 +1635,8 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: () => setView("content") };
         case "wrap":
           return wrapApplies() ? { type: "close", then: toggleWrap } : { type: "stay" };
+        case "collapseFolders":
+          return { type: "close", then: collapseAll };
         case "setup":
           return { type: "close", then: openSetup };
         case "welcome":

@@ -4209,6 +4209,18 @@ impl Core {
         git::list_files(root)
     }
 
+    /// The file tree's read: the status, and the listing when `all` is set,
+    /// as what changed since the versions the window holds.
+    pub fn git_tree(
+        &self,
+        root: &Path,
+        status_since: Option<u64>,
+        files_since: Option<u64>,
+        all: bool,
+    ) -> Result<crate::tree_read::TreeRead, String> {
+        crate::tree_read::read(root, status_since, files_since, all)
+    }
+
     /// Lines matching a query, in the changed files only or in every file
     /// the tree lists.
     pub fn git_grep(

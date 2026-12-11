@@ -127,6 +127,31 @@ pub struct Connection {
     about: Mutex<Option<Value>>,
     place: Mutex<Place>,
     on_event: Arc<OnEvent>,
+    /// The methods the far end said it does not have, so a caller with a
+    /// way around one stops asking. Forgotten at each opening, which may
+    /// reach a newer build.
+    pub lacking: Lacking,
+}
+
+/// Methods a far end does not have, as its callers found.
+#[derive(Default)]
+pub struct Lacking(Mutex<std::collections::HashSet<String>>);
+
+impl Lacking {
+    pub fn has(&self, method: &str) -> bool {
+        self.0.lock().expect("lacking lock").contains(method)
+    }
+
+    pub fn note(&self, method: &str) {
+        self.0
+            .lock()
+            .expect("lacking lock")
+            .insert(method.to_string());
+    }
+
+    fn forget(&self) {
+        self.0.lock().expect("lacking lock").clear();
+    }
 }
 
 /// A pty's bytes on their way to whoever shows them.
@@ -233,6 +258,7 @@ impl Connection {
             about: Mutex::new(None),
             place: Mutex::new(Place::default()),
             on_event: Arc::new(on_event),
+            lacking: Lacking::default(),
         })
     }
 
@@ -240,6 +266,7 @@ impl Connection {
     /// has gone. Calls made from here go to it; nothing is said to the far
     /// end until the caller's hello.
     pub fn reopen(self: &Arc<Self>, command: &mut Command) -> Result<(), String> {
+        self.lacking.forget();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

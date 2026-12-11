@@ -16,7 +16,7 @@ import {
   returnFocus,
   togglePane,
 } from "$lib/layout.svelte";
-import { files, refresh, clear as clearFiles } from "$lib/files.svelte";
+import { files, refresh, treeSettled, clear as clearFiles } from "$lib/files.svelte";
 
 /** Stands in for git. Reassigned per test rather than mocked per call. */
 const fake = {
@@ -1894,6 +1894,9 @@ describe("the changes toolbar", () => {
 async function chooseAll() {
   await fireEvent.click(screen.getByTestId("changes-menu"));
   await fireEvent.click(screen.getByTestId("menu-scope-all"));
+  // The listing is read in the background; the rows follow once it lands.
+  await treeSettled();
+  await waitFor(() => expect(files.everythingLoaded).toBe(true));
 }
 
 async function chooseContent() {

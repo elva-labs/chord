@@ -17,6 +17,7 @@ git_range_diff
 git_range_status
 git_review_targets
 git_status
+git_tree
 git_unwatch
 git_watch
 goal_budget
