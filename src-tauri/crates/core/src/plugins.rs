@@ -4721,6 +4721,7 @@ impl Inner {
                         note: text("note"),
                         cwd: project,
                         session: None,
+                        root: None,
                     },
                 );
             }
@@ -4736,6 +4737,8 @@ impl Inner {
                         note: text("note"),
                         cwd: project,
                         session: None,
+                        root: None,
+                        commit: None,
                     },
                 );
             }

@@ -65,6 +65,8 @@ const controls: string[] = [];
 /** The reads held back, to be answered in the order a test chooses, while
     this is not null. */
 let heldReads: (() => void)[] | null = null;
+/** The commit or range each diff was read in, null for the last commit's. */
+const diffRanges: unknown[] = [];
 /** Files the fake core will not write. */
 const readOnly = new Set<string>();
 /** What the fake core says when it cannot write a file, by file. */
@@ -108,7 +110,8 @@ vi.mock("$lib/core", () => ({
     async gitRangeStatus() {
       return [];
     },
-    async gitRangeDiff() {
+    async gitRangeDiff(_root: string, range: unknown) {
+      diffRanges.push(range);
       return { lines: [], binary: false, truncated: false };
     },
     async gitContent() {
@@ -180,6 +183,7 @@ beforeEach(async () => {
   readOnly.clear();
   writeErrors.clear();
   heldReads = null;
+  diffRanges.length = 0;
   disk.set("docs/a.md", "# A\n\nfirst\nsecond\n");
   disk.set("src/b.rs", "fn b() {}\n");
   disk.set("src/c.rs", "fn c() {}\n");
@@ -263,6 +267,16 @@ describe("opening files", () => {
   it("asks for a place to be brought into view", async () => {
     await openFile("docs/a.md", { line: 3, to: 4 });
     expect(editor.reveal).toEqual({ key: keyOf("/one", "docs/a.md"), from: 3, to: 4 });
+  });
+
+  // The diff tool naming a commit: the tab's Diff view reads that commit's
+  // change, and the file opened again from the tree reads its own.
+  it("shows the commit's change the diff tool asked for in the tab", async () => {
+    await openFile("src/b.rs", { view: "diff", change: { rev: "dac43e15" } });
+    expect(diffRanges).toEqual([{ type: "commit", sha: "dac43e15" }]);
+    expect(files.target).toMatchObject({ path: "src/b.rs", diff: true, rev: "dac43e15" });
+    await openFile("src/b.rs");
+    expect(files.target).toBeNull();
   });
 });
 

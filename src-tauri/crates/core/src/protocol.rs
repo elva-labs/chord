@@ -804,6 +804,16 @@ struct RootParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeParams {
+    root: PathBuf,
+    status_since: Option<u64>,
+    files_since: Option<u64>,
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Deserialize)]
 struct ShownParams {
     #[serde(default)]
     files: Vec<PathBuf>,
@@ -1432,6 +1442,10 @@ fn run(
         "git_files" => {
             let p: RootParams = parse(params)?;
             value(core.git_files(&p.root)?)
+        }
+        "git_tree" => {
+            let p: TreeParams = parse(params)?;
+            value(core.git_tree(&p.root, p.status_since, p.files_since, p.all)?)
         }
         "git_grep" => {
             let p: GrepParams = parse(params)?;

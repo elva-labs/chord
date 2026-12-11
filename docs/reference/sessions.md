@@ -2824,6 +2824,37 @@ another repository kept in the tree, such as a worktree, which status does
 not look into. A submodule is the exception, since its changes are the
 project's.
 
+Once a folder is known to be ignored, the writes into it, a build's
+thousands among them, are passed over by their path alone, until a
+`.gitignore` outside an ignored folder, the repository's `info/exclude` or
+the global excludes file changes. A folder that holds files the project
+tracks is never passed over, whatever rule ignores it. On Linux, where each
+watched folder takes one of a limited number of system watches, ignored
+folders and the inside of other repositories are not watched at all. A tree
+with more folders than a quarter of that limit has its deepest folders
+looked at every few seconds instead, less often the more of them there are,
+and the log says how many and how often. On macOS and Windows one watch
+covers the whole tree.
+
+A save is several writes, so the pane refreshes once a burst of them has
+been quiet for a moment, and at least once a second while it goes on. A
+burst of hundreds of writes, such as an agent writing a folder of thousands
+of files or an editor saving one file over and over, waits longer to settle,
+and refreshes every few seconds while it goes on.
+
+Each refresh reads the whole status and listing again, but sends the pane
+only what changed since the last: the entries added, changed and removed,
+which is nothing at all when the tree did not move.
+
+The files inside a folder git does not track are listed again only in the
+folders whose modification time moved, or on Linux and macOS their change
+time, and only their new entries are checked against the ignore rules; a
+change to any of those rules lists the folder whole again. A tracked file
+deleted from the tree has git walk those folders whole once, to find a file
+moved into one, and not again while the same files stay deleted. The lines
+of a new file are counted again only once its size or modification time
+changes. A refresh that a newer one overtakes stops counting.
+
 **Harness hooks**, on for a fresh install: hooks written into the project's own harness
 configuration, which report each edit the moment a tool finishes and give
 the row its exact state, as above. A setup from before the choice existed

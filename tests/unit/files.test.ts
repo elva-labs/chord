@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   absolute,
@@ -13,6 +14,8 @@ import {
   isPicture,
   openAt,
   leaveRange,
+  pickFile,
+  rangeOfRev,
   rangeSaid,
   showDiff,
   showRange,
@@ -23,6 +26,7 @@ import {
   setMode,
   setQuery,
   SEARCH_DELAY,
+  SUPERSEDED,
   visible,
   files,
   isOpen,
@@ -52,7 +56,7 @@ import { enterReview, layout } from "$lib/layout.svelte";
 const ROOT = "/repo";
 
 /** What the core would report. Reassigned per test to stand in for git. */
-import type { BrowserOwner } from "$lib/core";
+import type { BrowserOwner, ChangedFile, TreePart, TreeRead } from "$lib/core";
 
 const HERE: BrowserOwner = { kind: "project", path: ROOT };
 
@@ -82,10 +86,22 @@ const fake = {
   rangeFail: null as string | null,
   fail: null as string | null,
   browserOpenCalls: [] as { url: string | null; owner: unknown }[],
+  /** The core's tree read, when the test stands one in. */
+  tree: undefined as
+    | ((
+        root: string,
+        statusSince: number | null,
+        filesSince: number | null,
+        all: boolean,
+      ) => Promise<TreeRead>)
+    | undefined,
 };
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    get gitTree() {
+      return fake.tree;
+    },
     async gitStatus() {
       fake.statusCalls += 1;
       if (fake.fail !== null) throw new Error(fake.fail);
@@ -162,6 +178,7 @@ const changed = (path: string, status = "M", add = 2, del = 1) => ({
 });
 
 beforeEach(() => {
+  fake.tree = undefined;
   localStorage.clear();
   clear();
   files.view = "diff";
@@ -200,6 +217,101 @@ beforeEach(() => {
 });
 
 describe("refresh", () => {
+  const change = (path: string, add = 1): ChangedFile => ({
+    path,
+    status: "A",
+    add,
+    del: 0,
+    binary: false,
+  });
+  const part = <T>(version: number, over: Partial<TreePart<T>> = {}): TreePart<T> => ({
+    version,
+    full: null,
+    added: [],
+    removed: [],
+    ...over,
+  });
+
+  it("asks for what changed since the versions it holds, and a tree that did not move changes nothing", async () => {
+    const asked: [number | null, number | null, boolean][] = [];
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      { status: part(1), files: part(2) },
+    ];
+    fake.tree = async (_root, statusSince, filesSince, all) => {
+      asked.push([statusSince, filesSince, all]);
+      return answers.shift()!;
+    };
+    await setScope("all");
+    const everything = files.everything;
+    const changed = files.changed;
+    expect(everything.map((file) => file.path)).toEqual(["README.md", "shots/a.png", "shots/b.png"]);
+
+    await refresh();
+    expect(asked).toEqual([
+      [null, null, true],
+      [1, 2, true],
+    ]);
+    // Nothing was put in place, so nothing that draws the list runs again.
+    expect(files.everything).toBe(everything);
+    expect(files.changed).toBe(changed);
+  });
+
+  it("puts what changed in place of what the window held", async () => {
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      {
+        status: part(3, { added: [change("shots/a.png", 7), change("shots/c.png")], removed: ["shots/b.png"] }),
+        files: part(4, { added: ["shots/c.png"], removed: ["shots/b.png"] }),
+      },
+    ];
+    fake.tree = async () => answers.shift()!;
+    await setScope("all");
+    await refresh();
+    expect(files.changed.map((file) => [file.path, file.add])).toEqual([
+      ["shots/a.png", 7],
+      ["shots/c.png", 1],
+    ]);
+    expect(files.everything.map((file) => [file.path, file.status])).toEqual([
+      ["README.md", null],
+      ["shots/a.png", "A"],
+      ["shots/c.png", "A"],
+    ]);
+  });
+
+  it("asks once more when a read from elsewhere stopped its own", async () => {
+    let asked = 0;
+    fake.tree = async () => {
+      asked += 1;
+      if (asked === 1) throw new Error(SUPERSEDED);
+      return { status: part(1, { full: [change("a.txt")] }), files: null };
+    };
+    await refresh();
+    expect(asked).toBe(2);
+    expect(files.changed.map((file) => file.path)).toEqual(["a.txt"]);
+    expect(files.error).toBeNull();
+  });
+
+  it("drops a read stopped twice, without an error", async () => {
+    fake.tree = async () => {
+      throw new Error(SUPERSEDED);
+    };
+    await refresh();
+    expect(files.error).toBeNull();
+  });
+
+  // The window knows the core's error by its words.
+  it("knows the core's words for a read a newer one stopped", () => {
+    const git = readFileSync(`${process.cwd()}/src-tauri/crates/core/src/git.rs`, "utf8");
+    expect(git).toContain(`pub const SUPERSEDED: &str = "${SUPERSEDED}";`);
+  });
+
   it("reads the changed files from the core", async () => {
     await refresh();
     expect(changedCount()).toBe(3);
@@ -437,6 +549,92 @@ describe("the search field", () => {
     });
   });
 
+  // The diff tool on a file the listing lacks, such as one in another
+  // checkout taken relative to this one: the viewer says why it shows
+  // nothing rather than standing empty.
+  it("says plainly when the file the agent named is not in the tree", async () => {
+    await refresh();
+    await showDiff(".claude/worktrees/fix/src/a.rs", "The fix.");
+    expect(layout.mode).toBe("reviewing");
+    expect(files.selected).toBeNull();
+    expect(files.unshown).toEqual({
+      path: ".claude/worktrees/fix/src/a.rs",
+      why: "Git doesn't list this file in repo, so it can't be shown here.",
+    });
+    // Choosing a file puts the explanation away.
+    await select("src/lib.rs");
+    expect(files.unshown).toBeNull();
+  });
+
+  // A file made after the tree was last read is looked for in a fresh read.
+  it("finds a file made since the tree was read", async () => {
+    await refresh();
+    await setScope("all");
+    fake.fileList = [...fake.fileList, "src/new.rs"];
+    await showDiff("src/new.rs", null);
+    expect(files.selected).toBe("src/new.rs");
+    expect(files.unshown).toBeNull();
+    expect(files.target).toMatchObject({ path: "src/new.rs", diff: true });
+  });
+
+  // A committed file has no uncommitted diff: it opens as it is, marked as
+  // asked for as a diff so the viewer says so.
+  it("opens an unchanged file as it is when its diff is asked for", async () => {
+    await refresh();
+    await showDiff("src/main.rs", "The entry point.");
+    expect(files.selected).toBe("src/main.rs");
+    expect(effectiveView()).toBe("content");
+    expect(fake.diffCalls).toBe(0);
+    expect(files.target).toEqual({
+      path: "src/main.rs",
+      line: 0,
+      note: "The entry point.",
+      diff: true,
+      rev: null,
+    });
+  });
+
+  // With a commit named, the file's change in it is the diff shown, though
+  // git sees no uncommitted change to it.
+  it("shows the file's change in the commit the agent named", async () => {
+    await refresh();
+    const before = fake.diffCalls;
+    await showDiff("src/main.rs", null, "dac43e15");
+    const commit = { type: "commit", sha: "dac43e15" };
+    expect(fake.rangeCalls).toEqual([{ method: "diff", range: commit, file: "src/main.rs" }]);
+    expect(fake.diffCalls).toBe(before);
+    expect(views()).toContain("diff");
+    expect(effectiveView()).toBe("diff");
+    expect(files.diff?.lines.map((line) => line.text)).toEqual(["+ src/main.rs"]);
+    // Another file is read against the last commit again.
+    await select("src/lib.rs");
+    expect(fake.rangeCalls).toHaveLength(1);
+    expect(fake.diffCalls).toBe(before + 1);
+  });
+
+  it("reads a range the agent named between its two ends", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "main..dac43e15");
+    expect(fake.rangeCalls).toEqual([
+      { method: "diff", range: { type: "between", from: "main", to: "dac43e15" }, file: "src/main.rs" },
+    ]);
+    expect(rangeOfRev("main..")).toEqual({ type: "between", from: "main", to: "HEAD" });
+    expect(rangeOfRev(null)).toBeNull();
+  });
+
+  // The user picking the file in the tree wants it as it is now, not the
+  // commit's change the agent asked for.
+  it("lets the commit go when the user picks the file in the tree", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "dac43e15");
+    await pickFile("src/main.rs");
+    expect(files.target).toBeNull();
+    // Unchanged since the last commit, it has no diff to read.
+    expect(fake.rangeCalls).toHaveLength(1);
+    expect(files.diff).toBeNull();
+    expect(views()).not.toContain("diff");
+  });
+
   it("hands the field to a chord in the mode asked for", () => {
     const before = files.fieldRequests;
     requestField("lines");
@@ -643,6 +841,7 @@ describe("a range of commits", () => {
   it("says what it lists", () => {
     expect(rangeSaid(BASE)).toBe("Changes against main");
     expect(rangeSaid(COMMIT)).toBe("Commit 4e1a9c2");
+    expect(rangeSaid({ type: "between", from: "main", to: "HEAD" })).toBe("Changes in main..HEAD");
   });
 
   it("against a branch is read again with the working tree, which does not take its place", async () => {

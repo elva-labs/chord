@@ -610,20 +610,38 @@ nothing but one more folder collapses into a single row.
 
 A folder is open by default when something beneath it changed. Widening the
 scope on a real repository adds hundreds of paths, and this keeps the
-handful the agent touched in view. A folder you open or close yourself
-stays that way until you change it: a closed folder that gains a change
-stays closed, drawn as bright as any folder holding a change, and the
-choice holds through a reload, a switch to another session or project, and
-a restart. Folds are kept per project, so its worktrees share them, up to
-500 folders opened and 500 closed, the oldest choice going first. A fold
-for a folder the full listing does not have is kept for 30 days, so a
-folder only another branch has keeps its fold through a switch; one seen
-again starts the 30 days over. A chain
-collapsed into one row keeps its fold when the tree later shows its
-folders apart.
+handful the agent touched in view.
 
-Every row is one height. A folder is drawn in the accent, open while it is
-open, and a folder with no change beneath it a step fainter; a file's icon
+A folder holding more than 200 changes, such as a folder of thousands of
+new files nobody has committed, stays closed by default, and so does every
+folder inside it: opening it shows its own entries, one level. A refactor
+of hundreds of files under one folder therefore takes a click on each
+folder inside it to see its few changes.
+
+A folder you open or close yourself stays that way until you change it: a
+closed folder that gains a change stays closed, drawn as bright as any
+folder holding a change, and the choice holds through a reload, a switch
+to another session or project, and a restart. Closing a folder keeps what
+was open inside it, so it opens again as it was. Collapse all folders, in
+the command palette, closes every folder of the tree, those open by default
+too, and forgets what was open inside them.
+
+Folds are kept per project, so its worktrees share them, up to 500 folders
+opened and 500 closed, the oldest choice going first. A fold for a folder
+the full listing does not have is kept for 30 days, so a folder only
+another branch has keeps its fold through a switch; one seen again starts
+the 30 days over. A chain collapsed into one row keeps its fold when the
+tree later shows its folders apart.
+
+Every row is one height, and the tree draws only the rows in view and a
+few either side of them, so a tree of many thousands of files with every
+folder open lays out, paints and scrolls as cheaply as a short one. A file
+chosen elsewhere, by a search hit or the agent, is scrolled into view once,
+when it is chosen; the tree stays where you scrolled it as its rows change
+after that.
+
+A folder is drawn in the accent, open while it is open, and a folder with
+no change beneath it a step fainter; a file's icon
 says its kind: text, code, a hidden file or any other. A changed file ends
 its row with the lines added and removed and its status letter, in a column
 of its own: M in yellow for modified, A in green for added, D in red for
@@ -710,7 +728,22 @@ keeps the keyboard on the tree.
 ## Inside the viewer
 
 A file opens as its diff or as it is, with a line or a range a tool pointed
-at highlighted and the tool's note above. A Markdown, HTML, Mermaid or SVG
+at highlighted and the tool's note above.
+
+A file the agent's show or diff tool names is read from the checkout it is
+in. When that is another session's worktree of the project, one git lists
+for it, the changes pane follows that worktree, a line over the tree naming
+it with a Back button, until the viewer closes, Back is pressed, or the
+project or session on screen changes. In editor mode it is not followed:
+the editor works in the session's own checkout, and the viewer says the
+file is in another worktree. The diff tool shows the file's change since
+the last commit, or in the commit or range the agent named. A file with no
+change to show opens as it is, with a line saying it has no uncommitted
+changes, or none in that commit. A file of an open project the viewer
+cannot show, one outside the project, in a folder that is not one of its
+worktrees, or one git does not list, opens no file: the viewer says which
+it is. A file under no open project opens nothing, and the tool's answer
+says only what it asked the viewer to do. A Markdown, HTML, Mermaid or SVG
 file has a third view, rendered as a reader sees it, drawn as what the agent
 presents is, with the same limits: an HTML page keeps to its own frame and
 fetches nothing from the network, and a Markdown document fetches an image

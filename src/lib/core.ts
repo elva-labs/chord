@@ -1525,6 +1525,10 @@ export interface ShowRequest {
   /** The token of the session the agent runs as, when its environment
       named one; from a plugin, the agent's own id for the session. */
   session: string | null;
+  /** The checkout or worktree the file is in, which the viewer reads it
+      from: another session's worktree as well as the agent's own. Absent
+      from a plugin, and for a file in no repository. */
+  root?: string | null;
 }
 
 /** A file whose diff the agent asked to open, absolute, with a note. */
@@ -1533,6 +1537,11 @@ export interface DiffRequest {
   note: string | null;
   cwd: string;
   session: string | null;
+  /** The checkout or worktree the file is in, as for a show request. */
+  root?: string | null;
+  /** The commit or range `from..to` whose change to the file to show, in
+      place of its uncommitted changes. */
+  commit?: string | null;
 }
 
 /** A command the agent asked to have typed into a new terminal. */
@@ -2237,7 +2246,10 @@ export interface ReviewTargets {
     branch's merge base with the head against the working tree and index,
     as `git diff <merge base>` reads them, or one commit's own, against its
     first parent. */
-export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
+export type GitRange =
+  | { type: "base"; branch: string }
+  | { type: "commit"; sha: string }
+  | { type: "between"; from: string; to: string };
 
 export interface ChangedFile {
   path: string;
@@ -2245,6 +2257,23 @@ export interface ChangedFile {
   add: number;
   del: number;
   binary: boolean;
+}
+
+/** One part of the file tree's read: every entry, or what changed since the
+    version the window named. The same version back means nothing did. */
+export interface TreePart<T> {
+  version: number;
+  full: T[] | null;
+  /** New entries, and changed ones that take the place of the entry with
+      their path. */
+  added: T[];
+  removed: string[];
+}
+
+export interface TreeRead {
+  status: TreePart<ChangedFile>;
+  /** Null unless the listing was asked for. */
+  files: TreePart<string> | null;
 }
 
 export interface DiffLine {
@@ -4734,6 +4763,15 @@ export interface Core {
   /** The branches and recent commits a review can look at. */
   gitReviewTargets(root: string): Promise<ReviewTargets>;
   gitFiles(root: string): Promise<string[]>;
+  /** The file tree's read: the status, and the listing when `all` is set,
+      as what changed since the versions given. A core without it is read
+      whole through `gitStatus` and `gitFiles`. */
+  gitTree?(
+    root: string,
+    statusSince: number | null,
+    filesSince: number | null,
+    all: boolean,
+  ): Promise<TreeRead>;
   /** Lines matching a query, in the changed files or in every file listed. */
   gitGrep(
     root: string,
@@ -5490,6 +5528,8 @@ const tauriCore: Core = {
   gitStatus: (root) => invoke<ChangedFile[]>("git_status", { root }),
   gitReviewTargets: (root) => invoke<ReviewTargets>("git_review_targets", { root }),
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
+  gitTree: (root, statusSince, filesSince, all) =>
+    invoke<TreeRead>("git_tree", { root, statusSince, filesSince, all }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
   gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),

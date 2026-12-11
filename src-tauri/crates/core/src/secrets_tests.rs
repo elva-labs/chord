@@ -624,7 +624,9 @@ fn until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn a_session_s_secrets_go_a_grace_after_its_last_process_ends() {
     let bench = bench("ended");
-    bench.secrets.set_grace(Duration::from_millis(100));
+    // Long enough that the checks made within it are made in time on a
+    // loaded machine.
+    bench.secrets.set_grace(Duration::from_millis(500));
     bench.secrets.bind("pty-1", "tok");
     bench.secrets.bind("pty-2", "tok");
     bench.secrets.bind("pty-3", "other");
@@ -632,23 +634,23 @@ fn a_session_s_secrets_go_a_grace_after_its_last_process_ends() {
     bench.hold("other", "API_TOKEN", "token-value");
     bench.ask("k-1", "tok", "SECOND");
     bench.secrets.ended("pty-1");
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(700));
     assert_eq!(bench.secrets.names().len(), 2, "another process holds it");
     bench.secrets.ended("pty-2");
     assert_eq!(bench.secrets.names().len(), 2, "kept through the grace");
-    until("the secrets drop", || bench.secrets.names().len() == 1);
+    // The secrets go before the session is told, so wait for the telling.
+    let dropped = json!({ "session": "tok", "names": [] });
+    until("the session is told its secrets dropped", || {
+        bench.events(SECRETS_CHANGED).last() == Some(&dropped)
+    });
     assert_eq!(
         bench.secrets.names(),
         BTreeMap::from([("other".to_string(), vec!["API_TOKEN".to_string()])])
     );
-    assert_eq!(
-        bench.events(SECRETS_CHANGED).last().unwrap(),
-        &json!({ "session": "tok", "names": [] })
-    );
     assert_eq!(bench.events(SECRET_CANCEL), [json!({ "id": "k-1" })]);
     // A process that was never bound changes nothing.
     bench.secrets.ended("pty-9");
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(700));
     assert_eq!(bench.secrets.names().len(), 1);
 }
 
@@ -670,7 +672,11 @@ fn a_process_that_binds_the_token_within_the_grace_keeps_the_secrets() {
     bench.secrets.ended("pty-2");
     bench.secrets.bind("pty-3", "tok");
     bench.secrets.ended("pty-3");
-    until("the secrets drop", || bench.secrets.names().is_empty());
+    until("the session is told its secrets dropped", || {
+        bench.events(SECRETS_CHANGED).len() > changes
+    });
+    assert!(bench.secrets.names().is_empty());
+    std::thread::sleep(Duration::from_millis(600));
     assert_eq!(bench.events(SECRETS_CHANGED).len(), changes + 1);
 }
 
