@@ -89,4 +89,7 @@ forward rather than opened twice.
 ## Remotes
 
 A project on another machine runs the daemon there. Builds ship for Linux
-x86_64 and aarch64 and both macOS architectures. See [remote](remote.md).
+x86_64 and aarch64 and both macOS architectures. On Linux and macOS the
+daemon keeps its sessions running when the connection drops; on Linux that
+can take `loginctl enable-linger` on the machine, and Windows has no such
+daemon. See [remote](remote.md#the-daemon-that-stays).
