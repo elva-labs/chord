@@ -67,6 +67,8 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { keepMode } from "$lib/sessionModes";
 
 import { core, type ConductRequest, type ProjectInfo } from "$lib/core";
+import { seenOf } from "$lib/runs.svelte";
+import { holds as gateHolds, ordinal } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
 import {
   nameTaken,
@@ -557,9 +559,10 @@ export interface Login {
   bare: HarnessId | null;
 }
 
-/** A round of a review past the workflow's limit, which only the user can
-    allow. */
+/** A round of a review past the workflow's limit, or of a team's gate that
+    waits for the user, which only the user can allow. */
 export interface Beyond {
+  /** The review step, or for a gate, the agent that approves it. */
   step: string;
   /** The session whose work it checks, by id, for the caller. */
   work: string;
@@ -569,6 +572,16 @@ export interface Beyond {
   name: string;
   done: number;
   limit: number;
+  /** For a team's gate: the gate, by its id, the run's lead and its
+      project. The user's yes allows the gate another round in the core. */
+  gate?: GateRound;
+}
+
+/** A team's gate a round past its limit is asked for. */
+export interface GateRound {
+  id: number;
+  lead: string;
+  project: string;
 }
 
 /** The account a started session runs under, as the question and the
@@ -1305,6 +1318,10 @@ export function waitedOn(key: string): boolean {
 /** Calls given up on by the agent: their answer is not written. */
 const given = new Set<string>();
 
+/** Calls this window began on that the machine has handed to another
+    computer since: nothing they asked the user does anything. */
+const handed = new Set<string>();
+
 /**
  * A call that waits on the user.
  *
@@ -1586,6 +1603,23 @@ export function cancelled(id: string) {
   held.abandon();
 }
 
+/**
+ * The machine handed a call this window was carrying out to another
+ * computer, as it does once this one has been away a while. That one does
+ * it now, so this window lets it go with no answer: a question it put to
+ * the user is taken down, and a wait it held ends, as if never made.
+ */
+export function handedOver(id: string) {
+  if (!calling.has(id)) return;
+  given.add(id);
+  handed.add(id);
+  // Handed back later, it is this window's to carry out afresh.
+  seen.delete(id);
+  holding.delete(id);
+  withdrawCall(id);
+  waiting.get(id)?.abandon();
+}
+
 /** What a wait the user's message ended answers. */
 export const USER_WROTE =
   "The user wrote to you, which ends this wait. If their message has not reached you yet, end your turn now so that it does. Answer it as the final message of your turn and end the turn there without calling wait again: Chord writes to you when one of your sessions stops or asks.";
@@ -1667,6 +1701,7 @@ export async function handle(request: ConductRequest): Promise<void> {
     answered = refused(String(error));
   } finally {
     calling.delete(request.id);
+    handed.delete(request.id);
     callEnded(request);
   }
   // A start not done yet is said on the caller's row once it is.
@@ -2946,7 +2981,8 @@ async function startFitted(
         bare,
       }
     : null;
-  const beyond = fit?.beyond ?? null;
+  const beyond =
+    fit?.beyond ?? (role !== null && leadsTeam(request) ? await gateBeyond(request, role.title) : null);
   if (wantsCatalog(request, agent)) await askCatalog(agent, project, hostOf(project));
   const asked = effortAsked(request, agent);
   if (asked !== null && typeof asked === "object") return refused(asked.refusal);
@@ -2963,9 +2999,9 @@ async function startFitted(
   const answer = unasked
     ? "once"
     : await askUser(request, project, prompt, wants, { account, bare }, named, beyond);
-  if (!unasked && callerGone(request)) return refused(CALLER_GONE);
+  if (!unasked && (callerGone(request) || handed.has(request.id))) return refused(CALLER_GONE);
   if (answer === "no") {
-    if (beyond !== null) stopAtLimit(callerOf(request), beyond);
+    if (beyond !== null) stopRound(callerOf(request), beyond);
     return {
       ...refused(
         beyond === null
@@ -2978,6 +3014,10 @@ async function startFitted(
 
   const unfittedNow = unfitted(callingSession(request), agent);
   if (unfittedNow !== null) return refused(unfittedNow);
+  if (beyond?.gate !== undefined) {
+    const notAllowedNow = await allowGateRound(beyond.gate);
+    if (notAllowedNow !== null) return refused(notAllowedNow);
+  }
 
   let startIn: string | null = null;
   if (wants) {
@@ -3542,6 +3582,8 @@ function reviewRested(caller: string, review: ReviewStep, piece: string, round: 
 export function roundQuestion(beyond: Beyond): string {
   const times =
     beyond.done === 1 ? "once" : beyond.done === 2 ? "twice" : `${beyond.done} times`;
+  if (beyond.gate !== undefined)
+    return `${beyond.step} asked for changes to ${beyond.name} ${times}, and its gate waits for you. Allow a ${ordinal(beyond.limit + 1)} round?`;
   const most =
     beyond.done === beyond.limit + 1
       ? "as many times as the workflow allows"
@@ -3552,12 +3594,84 @@ export function roundQuestion(beyond: Beyond): string {
 /** What a caller is told when the user did not allow a round past the
     limit. */
 function notAllowed(beyond: Beyond): string {
+  if (beyond.gate !== undefined)
+    return `The user did not allow ${beyond.step} another round on ${beyond.name}, so its gate still waits for them. Ask the user how to go on.`;
   const most = beyond.limit + 1;
   const against =
     beyond.done === most
       ? "as many as the workflow gives a piece"
       : `more than the ${most} the workflow gives a piece`;
   return `${quotedName(beyond.name)}, the work of session ${idText(beyond.work)}, has had ${beyond.done} rounds of ${quoted(beyond.step)}, ${against}, and the user did not allow another. Ask the user how to go on.`;
+}
+
+/** Whether the caller's row says it leads a team, the only caller whose
+    starts a team's gate is asked about. */
+const leadsTeam = (request: Placed) => switches.agents && (callingSession(request)?.team ?? null) !== null;
+
+/** The round a member of a team's run would go on in, where the agent
+    `agent` approves a gate of the run the caller leads that waits for the
+    user: put to the user as a round past the gate's limit. Null where the
+    caller leads no run, or no gate of that agent waits for the user. */
+async function gateBeyond(request: Placed, agent: string): Promise<Beyond | null> {
+  const lead = callingSession(request);
+  if (lead === null) return null;
+  let state;
+  try {
+    state = await core().runState(lead.project, lead.token);
+  } catch {
+    return null;
+  }
+  if (state == null || state.run.lead !== lead.token) return null;
+  const gate = state.gates.find(
+    (held) => gateHolds(held) && held.atLimit && sameName(held.gate.who, agent),
+  );
+  if (gate === undefined) return null;
+  return {
+    step: gate.gate.who,
+    work: "",
+    piece: "",
+    name: `the ${gate.gate.when}`,
+    done: gate.asks,
+    limit: gate.gate.rounds + (gate.allowed ?? 0),
+    gate: { id: gate.gate.id, lead: lead.token, project: lead.project },
+  };
+}
+
+/** The agent of the member of the caller's run a session is, by its token
+    or its id. */
+async function memberAgent(request: Placed, token: string | null, id: string | null): Promise<string | null> {
+  const lead = callingSession(request);
+  if (lead === null) return null;
+  try {
+    const state = await core().runState(lead.project, lead.token);
+    const member = (state?.members ?? []).find(
+      (one) => (token !== null && one.token === token) || (id !== null && one.session === id),
+    );
+    return member?.agent ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Allows the gate the user said yes to another round, on the run as the
+    core reads it now. Null once allowed, or where the gate no longer waits
+    for the user; why the core refused otherwise. */
+async function allowGateRound(gate: GateRound): Promise<string | null> {
+  try {
+    const state = await core().runState(gate.project, gate.lead);
+    const held = state?.gates.find((one) => one.gate.id === gate.id);
+    if (state == null || held === undefined || !gateHolds(held) || !held.atLimit) return null;
+    await core().runAllowRound(gate.project, gate.lead, gate.id, seenOf(state));
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** A round past a limit the user said no to: a workflow's piece stops at
+    it, and a team's gate waits for them still. */
+function stopRound(caller: string, beyond: Beyond) {
+  if (beyond.gate === undefined) stopAtLimit(caller, beyond);
 }
 
 /** The agent and model a step runs a start on: the first the step allows
@@ -3742,16 +3856,28 @@ async function resumeSession(
     }
   }
 
+  // A member of the caller's team run given more work, whose agent's gate
+  // waits for the user, goes on in a round the user allows.
+  if (beyond === null && prompt !== null && flow.workflow === null && leadsTeam(request)) {
+    const member = await memberAgent(request, open?.token ?? null, id);
+    if (member !== null) beyond = await gateBeyond(request, member);
+  }
+
   let started = false;
   try {
     // Resuming is not asked about, the consent having been given when the
-    // session was started, except for a round past the review's limit.
+    // session was started, except for a round past the review's or the
+    // gate's limit.
     if (beyond !== null) {
       const answer = await askUser(request, project, prompt ?? "", false, null, null, beyond);
-      if (callerGone(request)) return refused(CALLER_GONE);
+      if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
       if (answer === "no") {
-        stopAtLimit(caller, beyond);
+        stopRound(caller, beyond);
         return { ...refused(notAllowed(beyond)), byUser: true };
+      }
+      if (beyond.gate !== undefined) {
+        const notAllowedNow = await allowGateRound(beyond.gate);
+        if (notAllowedNow !== null) return refused(notAllowedNow);
       }
     }
     if (worktree !== null && !(await treeStands(project, worktree)))
@@ -3988,7 +4114,7 @@ async function sendText(request: Placed): Promise<Answered> {
       const beyond = pastLimit(caller, review, at.work ?? at.piece, at.piece, done);
       if (beyond !== null) {
         const answer = await askUser(request, session.project, typed, false, null, null, beyond);
-        if (callerGone(request)) return refused(CALLER_GONE);
+        if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
         if (answer === "no") {
           stopAtLimit(caller, beyond);
           return refused(notAllowed(beyond));
@@ -4004,6 +4130,20 @@ async function sendText(request: Placed): Promise<Answered> {
       // The round is counted once, however many lines go before it works.
       const mark = stops.get(session.key);
       if (mark !== undefined) mark.worked = false;
+    }
+  }
+  // A line to a finished member of the caller's team run, whose agent's
+  // gate waits for the user, asks for a round the user allows.
+  if (round === null && flow.workflow === null && leadsTeam(request) && finished(session)) {
+    const member = await memberAgent(request, session.token, session.id);
+    const beyond = member === null ? null : await gateBeyond(request, member);
+    if (beyond !== null) {
+      const answer = await askUser(request, session.project, typed, false, null, null, beyond);
+      if (callerGone(request)) return refused(CALLER_GONE);
+      if (answer === "no") return refused(notAllowed(beyond));
+      const notAllowedNow = await allowGateRound(beyond.gate!);
+      if (notAllowedNow !== null) return refused(notAllowedNow);
+      if (!reachable(session)) return unreachable();
     }
   }
   // A line to work whose piece a review has had since is the work sent
@@ -4911,6 +5051,8 @@ function askUser(
   named: Named | null,
   round: Beyond | null = null,
 ): Promise<Choice> {
+  // Handed to another computer before it came to asking: that one asks.
+  if (handed.has(request.id)) return Promise.resolve("no");
   const outside = outsideFolder(callerOf(request));
   const once = outside !== null || startAsk.every;
   if (
@@ -4939,12 +5081,19 @@ function askUser(
     once,
   };
   onUser.add(request.id);
+  // The other computers on the machine say the caller waits here.
+  void core()
+    .conductAsking(request.id, request.cwd, true)
+    .catch(() => {});
   if (round !== null) roundAsked.add(request.id);
   return new Promise<Choice>((settle) => {
     queue.push({
       ask,
       settle: (choice) => {
         onUser.delete(request.id);
+        void core()
+          .conductAsking(request.id, request.cwd, false)
+          .catch(() => {});
         roundAsked.delete(request.id);
         // A call answered before it was done is kept as no longer in front
         // of the user.
@@ -5128,6 +5277,23 @@ export function withdrawPlugin(source: string, plugin: string) {
   }
   const ask = conductor.asking;
   if (ask === null || !putBy(ask, source, plugin)) return;
+  const settle = pending;
+  conductor.asking = null;
+  pending = null;
+  settle?.("no");
+  nextAsk();
+}
+
+/** Takes down the question a call put, on screen or waiting, unanswered. */
+function withdrawCall(id: string) {
+  const its = queue.filter((item) => item.ask.request.id === id);
+  if (its.length > 0) {
+    const others = queue.filter((item) => item.ask.request.id !== id);
+    queue.splice(0, queue.length, ...others);
+    for (const item of its) item.settle("no");
+  }
+  const ask = conductor.asking;
+  if (ask === null || ask.request.id !== id) return;
   const settle = pending;
   conductor.asking = null;
   pending = null;

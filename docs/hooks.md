@@ -90,6 +90,19 @@ start, and prints nothing but those answers, since `agy` takes any output
 before a tool as its decision. Every other key of the file stays as it was.
 Nothing is installed on Windows.
 
+For a harness [added by a manifest](manifests.md#hooks) with hooks, entries
+in the one file in the project the manifest names, written as Claude Code
+writes its own: one each for the events the manifest names as a prompt and
+a stop, and as a failed turn and a permission request where it names them,
+appending to the same log. Each command reads the event as JSON on its
+stdin, with `session_id` and `hook_event_name` in it. Where the daemon is on
+the machine and the manifest's prompt event is `UserPromptSubmit`, Claude
+Code's own name for it, the prompt also gets the entry that runs the daemon,
+described below. Nothing else is installed for such a harness: no tool
+server is pointed at, no trust is given, and no other file is touched. On
+Windows its turns are not taken as heard, since the commands are written
+for a POSIX shell.
+
 Each harness's adapter says what is installed for it, as
 [harnesses](adapters.md#hooks-and-the-tool-server) describes; a harness it
 gives nothing to install for has no hooks.
@@ -110,12 +123,13 @@ version without it, says nothing. The entries already in place are left as
 they are, so a session that started with them goes on as before, and the
 next install adds the new one.
 
-Neither file turns up in a diff or as untracked: installing adds both to
-the repository's own exclude list, the one git keeps outside the commits,
-under `.git/info/exclude`. Claude Code does the same for its local settings
-file the first time it writes one; the app does it in case it gets there
-first, and for the Codex file, which Codex leaves alone. The two lines stay
-in the exclude list when the hooks are turned off, where they do nothing.
+None of these files turns up in a diff or as untracked: installing adds
+each harness's file to the repository's own exclude list, the one git
+keeps outside the commits, under `.git/info/exclude`. Claude Code does the
+same for its local settings file the first time it writes one; the app
+does it in case it gets there first, and for the other files, which their
+harnesses leave alone. The lines stay in the exclude list when the hooks
+are turned off, where they do nothing.
 
 A worktree Chord makes for a session is a checkout of its own, and
 each harness reads its local settings from the directory it runs in, so the
@@ -201,8 +215,12 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
   sessions the caller started and no others;
 - `projects`, which lists the open projects' paths and names;
 - `settings`, which reads Chord's settings;
-- `settings_change`, `theme_save` and `styles_write`, for which the window
-  shows the change and asks the user every time before making it.
+- `settings_change`, `theme_save`, `styles_write` and `harness_save`, for
+  which the window shows the change and asks the user every time before
+  making it.
+- `secret_ask`, for which the window asks the user for a secret, whose
+  answer is only whether it was given (see
+  [secrets](reference/sessions.md#secrets)).
 - `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, which write and read
   the [team's run](teams.md#the-runs-tools) the caller is in, listed only
   to the run's sessions.
@@ -225,6 +243,8 @@ answers itself:
   [orchestrator](orchestrator.md#what-the-user-is-asked));
 - the browser's tools, which act in sites signed into in Chord's
   browser, and `send` and `stop`;
+- `secret_run`, which runs a command with a secret the session holds, as
+  a shell command is run;
 - every plugin's tools, since a plugin's tool reaches the agent under the
   plugin's name and the tool's, which any plugin enabled under that name
   could publish;

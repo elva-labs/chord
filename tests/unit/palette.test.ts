@@ -592,6 +592,24 @@ describe("commands", () => {
     expect(items.slice(6).every((item) => item.kind === "action")).toBe(true);
   });
 
+  it("collapses every folder of the tree, open of itself or by hand, while a project's files are listed", () => {
+    expect(commandItems("collapse").map((item) => item.label)).toEqual([]);
+    workspace.active = B;
+    files.scope = "changed";
+    files.changed = [{ path: "src/lib/a.ts", status: "M" }];
+    files.expanded.add("docs");
+    files.lent.add("src");
+    const item = commandItems("collapse all").find((candidate) => candidate.label === "Collapse all folders")!;
+    const outcome = pickItem(item);
+    expect(outcome.type).toBe("close");
+    if (outcome.type === "close") outcome.then();
+    expect([...files.expanded]).toEqual([]);
+    expect([...files.lent]).toEqual([]);
+    expect([...files.collapsed].sort()).toEqual(["src", "src/lib"]);
+    files.changed = [];
+    files.collapsed.clear();
+  });
+
   it("offers a new session in the project on screen only while one is", () => {
     expect(commandItems("new session").map((item) => item.label)).toEqual(["New session"]);
     workspace.active = B;

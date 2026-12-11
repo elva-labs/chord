@@ -169,11 +169,17 @@ let answerRefused: string | null = null;
 let writeFails: string | null = null;
 /** The worktrees each project has, as the core lists them. */
 let standing: Record<string, string[]> = {};
+/** The team run the calling session leads, as the core reads it; null
+    for none. Its lead is whoever asks. */
+let teamRun: Record<string, unknown> | null = null;
+/** The rounds the user allowed a team's gate, as the core was asked. */
+const allowedRounds: { lead: string; gate: number }[] = [];
 /** The past sessions each project's agents list. */
 let past: Record<string, { id: string; title: string; modified: number; size: number; cwd: null }[]> = {};
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    async conductAsking() {},
     async conductAnswer(
       id: string,
       cwd: string,
@@ -218,6 +224,13 @@ vi.mock("$lib/core", () => ({
       return projects.map((project) => past[project] ?? []);
     },
     async setWindowTitle() {},
+    async runState(_project: string, token: string) {
+      return teamRun === null ? null : { ...teamRun, run: { ...(teamRun.run as object), lead: token } };
+    },
+    async runAllowRound(_project: string, token: string, gate: number) {
+      allowedRounds.push({ lead: token, gate });
+      return [];
+    },
   }),
 }));
 
@@ -404,6 +417,8 @@ beforeEach(() => {
   answerRefused = null;
   writeFails = null;
   standing = {};
+  teamRun = null;
+  allowedRounds.length = 0;
   past = {};
   calls = 0;
   localStorage.removeItem("chord.started");
@@ -7873,6 +7888,102 @@ describe("a session whose work is over", () => {
     await vi.advanceTimersByTimeAsync(PUT_AWAY_AFTER);
     expect(byKey(row.key)).toBeNull();
     expect(modeOf("sid-unsaid")).toBe("plan");
+  });
+});
+
+describe("a start of an agent whose team gate waits for the user", () => {
+  beforeEach(() => {
+    harnesses.integrable = ["claude-code", "codex"];
+    sessionKinds.integrated = ["claude-code", "codex"];
+  });
+
+  afterEach(() => {
+    for (const row of forProject(A)) forgetAgentRow(row.key);
+    harnesses.integrable = [];
+    resetSessionKinds();
+  });
+
+  const waiting = (over: Record<string, unknown> = {}) => ({
+    run: { lead: "" },
+    plan: null,
+    places: [],
+    members: [{ token: "rev-token", agent: "Reviewer", session: "sid-rev" }],
+    gates: [
+      {
+        gate: { id: 1, who: "Reviewer", when: "change", touches: null, rounds: 3, added: false },
+        standing: "waiting",
+        asks: 3,
+        atLimit: true,
+        allowed: 0,
+        reason: "Reviewer asked for changes to the change 3 times; the gate waits for the user, who may allow another round or waive it",
+        verdict: null,
+        waiver: null,
+        kept: null,
+        folders: [],
+        ...over,
+      },
+    ],
+  });
+
+  /** A lead's start, answered yes once the run was read and the user
+      asked. */
+  async function startedAsLead(request: ConductRequest, ptyId: string, id: string) {
+    const answering = handle(request);
+    await settle();
+    if (conductor.asking !== null) allow();
+    await settle();
+    const row = forProject(String(request.arguments.project)).at(-1)!;
+    started(row.key, ptyId, id);
+    flushSync();
+    await answering;
+    return row;
+  }
+
+  /** The caller's row leads a team, as the window marks a lead. */
+  const leading = () => {
+    callerKey("caller-1");
+    byToken(tok("caller-1"))!.team = "Quick fix";
+  };
+
+  it("is put to the user as another round, refused on no and allowed in the core on yes", async () => {
+    leading();
+    teamRun = waiting();
+    const asked = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
+    await settle();
+    expect(roundQuestion(conductor.asking!.round!)).toBe(
+      "Reviewer asked for changes to the change 3 times, and its gate waits for you. Allow a 4th round?",
+    );
+    refuse();
+    await asked;
+    expect(last().error).toBe(
+      "The user did not allow Reviewer another round on the change, so its gate still waits for them. Ask the user how to go on.",
+    );
+    expect(allowedRounds).toEqual([]);
+
+    const row = await startedAsLead(
+      call("start", { project: A, prompt: "Check it again", agent: "Reviewer" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-new",
+    );
+    expect(row.prompt).toContain("Check it again");
+    expect(allowedRounds).toEqual([{ lead: tok("caller-1"), gate: 1 }]);
+  });
+
+  it("asks nothing where the gate does not wait for the user, or another agent is started", async () => {
+    leading();
+    teamRun = waiting({ atLimit: false, asks: 1 });
+    await startedAsLead(
+      call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }),
+      "pty-1",
+      "sid-new",
+    );
+    teamRun = waiting();
+    await startedAsLead(
+      call("start", { project: A, prompt: "Build it", agent: "Developer" }, { session: "caller-1" }),
+      "pty-2",
+      "sid-dev",
+    );
+    expect(allowedRounds).toEqual([]);
   });
 });
 

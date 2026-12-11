@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fakeIntegrated } from "../fakeIntegrated";
+import { installNoopCore } from "./noopCore";
 import { BUILD_AND_REVIEW, foldedWidth, paletteChoice, sessionBox, sessionRowOf, startNew, startWith } from "./fake";
 
 /**
@@ -115,6 +116,7 @@ declare global {
 }
 
 async function installFakeCore(page: Page, options: FakeOptions = {}) {
+  await installNoopCore(page);
   await page.addInitScript(
     ({
       open,
@@ -208,6 +210,7 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        ...window.__NOOP_CORE__,
         harnesses: async () => harnesses,
         detect: async (agent: string) => ({
           id: agent,
@@ -391,6 +394,20 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onRemoteState: async () => () => {},
         onIdleStopped: async () => () => {},
         onPtyTruncated: async () => () => {},
+        remoteRunning: async () => [],
+        remoteClient: async () => ({ client: "", label: "" }),
+        onStarted: async () => () => {},
+        onClients: async () => () => {},
+        onPtySized: async () => () => {},
+        conductAsking: async () => {},
+        onConductAsking: async () => () => {},
+        controlsCentre: async () => {},
+        onOpenRequested: async () => () => {},
+        onAppEnding: async () => () => {},
+        remoteDaemons: async () => [],
+        onRemoteDaemon: async () => () => {},
+        remoteRestart: async () => {},
+        remoteRetire: async () => true,
         remoteRetry: async () => {},
         remoteStopSessions: async () => {},
         // The account hears of the window's sessions and of the ones that
@@ -1956,10 +1973,11 @@ test.describe("the palettes", () => {
     test("list the commands without a chord and the actions with theirs, and no sessions", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
       const all = await names(page);
-      expect(all.slice(0, 5)).toEqual([
+      expect(all.slice(0, 6)).toEqual([
         "Next session that needs you",
         "New session",
         "New session in one",
+        "Collapse all folders",
         "Open project",
         "Open remote project",
       ]);

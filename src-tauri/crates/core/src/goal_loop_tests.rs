@@ -32,6 +32,8 @@ struct StandIn {
     messages: Mutex<Vec<String>>,
     /// What the account's limits say, for [`Seat::limit_spent`].
     spent: Mutex<bool>,
+    /// The checks kept of the goal, as the store keeps them.
+    log: Mutex<Vec<crate::goals::Checked>>,
 }
 
 impl StandIn {
@@ -45,11 +47,20 @@ impl StandIn {
         self.answers.lock().unwrap().push_back(Ok(Answer {
             verdict,
             reason: reason.into(),
+            judge: Some(crate::goals::Judged {
+                model: "Haiku".into(),
+                harness: "claude-code".into(),
+                ..Default::default()
+            }),
         }));
     }
 
     fn kept(&self) -> Goal {
         self.goal.lock().unwrap().clone().unwrap()
+    }
+
+    fn log(&self) -> Vec<crate::goals::Checked> {
+        self.log.lock().unwrap().clone()
     }
 
     fn sent(&self) -> Vec<(String, String)> {
@@ -99,7 +110,9 @@ impl Seat for StandIn {
         let mut kept = self.goal.lock().unwrap();
         match kept.as_mut() {
             Some(goal) if goal.generation == generation => {
+                let before = goal.clone();
                 change(goal);
+                crate::goals::record_checks(&mut self.log.lock().unwrap(), Some(&before), goal);
                 Ok(Some(goal.clone()))
             }
             _ => Ok(None),
@@ -171,6 +184,7 @@ impl Seat for StandIn {
             .unwrap()
             .push((session.to_string(), text.to_string()));
         self.messages.lock().unwrap().push(message.to_string());
+        crate::goals::record_checks(&mut self.log.lock().unwrap(), kept.as_ref(), &after);
         *kept = Some(after.clone());
         Ok(after)
     }
@@ -251,6 +265,27 @@ fn a_turn_found_not_met_is_recorded_sent_on_and_counted() {
     assert_eq!(sent[0].0, "int-1");
     assert!(sent[0].1.contains("the parser test still fails"));
     assert!(sent[0].1.contains("make the tests pass"));
+    // The check is kept after the turn's last text, with the line sent
+    // after it by its id.
+    let log = seat.log();
+    assert_eq!(log.len(), 1);
+    let message = seat.messages.lock().unwrap()[0].clone();
+    assert_eq!(
+        (
+            log[0].after.as_deref(),
+            log[0].line.as_deref(),
+            log[0].tries
+        ),
+        (Some("b"), Some(message.as_str()), 1)
+    );
+    assert_eq!(log[0].sent.as_deref(), Some(sent[0].1.as_str()));
+    assert!(log[0].ms.is_some());
+    // The goal names what ran the judge.
+    let judge = kept.judge.unwrap();
+    assert_eq!(
+        (judge.model.as_str(), judge.harness.as_str()),
+        ("Haiku", "claude-code")
+    );
 }
 
 #[test]
@@ -500,6 +535,13 @@ fn a_continue_line_the_session_drops_gives_its_try_back_and_says_why() {
     dropped(&goals, &seat, "quota exhausted");
     let kept = seat.kept();
     assert_eq!((kept.status, kept.tries), (GoalStatus::Active, 0));
+    // The check that sent it keeps no line and no try.
+    let log = seat.log();
+    assert_eq!(log.len(), 2);
+    assert_eq!(
+        (log[0].tries, &log[0].line, &log[0].sent),
+        (0, &None, &None)
+    );
     assert_eq!(
         kept.last_check.unwrap().reason,
         "The session refused the goal line: quota exhausted. The goal goes on with your next message."
@@ -743,6 +785,29 @@ fn a_queued_message_that_went_waits_no_more() {
     );
     turn(&goals, "Done.", "done");
     assert_eq!(seat.kept().status, GoalStatus::Met);
+}
+
+/// A queued message a turn starts with is named by the turn's start alone,
+/// with no other word of it, and the turn after it is judged.
+#[test]
+fn a_queued_message_a_turn_starts_with_waits_no_more() {
+    let seat = StandIn::with(judged_goal());
+    seat.answer(Verdict::NotMet, "not yet");
+    let goals = GoalLoop::new(seat.clone());
+    ready(&goals);
+    for event in [
+        json!({"id": "int-1", "type": "message", "message": "m1", "state": "queued", "text": "and this", "images": []}),
+        json!({"id": "int-1", "type": "turnStarted", "messages": ["m1"]}),
+        json!({"id": "int-1", "type": "text", "block": "b", "parent": null, "text": "Done.", "done": true}),
+        json!({"id": "int-1", "type": "turnEnded", "outcome": "done", "error": null, "totalCostUsd": null, "durationMs": 2000,
+               "usage": {"inputTokens": 3, "cachedTokens": 0, "outputTokens": 4, "reasoningTokens": 0}}),
+    ] {
+        hear(&goals, event);
+    }
+    assert_eq!(seat.judged(), 1);
+    let kept = seat.kept();
+    assert_eq!((kept.tries, kept.tokens_used), (1, 7));
+    assert_eq!(seat.sent().len(), 1);
 }
 
 /// A hook that runs `events` of session `int-1` through `goals` from

@@ -342,7 +342,8 @@ impl Carry for Codex {
         let binary = self
             .detect(ctx.vars)
             .ok_or_else(|| Error::Unavailable("Codex is not installed".into()))?;
-        let mut version = crate::claude_carry::cached_version(&binary, ctx)
+        let mut version = ctx
+            .version_of(&binary)
             .ok_or_else(|| Error::Unavailable("Codex's version could not be read".into()))?;
         version.format = state_format(ctx.account_dir);
         Ok(version)
@@ -420,6 +421,13 @@ impl Carry for Codex {
             root: ctx.account_dir.to_path_buf(),
             entries,
         })
+    }
+
+    /// Warns that a thread whose message was taken back on the other
+    /// machine since it left here is let go of in Codex here first, losing
+    /// what Codex keeps of it apart from its rollouts.
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        crate::codex_place::costs(ctx, carried)
     }
 
     fn place(

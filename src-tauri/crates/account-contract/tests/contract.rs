@@ -23,6 +23,8 @@
 //! The API's stand-in for S3 hands out `memory:` addresses that are never
 //! fetched, which the client refuses as not https, so the objects are put
 //! into the stand-in directly, as the API's own tests do.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};

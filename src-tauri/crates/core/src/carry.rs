@@ -72,6 +72,44 @@ impl CarryCtx<'_> {
         Ok(self.state_dir.join("carry").join(format!("{key}.json")))
     }
 
+    /// The version the harness program at `binary` prints, read again only
+    /// when the program changed or three minutes have passed.
+    pub fn version_of(&self, binary: &Path) -> Option<Version> {
+        use std::collections::BTreeMap;
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, CachedVersion>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Mutex::default);
+        let meta = std::fs::metadata(binary).ok()?;
+        let held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = held.get(binary).filter(|c| {
+            c.modified == meta.modified().ok()
+                && c.length == meta.len()
+                && c.read_at.elapsed() < Duration::from_secs(180)
+        }) {
+            return cached.version.clone();
+        }
+        drop(held);
+        let fallback = std::env::temp_dir();
+        let cwd = if self.account_dir.is_dir() {
+            self.account_dir
+        } else {
+            &fallback
+        };
+        let version = crate::setup::version_of(binary, cwd, self.vars).map(Version::new);
+        let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        held.insert(
+            binary.to_path_buf(),
+            CachedVersion {
+                modified: meta.modified().ok(),
+                length: meta.len(),
+                read_at: Instant::now(),
+                version: version.clone(),
+            },
+        );
+        version
+    }
+
     /// Forgets the receipt of a placing once its conversation has resumed;
     /// a resumed conversation is never unplaced. A receipt kept for another
     /// placing of the same conversation stays.
@@ -89,6 +127,14 @@ impl CarryCtx<'_> {
         }
         std::fs::remove_file(path).map_err(|e| Error::io("discard placement receipt", e))
     }
+}
+
+/// A harness program's version as last read, with what its file was then.
+struct CachedVersion {
+    modified: Option<std::time::SystemTime>,
+    length: u64,
+    read_at: std::time::Instant,
+    version: Option<Version>,
 }
 
 /// A harness's own versioned handle on a conversation, opaque to everything
@@ -1125,7 +1171,8 @@ pub struct Origin {
     pub platform: Platform,
 }
 
-/// Where a carried conversation is being placed on this machine.
+/// Where a carried conversation is being placed on this machine, and what
+/// the user agreed it may cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     /// The project root on this machine.
@@ -1137,6 +1184,10 @@ pub struct Target {
     pub home: PathBuf,
     /// The operating system of this machine (normally [`Platform::current`]).
     pub platform: Platform,
+    /// The costs [`Carry::placing_costs`] warned of that the user went on
+    /// past, in its words. [`Carry::place`] does nothing it warns of that is
+    /// not among them.
+    pub agreed: Vec<String>,
 }
 
 /// Shared path rewriter a harness may call inside [`Carry::place`].
@@ -1487,6 +1538,31 @@ pub trait Carry: Send + Sync {
     /// when placement must be refused.
     fn can_place(&self, from: &Version, here: &Version) -> CanPlace;
 
+    /// Whether `conversation`, once placed, can go on in `folder` on this
+    /// machine, or the plain-words reason it cannot, which the card shows
+    /// as the harness not carrying it. Pure and side-effect free. A harness
+    /// whose conversations go on in any folder keeps the default, yes.
+    fn goes_on_in(&self, _conversation: &Conversation, _folder: &Path) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether this machine is ready to have `conversation` placed into
+    /// `ctx.account_dir`, or the plain-words reason it is not. The card asks
+    /// with no `carried`, before anything moves; the run asks again with the
+    /// carried conversation once it is fetched, before the work is taken
+    /// in, so a copy here can be weighed against it. Read-only: it writes,
+    /// moves and removes nothing. [`Self::place`] still refuses on its own
+    /// whatever this would. A harness with nothing to ask keeps the
+    /// default, yes.
+    fn ready_here(
+        &self,
+        _ctx: &CarryCtx,
+        _conversation: &Conversation,
+        _carried: Option<&Carried>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Returns the files and harness-produced snapshots that make up
     /// `conversation` under `ctx.account_dir`, with how each entry grows.
     ///
@@ -1497,6 +1573,20 @@ pub trait Carry: Send + Sync {
     /// with [`Error::NotFound`] when the conversation does not exist under
     /// `ctx.account_dir`.
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error>;
+
+    /// Reports what placing `carried` under `ctx.account_dir` would cost
+    /// beyond what [`Self::place`] promises, read once the carried files are
+    /// here and before anything is changed.
+    ///
+    /// Read-only, and runs no hooks. [`CanPlace::Warn`] names in plain words
+    /// what the user loses here by placing it; the caller shows that before
+    /// going on, and [`Self::place`] may then do what it warned of once
+    /// [`Target::agreed`] holds the warning.
+    /// [`CanPlace::No`] says why it cannot be placed here.
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        let _ = (ctx, carried);
+        CanPlace::Yes
+    }
 
     /// Writes a carried conversation into this harness's folders under
     /// `ctx.account_dir` for `to`, rewrites known path fields from `from` to
@@ -1550,9 +1640,23 @@ pub trait Carry: Send + Sync {
     /// placement untouched, runs no hooks, and is safe to call again once
     /// already undone. What it leaves because it changed is named in an
     /// [`Error::Conflict`]. The caller never calls this after resuming the
-    /// conversation, and discards the receipt
-    /// ([`CarryCtx::discard_receipt`]) once it has resumed.
+    /// conversation, and calls [`Self::keep`] once it has resumed.
     fn unplace(&self, ctx: &CarryCtx, receipt: &Receipt) -> Result<(), Error>;
+
+    /// Whether two handles name one conversation: the one placed and the one
+    /// read back from this machine's folders. A harness whose handle holds a
+    /// path that may be spelt more than one way compares it as one.
+    fn same_conversation(&self, one: &Conversation, other: &Conversation) -> bool {
+        one == other
+    }
+
+    /// Keeps a placing for good once its conversation has resumed or its
+    /// home is claimed: nothing undoes it after this. The receipt is
+    /// discarded ([`CarryCtx::discard_receipt`]), and a harness that kept
+    /// earlier copies of replaced files for an undo removes them.
+    fn keep(&self, ctx: &CarryCtx, placed: &Placed) -> Result<(), Error> {
+        ctx.discard_receipt(placed)
+    }
 }
 
 #[cfg(test)]
@@ -1747,6 +1851,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/dev/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
         let map = PathMap::new(&origin, &target);
 
@@ -1795,6 +1900,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord/.claude/worktrees/storage-meter"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
 
@@ -1818,6 +1924,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
         assert_eq!(relative.rewrite_path("relative/chord/a.rs"), None);
@@ -1837,6 +1944,7 @@ mod tests {
                 folder: PathBuf::from(r"\\?\C:\Users\alex\code\chord"),
                 home: PathBuf::from(r"C:\Users\alex"),
                 platform: Platform::Windows,
+                agreed: Vec::new(),
             },
         );
         // Verbatim `\\?\` on Target is stripped rather than leaked into transcripts.
@@ -1859,6 +1967,7 @@ mod tests {
                 folder: PathBuf::from("/Users/sam/code/chord"),
                 home: PathBuf::from("/Users/sam"),
                 platform: Platform::Macos,
+                agreed: Vec::new(),
             },
         );
         // Matches verbatim prefix, forward slashes, and Unicode case folding.
@@ -1891,6 +2000,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
         let mut record = json!({

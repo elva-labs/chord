@@ -41,6 +41,9 @@ struct Session {
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The child's pid, for asking the OS where it is working.
     pid: Option<u32>,
+    /// The child has ended and is about to be reaped: its pid names it no
+    /// longer as the harness of a session.
+    ended: bool,
     /// Whether the child is the user's shell, as in the terminal panel,
     /// rather than an agent or a command started on its own.
     shell: bool,
@@ -186,8 +189,9 @@ pub fn spawn(
             writer,
             killer,
             pid,
-            shell: false,
+            ended: false,
             active: Arc::clone(&active),
+            shell: false,
         },
     );
 
@@ -218,7 +222,21 @@ pub fn spawn(
         let id = id.clone();
         let sessions = Arc::clone(&sessions);
         move || {
+            // The harness's pid leaves the session before the child is
+            // reaped, while no other process can have been given it.
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                let _ = crate::secret_channel::ended(pid, true);
+            }
+            #[cfg(not(unix))]
             let status = child.wait();
+            if let Some(session) = sessions.inner.lock().expect("sessions lock").get_mut(&id) {
+                session.ended = true;
+            }
+            #[cfg(unix)]
+            let status = child.wait();
+            // On Windows the handle keeps the pid until here.
+            drop(child);
             drop(held);
             // Bounded: a grandchild that kept the pty open would otherwise
             // hold the end back for as long as it lived.
@@ -273,6 +291,14 @@ pub fn cwd(sessions: &Sessions, id: &str) -> Result<Option<String>, String> {
         .pid
         .and_then(crate::cwd::of_process)
         .map(|path| path.to_string_lossy().to_string()))
+}
+
+/// The pid of the session's harness while it runs, which a secret call's
+/// process must descend from: none once it has ended, before it is reaped.
+pub fn harness_pid(sessions: &Sessions, id: &str) -> Option<u32> {
+    let guard = sessions.inner.lock().expect("sessions lock");
+    let session = guard.get(id)?;
+    session.pid.filter(|_| !session.ended)
 }
 
 /// The child's pid, for listing what runs under it.
@@ -389,6 +415,55 @@ mod tests {
     fn killing_an_unknown_session_is_an_error_not_a_panic() {
         let sessions = Sessions::default();
         assert!(kill(&sessions, "pty-nope").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_harness_that_has_ended_names_no_session_before_it_is_reaped() {
+        let sessions = Arc::new(Sessions::default());
+        let sink = Arc::new(crate::events::testing::Recorder::default());
+        // The reader is held in its output, so the session stays in the
+        // table after its harness ends, for up to the waiter's bound.
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", "echo started; sleep 0.5; exit 0"]);
+        let size = PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let id = spawn(
+            sink,
+            Arc::clone(&sessions),
+            command,
+            size,
+            |_| {
+                Box::new(|_: &[u8]| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    true
+                })
+            },
+            (),
+        )
+        .unwrap();
+        let harness = pid(&sessions, &id).unwrap().unwrap();
+        assert_eq!(harness_pid(&sessions, &id), Some(harness));
+        // Once the harness is reaped its pid could be given to another
+        // process: by then the session no longer names it.
+        let until = Instant::now() + Duration::from_secs(5);
+        while crate::secret_channel::ended(harness, false).is_ok() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            crate::secret_channel::ended(harness, false).is_err(),
+            "reaped"
+        );
+        assert_eq!(
+            pid(&sessions, &id).unwrap(),
+            Some(harness),
+            "still in the table"
+        );
+        assert_eq!(harness_pid(&sessions, &id), None);
     }
 
     #[test]

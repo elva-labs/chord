@@ -1,5 +1,13 @@
 import { SvelteSet } from "svelte/reactivity";
-import { core, type ChangedFile, type DiffLine, type GrepHit } from "$lib/core";
+import {
+  core,
+  type ChangedFile,
+  type DiffLine,
+  type GitRange,
+  type GrepHit,
+  type TreePart,
+  type TreeRead,
+} from "$lib/core";
 import type { MediaItem } from "$lib/media.svelte";
 import {
   browser,
@@ -10,6 +18,7 @@ import {
 } from "$lib/browser.svelte";
 import { enterReview, exitReview, layout, togglePane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
+import { buildTree, type TreeNode } from "$lib/tree";
 import { pathOn } from "$lib/remote.svelte";
 import { watchRoot, workspace } from "$lib/workspace.svelte";
 
@@ -31,6 +40,13 @@ import { watchRoot, workspace } from "$lib/workspace.svelte";
  * content. The viewer resolves that itself rather than making you notice,
  * and a Markdown file with no diff opens rendered. A picture git calls
  * binary, an image or a PDF, is shown as one whatever the view.
+ *
+ * In place of the working tree, the pane can list a range: the changes
+ * since the head left a base branch, uncommitted ones included, or one
+ * commit's. While it does, the list and every diff come from that range,
+ * the pane says which it is, and the scope, a lines search, a file opened
+ * from elsewhere, or the way back puts the working tree's changes in its
+ * place again.
  *
  * Everything here comes from the core. The core holds no state of its own for
  * this: the watcher says the tree moved and the pane asks again, because
@@ -109,6 +125,11 @@ export const files = $state({
 
   changed: [] as FileEntry[],
   everything: [] as FileEntry[],
+  /** The range of commits listed in place of the working tree's changes,
+      null while the working tree's are. */
+  range: null as GitRange | null,
+  /** The files the range changed, while one is listed. */
+  inRange: [] as FileEntry[],
   /** Loaded lazily: the all-files list is only worth asking for when shown. */
   everythingLoaded: false,
 
@@ -136,9 +157,13 @@ export const files = $state({
   /**
    * Folders you opened and folders you closed, kept for the project and saved
    * with it. A folder with no entry in either falls back to the default: open
-   * when something beneath it changed. That way widening the scope to
-   * hundreds of files does not bury the handful the agent touched, and a
-   * folder you chose stays as you chose it whatever changes inside it.
+   * when something beneath it changed, unless it holds more changes than the
+   * tree opens of itself (`OPEN_AT_MOST`). That way widening the scope to
+   * hundreds of files does not bury the handful the agent touched, a folder
+   * of thousands of new files stays one row, and a folder you chose stays as
+   * you chose it whatever changes inside it.
+   * Closing a folder keeps the choices made inside it, so it opens again as
+   * it was.
    */
   expanded: new SvelteSet<string>(),
   collapsed: new SvelteSet<string>(),
@@ -303,6 +328,47 @@ export function refresh(): Promise<void> {
   return reading;
 }
 
+/** The core's error for a tree read a newer read of the same tree
+    stopped. */
+export const SUPERSEDED = "superseded by a newer read";
+
+/** The versions of the status and the listing the window holds, as the
+    core numbered them, and the listing itself: the core sends what changed
+    since them. Null holds nothing yet. */
+let statusVersion: number | null = null;
+let filesVersion: number | null = null;
+let listing: string[] = [];
+
+/** Asks the core for the tree as it is now, as what changed since what the
+    window holds. A core that has no such read answers whole. */
+async function readParts(root: string, all: boolean): Promise<TreeRead> {
+  const own = core();
+  if (own.gitTree !== undefined)
+    return own.gitTree(root, statusVersion, all ? filesVersion : null, all);
+  const whole = <T>(entries: T[]): TreePart<T> => ({
+    version: 0,
+    full: entries,
+    added: [],
+    removed: [],
+  });
+  const [status, paths] = await Promise.all([
+    own.gitStatus(root),
+    all ? own.gitFiles(root) : Promise.resolve(null),
+  ]);
+  return { status: whole(status), files: paths === null ? null : whole(paths) };
+}
+
+/** `entries` brought up to date by a part of the read, or null when the
+    part changed nothing. */
+function applied<T>(entries: T[], part: TreePart<T>, path: (entry: T) => string): T[] | null {
+  if (part.full !== null) return part.full;
+  if (part.added.length === 0 && part.removed.length === 0) return null;
+  const byPath = new Map(entries.map((entry) => [path(entry), entry]));
+  for (const gone of part.removed) byPath.delete(gone);
+  for (const entry of part.added) byPath.set(path(entry), entry);
+  return [...byPath.values()].sort((a, b) => (path(a) < path(b) ? -1 : path(a) > path(b) ? 1 : 0));
+}
+
 async function readTree() {
   const root = watchRoot();
   const read = ++treeRead;
@@ -310,60 +376,153 @@ async function readTree() {
     files.changed = [];
     files.everything = [];
     files.everythingLoaded = false;
+    statusVersion = null;
+    filesVersion = null;
+    listing = [];
     return;
   }
 
+  const all = files.everythingLoaded || files.scope === "all";
+  let answer: TreeRead;
   try {
-    const changed = (await core().gitStatus(root)).map(fromChanged);
-    if (read !== treeRead) return;
-    files.changed = changed;
-    files.error = null;
-    files.treeReads += 1;
+    try {
+      answer = await readParts(root, all);
+    } catch (error) {
+      // A newer read stopped this one. One of this window's own lands in
+      // its place; one from elsewhere, another window on the tree or
+      // another desktop on its machine, answers that one instead, so this
+      // window asks once more.
+      if (read !== treeRead || !String(error).includes(SUPERSEDED)) throw error;
+      answer = await readParts(root, all);
+    }
   } catch (error) {
-    if (read !== treeRead) return;
+    if (read !== treeRead || String(error).includes(SUPERSEDED)) return;
     files.changed = [];
     files.error = String(error);
+    statusVersion = null;
     return;
   }
+  if (read !== treeRead) return;
 
-  if (files.everythingLoaded || files.scope === "all")
-    await loadEverything(read);
+  // A tree that did not move changes nothing here, so nothing that draws
+  // the list runs again.
+  const status = answer.status;
+  const changed = applied(
+    files.changed,
+    { ...status, full: status.full?.map(fromChanged) ?? null, added: status.added.map(fromChanged) },
+    (file) => file.path,
+  );
+  statusVersion = status.version;
+  if (changed !== null) files.changed = changed;
+  files.error = null;
+  files.treeReads += 1;
+
+  if (answer.files !== null) {
+    const paths = applied(listing, answer.files, (path) => path);
+    filesVersion = answer.files.version;
+    if (paths !== null) listing = paths;
+    if (paths !== null || changed !== null || !files.everythingLoaded) loadEverything();
+  }
+  // A commit's changes stay as they are; changes against a branch run to
+  // the working tree, so they move with it.
+  if (read === treeRead && files.range?.type === "base") await loadRange(read);
   // The open file may have been changed by the agent, so its diff is stale.
   if (read === treeRead && files.selected !== null) await loadSelected();
   // The files moved, so what matched may have too.
   if (read === treeRead && searchingLines()) void search();
 }
 
-async function loadEverything(read = treeRead) {
-  const root = watchRoot();
-  if (root === null) return;
-
-  try {
-    const paths = await core().gitFiles(root);
-    if (read !== treeRead) return;
-    const changedByPath = new Map(
-      files.changed.map((file) => [file.path, file]),
-    );
-
-    // The changed ones keep their status and counts; the rest are plain.
-    files.everything = paths.map(
-      (path) => changedByPath.get(path) ?? { path, status: null },
-    );
-    // A deleted file is in status but no longer on disk, so it is not in the
-    // listing. It still belongs in the tree.
-    for (const file of files.changed) {
-      if (!paths.includes(file.path)) files.everything.push(file);
-    }
-    files.everything.sort((a, b) => a.path.localeCompare(b.path));
-    files.everythingLoaded = true;
-    pruneFolds();
-  } catch (error) {
-    if (read === treeRead) files.error = String(error);
-  }
+/** Every file of the listing, the changed ones with their status and
+    counts, from the listing and the status the window holds. */
+function loadEverything() {
+  const changedByPath = new Map(files.changed.map((file) => [file.path, file]));
+  const everything: FileEntry[] = listing.map(
+    (path) => changedByPath.get(path) ?? { path, status: null },
+  );
+  // A deleted file is in status but no longer on disk, so it is not in the
+  // listing. It still belongs in the tree.
+  const listed = new Set(listing);
+  for (const file of files.changed) if (!listed.has(file.path)) everything.push(file);
+  everything.sort((a, b) => a.path.localeCompare(b.path));
+  files.everything = everything;
+  files.everythingLoaded = true;
+  pruneFolds();
 }
 
 export function listed(): FileEntry[] {
+  if (files.range !== null) return files.inRange;
   return files.scope === "changed" ? files.changed : files.everything;
+}
+
+/** Which range is the one listed: counted up each time it changes, so a
+    read of an earlier one does not land in its place. */
+let rangeShown = 0;
+
+/** Reads the files the listed range changed into `inRange`; false where
+    it could not be read, which `error` says. `read` is the read of the
+    tree it is part of, null for one of its own. */
+async function loadRange(read: number | null): Promise<boolean> {
+  const root = watchRoot();
+  const range = files.range === null ? null : $state.snapshot(files.range);
+  const shown = rangeShown;
+  if (root === null || range === null) return false;
+  const current = () => shown === rangeShown && (read === null || read === treeRead);
+  try {
+    const listed = (await core().gitRangeStatus(root, range)).map(fromChanged);
+    if (!current()) return false;
+    files.inRange = listed;
+    files.error = null;
+    return true;
+  } catch (error) {
+    if (current()) {
+      files.inRange = [];
+      files.error = String(error);
+    }
+    return false;
+  }
+}
+
+/** What the pane says it lists while it lists a range. */
+export function rangeSaid(range: GitRange): string {
+  return range.type === "base" ? `Changes against ${range.branch}` : `Commit ${range.sha.slice(0, 7)}`;
+}
+
+/** Lists a range of commits in place of the working tree's changes and
+    opens the viewer on the first file it changed. */
+export async function showRangeChanges(range: GitRange) {
+  rangeShown += 1;
+  files.range = range;
+  files.inRange = [];
+  // A range lists files by path; a lines search is of the working tree, and
+  // the text typed for it would narrow the range's paths to nothing.
+  if (files.mode === "lines") clearQuery();
+  setMode("files");
+  deselect();
+  enterReview();
+  if (!(await loadRange(null))) return;
+  const first = files.inRange[0];
+  if (first !== undefined) {
+    files.view = "diff";
+    await select(first.path);
+  }
+}
+
+/** Back from a range to the working tree's changes, keeping the open file
+    where the working tree lists it too. */
+export async function leaveRange() {
+  if (files.range === null) return;
+  rangeShown += 1;
+  files.range = null;
+  files.inRange = [];
+  // What failed was reading the range, which is no longer asked for.
+  files.error = null;
+  if (files.selected !== null && listed().some((file) => file.path === files.selected)) await loadSelected();
+  else if (files.selected !== null) {
+    files.selected = null;
+    files.diff = null;
+    files.content = null;
+    fileRead += 1;
+  }
 }
 
 /** Whether the tree is being narrowed by the field right now. */
@@ -401,8 +560,12 @@ export function setQuery(query: string) {
 export function setMode(mode: SearchMode) {
   if (files.mode === mode) return;
   files.mode = mode;
-  if (mode === "lines") scheduleSearch();
-  else {
+  if (mode === "lines") {
+    // Lines are searched in the working tree, so a range listed in its
+    // place would name files the hits are not from.
+    void leaveRange();
+    scheduleSearch();
+  } else {
     files.hits = [];
     files.hitsTruncated = false;
   }
@@ -467,6 +630,7 @@ export async function search() {
 
 /** Opens a file at a line: the whole file, scrolled and marked there. */
 export async function openAt(path: string, line: number) {
+  await leaveRange();
   files.target = { path, line };
   files.view = "content";
   await select(path);
@@ -482,6 +646,7 @@ export async function showRange(
   to: number,
   note: string | null,
 ) {
+  await leaveRange();
   if (
     files.scope !== "all" &&
     !files.changed.some((file) => file.path === path)
@@ -498,6 +663,7 @@ export async function showRange(
     asked to show of its changes. A file git has not changed opens as it is,
     which is what the viewer does with an empty diff. */
 export async function showDiff(path: string, note: string | null) {
+  await leaveRange();
   if (
     files.scope !== "all" &&
     !files.changed.some((file) => file.path === path)
@@ -528,6 +694,7 @@ export function canDiff(entry: FileEntry | null): boolean {
 export function canRender(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary !== true &&
     /\.(md|markdown)$/i.test(entry.path)
@@ -540,6 +707,7 @@ export function canRender(entry: FileEntry | null): boolean {
 export function canPreview(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary !== true &&
     /\.(md|markdown|html?|mmd|mermaid|svg)$/i.test(entry.path)
@@ -551,6 +719,7 @@ export function canPreview(entry: FileEntry | null): boolean {
 export function isPicture(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary === true &&
     /\.(png|jpe?g|gif|webp|bmp|pdf)$/i.test(entry.path)
@@ -571,6 +740,9 @@ export function absolute(path: string): string | null {
 
 /** The views the selected file has, in the order the chord walks them. */
 export function views(entry = selectedEntry()): View[] {
+  // A range's files are read only as its diff: the working tree holds
+  // them as they are now, not as the range left them.
+  if (files.range !== null) return ["diff"];
   const own: View[] = [];
   if (canDiff(entry)) own.push("diff");
   own.push("content");
@@ -618,11 +790,17 @@ async function loadSelected() {
   }
 
   files.loading = true;
+  const range = files.range === null ? null : $state.snapshot(files.range);
   try {
-    const diff = canDiff(entry) ? await core().gitDiff(root, entry.path) : null;
-    // A deleted file has a diff but nothing left to read.
+    const diff = !canDiff(entry)
+      ? null
+      : range === null
+        ? await core().gitDiff(root, entry.path)
+        : await core().gitRangeDiff(root, range, entry.path);
+    // A deleted file has a diff but nothing left to read, and a range's
+    // file is read only as its diff.
     const content =
-      entry.status === "D" ? null : await core().gitContent(root, entry.path);
+      entry.status === "D" || range !== null ? null : await core().gitContent(root, entry.path);
     if (read !== fileRead) return;
     files.diff = diff;
     files.content = content;
@@ -739,8 +917,9 @@ export function closeViewer() {
 }
 
 export async function setScope(scope: Scope) {
+  await leaveRange();
   files.scope = scope;
-  if (scope === "all" && !files.everythingLoaded) await loadEverything();
+  if (scope === "all" && !files.everythingLoaded) await refresh();
 
   // Narrowing the scope can drop the open file out of the list.
   if (
@@ -772,7 +951,7 @@ export function toggleScope() {
 
 /** A folder row of the tree: its path, and the chain of folders it stands
     for when the tree compressed several into it. */
-type Folder = { path: string; hasChange: boolean; chain?: string[] };
+type Folder = { path: string; hasChange: boolean; opens?: boolean; chain?: string[] };
 
 function members(node: Folder): string[] {
   return node.chain ?? [node.path];
@@ -786,7 +965,7 @@ export function isOpen(node: Folder): boolean {
   if (paths.some((path) => files.lent.has(path))) return true;
   if (paths.some((path) => files.collapsed.has(path))) return false;
   if (paths.some((path) => files.expanded.has(path))) return true;
-  return node.hasChange;
+  return node.opens ?? node.hasChange;
 }
 
 /** Folds or opens a folder as you asked, and keeps that for the project.
@@ -800,6 +979,23 @@ export function toggleDir(node: Folder) {
     files.collapsed.delete(path);
     (next ? files.expanded : files.collapsed).add(path);
   }
+  saveFolds();
+}
+
+/** Closes every folder of the tree: the ones you opened, the ones on the
+    way to the selected file, and the ones open of themselves for what
+    changed beneath them, as the tree settles those. */
+export function collapseAll() {
+  files.lent.clear();
+  files.expanded.clear();
+  const close = (nodes: TreeNode[]) => {
+    for (const node of nodes) {
+      if (!node.dir) continue;
+      if (node.opens) for (const path of members(node)) files.collapsed.add(path);
+      close(node.children);
+    }
+  };
+  close(buildTree(listed()));
   saveFolds();
 }
 
@@ -846,6 +1042,12 @@ export function clear() {
   files.changed = [];
   files.everything = [];
   files.everythingLoaded = false;
+  statusVersion = null;
+  filesVersion = null;
+  listing = [];
+  rangeShown += 1;
+  files.range = null;
+  files.inRange = [];
   files.selected = null;
   files.renderedFor = null;
   files.diff = null;

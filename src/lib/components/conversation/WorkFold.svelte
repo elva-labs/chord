@@ -13,16 +13,18 @@
   interface Props {
     parts: (ToolCall | TextPart)[];
     root: string | null;
+    /** The work is a review's. */
+    review?: boolean;
   }
 
-  let { parts, root }: Props = $props();
+  let { parts, root, review = false }: Props = $props();
 
   const folds = openFolds();
   let fold = $derived(foldKey("work", parts[0]));
   let open = $derived(folds().has(fold));
   let now = $state(Date.now());
 
-  let summary = $derived(workSummary(parts, now));
+  let summary = $derived(workSummary(parts, now, review));
 
   $effect(() => {
     if (!summary.running) return;

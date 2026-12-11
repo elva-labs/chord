@@ -31,6 +31,19 @@ pub(crate) fn cannot_go_back(agent: &str) -> String {
     format!("{agent} cannot go back")
 }
 
+/// Why a conversation of a harness that forks only at its end cannot fork
+/// from before a message, by the harness's product.
+pub(crate) fn cannot_fork_at(product: &str) -> String {
+    format!("{product} forks a conversation only from its end")
+}
+
+/// Why a conversation the harness keeps nothing of yet cannot fork.
+pub(crate) const EMPTY: &str = "There is nothing in the conversation to fork yet.";
+
+/// Why a conversation cannot fork from before its first message: that
+/// would be a new conversation.
+pub(crate) const FIRST: &str = "There is nothing before the first message to fork from.";
+
 /// What a harness's records are read with, for one call: built once by the
 /// core from the account the call names, so the callers pass nothing that
 /// belongs to one harness.
@@ -179,6 +192,53 @@ pub trait Records: Send + Sync {
         _files: bool,
     ) -> Result<GoingBack, String> {
         Err(cannot_go_back(&ctx.harness.id))
+    }
+
+    /// Where a fork of a conversation goes on from, in the harness's own
+    /// terms: from before `message`, a message of the user's, where one is
+    /// given, else from the end of the conversation as the harness keeps it
+    /// now. None for an end the harness finds itself. Fails, with nothing
+    /// changed, where it cannot fork there, and by default for a message.
+    fn fork_at(
+        &self,
+        ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+        message: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        match message {
+            None => Ok(None),
+            Some(_) => Err(cannot_fork_at(&ctx.harness.product)),
+        }
+    }
+
+    /// Where a fork from the end of a conversation goes on from, in the
+    /// harness's own terms, kept so the same fork can be made again once
+    /// the conversation has gone on. None by default, where a fork made
+    /// again goes on from the end as it is then.
+    fn fork_end(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+    ) -> Option<String> {
+        None
+    }
+
+    /// Whether a conversation still holds `entry`, a point
+    /// [`Records::fork_at`] or [`Records::fork_end`] answered, so a fork
+    /// can be made again from it. True by default.
+    fn holds(
+        &self,
+        _ctx: &RecordsCtx,
+        _project: &Path,
+        _cwd: Option<&Path>,
+        _session: &str,
+        _entry: &str,
+    ) -> bool {
+        true
     }
 
     /// The tokens and context of a conversation's last turn, for the usage

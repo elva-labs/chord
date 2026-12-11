@@ -39,10 +39,23 @@ does what the desktop does, and the app does not take it away.
 ## Windows
 
 WebView2 renders the window, undecorated, with app-drawn controls. Harnesses
-installed by npm are `claude.cmd` and `codex.cmd`, which the core runs
-through `cmd /c`; a project path is handed to it in the plain form, since
-`cmd` refuses the verbatim `\\?\` form and would start the harness in the
-Windows directory. `cmd` ends a command at its first line break, so a
+installed by npm are `claude.cmd` and `codex.cmd`. The core reads such an
+npm shim for the script it wraps and runs that script with node, with no
+command interpreter between, so each argument arrives as given. Any other
+`.cmd` or `.bat` runs through `cmd /c`, its whole line handed over in a
+variable that the interpreter expands once and with delayed expansion off,
+and each argument quoted so that the interpreter reads none of its
+characters as syntax and the program reads the argument back as given. The
+interpreter clears that variable before the script runs, so nothing the
+script starts inherits it. An argument holding a line break, or a line past
+the 8191 characters the interpreter takes, is refused there. A script that
+turns on delayed expansion itself expands `!VAR!` in its arguments, and a
+program it runs that reads its line by older rules than node's and Rust's,
+or through the ANSI entry points, can split an argument holding a quote
+differently. A project path is handed
+to it in the plain form, since `cmd` refuses the verbatim `\\?\` form and
+would start the harness in the Windows directory. `cmd` ends a command at
+its first line break, so a
 workflow's instructions reach Claude Code by file, and a Codex session under
 a workflow is refused there; see [harnesses](adapters.md#under-a-workflow).
 Nothing is installed for Antigravity CLI there, so its terminal sessions are
@@ -76,4 +89,7 @@ forward rather than opened twice.
 ## Remotes
 
 A project on another machine runs the daemon there. Builds ship for Linux
-x86_64 and aarch64 and both macOS architectures. See [remote](remote.md).
+x86_64 and aarch64 and both macOS architectures. On Linux and macOS the
+daemon keeps its sessions running when the connection drops; on Linux that
+can take `loginctl enable-linger` on the machine, and Windows has no such
+daemon. See [remote](remote.md#the-daemon-that-stays).

@@ -878,3 +878,34 @@ fn the_mode_the_user_s_settings_give_is_their_agent_mode_and_auto_where_none() {
     assert_eq!(given(r#"{"agentMode":4}"#), None);
     assert_eq!(given("not json"), None);
 }
+
+/// A resume whose home holds no conversation of the id is refused, since
+/// `agy` would open a new, empty one in its place; one it holds resumes.
+#[cfg(unix)]
+#[test]
+fn a_resume_is_refused_where_the_home_holds_no_conversation_of_the_id() {
+    let dir = stand_in("antigravity-resume-missing");
+    let vars = vars_with_path(&dir);
+    let home = dir.join("home");
+    let start = extras_for(&home, &dir, &vars);
+    let ctx = LaunchCtx {
+        start: &start,
+        ..ctx(&dir, &vars)
+    };
+    let id = "4d299e02-9fd9-49f6-9679-78b5961194d6";
+    let Err(refused) = Antigravity.resume(&ctx, id) else {
+        panic!("resumed a conversation that is not there");
+    };
+    assert!(
+        refused.contains(&format!("no conversation {id}")),
+        "{refused}"
+    );
+    assert!(refused.contains("new, empty one"), "{refused}");
+
+    let conversations = home.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&conversations).unwrap();
+    std::fs::write(conversations.join(format!("{id}.db")), b"").unwrap();
+    let (args, _) = run(Antigravity.resume(&ctx, id).unwrap(), &dir);
+    assert_eq!(args[0], format!("--conversation={id}"));
+    assert!(Antigravity.resume(&ctx, "../escape").is_err());
+}

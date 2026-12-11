@@ -2,6 +2,7 @@
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
   import { segments } from "$lib/thread";
+  import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
   import WorkFold from "./WorkFold.svelte";
@@ -20,9 +21,11 @@
     /** Runs a command the agent wrote in its text for the user to run.
         Its thinking and its plan, and a subagent's text, get no Run. */
     onrun?: (command: string) => void;
+    /** The parts are a review's. */
+    review?: boolean;
   }
 
-  let { parts, root, nested = false, onrun }: Props = $props();
+  let { parts, root, nested = false, onrun, review = false }: Props = $props();
 
   let drawn = $derived(segments(parts));
 
@@ -44,7 +47,7 @@
         <Markdown text={segment.part.text} />
       </div>
     {:else if segment.kind === "work"}
-      <WorkFold parts={segment.parts} {root} />
+      <WorkFold parts={segment.parts} {root} {review} />
     {:else if segment.kind === "plan"}
       <div class="plan" data-testid="plan" data-find="plan-{segment.part.at}">
         <div class="plan-head" data-find-skip><Icon name="plan" size={13} />Plan</div>
@@ -64,6 +67,7 @@
       </div>
     {:else if segment.kind === "question"}
       {@const part = segment.part}
+      {@const place = elsewhere(part.by)}
       <div class="asked" data-testid="asked" data-find={part.request}>
         {#each part.questions as question, at (at)}
           <p class="question"><span class="label" data-find-skip>Asked</span><Plain text={question.question} /></p>
@@ -72,12 +76,20 @@
             <p class="answer">
               <span class="label" data-find-skip>You</span>{#if answer === null}<span class="quiet" data-find-skip
                   >answered. The answer is not shown.</span
-                >{:else}<Plain text={answer.join(", ")} />{/if}
+                >{:else if answer.length === 0}<span class="quiet" data-find-skip>Left blank</span>{:else}<Plain
+                  text={answer.join(", ")}
+                />{/if}{#if place !== null && at === part.questions.length - 1}<span
+                  class="where"
+                  data-find-skip
+                  data-testid="answered-on">Answered <b>on <Plain text={place} /></b></span
+                >{/if}
             </p>
           {/if}
         {/each}
         {#if part.outcome === "declined"}
-          <p class="answer quiet" data-find-skip>You chose not to answer.</p>
+          <p class="answer quiet" data-find-skip>
+            You chose not to answer{#if place !== null}<span data-testid="answered-on"> on <Plain text={place} /></span>{/if}.
+          </p>
         {:else if part.outcome === "inChat"}
           <p class="answer quiet" data-find-skip>You replied in a message instead.</p>
         {:else if part.outcome === "withdrawn"}
@@ -245,5 +257,19 @@
 
   .quiet {
     color: var(--ink-2);
+  }
+
+  /* The other computer a question was answered on, at the line's end. */
+  .where {
+    float: right;
+    margin-left: 12px;
+    font-family: var(--chrome);
+    font-size: var(--conv-fine);
+    color: var(--ink-2);
+  }
+
+  .where b {
+    font-weight: 500;
+    color: var(--ink);
   }
 </style>

@@ -174,8 +174,8 @@ session and an in-Chord one on the same account show the same figures,
 and the newest wins whoever read them. A share is rounded, and reads 100%
 only when the window is used up.
 
-A window near its end, as the harness reads it, or from 80% used where the
-harness gives no reading, takes the theme's warning tone in a heavier weight.
+A window from 80% used, whatever the harness reads, or near its end below
+that where the harness says warning, takes the theme's warning tone in a heavier weight.
 One used up takes the error tone and says when it resets. A window whose
 reset time has passed reads as reset until new figures come. The bar
 shows the figures alone; how old they are is said in the popover and in
@@ -590,6 +590,19 @@ in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
 
+Show changes under a code review can list what the review looked at in
+place of the working tree's changes: everything since the head left the
+base branch it was reviewed against, uncommitted changes to tracked files
+included, as `git diff <merge base>` shows it, or one commit's changes
+against its parent. Where the base branch's upstream has commits the local
+branch lacks, the merge base is taken with the upstream, as Codex takes it.
+A line under the field names it, "Changes against main" or "Commit 4e1a9c2",
+with Back to working tree beside it. While it shows, the tree lists the
+files the range changed, a renamed file as one rename, and the viewer shows
+each as its diff in the range. Going back, picking a scope in the menu,
+switching the field to lines, entering editor mode, or opening a file from
+elsewhere lists the working tree's changes again.
+
 ## Inside the tree
 
 Folders come before files, then alphabetical. A chain of folders that holds
@@ -597,20 +610,38 @@ nothing but one more folder collapses into a single row.
 
 A folder is open by default when something beneath it changed. Widening the
 scope on a real repository adds hundreds of paths, and this keeps the
-handful the agent touched in view. A folder you open or close yourself
-stays that way until you change it: a closed folder that gains a change
-stays closed, drawn as bright as any folder holding a change, and the
-choice holds through a reload, a switch to another session or project, and
-a restart. Folds are kept per project, so its worktrees share them, up to
-500 folders opened and 500 closed, the oldest choice going first. A fold
-for a folder the full listing does not have is kept for 30 days, so a
-folder only another branch has keeps its fold through a switch; one seen
-again starts the 30 days over. A chain
-collapsed into one row keeps its fold when the tree later shows its
-folders apart.
+handful the agent touched in view.
 
-Every row is one height. A folder is drawn in the accent, open while it is
-open, and a folder with no change beneath it a step fainter; a file's icon
+A folder holding more than 200 changes, such as a folder of thousands of
+new files nobody has committed, stays closed by default, and so does every
+folder inside it: opening it shows its own entries, one level. A refactor
+of hundreds of files under one folder therefore takes a click on each
+folder inside it to see its few changes.
+
+A folder you open or close yourself stays that way until you change it: a
+closed folder that gains a change stays closed, drawn as bright as any
+folder holding a change, and the choice holds through a reload, a switch
+to another session or project, and a restart. Closing a folder keeps what
+was open inside it, so it opens again as it was. Collapse all folders, in
+the command palette, closes every folder of the tree, those open by default
+too, and forgets what was open inside them.
+
+Folds are kept per project, so its worktrees share them, up to 500 folders
+opened and 500 closed, the oldest choice going first. A fold for a folder
+the full listing does not have is kept for 30 days, so a folder only
+another branch has keeps its fold through a switch; one seen again starts
+the 30 days over. A chain collapsed into one row keeps its fold when the
+tree later shows its folders apart.
+
+Every row is one height, and the tree draws only the rows in view and a
+few either side of them, so a tree of many thousands of files with every
+folder open lays out, paints and scrolls as cheaply as a short one. A file
+chosen elsewhere, by a search hit or the agent, is scrolled into view once,
+when it is chosen; the tree stays where you scrolled it as its rows change
+after that.
+
+A folder is drawn in the accent, open while it is open, and a folder with
+no change beneath it a step fainter; a file's icon
 says its kind: text, code, a hidden file or any other. A changed file ends
 its row with the lines added and removed and its status letter, in a column
 of its own: M in yellow for modified, A in green for added, D in red for

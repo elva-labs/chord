@@ -6,7 +6,10 @@
     callInput,
     foldKey,
     glyph,
+    isOwn,
     longCommand,
+    secretsNamed,
+    mcpName,
     showsFields,
     showsOutput,
     span,
@@ -15,7 +18,9 @@
     stepTitle,
   } from "$lib/thread";
   import { markedCall } from "$lib/callShown.svelte";
+  import { conductedElsewhere, elsewhere } from "$lib/computers.svelte";
   import { askingCalls } from "$lib/stepAsking";
+  import { callerToken } from "$lib/stepCaller";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
   import Copy from "./Copy.svelte";
@@ -24,6 +29,8 @@
   import Markdown from "./Markdown.svelte";
   import Parts from "./Parts.svelte";
   import Plain from "./Plain.svelte";
+  import SecretPill from "../SecretPill.svelte";
+  import { maskedPieces } from "$lib/secretText";
 
   /**
    * One step of the agent's work: a tool call, or a stretch of thinking.
@@ -46,6 +53,7 @@
 
 
   const asking = askingCalls();
+  const caller = callerToken();
   const openThread = threadOpener();
 
   /** The run of a subagent the call set working, for a call that started
@@ -80,14 +88,41 @@
       : { lead: [part.done ? "Thought" : "Thinking"], object: null },
   );
 
-  let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet" } | null => {
+  /** Where a call on a conductor's tool was carried out, where that was
+      another computer than this one. */
+  let there = $derived.by(() => {
     if (part.kind !== "tool") return null;
+    const named = mcpName(part.name);
+    return named === null || !isOwn(named.server)
+      ? null
+      : conductedElsewhere(caller(), named.tool, callInput(part));
+  });
+
+  /** How a step went, and on or from which other computer, if any. */
+  interface Status {
+    text: string;
+    tone: "run" | "bad" | "quiet";
+    place?: string;
+    word?: "on" | "from";
+  }
+
+  let status = $derived.by((): Status | null => {
+    if (part.kind !== "tool") return null;
+    // A call another computer carries out says where: waiting on the
+    // user there, or once done, that it was done from there.
+    if (there !== null && !part.done && there.waiting)
+      return { text: "Waiting for you", tone: "run", place: there.label };
+    if (there !== null && part.done && !part.error)
+      return { text: "", tone: "quiet", place: there.label, word: "from" };
     // A call whose subagent asks says so, as the subagent's row does.
     if (part.tool === "agent" && asking().has(part.call)) return { text: "asking", tone: "run" };
-    if (part.answer !== null && part.answer.choice !== "allow")
+    // Allowed once here says nothing; on another computer it says where.
+    const place = part.answer === null ? null : elsewhere(part.answer.by);
+    if (part.answer !== null && (part.answer.choice !== "allow" || place !== null))
       return {
         text: answered(part.answer.choice),
         tone: part.answer.choice === "deny" || part.answer.choice === "cancel" ? "bad" : "quiet",
+        ...(place === null ? {} : { place }),
       };
     if (part.withdrawn && part.answer === null) return { text: "permission withdrawn", tone: "quiet" };
     // A subagent that runs on after the call that started it returned
@@ -106,6 +141,10 @@
   let command = $derived(input !== null && "command" in input ? input.command : null);
 
   let output = $derived(part.kind === "tool" ? stepOutput(part) : "");
+  /** The secrets a call of Chord's secret tools names, whose `[NAME]`
+      marks in its output stand where the core hid a value. */
+  let secretNames = $derived(part.kind === "tool" ? secretsNamed(part) : []);
+  let outputPieces = $derived(maskedPieces(output, secretNames));
   let tasks = $derived(part.kind === "tool" ? part.tasks.filter((task) => !task.ambient) : []);
 </script>
 
@@ -130,12 +169,14 @@
       data-testid="step-row"
     >
       <span class="chev"><Icon name="chev" size={12} /></span>
-      <span class="glyph"><Icon name={glyph(part.kind === "tool" ? part.tool : "thinking")} size={13} /></span>
+      <span class="glyph"
+        ><Icon name={title.secrets !== undefined ? "lock" : glyph(part.kind === "tool" ? part.tool : "thinking")} size={13} /></span
+      >
       <span class="title">
         <span class="verb"
           >{#each title.lead as piece, at (at)}{#if typeof piece === "string"}{piece}{:else}<Plain text={piece.name} />{/if}{/each}</span
         >
-        {#if title.object !== null && title.quoted}<span class="named" data-find={part.kind === "tool" ? part.call : null}>“<Plain text={title.object} />”</span>{:else if title.object !== null}<code class="object" data-find={part.kind === "tool" ? part.call : null}><Plain text={title.object} /></code>{/if}{#if title.tail}<span class="tail">{title.tail}</span>{/if}
+        {#if title.object !== null && title.quoted}<span class="named" data-find={part.kind === "tool" ? part.call : null}>“<Plain text={title.object} />”</span>{:else if title.object !== null}<code class="object" data-find={part.kind === "tool" ? part.call : null}><Plain text={title.object} /></code>{/if}{#each title.secrets ?? [] as use, at (at)}{#if use.before !== ""}<span class="verb">{use.before}</span>{/if}{#each use.names as name, n (name)}{#if n > 0}<span class="verb">{n === use.names.length - 1 ? "and" : ","}</span>{/if}<SecretPill {name} testid="step-secret" />{/each}{#if use.after !== ""}<span class="verb">{use.after}</span>{/if}{/each}{#if title.tail}<span class="tail">{title.tail}</span>{/if}
         {#if part.kind === "tool" && part.inputTruncated}<span class="cut-mark" data-testid="step-cut">cut short</span>{/if}
       </span>
     </button>
@@ -156,7 +197,9 @@
           <Copy label="Copy command" text={() => command ?? ""} host="command" place="overlay" testid="copy-command" />
         {/if}
         {#if status !== null}
-          <span class="status {status.tone}" id="{id}-status" data-testid="step-status">{status.text}</span>
+          <span class="status {status.tone}" id="{id}-status" data-testid="step-status"
+            >{status.text}{#if status.place !== undefined}{#if status.text !== ""}{" "}{/if}<b class="place">{status.word ?? "on"} <Plain text={status.place} /></b>{/if}</span
+          >
         {/if}
       </span>
     {/if}
@@ -237,7 +280,7 @@
         {/if}
         {#if showsOutput(part)}
           <div class="copyable" data-copy-host="output">
-            <pre class="block output" class:bad={part.error} data-testid="step-output"><Plain text={output} /></pre>
+            <pre class="block output" class:bad={part.error} data-testid="step-output">{#each outputPieces as piece, at (at)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="step-output-secret" />{:else}<Plain text={piece.text} />{/if}{/each}</pre>
             <Copy label="Copy output" text={() => output} host="output" place="corner" testid="copy-output" />
           </div>
         {/if}
@@ -442,6 +485,12 @@
     color: var(--accent);
   }
 
+  /* The other computer an answer came from. */
+  .status .place {
+    font-weight: 500;
+    color: var(--ink);
+  }
+
   .status.bad {
     color: var(--del);
   }
@@ -514,6 +563,20 @@
 
   .output.bad {
     color: var(--del);
+  }
+
+  /* A hidden value's pill sits in the output's lines as a word does, on
+     their baseline. */
+  .output :global(.secret-pill) {
+    display: inline;
+    padding-block: 2px;
+    line-height: inherit;
+  }
+
+  .output :global(.secret-pill svg) {
+    display: inline-block;
+    margin-right: 3px;
+    vertical-align: -1px;
   }
 
   .thinking {

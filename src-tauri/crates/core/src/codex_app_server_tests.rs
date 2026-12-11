@@ -2,6 +2,7 @@
 //! and what each command writes.
 
 use super::*;
+use crate::integrated::ReviewTarget;
 
 const M1: &str = "11111111-1111-4111-8111-111111111111";
 const M2: &str = "22222222-2222-4222-8222-222222222222";
@@ -27,6 +28,7 @@ fn launch_with<'a>(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -259,7 +261,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
             "model/list",
             "config/read",
             "thread/start",
-            "account/rateLimits/read"
+            "account/rateLimits/read",
+            "skills/list"
         ]
     );
     assert_eq!(lines[0]["params"]["clientInfo"]["name"], "chord");
@@ -349,7 +352,8 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     assert_eq!(efforts, &["low", "medium", "high"]);
     let modes: Vec<&str> = modes.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
-    assert!(commands.is_empty());
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review"]);
 }
 
 /// Starts a session whose `model/list` answers its first page with a
@@ -1455,8 +1459,8 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
         server_request(
             15,
             "mcpServer/elicitation/request",
-            json!({"serverName": "forms", "mode": "form", "message": "Fill this in",
-                   "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}}}}),
+            json!({"serverName": "forms", "mode": "url", "message": "Sign in",
+                   "url": "ftp://example.com/consent", "elicitationId": "e-1"}),
         ),
     );
     let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
@@ -1465,6 +1469,416 @@ fn requests_it_does_not_handle_are_refused_and_forms_declined() {
         matches!(&reading.events[0], Event::Notice { level: NoticeLevel::Warning, message }
         if message.contains("forms"))
     );
+}
+
+fn form_request(id: i64, schema: Value) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "tickets", "mode": "form",
+               "message": "Name the ticket", "requestedSchema": schema}),
+    )
+}
+
+#[test]
+fn a_form_from_an_mcp_server_is_asked_as_questions_and_accepted_or_declined() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "urgent": {"type": "boolean"}
+    }});
+    let out = events(&mut driver, &[form_request(20, schema.clone())]);
+    let Event::QuestionAsked {
+        request, questions, ..
+    } = &out[..].first().unwrap()
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(request, "20");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0].question,
+        "The tickets MCP server asks: Name the ticket. Title"
+    );
+    assert_eq!(questions[1].question, "The tickets MCP server asks: urgent");
+    assert!(driver.answer("20", Choice::Allow, None).is_err());
+    let error = driver
+        .reply("20", Some(&[vec!["Crash".into()], vec!["Maybe".into()]]))
+        .unwrap_err();
+    assert!(error.contains("not one of the options"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("20", Some(&[vec!["Crash".into()], vec!["Yes".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 20, "result": {"action": "accept", "content": {"title": "Crash", "urgent": true}}})
+    );
+    assert!(driver.reply("20", None).is_err(), "settled once");
+
+    events(&mut driver, &[form_request(21, schema)]);
+    let line: Value = serde_json::from_str(&driver.reply("21", None).unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 21, "result": {"action": "decline", "content": null}})
+    );
+}
+
+#[test]
+fn a_form_field_left_blank_that_is_not_required_is_left_out_of_the_answer() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "required": ["title"], "properties": {
+        "title": {"type": "string", "title": "Title"},
+        "notes": {"type": "string", "title": "Notes"}
+    }});
+    let out = events(&mut driver, &[form_request(24, schema)]);
+    let Event::QuestionAsked { questions, .. } = &out[..].first().unwrap() else {
+        panic!("{out:?}");
+    };
+    // The fields come sorted, as the request's line gives them.
+    let optional: Vec<(Option<&str>, bool)> = questions
+        .iter()
+        .map(|q| (q.header.as_deref(), q.optional))
+        .collect();
+    assert_eq!(optional, [(Some("Notes"), true), (Some("Title"), false)]);
+    let error = driver
+        .reply("24", Some(&[vec!["Some notes".into()], vec![]]))
+        .unwrap_err();
+    assert!(error.contains("Title has no answer"), "{error}");
+    let line: Value = serde_json::from_str(
+        &driver
+            .reply("24", Some(&[vec![], vec!["Crash".into()]]))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 24, "result": {"action": "accept", "content": {"title": "Crash"}}})
+    );
+}
+
+#[test]
+fn a_form_left_open_is_cancelled_by_a_message_or_the_turn_ending() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    let schema = json!({"type": "object", "properties": {}});
+    events(&mut driver, &[form_request(22, schema.clone())]);
+    let line: Value = serde_json::from_str(&driver.reply_in_chat("22").unwrap()).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 22, "result": {"action": "cancel", "content": null}})
+    );
+    assert!(driver.reply_in_chat("22").is_err(), "settled once");
+
+    events(&mut driver, &[form_request(23, schema)]);
+    let reading = read(&mut driver, completed("interrupted"));
+    assert_eq!(
+        reading.events[0],
+        Event::Withdrawn {
+            request: "23".into()
+        }
+    );
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 23, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_server_that_needs_signing_in_again_is_offered_a_sign_in() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": "my docs", "status": "failed", "error": "token expired",
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "my docs".into(),
+            state: SignInState::Needed,
+            error: None,
+            login: Some("codex mcp login 'my docs'".into()),
+        }]
+    );
+}
+
+#[test]
+fn an_unnamed_server_that_needs_signing_in_again_is_only_said() {
+    let mut driver = ready();
+    let out = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/startupStatus/updated",
+            json!({"name": " ", "status": "failed", "error": null,
+                   "failureReason": "reauthenticationRequired"}),
+        )],
+    );
+    assert_eq!(
+        out,
+        [Event::Notice {
+            level: NoticeLevel::Warning,
+            message: "An MCP server needs you to sign in again".into(),
+        }]
+    );
+}
+
+/// Asks to sign in to `server` and has Codex answer with `result`: the
+/// reply the window gets and the events.
+fn sign_in(
+    driver: &mut AppServer,
+    server: &str,
+    result: Value,
+) -> (Result<Value, String>, Vec<Event>) {
+    let Sending::Request { line, key } = driver
+        .control(&Control::SignIn {
+            server: server.into(),
+        })
+        .unwrap()
+    else {
+        panic!("a sign-in is a request to Codex");
+    };
+    let sent: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(sent["method"], "mcpServer/oauth/login");
+    assert_eq!(sent["params"], json!({"name": server, "threadId": THREAD}));
+    let reading = read(driver, json!({"id": sent["id"], "result": result}));
+    let reply = reading
+        .replies
+        .into_iter()
+        .find(|(id, _)| *id == key)
+        .expect("the window's reply")
+        .1;
+    (reply, reading.events)
+}
+
+#[test]
+fn signing_in_hands_the_window_the_page_and_tells_how_it_ended() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize?state=1", "loginId": "l1"}),
+    );
+    assert_eq!(
+        reply,
+        Ok(json!({"url": "https://linear.app/oauth/authorize?state=1"}))
+    );
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::SigningIn,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+    let done = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": true}),
+        )],
+    );
+    assert_eq!(
+        done,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+    // One the window did not start is not its to tell.
+    let other = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": null, "success": true}),
+        )],
+    );
+    assert_eq!(other, []);
+}
+
+#[test]
+fn a_sign_in_that_fails_says_why() {
+    let mut driver = ready();
+    let (reply, _) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "https://linear.app/oauth/authorize"}),
+    );
+    assert!(reply.is_ok(), "{reply:?}");
+    let failed = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "success": false,
+                   "error": "the page was closed"}),
+        )],
+    );
+    assert_eq!(
+        failed,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("the page was closed".into()),
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_retried_sign_in_hears_only_its_own_end() {
+    let mut driver = ready();
+    for login in ["l1", "l2"] {
+        let (reply, _) = sign_in(
+            &mut driver,
+            "linear",
+            json!({"authorizationUrl": "https://linear.app/oauth/authorize", "loginId": login}),
+        );
+        assert!(reply.is_ok(), "{reply:?}");
+    }
+    let first = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l1", "success": false,
+                   "error": "timed out"}),
+        )],
+    );
+    assert_eq!(first, []);
+    let second = events(
+        &mut driver,
+        &[notification(
+            "mcpServer/oauthLogin/completed",
+            json!({"name": "linear", "threadId": THREAD, "loginId": "l2", "success": true}),
+        )],
+    );
+    assert_eq!(
+        second,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Done,
+            error: None,
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+#[test]
+fn a_sign_in_page_not_on_the_web_is_never_handed_on() {
+    let mut driver = ready();
+    let (reply, out) = sign_in(
+        &mut driver,
+        "linear",
+        json!({"authorizationUrl": "file:///etc/passwd"}),
+    );
+    assert!(reply.is_err(), "{reply:?}");
+    assert_eq!(
+        out,
+        [Event::McpSignIn {
+            server: "linear".into(),
+            state: SignInState::Failed,
+            error: Some("Codex gave no web page to sign in on".into()),
+            login: Some("codex mcp login linear".into()),
+        }]
+    );
+}
+
+fn page_request(id: i64, url: &str) -> Value {
+    server_request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({"threadId": THREAD, "turnId": "turn-1", "serverName": "linear",
+               "mode": "url", "_meta": null, "elicitationId": "e1",
+               "message": "Sign in to Linear", "url": url}),
+    )
+}
+
+#[test]
+fn a_page_to_open_is_asked_as_a_permission_and_answered_by_its_choice() {
+    for (choice, action) in [(Choice::Allow, "accept"), (Choice::Deny, "decline")] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let out = events(
+            &mut driver,
+            &[page_request(
+                31,
+                "https://linear.app/oauth/authorize?client_id=8f2c",
+            )],
+        );
+        let [Event::PermissionAsked {
+            request,
+            tool,
+            description,
+            page,
+            choices,
+            ..
+        }] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(tool, "linear");
+        assert_eq!(description.as_deref(), Some("Sign in to Linear"));
+        assert_eq!(
+            page.as_deref(),
+            Some("https://linear.app/oauth/authorize?client_id=8f2c")
+        );
+        assert_eq!(
+            choices.iter().map(|offer| offer.choice).collect::<Vec<_>>(),
+            [Choice::Allow, Choice::Deny]
+        );
+        let line: Value =
+            serde_json::from_str(&driver.answer(request, choice, None).unwrap()).unwrap();
+        assert_eq!(
+            line,
+            json!({"id": 31, "result": {"action": action, "content": null}})
+        );
+    }
+}
+
+#[test]
+fn a_page_left_open_when_the_turn_ends_is_cancelled() {
+    let mut driver = ready();
+    turn(&mut driver, M1);
+    events(&mut driver, &[page_request(32, "https://linear.app/a")]);
+    let reading = read(&mut driver, completed("interrupted"));
+    let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+    assert_eq!(
+        line,
+        json!({"id": 32, "result": {"action": "cancel", "content": null}})
+    );
+}
+
+#[test]
+fn a_page_not_on_the_web_is_turned_down_unasked() {
+    for url in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "not a page",
+    ] {
+        let mut driver = ready();
+        turn(&mut driver, M1);
+        let reading = read(&mut driver, page_request(33, url));
+        assert!(
+            !reading
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::PermissionAsked { .. })),
+            "{url}"
+        );
+        let line: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+        assert_eq!(line["result"]["action"], "decline", "{url}");
+    }
 }
 
 #[test]
@@ -1681,6 +2095,369 @@ fn a_message_is_steered_into_the_turn_that_runs_and_taken_once_codex_answers() {
         reading.unsteered,
         [(M1.to_string(), Some("turn is not steerable".to_string()))]
     );
+}
+
+/// The answer to the skills read a ready session asked for, with one
+/// skill for the project.
+fn skills_listed(driver: &mut AppServer, id: &Value) -> Vec<Event> {
+    events(
+        driver,
+        &[
+            json!({"id": id, "result": {"data": [{"cwd": "/work/demo", "errors": [], "skills": [
+                {"name": "release", "path": "/work/demo/.agents/skills/release/SKILL.md",
+                 "description": "Cut a release", "enabled": true, "scope": "repo"}
+            ]}]}}),
+        ],
+    )
+}
+
+#[test]
+fn a_ready_session_lists_codex_s_commands_and_then_the_project_s_skills() {
+    let mut driver = fresh();
+    let (lines, out) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let Some(Event::Ready { commands, .. }) = out.iter().find(|e| matches!(e, Event::Ready { .. }))
+    else {
+        panic!("not ready: {out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review"]);
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .expect("skills asked for");
+    assert_eq!(asked["params"], json!({"cwds": ["/work/demo"]}));
+    let out = skills_listed(&mut driver, &asked["id"]);
+    let [Event::Commands { commands }] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["compact", "rename", "review", "release"]);
+    assert!(commands[3].skill);
+
+    // A change Codex reports asks for them again.
+    let reading = read(&mut driver, notification("skills/changed", json!({})));
+    let again = written(&reading.writes);
+    assert_eq!(again[0]["method"], "skills/list");
+    // A list that fails keeps what was listed.
+    let out = events(
+        &mut driver,
+        &[json!({"id": again[0]["id"], "error": {"code": -32601, "message": "no"}})],
+    );
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_message_that_starts_with_a_skill_goes_with_the_skill_s_file() {
+    let mut driver = fresh();
+    let (lines, _) = handshake(
+        &mut driver,
+        json!({"account": {"type": "chatgpt", "email": null, "planType": "plus"},
+               "requiresOpenaiAuth": true}),
+    );
+    let asked = lines
+        .iter()
+        .find(|line| line["method"] == "skills/list")
+        .unwrap();
+    skills_listed(&mut driver, &asked["id"]);
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/release 1.2.0", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "turn/start");
+    assert_eq!(
+        line["params"]["input"],
+        json!([
+            {"type": "text", "text": "/release 1.2.0", "text_elements": []},
+            {"type": "skill", "name": "release",
+             "path": "/work/demo/.agents/skills/release/SKILL.md"}
+        ])
+    );
+    // A slash and a name Codex did not list goes as words alone.
+    events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"turn": {"id": "turn-1"}}}),
+            completed("completed"),
+        ],
+    );
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/etc is odd", &[]).unwrap()).unwrap();
+    assert_eq!(line["params"]["input"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn rename_names_the_thread_in_a_turn_of_its_own() {
+    let mut driver = ready();
+    let line: Value =
+        serde_json::from_str(&driver.message(M1, "/rename Fix the login", &[]).unwrap()).unwrap();
+    assert_eq!(line["method"], "thread/name/set");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "name": "Fix the login"})
+    );
+    let out = events(&mut driver, &[json!({"id": line["id"], "result": {}})]);
+    assert_eq!(
+        out,
+        [
+            Event::TurnStarted {
+                messages: vec![M1.into()]
+            },
+            Event::Titled {
+                title: "Fix the login".into()
+            },
+            Event::TurnEnded {
+                outcome: Outcome::Done,
+                error: None,
+                total_cost_usd: None,
+                duration_ms: None,
+                usage: None,
+                activity: None,
+            },
+        ]
+    );
+
+    // One Codex refuses is dropped with its words, and one with no name
+    // is refused before it goes.
+    let line: Value =
+        serde_json::from_str(&driver.message(M2, "/rename Again", &[]).unwrap()).unwrap();
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no thread"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::message(
+            M2,
+            MessageState::Dropped,
+            Some("no thread".into())
+        )]
+    );
+    assert!(driver.message(M2, "/rename  ", &[]).is_err());
+
+    // While a turn runs it waits for the turn to end.
+    turn(&mut driver, M1);
+    assert!(driver.steer(M2, "/rename Later", &[]).is_err());
+}
+
+/// Asks for a review, and gives the line it writes and the events the
+/// window is told at once.
+fn review(driver: &mut AppServer, target: ReviewTarget) -> (Value, Vec<Event>) {
+    match driver.control(&Control::Review { target }) {
+        Ok(Sending::Begun { line, events }) => (serde_json::from_str(&line).unwrap(), events),
+        other => panic!("a review begins a turn: {other:?}"),
+    }
+}
+
+/// The events of a turn's course: its start and end, and the review's.
+fn course(out: Vec<Event>) -> Vec<Event> {
+    out.into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::TurnStarted { .. }
+                    | Event::TurnEnded { .. }
+                    | Event::ReviewStarted { .. }
+                    | Event::Reviewed { .. }
+                    | Event::Text { .. }
+            )
+        })
+        .collect()
+}
+
+fn ended(outcome: Outcome, error: Option<&str>) -> Event {
+    Event::TurnEnded {
+        outcome,
+        error: error.map(str::to_string),
+        total_cost_usd: None,
+        duration_ms: Some(547),
+        usage: None,
+        activity: None,
+    }
+}
+
+#[test]
+fn a_review_is_a_turn_of_its_own_told_as_it_goes_with_the_review_at_its_end() {
+    let mut driver = ready();
+    let (line, told) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+    assert_eq!(
+        line["params"],
+        json!({"threadId": THREAD, "delivery": "inline",
+               "target": {"type": "uncommittedChanges"}})
+    );
+    assert_eq!(told, [Event::TurnStarted { messages: vec![] }]);
+    let entered = json!({"type": "enteredReviewMode", "id": "r-1", "review": "current changes"});
+    let exited = json!({"type": "exitedReviewMode", "id": "r-2",
+                        "review": "[P1] Names with commas break the row"});
+    let out = events(
+        &mut driver,
+        &[
+            json!({"id": line["id"], "result": {"reviewThreadId": THREAD,
+                   "turn": {"id": "turn-1", "status": "inProgress", "items": []}}}),
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item("item/started", entered.clone()),
+            item("item/completed", entered),
+            item("item/started", exited.clone()),
+            item("item/completed", exited),
+            // Codex says the review again as an agent message.
+            item(
+                "item/started",
+                json!({"type": "agentMessage", "id": "m-1", "text": ""}),
+            ),
+            notification(
+                "item/agentMessage/delta",
+                json!({"threadId": THREAD, "turnId": "turn-1", "itemId": "m-1",
+                       "delta": "[P1] Names with commas break the row"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "[P1] Names with commas break the row"}),
+            ),
+            completed("completed"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "current changes".into()
+            },
+            Event::Reviewed {
+                review: "[P1] Names with commas break the row".into()
+            },
+            ended(Outcome::Done, None),
+        ],
+        "the start was told already, each bracket once, and the message that says the review again not at all"
+    );
+
+    // Once it is over another can be asked for.
+    let (line, _) = review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert_eq!(line["method"], "review/start");
+}
+
+#[test]
+fn a_review_stopped_or_refused_tells_no_review() {
+    let mut driver = ready();
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::BaseBranch {
+            branch: "main".into(),
+        },
+    );
+    assert_eq!(
+        line["params"]["target"],
+        json!({"type": "baseBranch", "branch": "main"})
+    );
+    let out = events(
+        &mut driver,
+        &[
+            notification(
+                "turn/started",
+                json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "enteredReviewMode", "id": "r-1", "review": "changes against 'main'"}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "exitedReviewMode", "id": "r-2", "review": "Reviewer failed to output a response."}),
+            ),
+            item(
+                "item/completed",
+                json!({"type": "agentMessage", "id": "m-1",
+                       "text": "Review was interrupted. Please re-run /review and wait for it to complete."}),
+            ),
+            completed("interrupted"),
+        ],
+    );
+    assert_eq!(
+        course(out),
+        [
+            Event::ReviewStarted {
+                target: "changes against 'main'".into()
+            },
+            ended(Outcome::Interrupted, None),
+        ]
+    );
+
+    // Codex refusing the review ends the turn the window was told of.
+    let (line, _) = review(
+        &mut driver,
+        ReviewTarget::Commit {
+            sha: "4e1a9c2".into(),
+            title: None,
+        },
+    );
+    let out = events(
+        &mut driver,
+        &[json!({"id": line["id"], "error": {"code": -32600, "message": "no such commit"}})],
+    );
+    assert_eq!(
+        out,
+        [Event::TurnEnded {
+            outcome: Outcome::Failed,
+            error: Some("Codex did not start the review: no such commit".into()),
+            total_cost_usd: None,
+            duration_ms: None,
+            usage: None,
+            activity: None,
+        }]
+    );
+}
+
+#[test]
+fn a_review_waits_for_a_session_at_rest_and_a_target_with_something_in_it() {
+    let mut driver = fresh();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::UncommittedChanges
+        })
+        .is_err());
+    let mut driver = ready();
+    assert!(driver
+        .control(&Control::Review {
+            target: ReviewTarget::Custom {
+                instructions: " ".into()
+            }
+        })
+        .is_err());
+    turn(&mut driver, M1);
+    assert_eq!(
+        driver
+            .control(&Control::Review {
+                target: ReviewTarget::UncommittedChanges
+            })
+            .unwrap_err(),
+        "a turn runs"
+    );
+}
+
+#[test]
+fn a_review_stopped_before_codex_starts_it_is_stopped_once_it_does() {
+    let mut driver = ready();
+    review(&mut driver, ReviewTarget::UncommittedChanges);
+    assert!(matches!(
+        driver.control(&Control::Interrupt),
+        Ok(Sending::Local { .. })
+    ));
+    let out = read(
+        &mut driver,
+        notification(
+            "turn/started",
+            json!({"threadId": THREAD, "turn": {"id": "turn-1", "status": "inProgress", "items": []}}),
+        ),
+    );
+    assert!(out.events.is_empty(), "{:?}", out.events);
+    let writes = written(&out.writes);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0]["method"], "turn/interrupt");
 }
 
 #[test]
@@ -2182,6 +2959,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &extras,
@@ -2646,6 +3424,11 @@ const USES: &[(&str, &str, &[&str])] = &[
         &["failed"],
     ),
     ("notification mcpServer/startupStatus/updated", "error", &[]),
+    (
+        "notification mcpServer/startupStatus/updated",
+        "failureReason",
+        &["reauthenticationRequired"],
+    ),
     ("item agentMessage", "id", &[]),
     ("item agentMessage", "text", &[]),
     ("item reasoning", "summary", &[]),
@@ -2884,6 +3667,102 @@ const USES: &[(&str, &str, &[&str])] = &[
     ("server mcpServer/elicitation/request", "serverName", &[]),
     ("server mcpServer/elicitation/request", "message", &[]),
     ("server mcpServer/elicitation/request", "_meta", &[]),
+    ("server mcpServer/elicitation/request", "url", &[]),
+    (
+        "server mcpServer/elicitation/request",
+        "mode",
+        &["form", "url", "openai/form", "openaiForm"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.type",
+        &["object"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.type",
+        &["string", "number", "integer", "boolean", "array"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.description",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxLength",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minimum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maximum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.enumNames",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.oneOf.[].title",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.minItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.maxItems",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.type",
+        &["string"],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.enum",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].const",
+        &[],
+    ),
+    (
+        "server mcpServer/elicitation/request",
+        "requestedSchema.properties.*.items.anyOf.[].title",
+        &[],
+    ),
     (
         "answer mcpServer/elicitation/request",
         "action",
@@ -2891,6 +3770,23 @@ const USES: &[(&str, &str, &[&str])] = &[
     ),
     ("answer mcpServer/elicitation/request", "content", &[]),
     ("answer mcpServer/elicitation/request", "_meta", &[]),
+    // What signing in to an MCP server is asked and told with.
+    ("request mcpServer/oauth/login", "name", &[]),
+    ("request mcpServer/oauth/login", "threadId", &[]),
+    ("response mcpServer/oauth/login", "authorizationUrl", &[]),
+    ("notification mcpServer/oauthLogin/completed", "name", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "success",
+        &[],
+    ),
+    ("notification mcpServer/oauthLogin/completed", "error", &[]),
+    ("response mcpServer/oauth/login", "loginId", &[]),
+    (
+        "notification mcpServer/oauthLogin/completed",
+        "loginId",
+        &[],
+    ),
     // What a history is read with.
     ("request thread/turns/list", "threadId", &[]),
     ("request thread/turns/list", "cursor", &[]),

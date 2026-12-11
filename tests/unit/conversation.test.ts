@@ -45,6 +45,8 @@ function outline(entries: Entry[]): string[] {
     if (entry.kind === "rewound") return `rewound${entry.undo ? ":undo" : ""}`;
     if (entry.kind === "team") return `team:${entry.text}`;
     if (entry.kind === "reread") return `reread:${entry.text}`;
+    if (entry.kind === "forgot") return `forgot:${entry.name}`;
+    if (entry.kind === "review") return `review:${entry.turn}:${entry.target}${entry.review === null ? "" : ":done"}`;
     return `compaction:${entry.done ? "done" : "running"}`;
   });
 }
@@ -808,6 +810,36 @@ describe("what a conversation said before, read back", () => {
     expect(conversation.working).toBe(false);
   });
 
+  it("puts a line under what was said before, above where this run began, whether it was read yet or not", () => {
+    const text = (conversation: Conversation) =>
+      conversation.entries.flatMap((one) => (one.kind === "reread" ? [one.text] : []));
+    // On its way: the line waits, and goes under what is read.
+    const loading = new Conversation(() => 99_000);
+    loading.earlier = "loading";
+    loading.beganAbove(7_000);
+    loading.lineUnderEarlier("Stopped for the restart");
+    expect(loading.entries).toEqual([]);
+    loading.lay({ items: turn(1_000, "one", { open: true }), cut: false }, { at: null, since: null });
+    expect(outline(loading.entries)).toEqual(["you:one", "agent:1:tool", "reread:Stopped for the restart"]);
+    expect(loading.began).toEqual({ after: loading.entries.at(-1)!.key, at: 7_000 });
+    expect(loading.current).toBeNull();
+    // The call the turn was on stopped with it rather than failed.
+    expect(loading.call("c-one")).toMatchObject({ done: true, error: false });
+    // Read already, with this run's line under it: the line goes above it.
+    const read = new Conversation(() => 99_000);
+    read.lay({ items: turn(1_000, "one"), cut: false }, null);
+    read.beganHere(7_000);
+    read.lineUnderEarlier("Stopped for the restart");
+    expect(read.began).toEqual({ after: read.entries.at(-1)!.key, at: 7_000 });
+    expect(text(read)).toEqual(["Stopped for the restart"]);
+    // Not read: the line stands at the top.
+    const unread = new Conversation(() => 99_000);
+    unread.earlier = "loading";
+    unread.lineUnderEarlier("Stopped for the restart");
+    unread.unread(null);
+    expect(text(unread)).toEqual(["Stopped for the restart"]);
+  });
+
   it("draws no line for a run whose earlier messages were not read", () => {
     const conversation = new Conversation(() => 99_000);
     conversation.beganAbove(7_000);
@@ -839,6 +871,14 @@ describe("what a conversation said before, read back", () => {
     expect(conversation.entries.filter((entry) => entry.kind === "team").map((entry) => entry.at)).toEqual([3_000, 6_000]);
     // The line where this run began stands under the last of them.
     expect(conversation.began).toEqual({ after: conversation.entries.at(-1)!.key, at: 8_000 });
+  });
+
+  it("puts a line where the user forgot a secret, by its name alone", () => {
+    const conversation = new Conversation(() => 99_000);
+    conversation.lay({ items: turn(1_000, "one"), cut: false }, null);
+    conversation.forgotLine("DB_PASSWORD", "Claude", 7_000);
+    expect(outline(conversation.entries)).toEqual(["you:one", "agent:1:tool,text", "forgot:DB_PASSWORD"]);
+    expect(conversation.entries.at(-1)).toMatchObject({ kind: "forgot", name: "DB_PASSWORD", agent: "Claude", at: 7_000 });
   });
 
   it("draws a kept team line once, where the thread already draws it", () => {
@@ -1312,5 +1352,12 @@ describe("a conversation read again from its machine", () => {
     send(M1, "first");
     conversation.readAgainAt(3, "Read again from box");
     expect(outline(conversation.entries).at(-1)).toBe("reread:Read again from box");
+  });
+
+  it("says at its end why it stopped before it was taken up again", () => {
+    const { conversation, send } = played();
+    send(M1, "first");
+    conversation.lineAtEnd("Stopped for the update");
+    expect(outline(conversation.entries).at(-1)).toBe("reread:Stopped for the update");
   });
 });
