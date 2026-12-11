@@ -160,7 +160,63 @@ fn the_interpreter_is_given_nothing_a_command_builder_would_quote() {
     for arg in INTERPRETER_ARGS {
         assert!(!arg.contains([' ', '\t', '"']), "{arg}");
     }
-    assert_eq!(INTERPRETER_ARGS[3], format!("%{LINE_VAR}%"));
+    assert!(!INTERPRETER_ARGS[3].starts_with('"'));
+    assert_eq!(
+        INTERPRETER_ARGS[3..],
+        ["set", &format!("{LINE_VAR}=&"), &format!("%{LINE_VAR}%")]
+    );
+}
+
+/// Arguments a prompt could hold that the interpreter would read as its
+/// own syntax were any of it bare.
+fn hostile() -> Vec<String> {
+    let mut args: Vec<String> = [
+        "a & echo pwned>marker",
+        "a | b",
+        "x > y",
+        "^",
+        "\"",
+        "a\"&calc&\"b",
+        "a\\\"b",
+        "trail\\",
+        "trail\\\\",
+        "%PATH%",
+        "%CHORD_CMD_LINE%",
+        "!PATH!",
+        "%%cd:~,%",
+        "( )",
+        "",
+        "a\x0bb",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    args.push("fix & \"%PATH%\" ^| !x! > y\\ ".repeat(80));
+    args
+}
+
+#[test]
+fn every_hostile_argument_is_read_back_as_given() {
+    let args = hostile();
+    let given: Vec<&str> = args.iter().map(String::as_str).collect();
+    let line = line(SCRIPT, &given).unwrap();
+    assert_eq!(split(&line)[1..], args[..]);
+    assert!(
+        !bare(&line).contains(['&', '|', '<', '>', '^', '(', ')', '%', '!']),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_line_longer_than_the_interpreter_takes_is_refused() {
+    let longest = "x".repeat(LINE_MOST - SCRIPT.len() - 3);
+    assert!(line(SCRIPT, &[&longest]).is_ok());
+    let said = line(SCRIPT, &[&format!("{longest}x")]).unwrap_err();
+    assert!(said.contains("longer than"), "{said}");
+    let quotes = "\"".repeat(LINE_MOST / 2);
+    assert!(
+        line(SCRIPT, &[&quotes]).is_err(),
+        "a doubled quote counts twice"
+    );
 }
 
 /// npm's shim as `cmd-shim` writes it today.
@@ -193,6 +249,8 @@ fn a_shim_of_another_shape_is_not_read_for_a_script() {
     let plain = "@echo off\r\necho kestrel 0.2.5\r\n";
     let forwards = "@echo off\r\n\"%~dp0\\real.exe\" %*\r\n";
     let options = format!("@SET NODE_OPTIONS=--require x\r\n{OLD_NPM_SHIM}");
+    let shebang_env = NPM_SHIM.replace(":start\r\n", ":start\r\n@SET FOO=bar\r\n");
+    let quoted_env = OLD_NPM_SHIM.replace("@SETLOCAL\r\n", "@SETLOCAL\r\n  SET \"FOO=bar\"\r\n");
     for (what, text) in [
         ("a shim that runs bash", bash.as_str()),
         ("a shim that sets NODE_PATH", &pnpm),
@@ -202,6 +260,8 @@ fn a_shim_of_another_shape_is_not_read_for_a_script() {
         ("a script with no %*", plain),
         ("a script that runs a program", forwards),
         ("a shim that sets NODE_OPTIONS", &options),
+        ("a shim whose shebang sets a variable", &shebang_env),
+        ("a shim that sets a quoted variable", &quoted_env),
     ] {
         assert_eq!(npm_script(text), None, "{what}");
     }
@@ -327,5 +387,126 @@ fn an_npm_shim_on_windows_runs_as_node_with_the_arguments_as_given() {
             "--".to_string(),
             prompt.to_string(),
         ]
+    );
+}
+
+/// The variable that makes [`argv_recorder`] write where it names.
+#[cfg(windows)]
+const RECORD_VAR: &str = "CHORD_TEST_ARGV_OUT";
+
+/// Run as a program by the test below, through a `.cmd`: writes the
+/// arguments this process was given, and whether it inherited
+/// [`LINE_VAR`], to the file [`RECORD_VAR`] names. Run as a test, it does
+/// nothing.
+#[cfg(windows)]
+#[test]
+fn argv_recorder() {
+    let Some(out) = std::env::var_os(RECORD_VAR) else {
+        return;
+    };
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let record = serde_json::json!({
+        "args": args,
+        "line_inherited": std::env::var_os(LINE_VAR).is_some(),
+    });
+    let out = std::path::PathBuf::from(out);
+    let part = out.with_extension("part");
+    std::fs::write(&part, record.to_string()).unwrap();
+    std::fs::rename(part, out).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_real_interpreter_hands_a_script_every_argument_as_given_and_runs_none() {
+    use portable_pty::{native_pty_system, PtySize};
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let dir = Scratch::new("cmd-shim-real");
+    let folder = dir.join("Ada Lovelace");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let recorder = std::env::current_exe().unwrap();
+    let name = "cmd_shim::tests::argv_recorder";
+    let shim = folder.join("kestrel.cmd");
+    std::fs::write(
+        &shim,
+        format!("@\"{}\" --exact {name} %*\r\n", recorder.display()),
+    )
+    .unwrap();
+    let out = dir.join("argv.json");
+    let mut vars: HashMap<String, String> = std::env::vars().collect();
+    vars.insert(RECORD_VAR.to_string(), out.to_string_lossy().into_owned());
+    if let Ok(comspec) = std::env::var("ComSpec") {
+        vars.insert("COMSPEC".to_string(), comspec);
+    }
+    assert!(through_cmd(&shim, &vars));
+
+    let args = hostile();
+    let given: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut command = crate::adapter::program(shim, &given, &vars).unwrap();
+    crate::adapter::prepare(&mut command, &project, &vars);
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 200,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    // The pseudo console stalls a program whose output nobody reads.
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    std::thread::spawn(move || {
+        let mut sink = [0u8; 4096];
+        while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+    });
+    let until = Instant::now() + Duration::from_secs(120);
+    while !out.is_file() {
+        if let Ok(Some(status)) = child.try_wait() {
+            assert!(
+                out.is_file(),
+                "the script ended ({status:?}) without its arguments written"
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "the script never wrote its arguments"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.wait();
+    drop(pair.master);
+
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let got: Vec<String> = record["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(got[..2], ["--exact".to_string(), name.to_string()]);
+    for (i, (got, given)) in got[2..].iter().zip(&args).enumerate() {
+        assert_eq!(got, given, "argument {i}");
+    }
+    assert_eq!(got.len() - 2, args.len());
+    assert_eq!(
+        record["line_inherited"], false,
+        "the script inherited {LINE_VAR}"
+    );
+    let made: Vec<_> = std::fs::read_dir(&project)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        made.is_empty(),
+        "the interpreter ran a command of the prompt's: {made:?}"
     );
 }

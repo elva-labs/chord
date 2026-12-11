@@ -45,8 +45,14 @@ command interpreter between, so each argument arrives as given. Any other
 `.cmd` or `.bat` runs through `cmd /c`, its whole line handed over in a
 variable that the interpreter expands once and with delayed expansion off,
 and each argument quoted so that the interpreter reads none of its
-characters as syntax and the program reads the argument back as given; an
-argument holding a line break is refused there. A project path is handed
+characters as syntax and the program reads the argument back as given. The
+interpreter clears that variable before the script runs, so nothing the
+script starts inherits it. An argument holding a line break, or a line past
+the 8191 characters the interpreter takes, is refused there. A script that
+turns on delayed expansion itself expands `!VAR!` in its arguments, and a
+program it runs that reads its line by older rules than node's and Rust's,
+or through the ANSI entry points, can split an argument holding a quote
+differently. A project path is handed
 to it in the plain form, since `cmd` refuses the verbatim `\\?\` form and
 would start the harness in the Windows directory. `cmd` ends a command at
 its first line break, so a

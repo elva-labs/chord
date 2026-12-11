@@ -12,8 +12,22 @@
 //! by the C runtime's rules. The line is handed over in [`LINE_VAR`] and
 //! named on the interpreter's own command line, since the interpreter
 //! expands a variable once and does not read the value again for `%`; and
-//! delayed expansion is off, so `!` is plain. A line break would end the
-//! line, and no quoting holds it, so an argument with one is refused.
+//! delayed expansion is off, so `!` is plain. The interpreter clears the
+//! variable before it runs the line, so the script and what it starts do
+//! not inherit it. A line break would end the line, and no quoting holds
+//! it, so an argument with one is refused, as is a line past what the
+//! interpreter takes.
+//!
+//! Two limits remain for a script that is not npm's shim. A quote inside
+//! an argument is doubled, which the current C runtime, node's and Rust's,
+//! reads back as one quote; a program that splits its line with
+//! `CommandLineToArgvW` or an old msvcrt ends the quoting there instead.
+//! And a program the script runs through the ANSI entry points reads a
+//! fullwidth quote (U+FF02) as `"` and, under code page 932, `¥` as `\`.
+//! Neither limit touches node or the interpreter, which read the line as
+//! Unicode and by the current rules.
+//! A script that turns delayed expansion on before `%*` expands `!VAR!` in
+//! its arguments itself.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -55,10 +69,25 @@ pub fn through_cmd(binary: &Path, vars: &HashMap<String, String>) -> bool {
 }
 
 /// The interpreter's own arguments for a line in [`LINE_VAR`]: no AutoRun
-/// commands, no delayed expansion, and the line by the variable's name.
-/// None of them holds a space or a quote, so a command builder passes
-/// each as it is.
-pub const INTERPRETER_ARGS: [&str; 4] = ["/d", "/v:OFF", "/c", "%CHORD_CMD_LINE%"];
+/// commands, no delayed expansion, and a command that clears the variable
+/// and then runs the line by the variable's name. The interpreter expands
+/// the whole command before it runs any of it, so the line is read before
+/// the variable is cleared. None of them holds a space or a quote, so a
+/// command builder passes each as it is, and the command does not begin
+/// with a quote, which the interpreter would take off.
+pub const INTERPRETER_ARGS: [&str; 6] = [
+    "/d",
+    "/v:OFF",
+    "/c",
+    "set",
+    "CHORD_CMD_LINE=&",
+    "%CHORD_CMD_LINE%",
+];
+
+/// The longest line, in UTF-16 units, given to the interpreter, which
+/// refuses a command past 8191 once expanded; the rest is room for its own
+/// path and arguments.
+pub const LINE_MOST: usize = 8000;
 
 /// Node and the script an npm shim at `shim` wraps, where the shim has
 /// npm's shape, the script is there and node is found: the node beside the
@@ -82,6 +111,9 @@ pub fn node_script(shim: &Path, vars: &HashMap<String, String>) -> Option<(PathB
     let node = if beside.is_file() {
         beside
     } else {
+        // Only the first node on the PATH, the one the shim itself would
+        // run: where that is a script, such as a version manager's
+        // `node.cmd`, the shim runs through the interpreter instead.
         find_on_path(vars, "node").filter(|node| {
             !is_shell_script(node)
                 && (!cfg!(windows)
@@ -98,11 +130,23 @@ pub fn node_script(shim: &Path, vars: &HashMap<String, String>) -> Option<(PathB
 /// npm's shape. That shape runs `node` or the `node.exe` beside the shim
 /// (named directly, or through `_prog` set to one of the two) on a
 /// `.js`, `.cjs` or `.mjs` under the shim's folder, with `%*` after it,
-/// and sets nothing a script would read. Every line that ends in `%*`
-/// must run the same script.
+/// and sets nothing a script would read: no variable but `dp0`, `_prog`
+/// and `PATHEXT`. Every line that ends in `%*` must run the same script.
 pub fn npm_script(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     if lower.contains("node_path") || lower.contains("node_options") {
+        return None;
+    }
+    let sets_other = lower.lines().any(|line| {
+        let line = line.trim().trim_start_matches('@');
+        line.strip_prefix("set ").is_some_and(|set| {
+            let name = set.trim_start().trim_start_matches('"');
+            !["dp0=", "_prog=", "pathext="]
+                .iter()
+                .any(|own| name.starts_with(own))
+        })
+    });
+    if sets_other {
         return None;
     }
     let prog_is_node = lower.contains("set \"_prog=%dp0%\\node.exe\"")
@@ -146,7 +190,8 @@ pub fn npm_script(text: &str) -> Option<String> {
 
 /// The line the interpreter runs `script` by with `args`, or why it
 /// cannot be built: a script path holding a quote or ending in `\`, which
-/// no file name does, or an argument holding a line break or a NUL.
+/// no file name does, an argument holding a line break or a NUL, or a line
+/// longer than [`LINE_MOST`].
 pub fn line(script: &str, args: &[&str]) -> Result<String, String> {
     if script.contains('"') || script.ends_with('\\') {
         return Err(format!(
@@ -162,6 +207,12 @@ pub fn line(script: &str, args: &[&str]) -> Result<String, String> {
         }
         line.push(' ');
         line.push_str(&quoted(arg));
+    }
+    let length = line.encode_utf16().count();
+    if length > LINE_MOST {
+        return Err(format!(
+            "The command line for {script} is {length} characters once quoted, longer than the {LINE_MOST} the command interpreter is given"
+        ));
     }
     Ok(line)
 }
