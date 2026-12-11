@@ -87,11 +87,15 @@ fn a_hello_agrees_a_protocol_or_says_which_side_to_update() {
     writeln!(stdin, "{}", hello(1, PROTOCOL_OLDEST, PROTOCOL + 3)).unwrap();
     writeln!(stdin, "{}", hello(2, PROTOCOL + 1, PROTOCOL + 3)).unwrap();
 
+    // A hello that names its client is told who is connected, as an event
+    // between the answers.
     let mut answers = std::collections::HashMap::new();
     while answers.len() < 2 {
         let line = lines.next().expect("an answer").unwrap();
         let value: Value = serde_json::from_str(&line).unwrap();
-        answers.insert(value["id"].as_u64().unwrap(), value);
+        if let Some(id) = value["id"].as_u64() {
+            answers.insert(id, value);
+        }
     }
     assert_eq!(answers[&1]["result"]["protocol"], PROTOCOL);
     assert_eq!(answers[&1]["result"]["version"], env!("CARGO_PKG_VERSION"));

@@ -1,0 +1,107 @@
+//! Which client of a daemon a request came from.
+//!
+//! Several Chord apps, each on a computer of its own, may be connected to
+//! one machine's daemon at once. The hub knows each by what its hello said,
+//! and runs each request with that client as the caller. What a request
+//! does in the core is said to every client as events; those that report
+//! an action of the user's, a message, an answer, a stop, carry the caller
+//! as `by`, so a window can say an action came from another computer.
+//!
+//! The caller holds for the request's own call on the thread it runs on.
+//! The desktop's own core, which has one window, runs with none, and its
+//! events carry no `by`.
+
+use std::cell::RefCell;
+
+use serde::{Deserialize, Serialize};
+
+/// A client of the daemon as its hello named it: an id it keeps across its
+/// runs, and the name of the computer it runs on. Both are empty for a
+/// client whose hello named neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct By {
+    #[serde(default)]
+    pub client: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+impl By {
+    /// Who a hello's `client` and `label` say the client is, each empty
+    /// where it is missing.
+    pub fn from_hello(params: &serde_json::Value) -> By {
+        let field = |name: &str| {
+            params
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        By {
+            client: field("client"),
+            label: field("label"),
+        }
+    }
+}
+
+thread_local! {
+    static CALLER: RefCell<Option<By>> = const { RefCell::new(None) };
+}
+
+/// Runs `call` with `by` as the caller on this thread, and puts back the
+/// caller there was once it returns.
+pub fn acting<R>(by: Option<By>, call: impl FnOnce() -> R) -> R {
+    struct Restore(Option<By>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            CALLER.with(|caller| *caller.borrow_mut() = before);
+        }
+    }
+    let before = CALLER.with(|caller| caller.replace(by));
+    let _restore = Restore(before);
+    call()
+}
+
+/// The client whose request runs on this thread, if one does.
+pub fn current() -> Option<By> {
+    CALLER.with(|caller| caller.borrow().clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn studio() -> By {
+        By {
+            client: "c-1".into(),
+            label: "studio".into(),
+        }
+    }
+
+    #[test]
+    fn the_caller_holds_for_the_call_and_is_put_back_after() {
+        assert_eq!(current(), None);
+        let inside = acting(Some(studio()), || {
+            let nested = acting(None, current);
+            (current(), nested)
+        });
+        assert_eq!(inside, (Some(studio()), None));
+        assert_eq!(current(), None);
+    }
+
+    #[test]
+    fn the_caller_is_put_back_when_the_call_panics() {
+        let caught = std::panic::catch_unwind(|| acting(Some(studio()), || panic!("boom")));
+        assert!(caught.is_err());
+        assert_eq!(current(), None);
+    }
+
+    #[test]
+    fn another_thread_has_no_caller() {
+        acting(Some(studio()), || {
+            let there = std::thread::spawn(current).join().unwrap();
+            assert_eq!(there, None);
+        });
+    }
+}

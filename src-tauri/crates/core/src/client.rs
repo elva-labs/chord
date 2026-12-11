@@ -296,14 +296,23 @@ impl Connection {
             };
             match message {
                 Message::Response { id, result, error } => {
-                    {
+                    let present = {
                         let mut place = self.place.lock().expect("place lock");
+                        let mut present = None;
                         if place.hello == Some(id) {
                             place.hello = None;
                             if let Some(answer) = result.as_ref().filter(|_| error.is_none()) {
                                 place.settle(answer);
+                                present = answer.get("clients").filter(|c| c.is_array()).cloned();
                             }
                         }
+                        present
+                    };
+                    // The clients there as the far end took this one in,
+                    // told ahead of any event that follows its hello, so a
+                    // change missed while away is not missed here.
+                    if let Some(clients) = present {
+                        (self.on_event)(crate::hub::CLIENTS, json!({ "clients": clients }));
                     }
                     let sender = self.pending.lock().expect("pending lock").remove(&id);
                     if let Some((_, sender)) = sender {
@@ -889,6 +898,32 @@ mod tests {
             connection.place.lock().unwrap().resume(),
             Some(json!({ "instance": "i1", "seq": 5 }))
         );
+        connection.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_clients_a_hello_answer_lists_are_told_ahead_of_the_events_after_it() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let connection = Connection::open(
+            &mut once(
+                r#"sleep 0.3; echo '{"id":1,"result":{"protocol":1,"instance":"i1","seq":4,"resumed":false,"clients":[{"client":"c-s","label":"studio","since":1}]}}'; echo '{"event":"tick","payload":{},"seq":5}'; sleep 5"#,
+            ),
+            Box::new({
+                let heard = Arc::clone(&heard);
+                move |event, payload| heard.lock().unwrap().push((event.to_string(), payload))
+            }),
+        )
+        .unwrap();
+        connection.hello(json!({}), Duration::from_secs(5)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(heard[0].0, crate::hub::CLIENTS);
+        assert_eq!(heard[0].1["clients"][0]["label"], "studio");
+        assert_eq!(heard[1].0, "tick");
         connection.close();
     }
 }

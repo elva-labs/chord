@@ -36,8 +36,9 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::caller::By;
 use crate::events::{Output, Sink};
-use crate::protocol::{agreed, dispatch, Message, Request, PTY_OUTPUT};
+use crate::protocol::{agreed, dispatch_by, Message, Request, PTY_OUTPUT};
 use crate::vt::Vt;
 use crate::Core;
 
@@ -68,6 +69,10 @@ pub struct Limits {
     /// what was held back goes out up to half of this, and the oldest of it
     /// is skipped where more would not fit.
     pub queue_bytes: usize,
+    /// How long a client that left keeps the calls it carries out before
+    /// they go to another: long enough for it to connect again, as after
+    /// a network drop or waking from sleep.
+    pub handover_grace: Duration,
 }
 
 impl Limits {
@@ -95,6 +100,7 @@ impl Default for Limits {
             log_age: Duration::from_secs(10 * 60),
             ring_bytes: 1024 * 1024,
             queue_bytes: 16 * 1024 * 1024,
+            handover_grace: Duration::from_secs(45),
         }
     }
 }
@@ -122,13 +128,80 @@ pub enum Replay {
 }
 
 /// How a client joined: what it was replayed, the number of the latest
-/// event as it joined, and the ptys running then, each with the offsets its
-/// ring holds.
+/// event as it joined, the ptys running then, each with the offsets its
+/// ring holds, and the clients there with it among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Joined {
     pub replay: Replay,
     pub latest: u64,
     pub ptys: Vec<PtyAt>,
+    pub clients: Vec<Present>,
+}
+
+/// The event that says which clients are there, whenever that changes:
+/// `{ clients }`, each a [`Present`].
+pub const CLIENTS: &str = "clients";
+
+/// The calls an agent makes that one window carries out: a conductor's,
+/// a browser's and a settings call. Each goes to every client with the
+/// client id of the one to carry it out as `conductor`: the client that
+/// started the calling session, or while that one is not there, the one
+/// there longest. The others show it as done there.
+const CONDUCTED: &[&str] = &[
+    crate::show::CONDUCT_REQUEST,
+    crate::show::BROWSER_REQUEST,
+    crate::show::SETTINGS_REQUEST,
+];
+
+/// The answers to [`CONDUCTED`] calls, which only the conductor gives.
+const CONDUCT_ANSWERS: &[&str] = &["conduct_answer", "browser_answer", "settings_answer"];
+
+/// The method a conductor calls, and the event every client hears, when
+/// a call it carries out puts a question to the user or has it answered:
+/// `{ id, asking, conductor, session }`.
+pub const CONDUCT_ASKING: &str = "conduct_asking";
+
+/// The event that says the size a pty runs at and the client whose
+/// window set it: `{ id, cols, rows, by }`. A pty has one size: that of
+/// the window that last typed in it or was clicked in it.
+pub const PTY_SIZED: &str = "pty_sized";
+
+/// How long a call with no deadline is kept open with no answer.
+const OPEN_KEPT: Duration = Duration::from_secs(60 * 60);
+
+/// How long a client that left still counts as there, so that one that
+/// connects again at once, as a reconnect does, never seems to have gone.
+const LEAVING_GRACE: Duration = Duration::from_secs(1);
+
+/// What a client's hello said of it.
+#[derive(Debug, Clone, Default)]
+pub struct Hello {
+    /// The protocol it agreed, 0 for none.
+    pub protocol: u32,
+    /// Who it said it is.
+    pub who: By,
+    /// Whether it carries out only the calls that name it conductor.
+    pub conducts: bool,
+}
+
+/// A client that is there, by the id its hello gave: the name of its
+/// computer as last given, and since when it has been there, in
+/// milliseconds since the Unix epoch. Several connections of one id are
+/// one client, there since the first of them. A client whose hello gave no
+/// id is not listed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Present {
+    pub client: String,
+    pub label: String,
+    pub since: u64,
+    /// The hub's number for its first connection, which orders clients
+    /// there since the same millisecond.
+    #[serde(skip)]
+    first: ClientId,
+    /// Whether its hello said it carries out only the calls that name it
+    /// conductor, which a client may be named only then.
+    #[serde(skip)]
+    conducts: bool,
 }
 
 /// A running pty and the offsets of the first byte its ring holds and of
@@ -154,6 +227,14 @@ pub struct Attached {
 pub struct Hub {
     limits: Limits,
     state: Mutex<State>,
+    /// Held from working out the files to watch or a pty's size under the
+    /// state lock until the core has them, so what is applied last is what
+    /// was worked out last. Taken before the state lock, never under it.
+    applying: Mutex<()>,
+    /// What each start said of what it started, once the core is made.
+    starts: std::sync::OnceLock<Arc<crate::running::Running>>,
+    /// The core the hub serves, for what it does once a client has gone.
+    core: std::sync::OnceLock<Weak<Core>>,
     /// The hub itself, for the threads and pty outputs it hands out.
     me: Weak<Hub>,
 }
@@ -170,6 +251,74 @@ struct State {
     /// When the last client left, or the hub was made, while nobody is
     /// attached.
     empty_since: Option<Instant>,
+    /// Each client id whose last connection left within the grace, with
+    /// when it left and what it was listed as.
+    leaving: HashMap<String, (Instant, Present)>,
+    /// The clients last told, which a change is told against.
+    told: Vec<Present>,
+    /// Each client id none of whose connections is left, with when the
+    /// last of them went, until it comes back or the handover grace ends.
+    away: HashMap<String, Instant>,
+    /// The [`CONDUCTED`] calls not answered yet, by id.
+    open: HashMap<String, Open>,
+    /// The files each client's viewer shows, by the client's key.
+    watched: HashMap<String, Vec<std::path::PathBuf>>,
+    /// Each pty's sizes, one per client that measured it, by pty.
+    sizes: HashMap<String, Sizes>,
+}
+
+/// The sizes the clients' windows want a pty at, and whose it runs at.
+#[derive(Default)]
+struct Sizes {
+    each: HashMap<String, Size>,
+    /// The key of the client whose size the pty runs at.
+    active: Option<String>,
+}
+
+struct Size {
+    cols: u16,
+    rows: u16,
+    /// When the client last typed in it or clicked it, or measured it.
+    at: Instant,
+    who: By,
+}
+
+#[derive(Deserialize)]
+struct ResizeParams {
+    id: String,
+    cols: u16,
+    rows: u16,
+    /// Whether the window typed in it or was clicked in it; a window that
+    /// says nothing of it is taken as one that did.
+    #[serde(default)]
+    active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ShownParams {
+    #[serde(default)]
+    files: Vec<std::path::PathBuf>,
+}
+
+/// What the hub keys a client's own state by: its id, so a reconnect keeps
+/// it, or for a client with none, its connection.
+fn key_of(client: &Client) -> String {
+    if client.who.client.is_empty() {
+        format!("#{}", client.id)
+    } else {
+        client.who.client.clone()
+    }
+}
+
+/// A [`CONDUCTED`] call not answered yet.
+struct Open {
+    event: String,
+    payload: Value,
+    /// The client id carrying it out, empty while nobody is there.
+    conductor: String,
+    /// Past this, in milliseconds since the epoch, nobody reads its answer.
+    deadline: Option<u64>,
+    at: Instant,
 }
 
 struct Client {
@@ -177,12 +326,25 @@ struct Client {
     closer: Option<Closer>,
     /// The protocol this client's hello agreed, 0 until one has.
     protocol: u32,
+    /// Who the client's hello said it is, empty until one has.
+    who: By,
+    /// Whether its hello said it carries out only the calls that name it
+    /// conductor. One that did not is never named, and while a call names
+    /// a conductor it is not told of it, since it would carry it out too.
+    conducts: bool,
+    /// When it joined, in milliseconds since the Unix epoch.
+    since: u64,
+    /// The hub's number for it.
+    id: ClientId,
 }
 
 struct Logged {
     seq: u64,
     at: Instant,
     line: Arc<str>,
+    /// A call that names its conductor, which only clients that conduct
+    /// are told of.
+    withheld: bool,
 }
 
 impl Hub {
@@ -197,13 +359,327 @@ impl Hub {
                 log_bytes: 0,
                 rings: HashMap::new(),
                 empty_since: Some(Instant::now()),
+                leaving: HashMap::new(),
+                told: Vec::new(),
+                away: HashMap::new(),
+                open: HashMap::new(),
+                watched: HashMap::new(),
+                sizes: HashMap::new(),
             }),
+            applying: Mutex::new(()),
+            starts: std::sync::OnceLock::new(),
+            core: std::sync::OnceLock::new(),
             me: me.clone(),
         })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().expect("hub lock")
+    }
+
+    fn apply(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.applying
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Gives the hub the core it serves: what each start said of what it
+    /// started, by which it finds the client that started a calling
+    /// session, and the core itself, for what a client leaving undoes.
+    pub fn know_core(&self, core: &Arc<Core>) {
+        let _ = self.starts.set(core.starts());
+        let _ = self.core.set(Arc::downgrade(core));
+    }
+
+    /// Keeps the files `client`'s viewer shows and watches every client's.
+    fn watch_shown(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
+        let shown: ShownParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let _applying = self.apply();
+        let union = {
+            let mut state = self.lock();
+            let Some(key) = state.clients.get(&client).map(key_of) else {
+                return Ok(Value::Null);
+            };
+            state.watched.insert(key, shown.files);
+            watched_union(&state)
+        };
+        core.watch_shown(&union);
+        Ok(Value::Null)
+    }
+
+    /// Keeps the size `client`'s window wants a pty at. One that typed in
+    /// it or was clicked in it sets the pty's size; one that only measured
+    /// it sets it only where no other window has. Answers with the size the
+    /// pty runs at and who set it, so a window that only measured learns
+    /// it is drawn at another's.
+    fn pty_resize(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
+        let asked: ResizeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let _applying = self.apply();
+        let (applied, runs) = {
+            let mut state = self.lock();
+            let Some((key, who)) = state
+                .clients
+                .get(&client)
+                .map(|c| (key_of(c), c.who.clone()))
+            else {
+                return Ok(Value::Null);
+            };
+            let sizes = state.sizes.entry(asked.id.clone()).or_default();
+            sizes.each.insert(
+                key.clone(),
+                Size {
+                    cols: asked.cols,
+                    rows: asked.rows,
+                    at: Instant::now(),
+                    who: who.clone(),
+                },
+            );
+            let takes = asked.active.unwrap_or(true)
+                || sizes.active.is_none()
+                || sizes.active.as_deref() == Some(key.as_str());
+            if takes {
+                sizes.active = Some(key);
+            }
+            let runs = sizes
+                .active
+                .as_ref()
+                .and_then(|key| sizes.each.get(key))
+                .map(|size| json!({ "cols": size.cols, "rows": size.rows, "by": size.who }));
+            (takes.then_some(who), runs)
+        };
+        if let Some(who) = applied {
+            core.pty_resize(&asked.id, asked.cols, asked.rows)?;
+            self.emit(
+                PTY_SIZED,
+                json!({ "id": asked.id, "cols": asked.cols, "rows": asked.rows, "by": who }),
+            );
+        }
+        Ok(runs.unwrap_or(Value::Null))
+    }
+
+    /// Lets go of what clients no longer there held: the files they
+    /// watched, and their sizes of each pty, where a pty that ran at one
+    /// goes to the size of the window that set one latest.
+    fn forget_gone(&self) {
+        let _applying = self.apply();
+        let (union, resized) = {
+            let mut state = self.lock();
+            let mut there: Vec<String> = state.clients.values().map(key_of).collect();
+            there.extend(state.leaving.keys().cloned());
+            let before = state.watched.len();
+            state.watched.retain(|key, _| there.contains(key));
+            let union = (state.watched.len() != before).then(|| watched_union(&state));
+            let mut resized = Vec::new();
+            for (pty, sizes) in state.sizes.iter_mut() {
+                sizes.each.retain(|key, _| there.contains(key));
+                let gone = sizes
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| !sizes.each.contains_key(active));
+                if !gone {
+                    continue;
+                }
+                sizes.active = sizes
+                    .each
+                    .iter()
+                    .max_by_key(|(_, size)| size.at)
+                    .map(|(key, _)| key.clone());
+                if let Some(size) = sizes.active.as_ref().and_then(|key| sizes.each.get(key)) {
+                    resized.push((pty.clone(), size.cols, size.rows, size.who.clone()));
+                }
+            }
+            (union, resized)
+        };
+        let Some(core) = self.core.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        if let Some(union) = union {
+            core.watch_shown(&union);
+        }
+        for (pty, cols, rows, who) in resized {
+            if core.pty_resize(&pty, cols, rows).is_ok() {
+                self.emit(
+                    PTY_SIZED,
+                    json!({ "id": pty, "cols": cols, "rows": rows, "by": who }),
+                );
+            }
+        }
+    }
+
+    /// The client to carry out a call the session `session` made: the one
+    /// that started it, where it is there, else the one there longest.
+    /// None while nobody with an id is there.
+    fn conductor_for(
+        &self,
+        state: &mut State,
+        session: Option<&str>,
+        now: Instant,
+    ) -> Option<String> {
+        let present: Vec<Present> = state
+            .present(now)
+            .into_iter()
+            .filter(|p| p.conducts)
+            .collect();
+        let starter = session
+            .zip(self.starts.get())
+            .and_then(|(token, starts)| starts.starter_of(token));
+        if let Some(starter) = starter {
+            if present.iter().any(|p| p.client == starter) {
+                return Some(starter);
+            }
+        }
+        present.first().map(|p| p.client.clone())
+    }
+
+    /// Marks a [`CONDUCTED`] call with the client to carry it out and
+    /// keeps it open until that one answers; a cancelled call is no longer
+    /// open. Anything else goes as it is.
+    fn conducted(&self, event: &str, mut payload: Value) -> Value {
+        let cancel = event == crate::show::CONDUCT_CANCEL;
+        if !cancel && !CONDUCTED.contains(&event) {
+            return payload;
+        }
+        let Some(id) = payload
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            return payload;
+        };
+        let now = Instant::now();
+        let mut state = self.lock();
+        if cancel {
+            if let Some(open) = state.open.remove(&id) {
+                if !open.conductor.is_empty() {
+                    payload["conductor"] = json!(open.conductor);
+                }
+            }
+            return payload;
+        }
+        let session = payload
+            .get("session")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let conductor = self
+            .conductor_for(&mut state, session.as_deref(), now)
+            .unwrap_or_default();
+        if !conductor.is_empty() {
+            payload["conductor"] = json!(conductor);
+        }
+        let deadline = payload
+            .get("arguments")
+            .and_then(|arguments| arguments.get("deadline"))
+            .and_then(Value::as_u64);
+        state.open.insert(
+            id,
+            Open {
+                event: event.to_string(),
+                payload: payload.clone(),
+                conductor,
+                deadline,
+                at: now,
+            },
+        );
+        payload
+    }
+
+    /// Hands each open call whose conductor has been gone longer than the
+    /// handover grace, or that had none, to the client to carry it out
+    /// now, and tells every client of it again with that one named. One
+    /// already handed over stays with the client it went to while that
+    /// one is there. A conductor back within the grace keeps its calls,
+    /// so a call is never carried out by two computers at once.
+    fn hand_over(&self) {
+        let now = Instant::now();
+        let clock = now_ms();
+        let grace = self.limits.handover_grace;
+        let mut state = self.lock();
+        state.open.retain(|_, open| match open.deadline {
+            Some(deadline) => deadline > clock,
+            None => now.saturating_duration_since(open.at) < OPEN_KEPT,
+        });
+        state
+            .away
+            .retain(|_, went| now.saturating_duration_since(*went) < grace);
+        let mut kept: Vec<String> = state.present(now).into_iter().map(|p| p.client).collect();
+        kept.extend(state.away.keys().cloned());
+        let orphans: Vec<String> = state
+            .open
+            .iter()
+            .filter(|(_, open)| open.conductor.is_empty() || !kept.contains(&open.conductor))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut again = Vec::new();
+        for id in orphans {
+            let session = state.open[&id]
+                .payload
+                .get("session")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let Some(conductor) = self.conductor_for(&mut state, session.as_deref(), now) else {
+                continue;
+            };
+            let open = state.open.get_mut(&id).expect("an open call");
+            open.conductor = conductor.clone();
+            open.payload["conductor"] = json!(conductor);
+            again.push((open.event.clone(), open.payload.clone()));
+        }
+        drop(state);
+        for (event, payload) in again {
+            self.publish(&event, payload);
+        }
+    }
+
+    /// Why `client` may not answer the open call `params` names: another
+    /// client carries it out. A client whose hello gave no id answers
+    /// anything, as it cannot tell.
+    fn not_conductor(&self, client: ClientId, params: &Value) -> Option<String> {
+        let id = params.get("id").and_then(Value::as_str)?;
+        let mut state = self.lock();
+        let asker = state.clients.get(&client)?.who.client.clone();
+        let conductor = state.open.get(id)?.conductor.clone();
+        if asker.is_empty() || conductor.is_empty() || conductor == asker {
+            return None;
+        }
+        let label = state
+            .present(Instant::now())
+            .into_iter()
+            .find(|p| p.client == conductor)
+            .map(|p| p.label)
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| "another computer".to_string());
+        Some(format!("conducted from {label}"))
+    }
+
+    /// The conductor of an open call says it put a question to the user,
+    /// or that the question is settled; every client is told, so the
+    /// others can say the session waits there.
+    fn asking(&self, client: ClientId, params: &Value) -> Result<Value, String> {
+        let id = params
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("an asking needs the call's id")?;
+        let asking = params
+            .get("asking")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let told = {
+            let state = self.lock();
+            let asker = state.clients.get(&client).map(|c| c.who.client.clone());
+            match state.open.get(id) {
+                Some(open) if asker.as_deref() == Some(open.conductor.as_str()) => Some(json!({
+                    "id": id,
+                    "asking": asking,
+                    "conductor": open.conductor,
+                    "session": open.payload.get("session").cloned().unwrap_or(Value::Null),
+                })),
+                _ => None,
+            }
+        };
+        if let Some(told) = told {
+            self.publish(CONDUCT_ASKING, told);
+        }
+        Ok(Value::Null)
     }
 
     /// Takes a client writing to `writer`. With `after`, the events the
@@ -215,30 +691,37 @@ impl Hub {
         closer: Option<Closer>,
         after: Option<u64>,
     ) -> (ClientId, Replay) {
-        self.join(writer, closer, after, 0, |_| None)
+        self.join(writer, closer, after, Hello::default(), |_| None)
     }
 
-    /// Takes a client as [`Hub::connect`] does, agreed on `protocol`, and
-    /// sends it the line `first` makes of how it joined ahead of anything
-    /// else: the answer to a hello, which says what the client missed. It
-    /// runs under the hub's lock, so it must not call into the core.
+    /// Takes a client as [`Hub::connect`] does, as its `hello` said it is,
+    /// and sends it the line `first` makes of
+    /// how it joined ahead of anything else: the answer to a hello, which
+    /// says what the client missed. It runs under the hub's lock, so it
+    /// must not call into the core.
     pub fn join(
         &self,
         writer: Box<dyn Write + Send>,
         closer: Option<Closer>,
         after: Option<u64>,
-        protocol: u32,
+        hello: Hello,
         first: impl FnOnce(&Joined) -> Option<String>,
     ) -> (ClientId, Replay) {
+        let Hello {
+            protocol,
+            who,
+            conducts,
+        } = hello;
         let queue = Arc::new(Queue::default());
         let mut state = self.lock();
+        state.away.remove(&who.client);
         let id = state.next_client;
         state.next_client += 1;
         state.empty_since = None;
         self.trim(&mut state, Instant::now());
         let (replay, lines) = match after {
             None => (Replay::Fresh, Vec::new()),
-            Some(after) => match state.tail(after) {
+            Some(after) => match state.tail(after, conducts) {
                 Some(lines) => (
                     Replay::Tail {
                         events: lines.len(),
@@ -248,6 +731,18 @@ impl Hub {
                 None => (Replay::Refused, Vec::new()),
             },
         };
+        state.clients.insert(
+            id,
+            Client {
+                queue: Arc::clone(&queue),
+                closer,
+                protocol,
+                who,
+                conducts,
+                since: now_ms(),
+                id,
+            },
+        );
         let joined = Joined {
             replay: replay.clone(),
             latest: state.next_seq - 1,
@@ -261,24 +756,37 @@ impl Hub {
                     end: ring.end(),
                 })
                 .collect(),
+            clients: state.present(Instant::now()),
         };
         // The answer and the log's tail are bounded, so they go in whatever
-        // the queue's own limit.
+        // the queue's own limit, and nothing comes ahead of them since the
+        // lock is held.
         if let Some(line) = first(&joined) {
             queue.put(line.into(), usize::MAX);
         }
         for line in lines {
             queue.put(line, usize::MAX);
         }
-        state.clients.insert(
-            id,
-            Client {
-                queue: Arc::clone(&queue),
-                closer,
-                protocol,
-            },
-        );
+        let changed = state.changed(Instant::now());
+        // A client that comes back without hearing what it missed may not
+        // know of the calls it still carries out: they are told again.
+        let again: Vec<(String, Value)> = if matches!(replay, Replay::Tail { .. }) {
+            Vec::new()
+        } else {
+            let me = &state.clients[&id].who.client;
+            state
+                .open
+                .values()
+                .filter(|open| !me.is_empty() && open.conductor == *me)
+                .map(|open| (open.event.clone(), open.payload.clone()))
+                .collect()
+        };
         drop(state);
+        self.tell_clients(changed);
+        for (event, payload) in again {
+            self.publish(&event, payload);
+        }
+        self.hand_over();
         let hub = self.me.clone();
         std::thread::Builder::new()
             .name(format!("hub-client-{id}"))
@@ -299,6 +807,77 @@ impl Hub {
             if state.clients.is_empty() {
                 state.empty_since = Some(Instant::now());
             }
+            self.left(&mut state, &[gone]);
+            drop(state);
+            self.forget_gone();
+        }
+    }
+
+    /// The clients there now, as [`Present`] lists them.
+    pub fn clients(&self) -> Vec<Present> {
+        self.lock().present(Instant::now())
+    }
+
+    /// Notes the clients `gone` as leaving, where no other connection of
+    /// theirs is left, and tells which clients are there once the grace
+    /// has passed, unless one came back meanwhile.
+    fn left(&self, state: &mut State, gone: &[Client]) {
+        let now = Instant::now();
+        let mut any = false;
+        for client in gone {
+            let id = &client.who.client;
+            if id.is_empty() || state.clients.values().any(|c| c.who.client == *id) {
+                continue;
+            }
+            let (since, first) = state
+                .leaving
+                .get(id)
+                .map_or((client.since, client.id), |(_, was)| {
+                    (was.since.min(client.since), was.first.min(client.id))
+                });
+            let listed = Present {
+                client: id.clone(),
+                label: client.who.label.clone(),
+                since,
+                first,
+                conducts: client.conducts,
+            };
+            state.leaving.insert(id.clone(), (now, listed));
+            state.away.insert(id.clone(), now);
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        let hub = self.me.clone();
+        let handover = self.limits.handover_grace.saturating_sub(LEAVING_GRACE);
+        let spawned = std::thread::Builder::new()
+            .name("hub-leaving".into())
+            .spawn(move || {
+                std::thread::sleep(LEAVING_GRACE);
+                let Some(strong) = hub.upgrade() else {
+                    return;
+                };
+                let changed = strong.lock().changed(Instant::now());
+                strong.tell_clients(changed);
+                strong.forget_gone();
+                drop(strong);
+                std::thread::sleep(handover);
+                if let Some(hub) = hub.upgrade() {
+                    hub.hand_over();
+                }
+            });
+        if spawned.is_err() {
+            // No thread to wait the grace out: told at the next change.
+            state.leaving.clear();
+            state.away.clear();
+        }
+    }
+
+    /// Tells every client which clients are there, where that changed.
+    fn tell_clients(&self, changed: Option<Vec<Present>>) {
+        if let Some(clients) = changed {
+            self.emit(CLIENTS, json!({ "clients": clients }));
         }
     }
 
@@ -306,6 +885,16 @@ impl Hub {
     /// has gone.
     pub fn protocol(&self, client: ClientId) -> u32 {
         self.lock().clients.get(&client).map_or(0, |c| c.protocol)
+    }
+
+    /// Who `client`'s hello said it is: empty until one has, or once it
+    /// has gone.
+    pub fn who(&self, client: ClientId) -> By {
+        self.lock()
+            .clients
+            .get(&client)
+            .map(|c| c.who.clone())
+            .unwrap_or_default()
     }
 
     /// How many clients are attached.
@@ -334,12 +923,35 @@ impl Hub {
         queue.drained(patience)
     }
 
-    /// Runs one request from `client` against `core` and answers it to that
-    /// client alone. A pty the request starts has the asker attached to it
-    /// from its first byte.
+    /// Runs one request from `client` against `core`, with the client as
+    /// its caller, and answers it to that client alone. A pty the request
+    /// starts has the asker attached to it from its first byte.
     pub fn serve(&self, core: &Core, client: ClientId, request: Request) {
-        let result = if request.method == PTY_ATTACH {
+        let answering = CONDUCT_ANSWERS.contains(&request.method.as_str());
+        let refusal = if answering {
+            self.not_conductor(client, &request.params)
+        } else {
+            None
+        };
+        let answered = answering
+            .then(|| {
+                request
+                    .params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .flatten();
+        let result = if let Some(refusal) = refusal {
+            Err(refusal)
+        } else if request.method == PTY_ATTACH {
             self.pty_attach(client, request.params)
+        } else if request.method == CONDUCT_ASKING {
+            self.asking(client, &request.params)
+        } else if request.method == "watch_shown" {
+            self.watch_shown(core, client, request.params)
+        } else if request.method == "pty_resize" {
+            self.pty_resize(core, client, request.params)
         } else {
             let hub = self.me.clone();
             let make_output = move |id: &str| -> Output {
@@ -354,13 +966,35 @@ impl Hub {
                     true
                 })
             };
-            dispatch(core, &request.method, request.params, make_output)
-        };
-        if let Some(picked) = agreed(&request.method, &result) {
-            if let Some(c) = self.lock().clients.get_mut(&client) {
-                c.protocol = picked;
+            let who = if request.method == "hello" {
+                By::from_hello(&request.params)
+            } else {
+                self.who(client)
+            };
+            let named = who.clone();
+            let result = dispatch_by(
+                core,
+                &request.method,
+                request.params,
+                Some(who),
+                make_output,
+            );
+            if let Some(picked) = agreed(&request.method, &result) {
+                let mut state = self.lock();
+                if let Some(c) = state.clients.get_mut(&client) {
+                    c.protocol = picked;
+                    c.who = named;
+                }
+                let changed = state.changed(Instant::now());
+                drop(state);
+                self.tell_clients(changed);
+                self.hand_over();
             }
-        }
+            if let Some(id) = answered {
+                self.lock().open.remove(&id);
+            }
+            result
+        };
         let answer = match result {
             Ok(result) => Message::ok(request.id, result),
             Err(error) => Message::err(request.id, error),
@@ -566,6 +1200,7 @@ impl Hub {
     /// back their closers to run once the lock is let go.
     fn cut(&self, state: &mut State, over: &[ClientId]) -> Vec<Closer> {
         let mut closers = Vec::new();
+        let mut gone_all = Vec::new();
         for client in over {
             if let Some(mut gone) = state.clients.remove(client) {
                 gone.queue.close();
@@ -573,7 +1208,11 @@ impl Hub {
                 for ring in state.rings.values_mut() {
                     ring.attached.remove(client);
                 }
+                gone_all.push(gone);
             }
+        }
+        if !gone_all.is_empty() {
+            self.left(state, &gone_all);
         }
         if !over.is_empty() && state.clients.is_empty() && state.empty_since.is_none() {
             state.empty_since = Some(Instant::now());
@@ -586,6 +1225,7 @@ impl Hub {
     /// as leaves room for events, and the ring stays, with nobody attached,
     /// while the end is in the log.
     fn end_ring(&self, state: &mut State, pty: &str, seq: u64, mut end: Value) {
+        state.sizes.remove(pty);
         let State { clients, rings, .. } = state;
         let Some(ring) = rings.get_mut(pty) else {
             return;
@@ -630,9 +1270,63 @@ impl Hub {
 }
 
 impl State {
+    /// The clients there at `now`: those connected, by id, and those that
+    /// left within the grace and have not come back.
+    fn present(&mut self, now: Instant) -> Vec<Present> {
+        self.leaving
+            .retain(|_, (left, _)| now.saturating_duration_since(*left) < LEAVING_GRACE);
+        let mut by_id: HashMap<&str, Present> = HashMap::new();
+        for client in self.clients.values() {
+            let id = client.who.client.as_str();
+            if id.is_empty() {
+                continue;
+            }
+            let entry = by_id.entry(id).or_insert_with(|| Present {
+                client: id.to_string(),
+                label: client.who.label.clone(),
+                since: client.since,
+                first: client.id,
+                conducts: client.conducts,
+            });
+            if client.id >= entry.first {
+                entry.label = client.who.label.clone();
+                entry.conducts = client.conducts;
+            }
+            entry.since = entry.since.min(client.since);
+            entry.first = entry.first.min(client.id);
+        }
+        for (id, (_, was)) in &self.leaving {
+            match by_id.get_mut(id.as_str()) {
+                Some(back) => {
+                    back.since = back.since.min(was.since);
+                    back.first = back.first.min(was.first);
+                }
+                None => {
+                    by_id.insert(id.as_str(), was.clone());
+                }
+            }
+        }
+        let mut listed: Vec<Present> = by_id.into_values().collect();
+        listed.sort_by_key(|present| (present.first, present.since));
+        listed
+    }
+
+    /// The clients there at `now`, where they are not those last told,
+    /// which they then are.
+    fn changed(&mut self, now: Instant) -> Option<Vec<Present>> {
+        let present = self.present(now);
+        if present == self.told {
+            return None;
+        }
+        self.told = present.clone();
+        Some(present)
+    }
+
     /// The logged lines after `after`, where the log holds every one of
     /// them; None where it does not or the number is not one given yet.
-    fn tail(&self, after: u64) -> Option<Vec<Arc<str>>> {
+    /// One that does not conduct is not given the calls that name their
+    /// conductor.
+    fn tail(&self, after: u64, conducts: bool) -> Option<Vec<Arc<str>>> {
         let next = after.checked_add(1)?;
         if next > self.next_seq {
             return None;
@@ -650,6 +1344,7 @@ impl State {
             self.log
                 .iter()
                 .skip(skip)
+                .filter(|logged| conducts || !logged.withheld)
                 .map(|logged| Arc::clone(&logged.line))
                 .collect(),
         )
@@ -669,6 +1364,14 @@ impl Drop for Hub {
 
 impl Sink for Hub {
     fn emit(&self, event: &str, payload: Value) {
+        let payload = self.conducted(event, payload);
+        self.publish(event, payload);
+    }
+}
+
+impl Hub {
+    /// Numbers an event, logs it and sends it to every client.
+    fn publish(&self, event: &str, payload: Value) {
         let (Ok(name), Ok(body)) = (
             serde_json::to_string(event),
             serde_json::to_string(&payload),
@@ -680,6 +1383,11 @@ impl Sink for Hub {
         let seq = state.next_seq;
         state.next_seq += 1;
         let line: Arc<str> = format!(r#"{{"event":{name},"payload":{body},"seq":{seq}}}"#).into();
+        let withheld = CONDUCTED.contains(&event)
+            && payload
+                .get("conductor")
+                .and_then(Value::as_str)
+                .is_some_and(|conductor| !conductor.is_empty());
         if event == crate::pty::SESSION_ENDED {
             if let Some(id) = payload.get("id").and_then(Value::as_str) {
                 let id = id.to_string();
@@ -692,6 +1400,7 @@ impl Sink for Hub {
                 seq,
                 at: now,
                 line: Arc::clone(&line),
+                withheld,
             });
         } else {
             // A replay from before this event would leave it out, so none
@@ -703,6 +1412,7 @@ impl Sink for Hub {
         let over: Vec<ClientId> = state
             .clients
             .iter()
+            .filter(|(_, client)| client.conducts || !withheld)
             .filter(|(_, client)| !client.queue.put(Arc::clone(&line), self.limits.queue_bytes))
             .map(|(id, _)| *id)
             .collect();
@@ -710,6 +1420,14 @@ impl Sink for Hub {
         drop(state);
         run(closers);
     }
+}
+
+/// Every file any client's viewer shows, each once.
+fn watched_union(state: &State) -> Vec<std::path::PathBuf> {
+    let mut union: Vec<std::path::PathBuf> = state.watched.values().flatten().cloned().collect();
+    union.sort();
+    union.dedup();
+    union
 }
 
 fn run(closers: Vec<Closer>) {
@@ -731,6 +1449,13 @@ fn output_line(pty: &str, offset: u64, data: &str, jump: Option<&str>) -> String
         }
     }
     json!({ "event": PTY_OUTPUT, "payload": payload }).to_string()
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// How many of a pty's bytes fit in `room` bytes of queue once encoded.
@@ -1318,6 +2043,476 @@ mod tests {
         hub.leave(b);
         assert_eq!(hub.attached(), 0);
         assert!(hub.empty_since().expect("empty again") >= made);
+    }
+
+    fn named(label: &str) -> By {
+        By {
+            client: format!("client-{label}"),
+            label: label.to_string(),
+        }
+    }
+
+    /// Joins a client named `label`, and hands back the clients it was
+    /// told were there as it joined.
+    fn join_as(hub: &Hub, lines: &Lines, label: &str) -> (ClientId, Vec<String>) {
+        let mut told = Vec::new();
+        let (id, _) = hub.join(
+            lines.writer(),
+            None,
+            None,
+            Hello {
+                protocol: 1,
+                who: named(label),
+                conducts: true,
+            },
+            |joined| {
+                told = joined.clients.iter().map(|c| c.label.clone()).collect();
+                None
+            },
+        );
+        (id, told)
+    }
+
+    /// The labels of each `clients` event heard, in order.
+    fn clients_told(lines: &[Value]) -> Vec<Vec<String>> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == CLIENTS)
+            .map(|line| {
+                line["payload"]["clients"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| c["label"].as_str().unwrap().to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_client_is_told_who_joins_and_who_leaves() {
+        let hub = Hub::new(Limits::default());
+        let studio = Lines::default();
+        let (_, told) = join_as(&hub, &studio, "studio");
+        assert_eq!(told, ["studio"]);
+        let laptop = Lines::default();
+        let (gone, told) = join_as(&hub, &laptop, "laptop");
+        assert_eq!(told, ["studio", "laptop"]);
+        laptop.until(|lines| clients_told(lines) == [vec!["studio", "laptop"]]);
+        // A client with no id of its own is there but not listed.
+        hub.connect(Lines::default().writer(), None, None);
+        hub.leave(gone);
+        let heard = studio.until(|lines| clients_told(lines).len() == 3);
+        assert_eq!(
+            clients_told(&heard),
+            [vec!["studio"], vec!["studio", "laptop"], vec!["studio"]]
+        );
+        assert_eq!(hub.clients().len(), 1);
+    }
+
+    /// The conductor named on each `event` heard for the call `id`, in
+    /// order.
+    fn conductors(lines: &[Value], event: &str, id: &str) -> Vec<String> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == event && line["payload"]["id"] == id)
+            .map(|line| {
+                line["payload"]["conductor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    fn call(id: &str, session: &str) -> Value {
+        json!({ "id": id, "tool": "start", "arguments": {}, "cwd": "/srv/api", "session": session })
+    }
+
+    fn ask(method: &str, id: u64, params: Value) -> Request {
+        Request {
+            id,
+            method: method.into(),
+            params,
+        }
+    }
+
+    /// The answer `lines` heard to the request numbered `id`.
+    fn answer_to(lines: &Lines, id: u64) -> Value {
+        lines
+            .until(|lines| lines.iter().any(|l| l["id"] == id))
+            .into_iter()
+            .find(|l| l["id"] == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_conductor_call_is_carried_out_by_the_client_that_started_the_caller() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        // A session nobody here started goes to the one there longest.
+        hub.emit(crate::show::BROWSER_REQUEST, call("b-1", "stranger"));
+        for lines in [&laptop, &studio] {
+            let heard = lines
+                .until(|lines| conductors(lines, crate::show::BROWSER_REQUEST, "b-1").len() == 1);
+            assert_eq!(
+                conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+                ["client-studio"]
+            );
+            assert_eq!(
+                conductors(&heard, crate::show::BROWSER_REQUEST, "b-1"),
+                ["client-laptop"]
+            );
+        }
+        // Only the conductor answers it.
+        hub.serve(
+            &core,
+            on_laptop,
+            ask("conduct_answer", 7, json!({ "id": "c-1", "content": "x" })),
+        );
+        assert_eq!(answer_to(&laptop, 7)["error"], "conducted from studio");
+        // The conductor's question to the user is told to all; another's
+        // is not.
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(CONDUCT_ASKING, 8, json!({ "id": "c-1", "asking": true })),
+        );
+        hub.serve(
+            &core,
+            on_studio,
+            ask(CONDUCT_ASKING, 8, json!({ "id": "c-1", "asking": true })),
+        );
+        answer_to(&laptop, 8);
+        let heard =
+            laptop.until(|lines| events(lines).iter().any(|l| l["event"] == CONDUCT_ASKING));
+        let asked: Vec<_> = events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == CONDUCT_ASKING)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["payload"]["session"], "lead");
+        assert_eq!(asked[0]["payload"]["conductor"], "client-studio");
+        // Its answer closes the call, whatever the core makes of it.
+        hub.serve(
+            &core,
+            on_studio,
+            ask("conduct_answer", 9, json!({ "id": "c-1", "content": "x" })),
+        );
+        assert_ne!(answer_to(&studio, 9)["error"], "conducted from studio");
+        assert!(!hub.lock().open.contains_key("c-1"));
+    }
+
+    #[test]
+    fn a_call_whose_conductor_leaves_is_handed_to_the_one_there_longest() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::from_secs(2),
+            ..Limits::default()
+        });
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio, box_) = (Lines::default(), Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        hub.leave(on_studio);
+        let heard =
+            laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 2);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-studio", "client-laptop"]
+        );
+        // A call made while its starter is away goes to the one there; once
+        // the starter is back, the next goes to it, and the one handed over
+        // stays where it went.
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-2", "lead"));
+        join_as(&hub, &box_, "studio");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-3", "lead"));
+        let heard =
+            box_.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-3").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-3"),
+            ["client-studio"]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+        assert_eq!(hub.lock().open["c-2"].conductor, "client-laptop");
+    }
+
+    #[test]
+    fn a_client_that_does_not_conduct_is_never_named_nor_told_of_a_named_call() {
+        let hub = Hub::new(Limits::default());
+        let (old, new) = (Lines::default(), Lines::default());
+        // An older desktop alone is told of a call, as it always was.
+        hub.join(
+            old.writer(),
+            None,
+            None,
+            Hello {
+                protocol: 1,
+                who: named("old"),
+                conducts: false,
+            },
+            |_| None,
+        );
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        let heard =
+            old.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        // Once one that conducts is there, it is named, and the older one
+        // is told of none of it, live or replayed.
+        join_as(&hub, &new, "new");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-2", "lead"));
+        let heard =
+            new.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-2").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-new"]
+        );
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2"),
+            ["client-new"]
+        );
+        hub.emit("tick", json!({}));
+        let heard = old.until(|lines| events(lines).iter().any(|line| line["event"] == "tick"));
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+        let replay = Lines::default();
+        hub.join(
+            replay.writer(),
+            None,
+            Some(0),
+            Hello {
+                protocol: 1,
+                who: named("old"),
+                conducts: false,
+            },
+            |_| None,
+        );
+        let heard = replay.until(|lines| events(lines).iter().any(|line| line["event"] == "tick"));
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            [""]
+        );
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-2").is_empty());
+    }
+
+    #[test]
+    fn a_conductor_back_within_the_grace_keeps_its_calls() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio, again) = (Lines::default(), Lines::default(), Lines::default());
+        join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        crate::caller::acting(Some(named("studio")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        hub.leave(on_studio);
+        // Past the presence grace, studio is no longer listed, and its
+        // call is still its own.
+        laptop.until(|lines| {
+            let told = clients_told(lines);
+            told.iter()
+                .position(|names| names.len() == 2)
+                .is_some_and(|both| told[both + 1..].iter().any(|names| names.len() == 1))
+        });
+        hub.hand_over();
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-studio");
+        // Back with nothing replayed, it is told the call again as its own,
+        // and nobody else ever is.
+        let (on_again, _) = join_as(&hub, &again, "studio");
+        let heard =
+            again.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-studio"]
+        );
+        assert!(laptop
+            .now()
+            .iter()
+            .filter(|line| line["event"] == crate::show::CONDUCT_REQUEST)
+            .all(|line| line["payload"]["conductor"] == "client-studio"));
+        let answered = hub.not_conductor(on_again, &json!({ "id": "c-1" }));
+        assert_eq!(answered, None);
+    }
+
+    #[test]
+    fn a_call_made_with_nobody_there_goes_to_the_first_to_come_while_it_waits() {
+        let hub = Hub::new(Limits::default());
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        let mut late = call("w-1", "lead");
+        late["tool"] = json!("wait");
+        late["arguments"] = json!({ "deadline": 1 });
+        hub.emit(crate::show::CONDUCT_REQUEST, late);
+        let laptop = Lines::default();
+        // Its first telling names nobody, as nobody was there.
+        let (_, _) = hub.join(
+            laptop.writer(),
+            None,
+            Some(0),
+            Hello {
+                protocol: 1,
+                who: named("laptop"),
+                conducts: true,
+            },
+            |_| None,
+        );
+        let heard =
+            laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 2);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["", "client-laptop"]
+        );
+        // A call past its deadline is no one's to carry out.
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "w-1"),
+            [""]
+        );
+        assert!(!hub.lock().open.contains_key("w-1"));
+    }
+
+    /// The sizes told of `pty`, each with the label of the client that
+    /// set it.
+    #[cfg(unix)]
+    fn sized(lines: &[Value], pty: &str) -> Vec<(u64, u64, String)> {
+        events(lines)
+            .into_iter()
+            .filter(|line| line["event"] == PTY_SIZED && line["payload"]["id"] == pty)
+            .map(|line| {
+                let payload = &line["payload"];
+                (
+                    payload["cols"].as_u64().unwrap(),
+                    payload["rows"].as_u64().unwrap(),
+                    payload["by"]["label"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pty_runs_at_the_size_of_the_window_used_last_and_each_watches_its_own_files() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        let (on_studio, _) = join_as(&hub, &studio, "studio");
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(
+                "pty_shell",
+                1,
+                json!({"project": "/tmp", "cols": 80, "rows": 24}),
+            ),
+        );
+        let pty = answer_to(&laptop, 1)["result"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let resize = |client, id, cols: u16, rows: u16, active: bool| {
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    "pty_resize",
+                    id,
+                    json!({ "id": pty, "cols": cols, "rows": rows, "active": active }),
+                ),
+            )
+        };
+        resize(on_laptop, 2, 100, 30, true);
+        resize(on_studio, 2, 80, 24, false);
+        resize(on_studio, 3, 90, 20, true);
+        resize(on_laptop, 3, 120, 40, false);
+        // Laptop only measured, so it is told it runs at studio's size.
+        let runs = &answer_to(&laptop, 3)["result"];
+        assert_eq!(
+            (runs["cols"].as_u64(), runs["rows"].as_u64()),
+            (Some(90), Some(20))
+        );
+        assert_eq!(runs["by"]["label"], "studio");
+        let heard = studio.until(|lines| sized(lines, &pty).len() == 2);
+        assert_eq!(
+            sized(&heard, &pty),
+            [
+                (100, 30, "laptop".to_string()),
+                (90, 20, "studio".to_string())
+            ]
+        );
+        hub.serve(
+            &core,
+            on_laptop,
+            ask("watch_shown", 4, json!({ "files": ["/tmp/a"] })),
+        );
+        hub.serve(
+            &core,
+            on_studio,
+            ask("watch_shown", 4, json!({ "files": ["/tmp/b", "/tmp/a"] })),
+        );
+        answer_to(&studio, 4);
+        let union = |hub: &Hub| watched_union(&hub.lock());
+        assert_eq!(
+            union(&hub),
+            [std::path::PathBuf::from("/tmp/a"), "/tmp/b".into()]
+        );
+        // Studio gone, the pty goes back to the size laptop last measured,
+        // and laptop's files alone are watched.
+        hub.leave(on_studio);
+        let heard = laptop.until(|lines| sized(lines, &pty).len() == 3);
+        assert_eq!(sized(&heard, &pty)[2], (120, 40, "laptop".to_string()));
+        assert_eq!(union(&hub), [std::path::PathBuf::from("/tmp/a")]);
+        hub.serve(&core, on_laptop, ask("pty_kill", 5, json!({ "id": pty })));
+        answer_to(&laptop, 5);
+    }
+
+    #[test]
+    fn a_client_that_connects_again_at_once_never_seems_to_have_gone() {
+        let hub = Hub::new(Limits::default());
+        let studio = Lines::default();
+        join_as(&hub, &studio, "studio");
+        let (first, _) = join_as(&hub, &Lines::default(), "laptop");
+        let since = hub.clients()[1].since;
+        hub.leave(first);
+        let (again, told) = join_as(&hub, &Lines::default(), "laptop");
+        assert_eq!(told, ["studio", "laptop"]);
+        assert_eq!(hub.clients()[1].since, since, "there since it first came");
+        // Two connections of one client are one entry.
+        let (second, _) = join_as(&hub, &Lines::default(), "laptop");
+        assert_eq!(hub.clients().len(), 2);
+        hub.leave(second);
+        hub.leave(again);
+        let heard = studio.until(|lines| clients_told(lines).len() == 3);
+        assert_eq!(
+            clients_told(&heard),
+            [vec!["studio"], vec!["studio", "laptop"], vec!["studio"]]
+        );
     }
 
     #[test]

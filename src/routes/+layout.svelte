@@ -40,6 +40,7 @@
   import { followGoals } from "$lib/goals.svelte";
   import { loadUsed } from "$lib/projects.svelte";
   import { reopen, settleWhen } from "$lib/reopen.svelte";
+  import { followClients } from "$lib/clients.svelte";
   import { dirKnown } from "$lib/orchestratorFolder.svelte";
   import { chatsKnown } from "$lib/chats.svelte";
   import { listenIntegrated } from "$lib/integrated.svelte";
@@ -137,6 +138,14 @@
     // never waits on it for good.
     void settleWhen(restored);
     const stopOpening = followOpenRequests(restored);
+    // What another computer started on a machine comes once this window's
+    // own rows are back, those of each machine's projects among them.
+    let stopClients = () => {};
+    const ownBack = restored.then(() => Promise.allSettled(arrivals.values()));
+    void followClients(ownBack).then((stop) => {
+      if (closed) stop();
+      else stopClients = stop;
+    });
     return () => {
       closed = true;
       stopSettings();
@@ -148,6 +157,7 @@
       stopMoves();
       stopOpening();
       stopReopen();
+      stopClients();
       stopIntegrated();
       stopTabStops();
       stopWaiting();

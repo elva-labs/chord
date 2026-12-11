@@ -1920,11 +1920,22 @@ export async function installFakeCore(
         },
         // Every size a pty is told, for a test to count the layouts its
         // terminal was measured in: a fit that changes nothing sends nothing.
-        resize: async (id: string, cols: number, rows: number) => {
+        // What a resize answers comes from `__ptyRuns` by pty id, as a
+        // machine other computers reach answers the size it runs at; the
+        // ones a click or a key sent are kept in `__sizedHere`.
+        resize: async (id: string, cols: number, rows: number, active?: boolean) => {
           const w = window as unknown as {
             __resizes?: { id: string; cols: number; rows: number }[];
+            __sizedHere?: { id: string; cols: number; rows: number }[];
+            __ptyRuns?: Record<string, unknown>;
           };
           (w.__resizes ??= []).push({ id, cols, rows });
+          if (active) (w.__sizedHere ??= []).push({ id, cols, rows });
+          return w.__ptyRuns?.[id] ?? null;
+        },
+        onPtySized: async (handler: (sized: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__ptySized = handler;
+          return () => {};
         },
         kill: async (id: string) => {
           const w = window as unknown as { __killed?: string[] };
@@ -2239,6 +2250,17 @@ export async function installFakeCore(
         onConductCancel: async (handler: (request: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductCancel =
             handler;
+          return () => {};
+        },
+        // A question this window puts up for a call it carries out, told
+        // to the other computers, kept for the test; and theirs, pushed by
+        // the test through `__conductAsking`.
+        conductAsking: async (id: string, cwd: string, asking: boolean) => {
+          const w = window as unknown as { __conductAskings?: unknown[] };
+          (w.__conductAskings ??= []).push({ id, cwd, asking });
+        },
+        onConductAsking: async (handler: (news: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__conductAsking = handler;
           return () => {};
         },
         conductAnswer: async (
@@ -2869,6 +2891,21 @@ export async function installFakeCore(
         onPtyTruncated: async (handler: (id: string) => void) => {
           (window as unknown as Record<string, unknown>).__ptyTruncated =
             handler;
+          return () => {};
+        },
+        // What runs on a machine as `running` lists it: a test puts the
+        // entries in `__running`. This computer is "laptop"; a test tells
+        // the window of another's start through `__started`, and of who
+        // is connected through `__clients`.
+        remoteRunning: async () =>
+          (window as unknown as { __running?: unknown[] }).__running ?? [],
+        remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
+        onStarted: async (handler: (entry: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__started = handler;
+          return () => {};
+        },
+        onClients: async (handler: (news: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__clients = handler;
           return () => {};
         },
         onOpenSettings: async (handler: () => void) => {

@@ -1318,6 +1318,10 @@ export function waitedOn(key: string): boolean {
 /** Calls given up on by the agent: their answer is not written. */
 const given = new Set<string>();
 
+/** Calls this window began on that the machine has handed to another
+    computer since: nothing they asked the user does anything. */
+const handed = new Set<string>();
+
 /**
  * A call that waits on the user.
  *
@@ -1599,6 +1603,23 @@ export function cancelled(id: string) {
   held.abandon();
 }
 
+/**
+ * The machine handed a call this window was carrying out to another
+ * computer, as it does once this one has been away a while. That one does
+ * it now, so this window lets it go with no answer: a question it put to
+ * the user is taken down, and a wait it held ends, as if never made.
+ */
+export function handedOver(id: string) {
+  if (!calling.has(id)) return;
+  given.add(id);
+  handed.add(id);
+  // Handed back later, it is this window's to carry out afresh.
+  seen.delete(id);
+  holding.delete(id);
+  withdrawCall(id);
+  waiting.get(id)?.abandon();
+}
+
 /** What a wait the user's message ended answers. */
 export const USER_WROTE =
   "The user wrote to you, which ends this wait. If their message has not reached you yet, end your turn now so that it does. Answer it as the final message of your turn and end the turn there without calling wait again: Chord writes to you when one of your sessions stops or asks.";
@@ -1680,6 +1701,7 @@ export async function handle(request: ConductRequest): Promise<void> {
     answered = refused(String(error));
   } finally {
     calling.delete(request.id);
+    handed.delete(request.id);
     callEnded(request);
   }
   // A start not done yet is said on the caller's row once it is.
@@ -2977,7 +2999,7 @@ async function startFitted(
   const answer = unasked
     ? "once"
     : await askUser(request, project, prompt, wants, { account, bare }, named, beyond);
-  if (!unasked && callerGone(request)) return refused(CALLER_GONE);
+  if (!unasked && (callerGone(request) || handed.has(request.id))) return refused(CALLER_GONE);
   if (answer === "no") {
     if (beyond !== null) stopRound(callerOf(request), beyond);
     return {
@@ -3848,7 +3870,7 @@ async function resumeSession(
     // gate's limit.
     if (beyond !== null) {
       const answer = await askUser(request, project, prompt ?? "", false, null, null, beyond);
-      if (callerGone(request)) return refused(CALLER_GONE);
+      if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
       if (answer === "no") {
         stopRound(caller, beyond);
         return { ...refused(notAllowed(beyond)), byUser: true };
@@ -4092,7 +4114,7 @@ async function sendText(request: Placed): Promise<Answered> {
       const beyond = pastLimit(caller, review, at.work ?? at.piece, at.piece, done);
       if (beyond !== null) {
         const answer = await askUser(request, session.project, typed, false, null, null, beyond);
-        if (callerGone(request)) return refused(CALLER_GONE);
+        if (callerGone(request) || handed.has(request.id)) return refused(CALLER_GONE);
         if (answer === "no") {
           stopAtLimit(caller, beyond);
           return refused(notAllowed(beyond));
@@ -5029,6 +5051,8 @@ function askUser(
   named: Named | null,
   round: Beyond | null = null,
 ): Promise<Choice> {
+  // Handed to another computer before it came to asking: that one asks.
+  if (handed.has(request.id)) return Promise.resolve("no");
   const outside = outsideFolder(callerOf(request));
   const once = outside !== null || startAsk.every;
   if (
@@ -5057,12 +5081,19 @@ function askUser(
     once,
   };
   onUser.add(request.id);
+  // The other computers on the machine say the caller waits here.
+  void core()
+    .conductAsking(request.id, request.cwd, true)
+    .catch(() => {});
   if (round !== null) roundAsked.add(request.id);
   return new Promise<Choice>((settle) => {
     queue.push({
       ask,
       settle: (choice) => {
         onUser.delete(request.id);
+        void core()
+          .conductAsking(request.id, request.cwd, false)
+          .catch(() => {});
         roundAsked.delete(request.id);
         // A call answered before it was done is kept as no longer in front
         // of the user.
@@ -5246,6 +5277,23 @@ export function withdrawPlugin(source: string, plugin: string) {
   }
   const ask = conductor.asking;
   if (ask === null || !putBy(ask, source, plugin)) return;
+  const settle = pending;
+  conductor.asking = null;
+  pending = null;
+  settle?.("no");
+  nextAsk();
+}
+
+/** Takes down the question a call put, on screen or waiting, unanswered. */
+function withdrawCall(id: string) {
+  const its = queue.filter((item) => item.ask.request.id === id);
+  if (its.length > 0) {
+    const others = queue.filter((item) => item.ask.request.id !== id);
+    queue.splice(0, queue.length, ...others);
+    for (const item of its) item.settle("no");
+  }
+  const ask = conductor.asking;
+  if (ask === null || ask.request.id !== id) return;
   const settle = pending;
   conductor.asking = null;
   pending = null;
