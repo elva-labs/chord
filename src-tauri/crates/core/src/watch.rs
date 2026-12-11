@@ -631,29 +631,43 @@ impl Registry {
                 let _ = self.watcher.watch(path, RecursiveMode::NonRecursive);
                 continue;
             }
-            if gone && (self.folders.contains(path) || self.polled.contains(path)) && !path.exists()
-            {
-                ignored.forget(path);
-                let under: Vec<PathBuf> = self
-                    .folders
-                    .iter()
-                    .chain(self.polled.iter())
-                    .filter(|dir| dir.starts_with(path))
-                    .cloned()
-                    .collect();
-                for dir in under {
-                    self.forget(&dir);
+            if gone && !path.exists() {
+                // A folder removed whole may be told of deepest first, so
+                // the outermost watched folder gone with it is let go.
+                let mut top = None;
+                for dir in path.ancestors() {
+                    if !dir.starts_with(&self.root) || dir == self.root || dir.exists() {
+                        break;
+                    }
+                    if self.folders.contains(dir) || self.polled.contains(dir) {
+                        top = Some(dir.to_path_buf());
+                    }
+                }
+                if let Some(top) = top {
+                    ignored.forget(&top);
+                    let under: Vec<PathBuf> = self
+                        .folders
+                        .iter()
+                        .chain(self.polled.iter())
+                        .filter(|dir| dir.starts_with(&top))
+                        .cloned()
+                        .collect();
+                    for dir in under {
+                        self.forget(&dir);
+                    }
                 }
             }
+            // A folder made where one was watched before is another folder,
+            // and is watched again.
             if made
-                && !self.folders.contains(path)
-                && !self.polled.contains(path)
                 && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
                 && path.starts_with(&self.root)
+                && path != &self.root
                 && !inside_git(path.strip_prefix(&self.root).unwrap_or(path))
                 && !ignored.dir_covered(path)
             {
                 for dir in folders(ignored, path) {
+                    self.forget(&dir);
                     self.add(&dir);
                 }
             }
@@ -1665,6 +1679,17 @@ mod tests {
         until("let go of the removed folders", || {
             let watched = folders_of(&watchers);
             !watched.contains(&dir.join("src/new")) && !watched.contains(&dir.join("src/new/deep"))
+        });
+
+        // Made again, it is watched again.
+        std::fs::create_dir_all(dir.join("src/new")).unwrap();
+        until("watched the folder made again", || {
+            folders_of(&watchers).contains(&dir.join("src/new"))
+        });
+        recorder.events.lock().unwrap().clear();
+        std::fs::write(dir.join("src/new/b.txt"), "b").unwrap();
+        until("refreshed for a file in a folder made again", || {
+            refreshed(&recorder)
         });
         unwatch(&watchers);
     }
