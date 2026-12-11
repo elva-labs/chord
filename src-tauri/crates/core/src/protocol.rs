@@ -116,7 +116,7 @@ const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
 /// at most the last row's number, so an app and a daemon a release apart
 /// always connect. Releases up to `UNNUMBERED_LAST` have no protocol
 /// numbers and no row.
-pub const RELEASES: &[(&str, u32)] = &[];
+pub const RELEASES: &[(&str, u32)] = &[("1.0.0-beta.21", 1)];
 
 /// The last release from before protocol numbers, which knows no `hello`.
 pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
