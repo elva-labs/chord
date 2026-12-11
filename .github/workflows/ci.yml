@@ -1,14 +1,18 @@
 name: CI
 
 # Every push and pull request runs the frontend and the real app on Linux,
-# the core on Linux, Windows and macOS, and builds the remote daemon against
-# musl. The real app's Windows job takes far longer, so it runs when the
-# release workflow calls this one before it builds, where a failure blocks
-# the release, or on request from the Actions tab.
+# the core on Linux and macOS (and on Windows outside pull requests), and
+# builds the remote daemon against musl. The real app's Windows job takes
+# far longer, so it runs when the release workflow calls this one before it
+# builds, where a failure blocks the release, or on request from the
+# Actions tab. Pull requests merge
+# through the merge queue, which runs this on each group before it lands on
+# main; "CI passed" is the one check the queue requires.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -139,12 +143,15 @@ jobs:
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Windows builds and tests the workspace in about half an hour.
+    # Windows builds and tests the workspace in about half an hour, so a
+    # pull request runs the core on Linux and macOS only; the merge queue,
+    # main and the release run it on Windows too, so main never takes a
+    # change Windows has not passed.
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04", "macos-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - name: Point apt at the Ubuntu archive
@@ -288,3 +295,23 @@ jobs:
       - run: bash scripts/driver.sh
         env:
           CI: true
+
+  # The one check the merge queue and pull requests require: every job above
+  # passed, or was skipped by its own condition.
+  passed:
+    name: CI passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [gate, signing, frontend, browser, core, daemon, driver, driver-windows]
+    if: always()
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "::error::A job ended $result."; exit 1 ;;
+            esac
+          done
