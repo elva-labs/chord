@@ -344,6 +344,9 @@ export interface ManifestHarness {
   running: boolean;
   /** Where its program is on the PATH, for a file that reads. */
   found?: string | null;
+  /** Where a program of its name is on the PATH when its version output does
+      not match the manifest's `version_pattern`: another program's. */
+  other?: string | null;
   /** Why it adds no harness: it does not read, or its id is taken. */
   error?: string | null;
 }

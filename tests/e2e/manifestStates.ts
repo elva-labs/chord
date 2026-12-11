@@ -81,6 +81,9 @@ export const MANIFEST_STATES = {
     { ...KILO, on: true },
   ],
   missing: [{ ...GROK, on: true, running: true, found: null }, KILO],
+  /** The program found under Grok's name prints a version that does not
+      match the manifest's pattern. */
+  other: [{ ...GROK, on: true, running: true, found: null, other: "/usr/local/bin/grok" }, KILO],
   changed: [
     { ...GROK, changed: true },
     { ...KILO, on: true, running: true },
