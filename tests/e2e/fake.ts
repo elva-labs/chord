@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
+import { installNoopCore } from "./noopCore";
 
 /**
  * A fake core, installed at the seam `src/lib/core.ts` already checks.
@@ -422,6 +423,7 @@ export async function installFakeCore(
     });
   }
 
+  await installNoopCore(page);
   await page.addInitScript(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
@@ -676,6 +678,39 @@ export async function installFakeCore(
         typeof request.session === "string" && tokens[request.session] !== undefined
           ? { ...request, session: tokens[request.session] }
           : request;
+
+      // The secrets the core holds, by session token then name, as the
+      // real core keeps them in memory; the asks that wait, by id; and the
+      // window's handlers, which a test reaches through the functions set
+      // on the window below.
+      const secretValues: Record<string, Record<string, string>> = {};
+      const secretAsks = new Map<string, { session: string; name: string }>();
+      let secretsChangedTo: ((change: { session: string; names: string[] }) => void) | null = null;
+      let secretCancelTo: ((request: { id: string }) => void) | null = null;
+      // A session by its token, from the id a test knows it by: a
+      // terminal's, or an integrated session's as it was started.
+      const secretToken = (session: string): string => {
+        if (tokens[session] !== undefined) return tokens[session];
+        const started = integrated()
+          ?.calls.filter((call) => call.method === "start" && call.id === session)
+          .at(-1) as { options?: { token?: string } } | undefined;
+        return started?.options?.token ?? session;
+      };
+      const secretsTell = (session: string) =>
+        secretsChangedTo?.({ session, names: Object.keys(secretValues[session] ?? {}).sort() });
+      // A test makes a session hold a value as a give would, by the
+      // session's id or token; `untold` leaves the window unaware, as
+      // when it missed the change.
+      (window as unknown as Record<string, unknown>).__secretHold = (
+        session: string,
+        name: string,
+        value: string,
+        untold = false,
+      ) => {
+        const token = secretToken(session);
+        (secretValues[token] ??= {})[name] = value;
+        if (!untold) secretsTell(token);
+      };
 
       // The embedded browser's tabs, kept the way the Rust model keeps
       // them: ids from 1, never reused; every tab has an owner, each owner
@@ -1353,6 +1388,7 @@ export async function installFakeCore(
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        ...window.__NOOP_CORE__,
         harnesses: async () => integrated().harnesses(),
         detect: async (agent: string) => ({
           id: agent,
@@ -1666,9 +1702,10 @@ export async function installFakeCore(
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
           // The core keeps where a fork came from in the session store once
           // something is said in it.
-          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          const forking = options.fork !== undefined || options.forked !== undefined;
+          const forked = id === null || !forking ? undefined : integrated().forked.get(id);
           if (id !== null && forked !== undefined)
-            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
@@ -2310,6 +2347,96 @@ export async function installFakeCore(
         ) => {
           const w = window as unknown as { __settingsAnswers?: unknown[] };
           (w.__settingsAnswers ??= []).push({ id, cwd, content, error });
+        },
+        // An agent's asks for a secret, pushed by a test through the
+        // handler, and what the window gives, forgets and swaps, read back
+        // from the lists. The fake holds the values as the core does, and
+        // answers by the contract's rules.
+        onSecretRequest: async (handler: (request: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__secretRequest = (
+            request: { id: string; name: string; session?: string | null },
+          ) => {
+            const asked = { ...request, session: secretToken(request.session ?? "") };
+            secretAsks.set(asked.id, { session: asked.session ?? "", name: asked.name });
+            handler(asked);
+          };
+          return () => {};
+        },
+        onSecretCancel: async (handler: (request: { id: string }) => void) => {
+          secretCancelTo = handler;
+          (window as unknown as Record<string, unknown>).__secretCancel = (id: string) => {
+            secretAsks.delete(id);
+            handler({ id });
+          };
+          return () => {};
+        },
+        onSecretsChanged: async (handler: (change: { session: string; names: string[] }) => void) => {
+          secretsChangedTo = handler;
+          (window as unknown as Record<string, unknown>).__secretsChanged = (change: {
+            session: string;
+            names: string[];
+          }) => handler({ ...change, session: secretToken(change.session) });
+          return () => {};
+        },
+        secretGive: async (id: string, cwd: string, value: string | null) => {
+          const w = window as unknown as { __secretGives?: unknown[] };
+          (w.__secretGives ??= []).push({
+            id,
+            cwd,
+            given: value !== null,
+            length: value?.length ?? 0,
+            value,
+          });
+          const ask = secretAsks.get(id);
+          if (ask === undefined) throw new Error("This ask has ended.");
+          if (value !== null && value.length < 4) throw new Error("A secret needs at least four characters.");
+          secretAsks.delete(id);
+          if (value === null) return;
+          (secretValues[ask.session] ??= {})[ask.name] = value;
+          secretsTell(ask.session);
+        },
+        secretForget: async (cwd: string, session: string, name: string) => {
+          const w = window as unknown as { __secretForgets?: unknown[] };
+          (w.__secretForgets ??= []).push({ cwd, session, name });
+          delete secretValues[session]?.[name];
+          for (const [id, ask] of secretAsks)
+            if (ask.session === session && ask.name === name) {
+              secretAsks.delete(id);
+              secretCancelTo?.({ id });
+            }
+          secretsTell(session);
+        },
+        secretNames: async () =>
+          Object.fromEntries(
+            Object.entries(secretValues)
+              .map(([session, values]) => [session, Object.keys(values).sort()] as const)
+              .filter(([, names]) => names.length > 0),
+          ),
+        secretSwap: async (cwd: string, session: string, text: string) => {
+          // A test sets __secretSwapPlan to hold the answer until it calls
+          // __secretSwapRelease, never to answer, or to fail with a message.
+          const w = window as unknown as {
+            __secretSwaps?: unknown[];
+            __secretSwapPlan?: { hold?: boolean; never?: boolean; fail?: string };
+            __secretSwapRelease?: () => void;
+          };
+          (w.__secretSwaps ??= []).push({ cwd, session, text });
+          const plan = w.__secretSwapPlan ?? {};
+          if (plan.fail !== undefined) throw new Error(plan.fail);
+          if (plan.never === true) await new Promise(() => {});
+          if (plan.hold === true)
+            await new Promise<void>((resolve) => {
+              w.__secretSwapRelease = resolve;
+            });
+          const values = Object.entries(secretValues[session] ?? {}).sort((a, b) => b[1].length - a[1].length);
+          let out = text;
+          const swapped = new Set<string>();
+          for (const [name, value] of values) {
+            if (!out.includes(value)) continue;
+            out = out.split(value).join(`{{secret:${name}}}`);
+            swapped.add(name);
+          }
+          return { text: out, names: [...swapped].sort() };
         },
         worktreeAdd: async (project: string, name: string) =>
           `${project}/.claude/worktrees/${name}`,

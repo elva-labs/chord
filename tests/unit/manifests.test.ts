@@ -73,6 +73,15 @@ describe("a harness file's row", () => {
     });
   });
 
+  it("says when the program found is a different one", () => {
+    expect(status({ on: true, running: true, found: null, other: "/usr/local/bin/grok" })).toEqual({
+      icon: "need",
+      version: null,
+      status: "A different program",
+      say: true,
+    });
+  });
+
   it("says a file changed since it was turned on before anything else", () => {
     expect(status({ changed: true })).toEqual({
       icon: "need",

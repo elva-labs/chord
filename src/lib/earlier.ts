@@ -1,6 +1,6 @@
 import { dirFor } from "$lib/accounts.svelte";
 import { harnessLabel } from "$lib/harness.svelte";
-import { core, type HarnessId, type IntegratedSnapshot } from "$lib/core";
+import { core, type HarnessId, type IntegratedSnapshot, type SessionFork } from "$lib/core";
 import type { Conversation, Earlier, Run } from "$lib/conversation.svelte";
 import type { Session } from "$lib/sessions.svelte";
 import { workflowsKnown } from "$lib/workflows.svelte";
@@ -44,6 +44,12 @@ export function layEarlier(
   run: Run | null | Promise<Run | null>,
   wait = EARLIER_WAIT,
   spoken = true,
+  /** For a fork nothing was said in, where it was forked: the items read
+      end before the message it was forked before, or, for a fork from the
+      end made again from the point it was first made at, at the time it
+      was forked. A fork from the end with no such point goes on from the
+      original's end as it is, and all of it is read. */
+  forked: SessionFork | null = null,
 ): Promise<void> {
   const id = session.resumedFrom ?? session.id;
   // The chain is read as the start finds it, before taking it up can
@@ -91,6 +97,13 @@ export function layEarlier(
       history = null;
       why = typeof error === "string" ? error : error instanceof Error ? error.message : null;
     }
+    if (history !== null && forked !== null && (forked.message !== undefined || forked.entry !== undefined)) {
+      const { message, at } = forked;
+      const cut = history.items.findIndex((item) =>
+        message === undefined ? item.at > at : item.event.type === "message" && item.event.message === message,
+      );
+      if (cut >= 0) history = { ...history, items: history.items.slice(0, cut) };
+    }
     const began = await Promise.resolve(run).catch(() => null);
     if (!spoken) conversation.lay(history ?? { items: [], cut: false }, began);
     else if (history === null) conversation.unread(why);
@@ -121,6 +134,20 @@ export function earlierAtStart(session: Session, conversation: Conversation, spo
     void layEarlier(session, conversation, { at: now, since: null });
   } else if (conversation.earlier === "loading") conversation.beganAbove(now);
   else conversation.beganHere(now);
+}
+
+/** What a start of a fork nothing was said in yet does with what it goes
+    on from: draws the line where this run begins and reads the
+    conversation it was forked from, as far as where it was forked, above
+    it, as the fork drew it when it was made. */
+export function earlierOfFork(session: Session, conversation: Conversation, fork: SessionFork) {
+  if (conversation.earlier !== null || conversation.entries.some((entry) => entry.kind !== "note")) {
+    conversation.beganHere(Date.now());
+    return;
+  }
+  const now = Date.now();
+  conversation.beganAbove(now);
+  void layEarlier({ ...session, resumedFrom: fork.from }, conversation, { at: now, since: null }, EARLIER_WAIT, true, fork);
 }
 
 /** Where the run a snapshot is of began, for a conversation it resumed. */

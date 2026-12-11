@@ -130,6 +130,9 @@ pub struct Core {
     plugins: Option<crate::plugins::Plugins>,
     /// None without a home directory, for the same reason.
     settings: Option<Arc<crate::settings::Store>>,
+    /// The secrets the sessions here were given, none without a home
+    /// directory, where no tool server reaches the core.
+    secrets: Option<Arc<crate::secrets::Secrets>>,
     /// The machine's session store, none without a home directory.
     session_store: Option<Arc<crate::session_store::SessionStore>>,
     /// Goal requests and engines' reports, in order per conversation.
@@ -267,12 +270,34 @@ struct Run {
     unsaid_fork: Option<UnsaidFork>,
 }
 
-/// Where a fork was forked from, until its first message.
-#[derive(Debug, Clone)]
-struct UnsaidFork {
-    from: String,
-    at: u64,
-    message: Option<String>,
+/// Where a fork was forked from, until its first message: the conversation
+/// it goes on from, when, in milliseconds since the epoch, the message of
+/// the user's it was forked before, or None for the end, and the point it
+/// goes on from in the harness's own terms where the harness names one.
+/// The window keeps it with the fork's row until then, and starts the row
+/// again with it after a restart, so the fork is made again from the same
+/// point however the original went on meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsaidFork {
+    pub from: String,
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
+}
+
+/// Why a fork cannot be made again from the point it was first forked at.
+const NO_LONGER_HELD: &str =
+    "the conversation it was forked from no longer holds the point it was forked at";
+
+/// What a start forks: a running session's conversation, or, for a fork
+/// nothing was said in yet, the conversation it was forked from again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forking {
+    From(ForkFrom),
+    Again(UnsaidFork),
 }
 
 /// A conversation a run forks from: its id, and the point the fork goes on
@@ -332,6 +357,8 @@ type Followed = HashMap<(String, String), Option<(String, Option<String>)>>;
 struct Overheard {
     inner: Arc<dyn Sink>,
     plugins: crate::plugins::Plugins,
+    /// The secrets the sessions hold, which go when a terminal session ends.
+    secrets: Arc<crate::secrets::Secrets>,
     /// The shell commands integrated sessions are running.
     commands: Mutex<Followed>,
     #[cfg(all(
@@ -417,6 +444,7 @@ impl Sink for Overheard {
             pty::SESSION_ENDED => {
                 if let Some(id) = text("id") {
                     self.plugins.session_ended(id);
+                    self.secrets.ended(id);
                 }
             }
             crate::integrated::INTEGRATED_EVENT => self.integrated(&payload),
@@ -510,10 +538,14 @@ impl Core {
         ))]
         let tree_watcher: Arc<std::sync::OnceLock<crate::account_here::TreeWatcher>> =
             Arc::new(std::sync::OnceLock::new());
-        let sink: Arc<dyn Sink> = match plugins.clone() {
-            Some(plugins) => Arc::new(Overheard {
+        let secrets = home
+            .as_deref()
+            .map(|home| Arc::new(crate::secrets::Secrets::new(home, Arc::clone(&sink))));
+        let sink: Arc<dyn Sink> = match plugins.clone().zip(secrets.clone()) {
+            Some((plugins, secrets)) => Arc::new(Overheard {
                 inner: sink,
                 plugins,
+                secrets,
                 commands: Mutex::new(HashMap::new()),
                 #[cfg(all(
                     any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -579,6 +611,7 @@ impl Core {
             sink,
             plugins,
             settings,
+            secrets,
             session_store,
             goal_lanes,
             goal_loop,
@@ -1584,6 +1617,7 @@ impl Core {
                 let sink = Arc::clone(&self.sink);
                 let browser_sink = Arc::clone(&self.sink);
                 let deadlines = Arc::clone(&self.deadlines);
+                let home_for_secrets = home.clone();
                 crate::show::watch(
                     Arc::clone(&self.sink),
                     crate::show::requests_path(home),
@@ -1599,7 +1633,30 @@ impl Core {
                     move |request| {
                         events::emit(&browser_sink, crate::show::BROWSER_REQUEST, &request)
                     },
+                    // A secret call comes over the core's own channel, which
+                    // knows the process that calls; one in the log, which
+                    // any process can write, is refused.
+                    move |request| {
+                        let _ = crate::show::write_answer(
+                            &home_for_secrets,
+                            &request.id,
+                            &crate::show::Answer {
+                                content: None,
+                                error: Some(crate::secrets::NOT_IN_LOG.to_string()),
+                            },
+                        );
+                    },
                 )?;
+                if let Some(secrets) = &self.secrets {
+                    let (ptys, integrated) =
+                        (Arc::clone(&self.sessions), Arc::clone(&self.integrated));
+                    secrets.set_harness(Arc::new(move |id: &str| {
+                        crate::pty::harness_pid(&ptys, id).or_else(|| integrated.agent_pid(id))
+                    }));
+                    if let Err(error) = crate::secret_channel::serve(home, Arc::clone(secrets)) {
+                        eprintln!("chord: secrets cannot be asked for here: {error}");
+                    }
+                }
                 // A prompt hook asks the window only while this core says it
                 // is here.
                 let beating = home.clone();
@@ -1841,6 +1898,9 @@ impl Core {
             output,
             files,
         )?;
+        if let (Some(secrets), Some(token)) = (&self.secrets, token) {
+            secrets.bind(&pty_id, token);
+        }
         if let Some(plugins) = &self.plugins {
             // A worktree the app made is one of its own, under the project's
             // worktrees and named for its branch.
@@ -1999,10 +2059,9 @@ impl Core {
                 env: Some((project, vars)),
             },
         )?;
-        let through_cmd = cfg!(windows)
-            && adapter
-                .detect(vars)
-                .is_some_and(|binary| env::is_shell_script(&binary));
+        let through_cmd = adapter
+            .detect(vars)
+            .is_some_and(|binary| crate::cmd_shim::through_cmd(&binary, vars));
         // The workbench hears a terminal's turns end through the hooks in
         // the folder it runs in, and only then can it write to the agent
         // once a session it started stops or asks after the turn ended.
@@ -2113,7 +2172,7 @@ impl Core {
         joining: Option<crate::run::Joining>,
         wrap_up_at: Option<u64>,
         account: Option<crate::account::Dirs>,
-        fork: Option<ForkFrom>,
+        fork: Option<Forking>,
     ) -> Result<crate::integrated::Started, String> {
         let reads_only = self.starts_reading_only(reads_only, token);
         let mut run = Run {
@@ -2153,8 +2212,10 @@ impl Core {
             fork: None,
             unsaid_fork: None,
         };
-        if let Some(from) = fork {
-            return self.start_fork(run, &from);
+        match fork {
+            Some(Forking::From(from)) => return self.start_fork(run, &from),
+            Some(Forking::Again(unsaid)) => return self.start_fork_again(run, unsaid),
+            None => {}
         }
         let _leading = Leading::new(&self.leading, run.team.as_ref().and(run.token.as_deref()));
         let led_none = self.lead_again(&mut run)?;
@@ -2236,16 +2297,17 @@ impl Core {
         if from.message.is_some() && !caps.forks_at_message {
             return Err(crate::records::cannot_fork_at(&product));
         }
-        let at = match self.records(&parent.agent, parent.config_dir.as_deref()) {
-            Some((records, ctx)) => records.fork_at(
-                &ctx,
-                &parent.project,
-                parent.cwd.as_deref(),
-                &session,
-                from.message.as_deref(),
-            )?,
+        let (at, entry) = match self.records(&parent.agent, parent.config_dir.as_deref()) {
+            Some((records, ctx)) => {
+                let (project, cwd) = (&parent.project, parent.cwd.as_deref());
+                let at = records.fork_at(&ctx, project, cwd, &session, from.message.as_deref())?;
+                let entry = at
+                    .clone()
+                    .or_else(|| records.fork_end(&ctx, project, cwd, &session));
+                (at, entry)
+            }
             None if from.message.is_some() => return Err(crate::records::cannot_fork_at(&product)),
-            None => None,
+            None => (None, None),
         };
         let settings = crate::integrated::settings(&self.integrated, &from.run)?;
         run.agent = parent.agent.clone();
@@ -2264,6 +2326,134 @@ impl Core {
             at,
         });
         let started = self.start_run(run, None)?;
+        self.forked(
+            started,
+            UnsaidFork {
+                from: session,
+                at: crate::integrated::now_millis(),
+                message: from.message.clone(),
+                entry,
+            },
+        )
+    }
+
+    /// Starts `run` again as the fork `unsaid` says it is, one nothing was
+    /// said in yet, on its own conversation, the one `run` names. Where
+    /// the harness keeps the fork already, as Codex keeps a thread it
+    /// forked, the run resumes it. Where it keeps nothing of it, as Claude
+    /// Code and Antigravity CLI keep nothing of a fork before its first
+    /// turn, the run forks the conversation it was forked from again, from
+    /// the point it was first forked at, under the same id for a harness
+    /// that takes one. Either way the fork is kept in the session store
+    /// with where it came from once something is said in it. Where the
+    /// fork cannot be made again, as where the original no longer holds
+    /// that point, or the fork fails to start, the session goes on as a
+    /// fresh conversation under a new id, and the start says why.
+    fn start_fork_again(
+        &self,
+        mut run: Run,
+        unsaid: UnsaidFork,
+    ) -> Result<crate::integrated::Started, String> {
+        let session = run
+            .session
+            .clone()
+            .ok_or("a fork started again names its own conversation")?;
+        run.team = None;
+        run.joining = None;
+        let mut fresh = run.clone();
+        fresh.session = None;
+        let why = match self.fork_again(run, &session, unsaid) {
+            Ok(Ok(started)) => return Ok(started),
+            Ok(Err(why)) => why,
+            Err(why) => return Err(why),
+        };
+        self.start_run(fresh, None)
+            .map(|started| crate::integrated::Started {
+                unforked: Some(why),
+                ..started
+            })
+    }
+
+    /// Makes the fork `unsaid` says again, as [`Core::start_fork_again`]
+    /// says: answers the fork started, or, inside, why it could not be
+    /// made, with nothing left running. Fails outright where the start
+    /// itself fails, as where the folder is not trusted, which a fresh
+    /// start would fail on as well.
+    fn fork_again(
+        &self,
+        mut run: Run,
+        session: &str,
+        unsaid: UnsaidFork,
+    ) -> Result<Result<crate::integrated::Started, String>, String> {
+        let adapter = self
+            .registry
+            .adapter_for(&run.agent)
+            .ok_or_else(|| format!("no adapter for {}", run.agent))?;
+        let records = self.records(&run.agent, run.config_dir.as_deref());
+        let none = |_| None;
+        let take = crate::records::TakeUp {
+            notes_on: false,
+            notes: &none,
+            now: crate::notes::now() as u64 * 1000,
+            always: false,
+        };
+        let kept = records.as_ref().is_none_or(|(records, ctx)| {
+            !records
+                .going_on(ctx, &run.project, run.cwd.as_deref(), session, &take)
+                .missing
+        });
+        if kept {
+            let at = self.held_at(&run, session);
+            let started = self.start_run(run, at)?;
+            return Ok(self.forked(started, unsaid));
+        }
+        let (caps, product) = (adapter.caps(), adapter.describe().product.to_string());
+        if !caps.forks {
+            return Ok(Err(format!("{product} cannot fork a conversation")));
+        }
+        if unsaid.message.is_some() && !caps.forks_at_message {
+            return Ok(Err(crate::records::cannot_fork_at(&product)));
+        }
+        let (project, cwd) = (run.project.clone(), run.cwd.clone());
+        let at = match (&records, &unsaid.entry) {
+            (Some((records, ctx)), Some(entry)) => {
+                if !records.holds(ctx, &project, cwd.as_deref(), &unsaid.from, entry) {
+                    return Ok(Err(NO_LONGER_HELD.into()));
+                }
+                Some(entry.clone())
+            }
+            (Some((records, ctx)), None) => match records.fork_at(
+                ctx,
+                &project,
+                cwd.as_deref(),
+                &unsaid.from,
+                unsaid.message.as_deref(),
+            ) {
+                Ok(at) => at,
+                Err(why) => return Ok(Err(why)),
+            },
+            (None, _) => None,
+        };
+        run.fork = Some(Fork {
+            from: unsaid.from.clone(),
+            at,
+        });
+        if !adapter.takes_id() {
+            run.session = None;
+        }
+        let started = self.start_run(run, None)?;
+        Ok(self.forked(started, unsaid))
+    }
+
+    /// Waits for the fork `started` to be ready, and keeps where it was
+    /// forked from until something is said in it. Answers the start with
+    /// the fork's conversation, or fails with why, with nothing left
+    /// running.
+    fn forked(
+        &self,
+        started: crate::integrated::Started,
+        unsaid: UnsaidFork,
+    ) -> Result<crate::integrated::Started, String> {
         let forked = match crate::integrated::ready(&self.integrated, &started.id) {
             Ok(forked) => forked,
             Err(why) => {
@@ -2277,14 +2467,11 @@ impl Core {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get_mut(&started.id)
         {
-            run.unsaid_fork = Some(UnsaidFork {
-                from: session,
-                at: crate::notes::now() as u64 * 1000,
-                message: from.message.clone(),
-            });
+            run.unsaid_fork = Some(unsaid.clone());
         }
         Ok(crate::integrated::Started {
             session_id: Some(forked),
+            fork: Some(unsaid),
             ..started
         })
     }
@@ -2354,7 +2541,9 @@ impl Core {
         let orchestrator = instructions.is_some();
         self.hooks_for(agent, project, cwd, config_dir);
         let project = cwd.unwrap_or(project);
-        let resume = run.session.is_some();
+        // A fork starts a new conversation, under the id `run` names where
+        // it names one.
+        let resume = run.session.is_some() && run.fork.is_none();
         // The workbench chooses a fresh session's id for an agent that takes
         // one; one that makes its own says it in `ready`.
         let session = run
@@ -2522,6 +2711,7 @@ impl Core {
             ..run.clone()
         };
         let (runs, gone) = (Arc::clone(&self.runs), Arc::clone(&self.runs));
+        let (binding, unbinding) = (self.secrets.clone(), self.secrets.clone());
         crate::integrated::start(
             sink,
             Arc::clone(&self.integrated),
@@ -2531,6 +2721,9 @@ impl Core {
                 runs.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .insert(started.id.clone(), kept);
+                if let (Some(secrets), Some(token)) = (&binding, &named) {
+                    secrets.bind(&started.id, token);
+                }
                 // The harness's id, once it gives one, names the member
                 // its holds and verdicts are looked up by. The member is
                 // recorded already, so a failure here leaves it without.
@@ -2564,6 +2757,9 @@ impl Core {
                 gone.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .remove(id);
+                if let Some(secrets) = &unbinding {
+                    secrets.ended(id);
+                }
                 if let Some(plugins) = ending {
                     plugins.session_ended(id);
                 }
@@ -4326,6 +4522,50 @@ impl Core {
         crate::show::write_answer(home, id, &crate::show::Answer { content, error })
     }
 
+    /// The secrets the sessions here hold, for tests that ask as an agent
+    /// does.
+    #[cfg(test)]
+    pub(crate) fn secrets_here(&self) -> &Arc<crate::secrets::Secrets> {
+        self.secrets.as_ref().expect("a home directory")
+    }
+
+    fn secrets(&self) -> Result<&Arc<crate::secrets::Secrets>, String> {
+        self.secrets
+            .as_ref()
+            .ok_or_else(|| "no home directory".to_string())
+    }
+
+    /// The user's answer to the secret ask `id`: the value, or None where
+    /// they did not give it. See [`crate::secrets::Secrets::give`].
+    pub fn secret_give(
+        &self,
+        id: &str,
+        value: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<(), String> {
+        self.secrets()?.give(id, value)
+    }
+
+    /// Drops the secret `session` holds as `name`. See
+    /// [`crate::secrets::Secrets::forget`].
+    pub fn secret_forget(&self, session: &str, name: &str) -> Result<(), String> {
+        self.secrets()?.forget(session, name);
+        Ok(())
+    }
+
+    /// The names of the secrets each session here holds.
+    pub fn secret_names(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
+        Ok(self.secrets()?.names())
+    }
+
+    /// `text` with every value `session` holds put as its placeholder.
+    pub fn secret_swap(
+        &self,
+        session: &str,
+        text: &str,
+    ) -> Result<crate::secrets::Swapped, String> {
+        Ok(self.secrets()?.swap(session, text))
+    }
+
     /// The folder named `orchestrator` under the workbench's home. Nothing
     /// makes it or starts a session in it: the window lists it while it
     /// holds past sessions, and one resumed there is a session like any
@@ -4921,6 +5161,7 @@ pub(crate) mod tests {
             home: Some(home.to_path_buf()),
             plugins: None,
             settings: None,
+            secrets: None,
             session_store: None,
             goal_lanes,
             goal_loop,
@@ -5854,6 +6095,8 @@ pub(crate) mod tests {
                 session_id: Some("s-1".into()),
                 compaction,
                 led_none: None,
+                fork: None,
+                unforked: None,
             })
             .unwrap()
         };
@@ -8273,10 +8516,10 @@ pub(crate) mod tests {
                 None,
                 None,
                 None,
-                Some(ForkFrom {
+                Some(Forking::From(ForkFrom {
                     run: started.id.clone(),
                     message: message.map(str::to_string),
-                }),
+                })),
             )
         };
         // Not ready yet, so not at rest.
@@ -8326,7 +8569,7 @@ pub(crate) mod tests {
 
     /// A harness that forks, on an agent that makes its own ids.
     #[cfg(unix)]
-    struct Forking;
+    struct Forks;
     #[cfg(unix)]
     const FORKING_HARNESS: adapter::Description = adapter::Description {
         id: Cow::Borrowed("forking"),
@@ -8341,7 +8584,7 @@ pub(crate) mod tests {
     };
 
     #[cfg(unix)]
-    impl adapter::Harness for Forking {
+    impl adapter::Harness for Forks {
         fn describe(&self) -> &adapter::Description {
             &FORKING_HARNESS
         }
@@ -8367,7 +8610,7 @@ pub(crate) mod tests {
     fn a_fork_is_kept_with_where_it_came_from_once_it_says_something() {
         let mut registry = crate::adapter::Registry::default();
         let home = Scratch::new("api-fork-kept");
-        registry.register(std::sync::Arc::new(Forking)).unwrap();
+        registry.register(std::sync::Arc::new(Forks)).unwrap();
         let core = Core::at_home_with_registry(
             Arc::new(Recorder::default()),
             Some(home.to_path_buf()),
@@ -8379,7 +8622,7 @@ pub(crate) mod tests {
             .unwrap();
         let project = home.join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let start = |fork: Option<ForkFrom>| {
+        let start = |fork: Option<Forking>| {
             core.integrated_start(
                 "forking",
                 &project,
@@ -8427,10 +8670,10 @@ pub(crate) mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         });
-        let forked = start(Some(ForkFrom {
+        let forked = start(Some(Forking::From(ForkFrom {
             run: parent.id.clone(),
             message: None,
-        }))
+        })))
         .unwrap();
         readies.join().unwrap();
         assert_eq!(forked.session_id.as_deref(), Some("s-2"));
@@ -8459,6 +8702,383 @@ pub(crate) mod tests {
         assert_eq!(store.get().unwrap().data.forks, kept);
         crate::integrated::stop(&core.integrated, &forked.id).unwrap();
         crate::integrated::stop(&core.integrated, &parent.id).unwrap();
+    }
+
+    /// A harness that forks, whose records keep only the ids ending
+    /// `-kept`, say where a fork goes on from by the conversation and
+    /// message, hold every entry but `e-gone` and no message `m-gone`, and
+    /// whose sessions write how each was launched in their folder.
+    #[cfg(unix)]
+    struct Reforking(&'static adapter::Description);
+    /// [`Reforking`] forking at a message too and taking the ids Chord
+    /// chooses.
+    #[cfg(unix)]
+    const REFORKING_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("reforking"),
+        product: Cow::Borrowed("Reforking"),
+        caps: adapter::Caps {
+            integrated: true,
+            forks: true,
+            forks_at_message: true,
+            ..adapter::Caps::NONE
+        },
+        ..FIXED_HARNESS
+    };
+    /// [`Reforking`] forking from the end only and making its own ids.
+    #[cfg(unix)]
+    const REMINTING_HARNESS: adapter::Description = adapter::Description {
+        id: Cow::Borrowed("reminting"),
+        product: Cow::Borrowed("Reminting"),
+        caps: adapter::Caps {
+            integrated: true,
+            mints_own_id: true,
+            forks: true,
+            ..adapter::Caps::NONE
+        },
+        ..FIXED_HARNESS
+    };
+
+    #[cfg(unix)]
+    struct ReforkRecords;
+
+    #[cfg(unix)]
+    impl crate::records::Records for ReforkRecords {
+        fn list_many(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            projects: &[PathBuf],
+        ) -> Vec<Vec<transcripts::Transcript>> {
+            projects.iter().map(|_| Vec::new()).collect()
+        }
+        fn title(&self, _ctx: &crate::records::RecordsCtx, _session: &str) -> Option<String> {
+            None
+        }
+        fn history(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            _session: &str,
+        ) -> Result<crate::integrated::History, String> {
+            Err("not read here".into())
+        }
+        fn going_on(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+            take: &crate::records::TakeUp,
+        ) -> crate::going_on::GoingOn {
+            if session.ends_with("-kept") {
+                crate::going_on::whole()
+            } else {
+                crate::going_on::missing(take.notes)
+            }
+        }
+        fn fork_at(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            session: &str,
+            message: Option<&str>,
+        ) -> Result<Option<String>, String> {
+            if message == Some("m-gone") {
+                return Err("no such message".into());
+            }
+            Ok(message.map(|message| format!("{session} before {message}")))
+        }
+        fn holds(
+            &self,
+            _ctx: &crate::records::RecordsCtx,
+            _project: &Path,
+            _cwd: Option<&Path>,
+            _session: &str,
+            entry: &str,
+        ) -> bool {
+            entry != "e-gone"
+        }
+    }
+
+    /// Writes how a session was launched in its folder, one line per start.
+    #[cfg(unix)]
+    struct Launching;
+
+    #[cfg(unix)]
+    impl crate::integrated::Protocol for Launching {
+        fn name(&self) -> &'static str {
+            "launching"
+        }
+        fn command(
+            &self,
+            launch: &crate::integrated::Launch,
+        ) -> Result<crate::integrated::Prepared, String> {
+            use std::io::Write;
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(launch.project.join("launched"))
+                .unwrap();
+            writeln!(
+                log,
+                "session={:?} resume={} fork={:?} at={:?}",
+                launch.session, launch.resume, launch.fork, launch.resume_at
+            )
+            .unwrap();
+            Ok(crate::integrated::Prepared {
+                command: std::process::Command::new("cat"),
+                files: vec![],
+            })
+        }
+        fn driver(&self, _: &crate::integrated::Launch) -> Box<dyn crate::integrated::Driver> {
+            crate::integrated::tests::fake_driver()
+        }
+        fn trusted(
+            &self,
+            _: &Path,
+            _: Option<&Path>,
+            _: &HashMap<String, String>,
+            _: &Path,
+        ) -> bool {
+            true
+        }
+        fn trust(
+            &self,
+            _: &Path,
+            _: Option<&Path>,
+            _: &HashMap<String, String>,
+            _: &Path,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[cfg(unix)]
+    impl adapter::Harness for Reforking {
+        fn describe(&self) -> &adapter::Description {
+            self.0
+        }
+        fn detect(&self, _vars: &HashMap<String, String>) -> Option<PathBuf> {
+            None
+        }
+        fn launch(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn resume(&self, _ctx: &LaunchCtx, _session: &str) -> Result<Surface, String> {
+            Err("not started here".into())
+        }
+        fn integrated(&self) -> Option<&dyn crate::integrated::Protocol> {
+            Some(&Launching)
+        }
+        fn records(&self) -> Option<&dyn crate::records::Records> {
+            Some(&ReforkRecords)
+        }
+    }
+
+    /// A fork nothing was said in, started again after a restart, forks
+    /// the conversation it was forked from again from the point it was
+    /// first forked at, under its own id where its harness takes one and a
+    /// new one where it makes its own, where the harness keeps nothing of
+    /// it, and resumes where the harness keeps it. Either way it is kept
+    /// in the session store with where it came from, and when, once
+    /// something is said in it. Where it cannot be forked again it goes on
+    /// as a fresh conversation, and its start says why.
+    #[cfg(unix)]
+    #[test]
+    fn a_fork_nothing_was_said_in_starts_again_as_the_same_fork() {
+        let mut registry = crate::adapter::Registry::default();
+        let home = Scratch::new("api-fork-again");
+        registry
+            .register(std::sync::Arc::new(Reforking(&REFORKING_HARNESS)))
+            .unwrap();
+        registry
+            .register(std::sync::Arc::new(Reforking(&REMINTING_HARNESS)))
+            .unwrap();
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            registry,
+        );
+        let store = core.session_store().unwrap();
+        store
+            .hand_over(crate::session_store::SessionData::default())
+            .unwrap();
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let unsaid = |message: Option<&str>, entry: Option<&str>| UnsaidFork {
+            from: "s-1".into(),
+            at: 5,
+            message: message.map(str::to_string),
+            entry: entry.map(str::to_string),
+        };
+        let again = |agent: &str, session: &str, unsaid: UnsaidFork| {
+            // The fork waits on its agent to be ready, which another thread
+            // says once its run is there, with the id it runs under: the
+            // one Chord chose, or a new one where the agent makes its own.
+            // An agent of an id beginning `s-dies` ends before it is ready.
+            let sessions = Arc::clone(&core.integrated);
+            let before = sessions.ids();
+            let named = if agent == "reminting" {
+                format!("{session}-new")
+            } else {
+                session.to_string()
+            };
+            let readies = std::thread::spawn(move || {
+                let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    if let Some(id) = sessions.ids().into_iter().find(|id| !before.contains(id)) {
+                        if named.starts_with("s-dies") {
+                            crate::integrated::stop(&sessions, &id).unwrap();
+                        } else {
+                            crate::integrated::tests::ready(&sessions, &id, &named);
+                        }
+                        return;
+                    }
+                    assert!(std::time::Instant::now() < by, "the fork did not start");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            });
+            let started = core.integrated_start(
+                agent,
+                &project,
+                None,
+                Some(session.to_string()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                false,
+                false,
+                LastChosen::default(),
+                None,
+                None,
+                None,
+                Some(Forking::Again(unsaid)),
+            );
+            readies.join().unwrap();
+            started.unwrap()
+        };
+        let launched = || {
+            let all = std::fs::read_to_string(project.join("launched")).unwrap();
+            all.lines().last().unwrap().to_string()
+        };
+        let say = |id: &str, message: &str| {
+            core.integrated_send(id, message, "Go on", &[], &[])
+                .unwrap();
+        };
+
+        // Forked again before the same message, under its own id.
+        let forked = again("reforking", "s-2", unsaid(Some("m-2"), None));
+        assert_eq!(forked.session_id.as_deref(), Some("s-2"));
+        assert_eq!(forked.fork, Some(unsaid(Some("m-2"), None)));
+        assert_eq!(forked.unforked, None);
+        assert_eq!(
+            launched(),
+            "session=Some(\"s-2\") resume=false fork=Some(\"s-1\") at=Some(\"s-1 before m-2\")"
+        );
+        assert!(store.get().unwrap().data.forks.is_empty());
+        say(&forked.id, "00000000-0000-4000-8000-000000000001");
+        let kept = store.get().unwrap().data.forks;
+        assert_eq!(kept["s-2"].from, "s-1");
+        assert_eq!(kept["s-2"].at, 5);
+        assert_eq!(kept["s-2"].message.as_deref(), Some("m-2"));
+        crate::integrated::stop(&core.integrated, &forked.id).unwrap();
+
+        // From the point it was first forked at, which the original holds,
+        // however the original went on since.
+        let forked = again("reforking", "s-3", unsaid(None, Some("e-1")));
+        assert_eq!(
+            launched(),
+            "session=Some(\"s-3\") resume=false fork=Some(\"s-1\") at=Some(\"e-1\")"
+        );
+        crate::integrated::stop(&core.integrated, &forked.id).unwrap();
+
+        // Resumed where the harness keeps it.
+        let resumed = again("reforking", "s-kept", unsaid(None, None));
+        assert_eq!(resumed.session_id.as_deref(), Some("s-kept"));
+        assert_eq!(
+            launched(),
+            "session=Some(\"s-kept\") resume=true fork=None at=None"
+        );
+        say(&resumed.id, "00000000-0000-4000-8000-000000000002");
+        let kept = store.get().unwrap().data.forks;
+        assert_eq!(kept["s-kept"].from, "s-1");
+        assert_eq!(kept["s-kept"].message, None);
+        crate::integrated::stop(&core.integrated, &resumed.id).unwrap();
+
+        // Under the new id a harness that makes its own names.
+        let minted = again("reminting", "s-4", unsaid(None, None));
+        assert_eq!(minted.session_id.as_deref(), Some("s-4-new"));
+        assert_eq!(minted.unforked, None);
+        assert_eq!(
+            launched(),
+            "session=None resume=false fork=Some(\"s-1\") at=None"
+        );
+        say(&minted.id, "00000000-0000-4000-8000-000000000003");
+        let kept = store.get().unwrap().data.forks;
+        assert_eq!(kept["s-4-new"].from, "s-1");
+        assert!(!kept.contains_key("s-4"));
+        crate::integrated::stop(&core.integrated, &minted.id).unwrap();
+
+        // Where it cannot be forked again it goes on fresh, and says why.
+        let refusals = [
+            (
+                "reforking",
+                unsaid(Some("m-gone"), None),
+                "no such message".to_string(),
+            ),
+            (
+                "reforking",
+                unsaid(None, Some("e-gone")),
+                NO_LONGER_HELD.to_string(),
+            ),
+            (
+                "reminting",
+                unsaid(Some("m-2"), None),
+                crate::records::cannot_fork_at("Reminting"),
+            ),
+        ];
+        // A fork whose agent ends before it is ready, made again or
+        // resumed, goes on fresh too, and says why.
+        for session in ["s-dies", "s-dies-kept"] {
+            let fresh = again("reforking", session, unsaid(None, Some("e-1")));
+            assert!(fresh.unforked.is_some());
+            assert_eq!(fresh.fork, None);
+            assert_ne!(fresh.session_id.as_deref(), Some(session));
+            assert!(
+                launched().ends_with("resume=false fork=None at=None"),
+                "{}",
+                launched()
+            );
+            crate::integrated::stop(&core.integrated, &fresh.id).unwrap();
+        }
+        for (agent, refused, why) in refusals {
+            let fresh = again(agent, "s-5", refused);
+            assert_eq!(fresh.unforked.as_deref(), Some(why.as_str()));
+            assert_eq!(fresh.fork, None);
+            assert_ne!(fresh.session_id.as_deref(), Some("s-5"));
+            assert!(
+                launched().ends_with("resume=false fork=None at=None"),
+                "{}",
+                launched()
+            );
+            say(&fresh.id, "00000000-0000-4000-8000-000000000004");
+            assert!(store.get().unwrap().data.forks.len() == 3);
+            crate::integrated::stop(&core.integrated, &fresh.id).unwrap();
+        }
     }
 
     #[test]

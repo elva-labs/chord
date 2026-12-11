@@ -205,6 +205,83 @@ test.describe("forking a conversation", () => {
     await expect(view(page).getByTestId("fork-line")).toContainText("Forked here");
   });
 
+  test("a fork nothing was said in comes back after a restart as the same fork, from before the same message", async ({
+    page,
+  }) => {
+    await open(page);
+    await talk(page);
+    const second = await idOf(page, SAID[1][0]);
+    const name = await rows(page).first().getAttribute("title");
+    const messages = view(page).getByTestId("user-message");
+    await messages.nth(1).hover();
+    await messages.nth(1).getByTestId("fork-here").click();
+    await expect(rows(page)).toHaveCount(2);
+    await expect(view(page).getByTestId("fork-line")).toContainText("Forked before");
+    const [forkId, from] = (await page.evaluate(() =>
+      [...(window as unknown as { __integrated: { forked: Map<string, { from: string }> } }).__integrated.forked].map(
+        ([id, fork]) => [id, fork.from],
+      )[0],
+    )) as [string, string];
+    // The core keeps the original's transcript through the restart; the
+    // fork, with nothing said in it, has none.
+    const items = await page.evaluate(
+      ({ project, session }) =>
+        (
+          window as unknown as {
+            __integrated: { history: (options: object) => Promise<{ items: unknown[] }> };
+          }
+        ).__integrated
+          .history({ agent: "claude-code", project, session })
+          .then((history) => history.items),
+      { project: PROJECT, session: from },
+    );
+    await page.addInitScript(
+      ({ session, items }) =>
+        (window as unknown as { __integrated: { transcript: (id: string, items: unknown[]) => void } }).__integrated.transcript(
+          session,
+          items,
+        ),
+      { session: from, items },
+    );
+    await page.reload();
+
+    // The fork, on screen at the quit, starts again as the fork it was:
+    // under its own id, from the same original and message.
+    await expect(rows(page)).toHaveCount(2);
+    const starts = async () =>
+      (await calls(page))
+        .filter((call) => call.method === "start")
+        .map((call) => call.options as { session?: string; fork?: unknown; forked?: unknown });
+    await expect.poll(async () => (await starts()).length).toBe(1);
+    const [again] = await starts();
+    expect(again.session).toBe(forkId);
+    expect(again.fork).toBeUndefined();
+    expect(again.forked).toEqual({ from, at: expect.any(Number), message: second, entry: expect.any(String) });
+    const forkRow = rows(page).filter({ has: page.getByTestId("fork-glyph") });
+    await expect(forkRow).toHaveCount(1);
+    await expect(forkRow.getByTestId("fork-glyph")).toHaveAttribute("title", `Forked from ${name}`);
+    // Its thread shows what it goes on from, as far as the message, and
+    // the composer takes messages.
+    await expect(view(page).getByTestId("user-message")).toHaveCount(1);
+    await expect(view(page).getByTestId("user-message")).toContainText(SAID[0][0]);
+    await expect(view(page).getByTestId("fork-line")).toHaveCount(1);
+    const field = view(page).getByTestId("composer-input");
+    await expect(field).toBeEditable();
+
+    // Once something is said in it the core keeps it as a fork, and the
+    // next restart resumes it as any conversation, still a fork.
+    await field.fill("Cap it at 4 seconds.");
+    await field.press("Enter");
+    await expect(view(page).getByTestId("user-message")).toHaveCount(2);
+    await page.reload();
+    await expect(rows(page)).toHaveCount(2);
+    await expect.poll(async () => (await starts()).length).toBe(1);
+    const [resumed] = await starts();
+    expect(resumed.session).toBe(forkId);
+    expect(resumed.forked).toBeUndefined();
+    await expect(rows(page).filter({ has: page.getByTestId("fork-glyph") })).toHaveCount(1);
+  });
+
   test("a new session from here is the second way among the go-back choices, keyed 2", async ({ page }) => {
     await open(page);
     await talk(page);

@@ -163,7 +163,8 @@ would then differ from what runs.
 | `product` | yes | The name of the product, as setup and sign-in words give it, such as "Grok Build". |
 | `name` | no | The short name rows and menus use, such as "Grok". The product's name where left out. |
 | `binary` | yes | The program's name on the login shell's PATH: letters, digits and `._+-`, not beginning with `-`. Never a path. Every command the harness runs starts with it. |
-| `version` | no | The arguments that make the program print its version, `["--version"]` where left out. The setup checks run it, and read the first dotted number it prints where it ends with success; one that gives none within five seconds shows as Found. |
+| `version` | no | The arguments that make the program print its version, `["--version"]` where left out. The setup checks run it, and read the first dotted number it prints where it ends with success; one that gives none within five seconds shows as Found, unless the manifest has a `version_pattern`. |
+| `version_pattern` | no | A regular expression, up to 200 characters, that what the version command prints must match, such as `'^grok [0-9]+\.[0-9]+\.[0-9]+'`. It tells the program from another of the same name. The text matched is the command's standard output as a whole, with `\r\n` read as `\n` and the end trimmed, so `^` is the start of the output and `$` its end. Where the output does not match, or the command fails, the program is taken as not installed for this manifest, is never started, and Settings says the program found is a different one. A command that does not start or does not finish within five seconds leaves the program unchecked and not started, and the setup checks show it as not found; it is checked again the next time. Where left out, the program found by `binary` is taken as it is. An expression that does not compile is an error in the manifest, with its line. |
 | `oldest` | no | The oldest version a conversation runs on, such as `"0.9.0"`. A conversation whose agent reports an older version as it starts ends there, saying to update. A terminal session starts all the same. |
 | `dir_var` | no | The variable that names the harness's own folder, such as `GROK_HOME`. With it, an [agent account](reference/settings.md#agent-accounts) can name a folder of its own for the harness, and a session under the account runs with the variable set to it. Without it, every session runs on the harness's own folder. It may not be `HOME`, nor any variable the [refused list](#variables-a-manifest-cannot-set) names. |
 | `default_dir` | no | The harness's folder under the home when the variable is not set, such as `.grok`. A relative path of plain names, with no `..`. Where left out, a dot and the id: `.grok` for the id `grok`, and so on. |
@@ -178,7 +179,7 @@ arguments given.
 
 | Key | What it does |
 | --- | --- |
-| `terminal` | The arguments after the program that sign in at the program's own prompt, such as `["login"]`. Chord types the command into a terminal's shell when the user asks to sign in there. It is a list, never a shell line, and no argument may hold a single quote. Where left out, the command is the program alone. |
+| `terminal` | The arguments after the program that sign in at the program's own prompt, such as `["login"]`. Chord types the command into a terminal's shell when the user asks to sign in there. It is a list, never a shell line, and no argument may hold a quote, `%` or `!`. Each argument that holds more than plain characters is typed in single quotes for a POSIX shell, and in double quotes on Windows, where the terminal's shell is the command interpreter. Where left out, the command is the program alone. |
 | `browser` | The arguments that sign in through the browser with no terminal, which signing an account in runs with the account's folder in `dir_var`. It runs until the user has signed in or given up, ten minutes at most. Where left out, the harness offers no such sign-in. |
 | `status` | The arguments of a command that ends with success when the account is signed in, which Chord runs after a sign-in through the browser ends. |
 | `page` | The words for the page a sign-in opens, such as "an xAI sign-in page". "a sign-in page" where left out. |
@@ -407,8 +408,6 @@ is code, in a built-in harness. A manifest cannot:
   to another machine.
 - Give a figure the harness compacts at, a goal of its own, or a reader of
   its subagents.
-- Tell its program from another of the same name. Chord finds the program
-  by `binary` on the PATH, and runs whatever is found there.
 - Set variables for a terminal session: `conversation.env` reaches only
   conversations and reads of the records.
 

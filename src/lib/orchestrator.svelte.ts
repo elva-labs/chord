@@ -35,12 +35,13 @@ import { activeShown, isLive, shownName, sessions, since, statusLabel, type Sess
 import { shown } from "$lib/unseen";
 import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
+import { secretWaits } from "$lib/secrets.svelte";
 
 /** A started session that is waiting on the user: it needs a permission,
-    which only the user can grant. Everything else it waits on is its
-    orchestrator's to hear, so its row speaks up for nothing else. */
+    or a secret, which only the user can give. Everything else it waits on
+    is its orchestrator's to hear, so its row speaks up for nothing else. */
 export function isAsking(session: Session): boolean {
-  return isLive(session) && session.needs === "permission";
+  return isLive(session) && (session.needs === "permission" || secretWaits(session.token));
 }
 
 /** The rows by token, the live one taking a token a row that has

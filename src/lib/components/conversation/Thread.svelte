@@ -1489,6 +1489,14 @@
         <div class="divider" data-testid="team-line">
           <span><Plain text={entry.text} />, <time class="num">{dayName(entry.at)} {clock(entry.at)}</time></span>
         </div>
+      {:else if entry.kind === "forgot"}
+        <p class="forgot" data-testid="secret-forgotten">
+          <Icon name="lock" size={12} /><span
+            >You forgot <span class="secret-name">{entry.name}</span> at <time class="num" datetime={new Date(entry.at).toISOString()}
+              >{clock(entry.at)}</time
+            >. <Plain text={entry.agent} /> would have to ask for it again.</span
+          >
+        </p>
       {:else if entry.kind === "compaction"}
         <div class="divider" data-testid="compaction">
           <span>
@@ -2526,6 +2534,22 @@
 
   /* A change of the goal: the change in words, coloured where it is met or
      stopped short, and when. */
+  /* A secret forgotten: a quiet line of its own, centred, with the lock. */
+  .forgot {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0 2px;
+    font-size: var(--conv-meta);
+    color: var(--ink-3);
+    text-align: center;
+  }
+
+  .forgot :global(svg) {
+    flex: none;
+  }
+
   .divider.goal :global(svg) {
     flex: none;
     color: var(--ink-3);

@@ -1,6 +1,8 @@
 //! A test run with `GIT_DIR` and `GIT_WORK_TREE` naming some other repository
 //! leaves that repository alone. Its own binary, so that setting the
 //! variables here reaches no other test.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::path::Path;
 use std::process::Command;

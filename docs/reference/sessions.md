@@ -1521,11 +1521,17 @@ gains `Forked here` and the time at the point forked, with Go to the fork.
 The harness keeps nothing of the fork until something is said in it, so
 until then the messages it goes on from offer neither Go back to here nor
 Fork from here, and the fork offers no Fork of its own; from then they are
-the fork's own. Both lines come back after a restart once something was
-said in the fork; a fork closed before that leaves no line in the
-original. Where the fork fails, no row is left: the original comes back on
-screen with a notice above its composer saying Could not fork, why, and
-that the conversation is as it was, with Try again and Dismiss.
+the fork's own. A fork still open with nothing said in it comes back after
+a restart as the same fork, its thread showing what it goes on from as far
+as the point forked, as [forking](../integrated.md#forking) describes.
+Where it cannot be forked again it goes on as a fresh conversation, no
+longer a fork, its thread opening with This fork could not be made again,
+why, and It goes on as a fresh conversation. Both lines come back after a
+restart once something was said in the fork; a fork closed before that
+leaves no line in the original. Where the fork fails, no row is left: the
+original comes back on screen with a notice above its composer saying
+Could not fork, why, and that the conversation is as it was, with Try
+again and Dismiss.
 
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
@@ -1676,6 +1682,157 @@ sees the drag: the window takes it and reports paths with a position, and
 the terminal under a drag shows an accent inset while it lasts. Dropped on
 an in-Chord session, an image goes with the next message and any other
 file is its path in the text.
+
+## Secrets
+
+A session can hold secrets, each a value under an environment variable's
+name, such as `DB_PASSWORD`. Only the agent asks for one, with Chord's
+`secret_ask` tool, giving the name and a line saying why. The window shows
+a card in the session's dock, or over the window when the session is a
+terminal or not on screen: the agent's reason, the name, a password field
+with Show, what Chord does with the value, and Give it and Don't give it.
+Give it needs at least four characters. The value goes to the core that
+runs the session and the field is cleared; the window keeps only names. The
+agent's answer is that the name is held, never the value. Don't give it
+tells the agent the user declined and not to ask again unless asked. An ask
+for a name the session already holds shows no card and tells the agent the
+held value was reused. The card has no countdown. An ask nobody answers
+ends after ten minutes, and the agent is told it timed out and to say it
+can ask again when the user is ready; a value typed after that is not kept.
+
+The agent uses a secret with `secret_run`, which takes a command and the
+names it needs. Chord shows no card of its own for a run. The harness asks
+before each run as its permission rules say for Chord's `secret_run` tool,
+which can differ from its rules for its own shell commands: in Claude Code,
+`mcp__chord__secret_run` or `mcp__chord__*` among the allowed tools means
+runs are never asked while Bash still is. In a mode that asks for nothing,
+nobody is asked (see [hooks](../hooks.md)). That ask is the harness's, in
+front of its own tool call: a process under the session's harness can call
+Chord's channel itself, without being asked. The core runs the command through the
+user's shell in the session's folder, with the user's login environment, no
+input, and a timeout of two minutes unless the call asks for up to ten. The
+command runs outside any sandbox the harness keeps its own shell commands
+in, such as Codex's sandbox or Claude Code's sandboxed shell: it has the
+user's files, network and login environment. Once a session holds a secret,
+a call that names it gives the agent a shell without that sandbox. A secret
+reaches the command in one of three ways the call names:
+
+- in its environment, as a variable of the secret's name, for that command
+  only;
+- on its standard input, the value exactly with no line break, as `gh
+  secret set`, `docker login --password-stdin` and similar commands read
+  it;
+- through SSH's password prompt. The command's environment points
+  `SSH_ASKPASS`, `SUDO_ASKPASS` and `GIT_ASKPASS` at a small helper and
+  sets `SSH_ASKPASS_REQUIRE` to `force`, so `ssh`, `scp`, `git` over SSH
+  and `sudo -A` ask the helper. The helper fetches the value from the core
+  over a socket in a private folder of that run, showing a token made for
+  that run, which the command's environment holds. The core answers only a
+  process under the run's own shell, pinned as the channel's callers are,
+  that writes its question within five seconds, only a prompt that asks
+  for a password or a passphrase, and only once: every ask after the value was given is
+  refused. A question about an unknown host key is refused rather than
+  answered with the password, so ssh refuses a host that is not yet in
+  `known_hosts`; connect to it once in a terminal first. The value is not
+  in the command's environment, and a process outside the run gets nothing
+  even with the socket and the token. A process the command itself starts
+  can fetch the value before ssh does. This way works on macOS and Linux.
+
+The call's answer is what the command wrote to its standard output, then
+what it wrote to its standard error, the last 64 KB of it, with its exit
+code and how many times a value was hidden. Before it goes back, every
+value the session holds is replaced by `[NAME]` wherever it appears, each
+stream on its own before the two are joined. The forms hidden are the value
+as it is; its base64, standard and URL-safe, encoded on its own or within a
+longer encoded text; percent-encoded, with upper or lower case hex and a
+space as `%20` or `+`; JSON-escaped, with characters past ASCII as they are
+or as `\uXXXX` escapes; and hex in either case. Other forms are not
+hidden: the value in UTF-16, broken up by colour codes or other text,
+compressed or encrypted. A name the session does not hold is refused.
+
+When the command's shell ends, whatever it left running in its process
+group is ended with it, so nothing outlives the run with the value. A
+process that leaves the group, as one that calls `setsid` or turns itself
+into a daemon does, is not reached and keeps what it was given. On Windows,
+what a command starts in the background is not ended when its shell ends.
+
+That leaves open what the user should know. Any later command in the
+session can use the secret; where the harness does not ask before a run,
+the user sees it only afterwards, as a step in the thread. Hiding the value in output does not stop a
+command that transforms it, writes it to a file the agent later reads, or
+sends it elsewhere. While a command runs with a secret in its environment,
+other processes of the same user can read that environment.
+
+Secret calls do not go through the request log the other tools write to,
+which any process of the user can write. Each core listens on a channel of
+its own, a socket in a private folder on macOS and Linux and a named pipe
+open to the user alone on Windows, and the agent's tool server reaches the
+core that started its harness there. The tool server uses a channel only
+where the process listening on it is the one the channel is named for. The
+core asks the operating system which process called, and works out the
+session as it takes the connection, before it reads any of the call: the
+session whose harness that process descends from, while that harness is
+still running as the core's own process, so a harness's process id given to
+another process after the harness ended names no session. From the moment
+the core takes the connection it pins the calling process, so that a pid
+that has come to name another process by then is refused: by the pid
+version in the caller's audit token on macOS, a pidfd on Linux (the
+process's start time on kernels before 6.5), and a handle to the process on
+Windows. Only Linux 6.5 and later record the process when it connects. On
+macOS, on Windows and on older Linux, a process that connects and ends
+before the core takes the connection leaves a moment in which another
+process could be given its pid; a process of the user able to stop the core
+could try to win that race. The call must be written whole within five
+seconds, and it cannot name another session. So the agent of another session, a session
+an agent started, and any other process of the user can neither ask for
+nor use a session's secrets directly, nor put a card in front of the user.
+A secret call written to the request log is refused.
+
+That is isolation against calling the secrets, not against an agent being
+driven or a file it runs being changed. Any process under the session's
+own harness acts for that session: a command its agent runs, and anything
+the harness runs on its own, such as Claude Code hooks, a repository's git
+hooks or `direnv`, so a process that can write those files can get code
+under another session's harness. The request log still takes a message
+from any process holding a session's token, and tokens are in
+`~/.chord/sessions.json`, so a process of the user can type into a session
+an agent started, as its parent would, and ask that agent to use its
+secrets. A process that can debug or inject code into the harness or the
+core can do whatever they can, and the machine's administrator can read any
+process's memory. On another machine, a process of the user that reaches
+the daemon's own socket can drive the sessions there as the window does;
+that includes testing guesses of a value against a session's secrets, as
+the composer's check does, as often as it likes.
+
+The value is never written to disk: not to the request log, not to an
+answer, the session store, a synced record or a carried conversation. The
+core keeps it in memory it clears when the value is dropped. That covers
+the store, not every copy on the way: the value passes through the window,
+the message that carries it to a core on another machine, and the
+command's environment, and those copies are not cleared. Values are not
+locked in memory, so the system may write them to swap or a crash dump. A value the user pastes or types into the composer of a
+session that holds it is swapped for `{{secret:NAME}}` before it is sent,
+and a line under the draft says so; the placeholder is drawn as a lock with
+the name, and the agent reads it as a secret the session holds. The core
+checks every message before it goes. What is typed while it checks stays in
+the field as the next message. Where the check is not answered within five
+seconds, or fails, the message is not sent, stays in the field, and a line
+under it says so. Only a core on another machine too old to know secrets
+lets a message go unchecked, and only to a session the window knows holds
+none.
+
+A secret lasts until the user forgets it, the session ends, or Chord quits.
+A session's process ending drops its secrets after half a minute unless the
+session comes back under the same token in that time, as it does when it is
+reopened in a terminal or goes back. The row shows a lock while the session
+holds a secret, titled with the names. Secrets in the row's menu opens a
+list of Forget NAME, and the palette offers Forget NAME for the current
+session. Forgetting drops the value, stops a command running with it,
+closes an open card for that name, and marks the thread with the time. A
+fork, a session another session started and a conversation carried to
+another machine hold no secrets; their agent asks again. A session on
+another machine holds its secrets in the memory of the core there, and its
+card says the value is sent there.
 
 ## Notes
 
@@ -1878,7 +2035,8 @@ and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,
 told to wait for the user when nothing else goes with it. Where the
-harness's command runs through the Windows command interpreter, a first
+harness's command runs through the Windows command interpreter, as a
+script other than an npm shim does, a first
 prompt too long or with characters it would read as its own goes in a
 file of the session's own, readable by the user alone, and the agent is
 told to read it.

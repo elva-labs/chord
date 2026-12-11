@@ -1028,6 +1028,15 @@ pub struct Started {
     /// Why a lead started again with its team leads none, where it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub led_none: Option<LedNone>,
+    /// For a fork, where it was forked from, as the core keeps it until
+    /// something is said in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<crate::api::UnsaidFork>,
+    /// For a fork nothing was said in, started again, why it could not be
+    /// made again, where it could not: the session then goes on as a fresh
+    /// conversation, a fork of nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unforked: Option<String>,
 }
 
 /// Why a lead started again with the team its row says leads none: the
@@ -3637,6 +3646,13 @@ impl Sessions {
             .is_ok_and(|live| !live.stopping.load(Ordering::SeqCst))
     }
 
+    /// The process id of the session's agent, while it runs.
+    pub fn agent_pid(&self, id: &str) -> Option<u32> {
+        let live = self.get(id).ok()?;
+        let machine = live.machine.lock().expect("machine lock");
+        machine.agent
+    }
+
     /// Whether a session is still here: it goes when its process ends.
     pub fn holds(&self, id: &str) -> bool {
         self.inner.lock().expect("sessions lock").contains_key(id)
@@ -3710,6 +3726,8 @@ pub fn start(
         session_id: launch.session.map(str::to_string),
         compaction: None,
         led_none: None,
+        fork: None,
+        unforked: None,
     };
     on_start(&started);
     let (lines, queued) = mpsc::channel::<Line>();
@@ -4138,6 +4156,19 @@ fn ask_to_end(child: &Child) -> bool {
     false
 }
 
+/// Whether the agent has ended, leaving it unreaped where the system allows
+/// it, so its pid is not given to another process before its wait.
+#[cfg(unix)]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    crate::secret_channel::ended(child.id(), false)
+}
+
+/// On Windows the child's handle keeps its pid until the child is dropped.
+#[cfg(not(unix))]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
+}
+
 /// Waits for the child to end, then for the last of its output and of its
 /// stderr, within one `DRAIN` between them. Asked to
 /// end it, the waiter asks the agent to end, and kills it and its group
@@ -4150,10 +4181,16 @@ fn wait(
     tail_done: Receiver<()>,
 ) -> Option<std::process::ExitStatus> {
     let mut deadline: Option<std::time::Instant> = None;
+    // The agent's pid leaves the session before the agent is reaped, while
+    // no other process can have been given it.
+    let forget = || live.machine.lock().expect("machine lock").agent = None;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {
+        match ended(&mut child) {
+            Ok(true) => {
+                forget();
+                break child.wait().ok();
+            }
+            Ok(false) => {
                 let asked = killed.recv_timeout(POLL).is_ok();
                 if asked && deadline.is_none() {
                     if ask_to_end(&child) {
@@ -4167,6 +4204,7 @@ fn wait(
                 }
             }
             Err(_) => {
+                forget();
                 kill_tree(&mut child);
                 break child.wait().ok();
             }
@@ -5948,6 +5986,12 @@ pub(crate) mod tests {
         chats: bool,
         /// Whether a message steered into a turn settles its questions.
         steers: bool,
+    }
+
+    /// A driver that answers as [`Minting`]'s does.
+    #[cfg(unix)]
+    pub(crate) fn fake_driver() -> Box<dyn Driver> {
+        fake()
     }
 
     fn fake() -> Box<Fake> {
