@@ -146,7 +146,9 @@ import {
   sessions,
   reopened,
   close as closeStore,
+  byKey,
 } from "$lib/sessions.svelte";
+import { moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
 import { reset as resetHook } from "$lib/hook.svelte";
 import { remote, resetRemote } from "$lib/remote.svelte";
 import { offered, pickResume, resetResume, resume } from "$lib/resume.svelte";
@@ -163,6 +165,7 @@ beforeEach(() => {
   // A session follows no workflow here unless a test gives it one.
   resetWorkflows();
   resetSwitches();
+  resetEarlier();
   vi.mocked(startSession).mockClear();
   resetRemote();
   resetResume();
@@ -1407,9 +1410,57 @@ describe("SessionsPane", () => {
     expect(names).toEqual(["left-1", "left-2", "Earlier · 3", "left-3", "past-1", "past-2"]);
   });
 
-  // A live row's × sits over its end and stops the session, which leaves
-  // it under the project's own past; a past row's archive button files it
-  // with the sessions to resume. Two steps, never both at once.
+  // A live row's × moves it into Earlier and stops nothing. It stays there
+  // with its run going until it is active again or opened, and Delete on
+  // the row does the same.
+  it("moves a live session into Earlier without stopping it", async () => {
+    workspace.open.push(repo("/repo", "repo"));
+    workspace.active = "/repo";
+    const one = create("/repo", null, "claude-code");
+    started(one.key, "pty-1", "session-1");
+    const two = create("/repo", null, "claude-code");
+    started(two.key, "pty-2", "session-2");
+    layout.focus = "sessions";
+
+    render(SessionsPane);
+    const row = () => document.querySelector(`[data-row="session:${one.key}"]`);
+    const x = within(row() as HTMLElement).getByTestId("close-session");
+    expect(x).toHaveAttribute("title", "Move to Earlier");
+    expect(x.getAttribute("aria-label")).toMatch(/^Move .* to Earlier$/);
+    await fireEvent.click(x);
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
+    expect(row()).toBeNull();
+    expect(sessions.all.map((session) => session.key)).toContain(one.key);
+    expect(byKey(one.key)!.ptyId).toBe("pty-1");
+
+    // Opened from Earlier, it stands in its own place again.
+    await fireEvent.click(screen.getByTestId("earlier-fold"));
+    const tucked = row() as HTMLElement;
+    expect(within(tucked).queryByTestId("close-session")).toBeNull();
+    await fireEvent.click(within(tucked).getByTestId("session-row"));
+    await waitFor(() => expect(screen.queryByTestId("earlier-fold")).toBeNull());
+
+    // Active again after the move, it comes back by itself.
+    byKey(one.key)!.activeAt = Date.now() - 2000;
+    moveToEarlier(one, Date.now() - 1000);
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toBeInTheDocument());
+    byKey(one.key)!.activeAt = Date.now();
+    await waitFor(() => expect(screen.queryByTestId("earlier-fold")).toBeNull());
+
+    // Delete on the row moves it as the × does.
+    const nav = screen.getByTestId("sessions-nav");
+    const at = () => nav.querySelector(".cursor")?.getAttribute("data-row");
+    for (let step = 0; step < 10 && at() !== `session:${one.key}`; step += 1)
+      await fireEvent.keyDown(nav, { key: "ArrowDown" });
+    expect(at()).toBe(`session:${one.key}`);
+    await fireEvent.keyDown(nav, { key: "Delete" });
+    await waitFor(() => expect(screen.getByTestId("earlier-fold")).toHaveTextContent("Earlier · 1"));
+    expect(sessions.all.map((session) => session.key)).toContain(one.key);
+  });
+
+  // The row's menu stops a live session, which leaves it under the
+  // project's own past; a past row's archive button files it with the
+  // sessions to resume. Two steps, never both at once.
   it("closes a live session, then archives it from its past row", async () => {
     workspace.open.push(repo("/repo", "repo"));
     workspace.active = "/repo";
@@ -1423,7 +1474,8 @@ describe("SessionsPane", () => {
 
     render(SessionsPane);
     expect(screen.queryByTestId("archive-past")).toBeNull();
-    await fireEvent.click(screen.getByTestId("close-session"));
+    await fireEvent.contextMenu(screen.getByTestId("session-row"));
+    await fireEvent.click(screen.getByTestId("session-menu-stop"));
     expect(sessions.all).toHaveLength(0);
     await waitFor(() =>
       expect(screen.getByTestId("past-session")).toBeInTheDocument(),

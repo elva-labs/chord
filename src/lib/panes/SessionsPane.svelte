@@ -57,6 +57,7 @@
     markUnread,
     shownName,
     lastActive,
+    knownActive,
     awaitingTime,
     activeShown,
     turnAt,
@@ -142,6 +143,7 @@
   import { holdsActive, lastUsed, splitProjects, steady } from "$lib/projects.svelte";
   import { unfoldSessions, viewerSettled } from "$lib/viewers.svelte";
   import { isStartedFolded, setStartedFolded } from "$lib/startedFolds.svelte";
+  import { inEarlier, moveToEarlier, takeFromEarlier } from "$lib/earlier.svelte";
   import { compact } from "$lib/compact.svelte";
   import { shown } from "$lib/unseen";
   import { openChat, openGoTo, openNew, resumePast } from "$lib/palette.svelte";
@@ -1023,7 +1025,9 @@
       window goes behind it whatever their number. A quiet row that is
       unread never goes behind the fold, nor does one with a session it
       started that is live, asking or unread:
-      it stands, and counts toward the quiet rows that stand. Past
+      it stands, and counts toward the quiet rows that stand. A session
+      the user moved into Earlier stands in the tail, running or not, until
+      it is active again or opened. Past
       sessions are listed under the project on screen alone. A quiet row
       left from the last quit with no time yet is drawn once its project's
       history gives it one, so it is never placed by when it was made. */
@@ -1035,8 +1039,8 @@
     const past = (screenProject === path ? historyFor(path) : [])
       .map((transcript): Entry => ({ kind: "past", id: `past:${transcript.id}`, transcript, at: turnAt(transcript) }))
       .sort((a, b) => b.at - a.at);
-    const quiet = [...own.filter((entry) => !running(entry)), ...past];
-    const wanted = [...own.filter(running), ...quiet];
+    const quiet = [...own.filter((entry) => !running(entry) && !movedAway(entry)), ...past];
+    const wanted = [...own.filter((entry) => running(entry) || movedAway(entry)), ...quiet];
     const byId = new Map(wanted.map((entry) => [entry.id, entry]));
     const order = held(shownRows.get(path) ?? [], [...byId.keys()]);
     shownRows.set(path, order);
@@ -1050,7 +1054,8 @@
     let shown = 0;
     for (const id of order) {
       const entry = byId.get(id)!;
-      if (running(entry) || isUnread(entry) || holdsOne(entry)) entries.push(entry);
+      if (movedAway(entry)) tail.push(entry);
+      else if (running(entry) || isUnread(entry) || holdsOne(entry)) entries.push(entry);
       else if (recency(entry.at, now) === "old") tail.push(entry);
       else if (!folds || shown < readShown) {
         entries.push(entry);
@@ -1058,6 +1063,20 @@
       } else tail.push(entry);
     }
     return { entries, tail };
+  }
+
+  /** Whether an entry is a session the user moved into Earlier. A row
+      with no activity known stays there: the time it is placed by is only
+      when the row was made. */
+  function movedAway(entry: Entry): boolean {
+    return entry.kind === "session" && inEarlier(entry.session, knownActive(entry.session) ?? 0);
+  }
+
+  /** Whether a session row's × moves it into Earlier: a row under its
+      project's name, not yet behind the fold. A chat has no Earlier, so
+      its × closes it. */
+  function movesToEarlier(session: Session, tucked: boolean): boolean {
+    return !tucked && !isChat(session);
   }
 
   type Body = ReturnType<typeof bodyOf>;
@@ -1442,8 +1461,15 @@
     return rows[0]?.id ?? null;
   });
 
-  /** What the button on the row under the cursor would do: × on a project
-      or a live session, archive on a past one. */
+  /** Whether a row stands in its project's tail, behind the Earlier fold. */
+  function tuckedRow(id: string): boolean {
+    for (const body of bodies.values()) if (body.tail.some((entry) => entry.id === id)) return true;
+    return false;
+  }
+
+  /** What the button on the row under the cursor would do: × on a project,
+      on a session the move into Earlier, or its close for a chat, and
+      archive on a past one. */
   function remove(id: string) {
     if (id.startsWith("idle:")) {
       void closeProjectAsking(id.slice("idle:".length));
@@ -1456,7 +1482,9 @@
       // stops it.
       const key = id.slice("session:".length);
       const session = byKey(key);
-      if (startedFor(key) === null && session !== null) void closeSessionAsking(session);
+      if (startedFor(key) !== null || session === null) return;
+      if (isChat(session)) void closeSessionAsking(session);
+      else if (!tuckedRow(id)) moveToEarlier(session);
     } else if (id.startsWith("past:") && screenProject !== null && !isChatsFolder(screenProject)) {
       disown(screenProject, id.slice("past:".length));
     }
@@ -1572,6 +1600,8 @@
   /** Picking a session is wanting to type into it, and to see its project:
       one under another project brings that project forward first. */
   function choose(key: string) {
+    const session = byKey(key);
+    if (session !== null) takeFromEarlier(session);
     closeElsewhere();
     closeSubagentThread();
     if (!goTo(key)) return;
@@ -2086,7 +2116,7 @@
      quit, takes the one line. The row's own buttons take the time's place
      on hover, and a session that started others has a chevron of its own
      at the end of its second line that folds them away. -->
-{#snippet sessionRow(session: Session)}
+{#snippet sessionRow(session: Session, tucked: boolean)}
   {@const kids = childrenOf(session)}
   {@const news = unheard(session)}
   {@const woken = wokenBy(session)}
@@ -2352,16 +2382,29 @@
         data-testid="collapse-started">{@render chevron(!folded)}</button
       >
     {/if}
-    <span class="actions">
-      <button
-        class="icon"
-        tabindex="-1"
-        onclick={() => void closeSessionAsking(session)}
-        aria-label="Close {shownName(session)}"
-        title="Stop"
-        data-testid="close-session">×</button
-      >
-    </span>
+    {#if movesToEarlier(session, tucked)}
+      <span class="actions">
+        <button
+          class="icon"
+          tabindex="-1"
+          onclick={() => moveToEarlier(session)}
+          aria-label="Move {shownName(session)} to Earlier"
+          title="Move to Earlier"
+          data-testid="close-session">×</button
+        >
+      </span>
+    {:else if isChat(session)}
+      <span class="actions">
+        <button
+          class="icon"
+          tabindex="-1"
+          onclick={() => void closeSessionAsking(session)}
+          aria-label="Close {shownName(session)}"
+          title="Stop"
+          data-testid="close-session">×</button
+        >
+      </span>
+    {/if}
     {@render sessionMenuFor(session.key)}
   </div>
 {/snippet}
@@ -2629,7 +2672,7 @@
 
 <!-- A chat's row under the chats line: a session's, with its subagents. -->
 {#snippet chatRow(session: Session)}
-  {@render sessionRow(session)}
+  {@render sessionRow(session, false)}
   {@render subagents(session, false, false, false)}
 {/snippet}
 
@@ -2901,7 +2944,7 @@
   {@const open = opened[`more:${path}`] === true}
   {#each entries as entry (entry.id)}
     <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
-      {@render entryRows(path, entry)}
+      {@render entryRows(path, entry, false)}
     </div>
   {/each}
   <!-- One quiet line at the end counts what the project keeps out of
@@ -2926,7 +2969,7 @@
     {#if open && tail.length > 0}
       {#each tail as entry (entry.id)}
         <div class="row-slot" animate:flip={rowMove()} in:rowFade|local out:rowFade|local>
-          {@render entryRows(path, entry)}
+          {@render entryRows(path, entry, true)}
         </div>
       {/each}
       {#if outside > 0}
@@ -3017,9 +3060,9 @@
 
 <!-- One entry under a project: a session with its subagents and the
      sessions it started, or a past session. -->
-{#snippet entryRows(path: string, entry: Entry)}
+{#snippet entryRows(path: string, entry: Entry, tucked: boolean)}
   {#if entry.kind === "session"}
-    {@render sessionRow(entry.session)}
+    {@render sessionRow(entry.session, tucked)}
     {@render subagents(entry.session, false, false, childrenOf(entry.session).length > 0 && !isCollapsed(entry.session))}
     {@render rail(entry.session)}
   {:else}

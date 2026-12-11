@@ -1017,7 +1017,8 @@ test.describe("several sessions in one project", () => {
   });
 
   test("closing one stops only that one", async ({ page }) => {
-    await named(page, "session 1").locator("..").getByTestId("close-session").click();
+    await named(page, "session 1").click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
 
     await expect(rows(page)).toHaveCount(1);
     expect(await killed(page)).toEqual(["pty-1"]);
@@ -1119,7 +1120,8 @@ test.describe("several sessions in one project", () => {
   });
 
   test("a session closed before a restart stays closed", async ({ page }) => {
-    await named(page, "session 1").locator("..").getByTestId("close-session").click();
+    await named(page, "session 1").click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(rows(page)).toHaveCount(1);
     await page.reload();
     await expect(rows(page)).toHaveCount(1);
@@ -1388,7 +1390,8 @@ test.describe("working, and waiting for you", () => {
     await named(page, "session 1").hover();
     await expect(row.locator(".actions")).toHaveCSS("opacity", "1");
     await expect(row.getByTestId("archive-past")).toHaveCount(0);
-    await row.getByTestId("close-session").click();
+    await named(page, "session 1").click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(rows(page)).toHaveCount(before - 1);
     // Closed, it can be resumed from Earlier, so it stays on the account.
     const gone = () => page.evaluate(() => (window as unknown as { __sessionsGone?: string[] }).__sessionsGone ?? []);
@@ -1787,7 +1790,8 @@ test.describe("with codex installed too", () => {
     await expect(rows(page).first()).toContainText("Refactor billing");
 
     await page.evaluate(() => window.__fake.end("pty-1", 0, true));
-    await page.locator("[data-testid='close-session']").first().click();
+    await rows(page).first().click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(page.getByTestId("past-session")).toContainText(
       "Refactor billing",
     );
@@ -2521,7 +2525,10 @@ test.describe("the palettes", () => {
       await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
       // Another way of stopping a session: through the scrim, from the
       // pane behind the palette. Session 2 is not under the cursor.
-      await named(page, "session 2").locator("..").getByTestId("close-session").evaluate((el) => (el as HTMLElement).click());
+      await named(page, "session 2").evaluate((el) =>
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      await page.getByTestId("session-menu-stop").evaluate((el) => (el as HTMLElement).click());
       await expect(kind(page, "session")).toHaveCount(1);
       await expect(chosen(page)).toHaveCount(1);
       await expect(chosen(page)).toHaveAttribute("data-kind", "session");
@@ -2531,7 +2538,10 @@ test.describe("the palettes", () => {
       await page.keyboard.press(GOTO);
       await expect(kind(page, "session")).toHaveCount(2);
       await expect(kind(page, "session").nth(1)).toHaveAttribute("aria-selected", "true");
-      await named(page, "session 1").locator("..").getByTestId("close-session").evaluate((el) => (el as HTMLElement).click());
+      await named(page, "session 1").evaluate((el) =>
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+      await page.getByTestId("session-menu-stop").evaluate((el) => (el as HTMLElement).click());
       await expect(kind(page, "session")).toHaveCount(1);
       await expect(chosen(page)).toHaveCount(1);
       await expect(chosen(page)).toHaveAttribute("data-kind", "session");

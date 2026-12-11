@@ -1104,8 +1104,8 @@ test.describe("questions before anything unsaved goes", () => {
     await expect(page.getByTestId("status-bar")).toHaveAttribute("data-state", "running");
     await treeRow(page, "README.md").dblclick();
     await typeAtEnd(page, "mine");
-    await page.locator("[data-testid='session-row']").first().hover();
-    await page.locator(`${SESSIONS} [data-testid='close-session']`).first().click();
+    await page.locator("[data-testid='session-row']").first().click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     const strip = page.getByTestId("close-owner");
     await expect(strip).toContainText("with unsaved edits?");
     await expect(strip).toContainText("README.md");
@@ -1612,8 +1612,8 @@ test.describe("the session question in a peek", () => {
     await treeRow(page, "README.md").dblclick();
     await typeAtEnd(page, "mine");
     await page.getByTestId("unfold-sessions").click();
-    await page.locator("[data-testid='session-row']").first().hover();
-    await page.locator(`${SESSIONS} [data-testid='close-session']`).first().click();
+    await page.locator("[data-testid='session-row']").first().click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     await expect(page.getByTestId("close-owner")).toBeVisible();
     // The peek put away by its chord, from wherever the keyboard is.
     await page.keyboard.press(`${MOD}+1`);
@@ -1665,7 +1665,7 @@ test.describe("the tab in front as the row narrows", () => {
 });
 
 test.describe("the session question from the keyboard", () => {
-  test("takes the keyboard, on Cancel, when Delete raises it", async ({ page }) => {
+  test("takes the keyboard, on Cancel, when the row's menu raises it", async ({ page }) => {
     await open(page, 1728);
     await flip(page);
     await page.getByTestId("new-session").click();
@@ -1675,7 +1675,7 @@ test.describe("the session question from the keyboard", () => {
     await typeAtEnd(page, "mine");
     await page.keyboard.press(`${MOD}+1`);
     await expect(page.getByTestId("sessions-nav")).toBeFocused();
-    await page.keyboard.press("Delete");
+    await stopFromMenu(page);
     await expect(page.getByTestId("close-owner")).toBeVisible();
     await expect(page.getByTestId("close-owner-cancel")).toBeFocused();
     await page.keyboard.press("Escape");
@@ -1683,6 +1683,15 @@ test.describe("the session question from the keyboard", () => {
     await expect(page.locator("[data-testid='session-row']")).toHaveCount(1);
   });
 });
+
+/** Stops the session under the sessions pane's cursor from its menu, by
+    the keyboard: the menu key, then its last item. */
+async function stopFromMenu(page: Page) {
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByTestId("session-menu-stop")).toBeVisible();
+  for (let step = 0; step < 12; step++) await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+}
 
 /** Where a question's three buttons stand: the destructive one, Cancel and
     the way out, in the order they come. */
@@ -1706,7 +1715,7 @@ test.describe("the question's three buttons", () => {
     await treeRow(page, "README.md").dblclick();
     await typeAtEnd(page, "mine");
     await page.keyboard.press(`${MOD}+1`);
-    await page.keyboard.press("Delete");
+    await stopFromMenu(page);
     await expect(page.getByTestId("close-owner")).toBeVisible();
 
     // One column, in the order they stand in a row, each as wide as the others.
@@ -1763,7 +1772,7 @@ test.describe("the question's three buttons", () => {
       await treeRow(at, "README.md").dblclick();
       await typeAtEnd(at, "mine");
       await at.keyboard.press(`${MOD}+1`);
-      await at.keyboard.press("Delete");
+      await stopFromMenu(at);
       await expect(at.getByTestId("close-owner")).toBeVisible();
     }
     /** The room the strip gives its buttons, to the fraction of a pixel. */
@@ -2066,8 +2075,8 @@ test.describe("an integrated session beside the editor", () => {
   test("asks before it is closed with unsaved tabs beside it, and stops it once answered", async ({ page }) => {
     await treeRow(page, "README.md").dblclick();
     await typeAtEnd(page, "mine");
-    await page.locator("[data-testid='session-row']").first().hover();
-    await page.locator(`${SESSIONS} [data-testid='close-session']`).first().click();
+    await page.locator("[data-testid='session-row']").first().click({ button: "right" });
+    await page.getByTestId("session-menu-stop").click();
     const strip = page.getByTestId("close-owner");
     await expect(strip).toContainText("Close New session with unsaved edits?");
     await expect(strip).toContainText("README.md");

@@ -63,11 +63,14 @@ project's other sessions is put on screen on the way, so none of them
 starts. Backing out of the palette leaves everything as it was.
 
 A row's own button takes the place of its time while the pointer is on the
-row, so it never covers a word of the name. On a live row it is ×, which
-stops the session and leaves it under the project's own past; on a past
-row it is archive, which files the session with the earlier ones, behind
-their row. Two steps, so nothing running is archived by accident. On the
-keyboard, Delete does either for the row under the cursor.
+row, so it never covers a word of the name. On a session's row it is ×,
+which moves the session into its project's Earlier fold and stops nothing,
+as [what a row says](#what-a-row-says) describes; a chat's × stops it, and
+a row already behind the fold has no ×. On a past row it is archive, which
+files the session with the earlier ones, behind their row. On the keyboard,
+Delete does the same for the row under the cursor. Stop, or Close on a row
+with nothing running, in the row's menu stops the session and leaves it
+under the project's own past.
 
 Closing the session on screen leaves none selected, and the agent pane shows
 its empty state with the New session button. No other row takes its place,
@@ -295,7 +298,9 @@ came back unread with a line, as [after a restart](#after-a-restart)
 says. Those rows come after the running
 ones, and the project's past sessions after them. A row not active for more than 14 days folds away at once, unless it is unread, running or asking, or a session it started is. Once a project has more
 than three rows with nothing running, the first two stand and the rest fold
-away. A row that is unread never folds away, however old it is: it stands
+away. A row moved there by its × folds away at once, running or not, and
+stays there across a restart or a reload until the session is active again
+or is opened from the fold. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
 unread, all of them stand. One quiet line at the end of the project's list counts what is out of
 sight, such as `Earlier · 8`, with a chevron like every other fold: the
@@ -725,7 +730,7 @@ runs alone whatever the project follows. The + and
 New session start the harness's own way, or with agents and teams off the project's workflow, so
 nothing is asked of someone who never changes it. An in-Chord session is
 driven through the core in messages, as [sessions in Chord](../integrated.md)
-describes, and is a row like any other: it is listed, stopped with its ×,
+describes, and is a row like any other: it is listed, stopped from its menu,
 brought back after a restart and resumed the same way.
 
 A session's row has a menu, opened with a right click on the row, or with
