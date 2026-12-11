@@ -232,7 +232,8 @@ fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
 }
 
 fn main() {
-    let registry = chord_core::adapter::Registry::default();
+    let registry =
+        chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("serve") => {

@@ -12,7 +12,11 @@ import {
   filtering,
   isPicture,
   openAt,
+  leaveRange,
+  rangeSaid,
+  showDiff,
   showRange,
+  showRangeChanges,
   requestField,
   search,
   searchingLines,
@@ -73,6 +77,9 @@ const fake = {
   grepFail: null as string | null,
   grepTruncated: false,
   diffCalls: 0,
+  inRange: [] as { path: string; status: string; add: number; del: number; binary: boolean }[],
+  rangeCalls: [] as { method: string; range: unknown; file?: string }[],
+  rangeFail: null as string | null,
   fail: null as string | null,
   browserOpenCalls: [] as { url: string | null; owner: unknown }[],
 };
@@ -95,6 +102,15 @@ vi.mock("$lib/core", () => ({
     async gitDiff() {
       fake.diffCalls += 1;
       return fake.diff;
+    },
+    async gitRangeStatus(_root: string, range: unknown) {
+      fake.rangeCalls.push({ method: "status", range });
+      if (fake.rangeFail !== null) throw new Error(fake.rangeFail);
+      return fake.inRange;
+    },
+    async gitRangeDiff(_root: string, range: unknown, file: string) {
+      fake.rangeCalls.push({ method: "diff", range, file });
+      return { lines: [{ kind: "add", text: `+ ${file}`, old: null, new: 1 }], binary: false, truncated: false };
     },
     async gitContent() {
       return fake.content;
@@ -172,6 +188,9 @@ beforeEach(() => {
   ];
   fake.statusCalls = 0;
   fake.diffCalls = 0;
+  fake.inRange = [changed("src/export/csv.ts", "M", 42, 3), changed("src/export/download.ts", "A", 18, 0)];
+  fake.rangeCalls = [];
+  fake.rangeFail = null;
   fake.fail = null;
   fake.hits = [];
   fake.grepCalls = [];
@@ -597,6 +616,126 @@ describe("openBrowser", () => {
 
     expect(fake.browserOpenCalls).toEqual([]);
     expect(browser.showing).toBe(true);
+  });
+});
+
+describe("a range of commits", () => {
+  const BASE = { type: "base", branch: "main" } as const;
+  const COMMIT = { type: "commit", sha: "4e1a9c2b7d0f" } as const;
+
+  it("lists its files in place of the working tree's and opens the first as its diff", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    expect(files.range).toEqual(BASE);
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+    expect(files.selected).toBe("src/export/csv.ts");
+    expect(layout.mode).toBe("reviewing");
+    expect(effectiveView()).toBe("diff");
+    expect(views()).toEqual(["diff"]);
+    expect(files.diff?.lines[0].text).toBe("+ src/export/csv.ts");
+    expect(files.content).toBeNull();
+    expect(fake.rangeCalls).toEqual([
+      { method: "status", range: BASE },
+      { method: "diff", range: BASE, file: "src/export/csv.ts" },
+    ]);
+  });
+
+  it("says what it lists", () => {
+    expect(rangeSaid(BASE)).toBe("Changes against main");
+    expect(rangeSaid(COMMIT)).toBe("Commit 4e1a9c2");
+  });
+
+  it("against a branch is read again with the working tree, which does not take its place", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    fake.inRange = [changed("src/export/csv.ts")];
+    await refresh();
+    expect(files.changed.map((file) => file.path)).toContain("src/lib.rs");
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts"]);
+    expect(files.diff?.lines[0].text).toBe("+ src/export/csv.ts");
+    expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(2);
+  });
+
+  it("of a commit is not read again when the working tree moves", async () => {
+    await refresh();
+    await showRangeChanges(COMMIT);
+    await refresh();
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+    expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(1);
+  });
+
+  it("gives way to a lines search, and a range shown during one lists paths", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    setMode("lines");
+    await Promise.resolve();
+    expect(files.range).toBeNull();
+    expect(files.mode).toBe("lines");
+
+    await showRangeChanges(COMMIT);
+    expect(files.range).toEqual(COMMIT);
+    expect(files.mode).toBe("files");
+  });
+
+  it("drops the lines search's text when a range is shown during one", async () => {
+    await refresh();
+    fake.inRange = [changed("src/lib.rs")];
+    setMode("lines");
+    setQuery("fn main");
+    await showRangeChanges(COMMIT);
+    expect(files.mode).toBe("files");
+    expect(files.query).toBe("");
+    expect(filtering()).toBe(false);
+    expect(files.selected).toBe("src/lib.rs");
+  });
+
+  it("goes back to the working tree's changes, keeping a file they list too", async () => {
+    await refresh();
+    fake.inRange = [changed("src/lib.rs"), changed("src/export/csv.ts")];
+    await showRangeChanges(BASE);
+    expect(files.selected).toBe("src/lib.rs");
+    const diffs = fake.diffCalls;
+    await leaveRange();
+    expect(files.range).toBeNull();
+    expect(listed().map((file) => file.path)).toContain("src/lib.rs");
+    expect(files.selected).toBe("src/lib.rs");
+    expect(fake.diffCalls).toBe(diffs + 1);
+    expect(views()).toContain("content");
+
+    await showRangeChanges(COMMIT);
+    await select("src/export/csv.ts");
+    await leaveRange();
+    expect(files.selected).toBeNull();
+    expect(files.diff).toBeNull();
+  });
+
+  it("gives way to the scope, a file shown from elsewhere, and a new project", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    await setScope("all");
+    expect(files.range).toBeNull();
+
+    await showRangeChanges(BASE);
+    await showDiff("src/lib.rs", null);
+    expect(files.range).toBeNull();
+    expect(files.selected).toBe("src/lib.rs");
+
+    await showRangeChanges(BASE);
+    clear();
+    expect(files.range).toBeNull();
+    expect(files.inRange).toEqual([]);
+  });
+
+  it("says why it could not be read, and the way back clears that", async () => {
+    await refresh();
+    fake.rangeFail = "main is not a commit here";
+    await showRangeChanges(BASE);
+    expect(files.error).toContain("main is not a commit here");
+    expect(listed()).toEqual([]);
+    expect(files.selected).toBeNull();
+    await leaveRange();
+    expect(files.error).toBeNull();
+    expect(listed()).toHaveLength(3);
   });
 });
 

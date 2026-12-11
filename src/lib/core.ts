@@ -50,6 +50,16 @@ export interface HarnessCaps {
   goesBack: boolean;
   /** Going back in a conversation can put its files back as they were. */
   filesBack: boolean;
+  /** A conversation at rest can be forked from its end: a new session goes
+      on from everything said so far, and the original stays as it was. */
+  forks: boolean;
+  /** A conversation can also be forked from before a message of the
+      user's, where it can go back to. */
+  forksAtMessage: boolean;
+  /** What the user types in a terminal session of the harness to fork it
+      there, where it has such a command. Chord forks only the
+      conversations it runs. */
+  forkCommand: string | null;
   /** A conversation goes back, and goes on after a limit, by starting its
       run again from its record, and is held at the point until it does. */
   restartsOnGoingBack: boolean;
@@ -80,6 +90,10 @@ export interface HarnessCaps {
       keep. One that cannot compacts on its own, or through a command of its
       own where it lists one. */
   compactsWhenAsked: boolean;
+  /** Chord can ask a conversation to review code: the changes not
+      committed, the branch against a base, a commit, or by the user's
+      words. */
+  reviews: boolean;
   /** A run compacts at the context figure Chord gives it, and keeps its
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
@@ -178,6 +192,10 @@ export interface HarnessDescriptor {
       runs, with `{product}` for its name. Empty for a harness that runs no
       goals of its own. */
   goalCheck: string;
+  /** A goal it runs itself is found met by a check at the end of a turn,
+      which the thread draws as a check. False where it says only that the
+      goal is met, and for a harness that runs no goals of its own. */
+  goalMetChecked: boolean;
 }
 
 /** A permission mode of a harness, as the core describes it. */
@@ -238,6 +256,101 @@ export interface SetupCheck {
   install: { command: string | null; link: string };
 }
 
+/** What a harness runs, as the Setup tab's row shows it: the commands it
+    starts a session with, then the arguments a start adds, its checks and
+    sign-in commands, its hooks file and what its conversation sets in the
+    environment, where it has each. */
+export interface ManifestCommands {
+  conversation: string | null;
+  terminal: string;
+  resume: string | null;
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  prompt: string | null;
+  version: string | null;
+  signIn: string | null;
+  signInBrowser: string | null;
+  status: string | null;
+  hooksFile: string | null;
+  env: string | null;
+}
+
+/** A manifest an agent asked to save, checked by the core with the
+    settings' own loader: the file it goes to, its text whole and the hash
+    of it, which writing it gives back. */
+export interface ManifestChecked {
+  file: string;
+  /** The folder it is written in, and its whole path there. */
+  folder: string;
+  path: string;
+  text: string;
+  hash: string;
+  product: string;
+  binary: string;
+  commands: ManifestCommands;
+  /** The file a change replaces, as it is now. */
+  previous: {
+    text: string;
+    hash: string;
+    commands: ManifestCommands | null;
+    /** Whether its switch is on. */
+    on: boolean;
+  } | null;
+}
+
+/** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
+export interface ManifestHarness {
+  /** The file's name in the folder. */
+  file: string;
+  /** The harness's id, product and program, where the file reads. */
+  id?: string | null;
+  product?: string | null;
+  binary?: string | null;
+  /** The commands it runs, as the file gives them: a conversation in
+      Chord, a new terminal session and a resumed one, where it has each. */
+  conversation?: string | null;
+  terminal?: string | null;
+  resume?: string | null;
+  /** The arguments added to a start for a model, an effort, a mode and a
+      first prompt, without the program, where it has each. */
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  prompt?: string | null;
+  /** The command lines that read its version, sign in, sign in in a
+      browser and say whether it is signed in, where it has each. */
+  version?: string | null;
+  signIn?: string | null;
+  signInBrowser?: string | null;
+  status?: string | null;
+  /** The file inside a project its hooks are written to, where it has one. */
+  hooksFile?: string | null;
+  /** What its conversation sets in the environment, as `KEY=value`
+      entries, where it sets anything. */
+  env?: string | null;
+  /** The SHA-256 of the file as listed, which turning it on approves. */
+  hash?: string | null;
+  /** Whether its conversations run in Chord, and whether Chord hears its
+      turns end. */
+  integrated: boolean;
+  heard: boolean;
+  /** Whether the switch is on for the file as it is now. */
+  on: boolean;
+  /** Whether it was turned on and the file changed since. */
+  changed: boolean;
+  /** Whether the running core offers it. A switch that differs takes
+      effect when Chord starts again. */
+  running: boolean;
+  /** Where its program is on the PATH, for a file that reads. */
+  found?: string | null;
+  /** Where a program of its name is on the PATH when its version output does
+      not match the manifest's `version_pattern`: another program's. */
+  other?: string | null;
+  /** Why it adds no harness: it does not read, or its id is taken. */
+  error?: string | null;
+}
+
 /** What About shows and copies. */
 export interface AboutInfo {
   version: string;
@@ -249,6 +362,8 @@ export interface AboutInfo {
   commit: string | null;
   /** The system's version, as `27.2`, when it can be read. */
   osVersion: string | null;
+  /** This run of the app, the same for every call until it quits. */
+  run: string;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -337,6 +452,8 @@ export interface Workflow {
 }
 
 export interface SpawnOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -421,6 +538,8 @@ export interface Spawned {
     the events of an id it does not know yet and plays them once it does.
     A message's id is the caller's own, chosen before it sends. */
 export interface IntegratedStartOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -491,6 +610,19 @@ export interface IntegratedStartOptions {
       starter is in a team's run, the session joins it, and an agent the
       team lacks is not started. */
   joining?: Joining;
+  /** The new session forks the conversation of a running session at rest:
+      from before the message of the user's `message` names, or from its
+      end. The start answers once the fork is ready, and fails with the
+      harness's words where it refuses. */
+  fork?: ForkFrom;
+}
+
+/** What a fork goes on from: the running session, by the id its start
+    answered, and the message of the user's it forks before, or none for
+    the end of its conversation. */
+export interface ForkFrom {
+  run: string;
+  message?: string;
 }
 
 /** What a session started as an agent tells the core of who asked for it. */
@@ -673,7 +805,9 @@ export interface IntegratedPlanStep {
 /** One thing the agent asks. `multiple` when more than one option may be
     picked; `secret` when the answer is one not to show, such as a
     password, which no window is told; `other` when the user may answer in
-    words of their own rather than with an option. */
+    words of their own rather than with an option; `optional` when it may
+    be sent with no answer, as an empty list. A core that does not say
+    asks for every answer. */
 export interface IntegratedQuestion {
   header: string | null;
   question: string;
@@ -681,6 +815,7 @@ export interface IntegratedQuestion {
   multiple: boolean;
   secret: boolean;
   other: boolean;
+  optional?: boolean;
 }
 
 /** One window of an account's usage limits. `session` is the five hours
@@ -800,6 +935,9 @@ export type IntegratedEventBody =
       /** A command about the session's goal, drawn as a goal line rather
           than as a message of the user's. */
       goal?: boolean;
+      /** The computer that sent it, on its first event, or took it back,
+          on `withdrawn`, where one connected to the machine's daemon did. */
+      by?: By;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -903,6 +1041,9 @@ export type IntegratedEventBody =
           session change files. */
       readsOnly: boolean;
       choices: PermissionOffer[];
+      /** A web page an MCP server asks the user to open, the server being
+          `tool`: allowing it opens the page in the browser. */
+      page?: string;
     }
   /** Answered with `integratedReply`. */
   | {
@@ -925,6 +1066,9 @@ export type IntegratedEventBody =
       answers: (string[] | null)[] | null;
       message: string | null;
       inChat?: string;
+      /** The computer that answered, where one connected to the machine's
+          daemon did. */
+      by?: By;
     }
   /** The agent stopped waiting for that permission or question. */
   | { type: "withdrawn"; request: string }
@@ -991,6 +1135,13 @@ export type IntegratedEventBody =
   /** Compacting failed and the conversation is as it was, with why where
       the agent says. */
   | { type: "compactFailed"; error: string | null }
+  /** A review began, in the turn that just started: what is reviewed, in
+      the agent's words, such as "uncommitted changes" or the instructions
+      it was given. */
+  | { type: "reviewStarted"; target: string }
+  /** The review the agent wrote, just before its turn ends done. A review
+      that was stopped or failed has none. */
+  | { type: "reviewed"; review: string }
   /** How much of the context window the conversation takes, and how big
       the window is, in tokens, where the agent reports either. */
   | { type: "context"; used: number | null; size: number | null }
@@ -1024,6 +1175,18 @@ export type IntegratedEventBody =
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
+  /** Where signing in again to an MCP server the agent uses stands:
+      `needed` until the user signs in with `integratedSignIn`, then
+      `signingIn` while the page is out in the browser, and `done` or
+      `failed`, with the agent's words why. `login` is the command that
+      signs in from a terminal on the machine the agent runs on. */
+  | {
+      type: "mcpSignIn";
+      server: string;
+      state: "needed" | "signingIn" | "done" | "failed";
+      error?: string;
+      login?: string;
+    }
   /** Streamed pieces left out because the window or its connection fell
       behind; the whole that follows each holds all of it. */
   | { type: "skipped"; pieces: number }
@@ -1044,13 +1207,61 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; code: number | null; clean: boolean }
+  | { type: "ended"; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
       where only the conversation went back. Told on the session that goes
       on, after its `ready` where it was started again. */
-  | { type: "rewound"; message: string; conversation: boolean; files: string[] };
+  | { type: "rewound"; message: string; conversation: boolean; files: string[]; by?: By };
+
+/** A computer connected to a machine's daemon: the id its app keeps and
+    the computer's name. */
+export interface By {
+  client: string;
+  label: string;
+}
+
+/** A computer connected to a machine's daemon, and since when, in
+    milliseconds since the epoch. */
+export interface Present extends By {
+  since: number;
+}
+
+/** Which computers are connected to a machine, each time that changes. */
+export interface ClientsNews {
+  host: string;
+  clients: Present[];
+}
+
+/** What a window says of a session or terminal it starts on another
+    machine, for a window on another computer that did not start it. The
+    app fills in the project. */
+export interface About {
+  project?: string;
+  /** `integrated`, `terminal` for an agent in a terminal, or `shell`. */
+  kind: "integrated" | "terminal" | "shell";
+  agent?: HarnessId;
+  /** The conversation's id, where it is known at the start. */
+  id?: string | null;
+  token?: string;
+  startIn?: string | null;
+  model?: string | null;
+  account?: string | null;
+  /** For a shell, the conversation of the session it was opened beside. */
+  owner?: string | null;
+}
+
+/** A session or terminal a machine runs, with what its start said of it. */
+export interface RunningEntry {
+  id: string;
+  kind: "integrated" | "pty";
+  about: About | null;
+  startedBy?: By;
+  startedAt?: number;
+  /** For a session, its conversation once its agent said it. */
+  sessionId?: string | null;
+}
 
 /** An event with the session it belongs to. */
 export type IntegratedEvent = IntegratedEventBody & { id: string };
@@ -1342,6 +1553,19 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A computer carrying out a conductor's call on a machine put a question
+    to the user for it, or has it answered: the calling session waits on
+    the user there. */
+export interface ConductAsking {
+  id: string;
+  asking: boolean;
+  /** The client carrying the call out. */
+  conductor: string;
+  /** The token of the calling session. */
+  session: string | null;
+  host: string;
+}
+
 /** A call an agent made on one of the conductor's tools: what one session
     asks about the projects, the sessions, and the ones it starts. The
     window answers each one, by id, except a wait the agent gave up on.
@@ -1357,6 +1581,10 @@ export interface ConductRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the browser's tools: opening a tab,
@@ -1383,6 +1611,10 @@ export interface BrowserRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the settings tools: reading the
@@ -1391,13 +1623,17 @@ export interface BrowserRequest {
 export interface SettingsRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "settings" | "settings_change" | "theme_save" | "styles_write";
+  tool: "settings" | "settings_change" | "theme_save" | "styles_write" | "harness_save";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which machine waits. */
   cwd: string;
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A plugin as its manifest declares it, plus what is on and running. */
@@ -1757,6 +1993,8 @@ export interface ShellOptions {
   project: string;
   cols: number;
   rows: number;
+  /** What another computer's window needs to show it. */
+  about?: About;
 }
 
 /** Machines the window can offer: named in the user's ssh configuration,
@@ -1813,6 +2051,43 @@ export type RemoteState =
       ended: string[];
     };
 
+/** What an opening of a host heard of the daemon there, accepted or
+    refused, as `remote_daemon` says it. */
+export interface RemoteDaemon {
+  host: string;
+  /** The daemon's own build. */
+  version: string;
+  /** A newer build on the machine's disk, which the daemon there, busy
+      with sessions, has not stepped aside for; or null. */
+  waiting: string | null;
+  /** How the daemon was put there: `brew` for Homebrew, `script` for
+      anything else, null where it did not say. */
+  installed: "brew" | "script" | null;
+  /** The side to update where the two speak nothing in common: the
+      daemon, too old for this app, or this app, too old for it. */
+  refused: "daemon" | "app" | null;
+  /** What a daemon that refused runs, where a newer build waits. */
+  running: { integrated: number; ptys: number } | null;
+  /** Whether the opening asked for the daemon to be restarted. An app
+      from before it says nothing. */
+  restarted?: boolean;
+  /** When, in milliseconds since the epoch. */
+  at: number;
+}
+
+/** The size a terminal on a machine runs at, and the computer whose
+    window it is sized for. */
+export interface PtySize {
+  cols: number;
+  rows: number;
+  by: By;
+}
+
+/** A terminal on a machine was sized for a window, by its pty id. */
+export interface PtySized extends PtySize {
+  id: string;
+}
+
 /** The machine stopped a session or closed a terminal after its idle
     limit with no window attached. */
 export interface IdleStopped {
@@ -1847,6 +2122,38 @@ export interface ProjectInfo {
   /** Why `identity` is null when the project cannot sync across machines. */
   identityWhy?: ProjectIdentityWhy | null;
 }
+
+/** What a review looks at: the changes not committed, the branch against a
+    base branch, one commit, with its subject as the title the agent shows,
+    or whatever the user's words say. */
+export type ReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string; title?: string | null }
+  | { type: "custom"; instructions: string };
+
+/** What a repository offers to review against. */
+export interface ReviewTargets {
+  /** The branch checked out, null for a detached head or no repository. */
+  branch: string | null;
+  /** The default branch: the one the remote's HEAD names, else local main
+      or master; null where none. */
+  defaultBranch: string | null;
+  /** Local branches other than the current one, the default first, then by
+      newest commit; `ahead` is how many commits the current branch has that
+      the branch has not. */
+  branches: { name: string; ahead: number }[];
+  /** The current branch's recent commits, newest first, at most 50: the
+      full sha, the subject, and the commit time in seconds since the
+      epoch. */
+  commits: { sha: string; subject: string; time: number }[];
+}
+
+/** Changes the diff view shows in place of the working tree's: a
+    branch's merge base with the head against the working tree and index,
+    as `git diff <merge base>` reads them, or one commit's own, against its
+    first parent. */
+export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
 
 export interface ChangedFile {
   path: string;
@@ -2110,6 +2417,8 @@ export interface Run {
 export interface RunMember {
   token: string;
   agent: string;
+  /** The harness's id for the session, once known. */
+  session?: string | null;
 }
 
 /** A gate of a run: one of the team's, or one the lead added. */
@@ -2165,6 +2474,14 @@ export interface RunVerdict {
 export interface RunWaiver {
   gate: number;
   reason: string;
+  at: number;
+}
+
+/** The user's allowance of another round of a gate that waited for them,
+    on the plan, or in one folder of the change. */
+export interface RunAllowance {
+  gate: number;
+  folder: string | null;
   at: number;
 }
 
@@ -2236,10 +2553,20 @@ export interface RunGateState {
   /** How many times it asked for changes: to the plan, or to the change
       in the folder it asked most in, which is what its rounds count. */
   asks: number;
-  /** Whether it holds only where it asked as many times as its rounds,
-      on the plan or in every folder it holds in, so it waits for the
-      user, who waives it or sends the lead on. */
+  /** Whether it holds only where it asked as many times as its rounds
+      and the rounds the user allowed past them, on the plan or in every
+      folder it holds in, so it waits for the user, who allows another
+      round or waives it. */
   atLimit: boolean;
+  /** How many rounds the user allowed past its rounds: on the plan, or in
+      the folder it allowed most in. A core from before allowances sends
+      none. */
+  allowed?: number;
+  /** When the latest of the allowances that count in `allowed` was
+      given, null while none counts. A core from before sends none. */
+  allowedAt?: number | null;
+  /** The user's allowances of another round, the earliest first. */
+  allowances?: RunAllowance[];
   /** The line that says why it stands as it does. */
   reason: string;
   verdict: RunVerdict | null;
@@ -2252,7 +2579,7 @@ export interface RunGateState {
   /** How a gate on the change stands in each place it is judged in, how
       many times it asked for changes there, and whether it waits for the
       user there. */
-  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean }[];
+  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean; allowed?: number }[];
 }
 
 /** A team's run as the window reads it. */
@@ -2692,10 +3019,13 @@ export type ContinueCheck =
   | { kind: "noProject" }
   | { kind: "noHarness"; harness: string | null }
   | { kind: "cannotCarry"; harness: string }
+  | { kind: "notReadyHere"; harness: string }
   | { kind: "noAccount"; account: string }
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }
   | { kind: "acrossSystems"; from: CarryPlatform; to: CarryPlatform }
+  /** The agent's word on placing the conversation here, read once it came. */
+  | { kind: "placing"; harness: string }
   | {
       kind: "workGoes";
       into: ContinueDestination;
@@ -3216,6 +3546,21 @@ export interface SessionStoreData {
   /** Each conversation's goal, by conversation id. The core alone writes
       them, through the goal requests. */
   goals?: Record<string, SessionGoal>;
+  /** The checks of each conversation's goals, by conversation. Absent from
+      a core that keeps none. */
+  goalChecks?: Record<string, SessionGoalCheck[]>;
+  /** Where each conversation forked in Chord was forked from, by its id.
+      The core alone writes them, as a fork starts. */
+  forks?: Record<string, SessionFork>;
+}
+
+/** Where a conversation was forked from: the conversation it goes on
+    from, when, in milliseconds since the epoch, and the message of the
+    user's it was forked before, absent for the end. */
+export interface SessionFork {
+  from: string;
+  at: number;
+  message?: string;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which
@@ -3250,11 +3595,35 @@ export interface SessionGoal {
   /** The tries in a row since the user last wrote, each a time it was
       found not met and work went on. It stops after five. */
   tries: number;
+  /** What ran Chord's judge for its latest check, where it ran one: the
+      model, as its harness names it, and the harness. */
+  judge?: { model: string; harness: string };
   /** Paused by the user: the running turn finishes and no more goal turns
       start until Resume. */
   paused: boolean;
   setAt: number;
   updatedAt: number;
+}
+
+/** A check of a goal as the core keeps it: the setting it checked and
+    which check of it it was; when, in seconds and, where known,
+    milliseconds since the epoch; whether it found the goal met, or why
+    not; who ran the goal then; its tries in a row once work went on after
+    it; the text the turn it judged ended with, or the agent's message
+    holding it; and the line Chord sent after it, by its id, with the line
+    itself kept for the latest checks. */
+export interface SessionGoalCheck {
+  generation: string;
+  n?: number;
+  at: number;
+  ms?: number;
+  met: boolean;
+  reason?: string;
+  engine: GoalEngine;
+  tries: number;
+  after?: string;
+  line?: string;
+  sent?: string;
 }
 
 /** The conversation a goal request is about: the project it runs in, which
@@ -3388,6 +3757,28 @@ export interface Core {
       sent anywhere and no agent is asked anything. Fresh reads the login
       shell again first, so a program installed since launch is found. */
   setupChecks(fresh?: boolean): Promise<Setup>;
+  /** The harness files in `~/.chord/harnesses` on this machine. */
+  manifestHarnesses(): Promise<ManifestHarness[]>;
+  /** Turns the harness in `file` on or off from the next start. Turning it
+      on approves the file with the `hash` it was listed with, and fails
+      when the file no longer has it. */
+  manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
+  /** The harnesses folder's path, made first where it is missing. */
+  manifestFolder(): Promise<string>;
+  /** Checks a manifest an agent asked to save, as its keys: a new file,
+      or a change to the file `replaces` names. Fails with the reason it
+      will not do. */
+  manifestCheck(
+    fields: Record<string, unknown>,
+    replaces: string | null,
+    today: string,
+  ): Promise<ManifestChecked>;
+  /** Writes a checked manifest, off: a new file, or a change over the file
+      whose hash is `previous`. */
+  manifestWrite(file: string, text: string, hash: string, previous: string | null): Promise<void>;
+  /** Takes back a manifest written as `hash`: removes it, or puts back
+      `previous`, the text it had. */
+  manifestUndo(file: string, hash: string, previous: string | null): Promise<void>;
   /** The welcome is gone through: the main window takes its place, with a
       cross-fade when motion is true. With `answered`, the account's ask in
       it is noted as answered and is not asked again. */
@@ -3499,6 +3890,15 @@ export interface Core {
       summary should keep where the agent takes that. Resolves once asked;
       `compacting` and `compacted` follow. */
   integratedCompact(id: string, instructions?: string): Promise<void>;
+  /** Asks the agent to review code. Resolves once sent, and rejects with
+      the core's words when it is refused, as while a turn runs; the review
+      then comes as a turn of its own, with `reviewStarted` and, once done,
+      `reviewed`. */
+  integratedReview(id: string, target: ReviewTarget): Promise<void>;
+  /** Starts signing in again to the MCP server named, for an agent that
+      signs in to its servers itself: resolves with the page the user signs
+      in on, for the window to open; `mcpSignIn` tells how it ends. */
+  integratedSignIn(id: string, server: string): Promise<string>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(
@@ -3606,7 +4006,14 @@ export interface Core {
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   write(id: string, data: string): Promise<void>;
-  resize(id: string, cols: number, rows: number): Promise<void>;
+  /** Tells a pty the size its terminal is drawn at. `active` says it was
+      typed in or clicked here, which on a machine other computers reach
+      makes this the window the pty is sized for; a size only measured is
+      kept and used where no other window set one. Answers the size the
+      pty runs at on such a machine, and null elsewhere. */
+  resize(id: string, cols: number, rows: number, active?: boolean): Promise<PtySize | null>;
+  /** A terminal on a machine was sized for one window: by its pty id. */
+  onPtySized(handler: (sized: PtySized) => void): Promise<() => void>;
   kill(id: string): Promise<void>;
   /** Where the process is working now. Null when the OS will not say. */
   ptyCwd(id: string): Promise<string | null>;
@@ -3729,6 +4136,10 @@ export interface Core {
       is what the window showed of the run; the waiver is refused when the
       plan or a change the gate judges moved on from it. */
   runWaive(project: string, token: string, gate: number, reason: string, seen: RunSeen): Promise<RunWaiver>;
+  /** Allows another round of a gate of the run the session `token` is
+      in, in every place it waits for the user in, for `seen`, what the
+      window showed of the run. */
+  runAllowRound(project: string, token: string, gate: number, seen: RunSeen): Promise<RunAllowance[]>;
   /** Something was written to a team's run that can change how its gates
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
@@ -3816,6 +4227,13 @@ export interface Core {
   onConductCancel(
     handler: (request: ConductCancel) => void,
   ): Promise<() => void>;
+  /** Tells the other computers on the call's machine that a conductor's
+      call this window carries out put a question to the user, or has it
+      answered. Nothing for a call on this computer's own core. */
+  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+  /** Another computer carrying out a conductor's call put a question to
+      the user for it, or has it answered. */
+  onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;
   /** The window's one answer to a conductor call: the text the agent
       reads, or the reason it could not be done. The directory the call
       came from says which machine waits for it. */
@@ -4199,6 +4617,8 @@ export interface Core {
   hookUninstall(project: string, accounts: AccountDirs[]): Promise<HookStatus>;
 
   gitStatus(root: string): Promise<ChangedFile[]>;
+  /** The branches and recent commits a review can look at. */
+  gitReviewTargets(root: string): Promise<ReviewTargets>;
   gitFiles(root: string): Promise<string[]>;
   /** Lines matching a query, in the changed files or in every file listed. */
   gitGrep(
@@ -4207,6 +4627,10 @@ export interface Core {
     scope: "changed" | "all",
   ): Promise<GrepResult>;
   gitDiff(root: string, file: string): Promise<FileDiff>;
+  /** The files a range of commits changed, counted as `gitStatus` counts. */
+  gitRangeStatus(root: string, range: GitRange): Promise<ChangedFile[]>;
+  /** One file's changes across a range of commits. */
+  gitRangeDiff(root: string, range: GitRange, file: string): Promise<FileDiff>;
   gitContent(root: string, file: string): Promise<FileContent>;
   /** Starts watching a worktree, replacing whatever was watched before. */
   gitWatch(root: string): Promise<void>;
@@ -4265,6 +4689,8 @@ export interface Core {
   leaveHeard(generation: number): Promise<void>;
   /** The user's answer: close the window, or quit, after all. */
   leaveConfirmed(kind: "window" | "quit"): Promise<void>;
+  /** The app begins to end with sessions running, which it stops next. */
+  onAppEnding(handler: () => void): Promise<() => void>;
   /** An item of the app's own File menu was chosen, by its action. */
   onMenuAction(handler: (action: string) => void): Promise<() => void>;
   /** The chord table, for the menu items that do what an action does to
@@ -4291,6 +4717,18 @@ export interface Core {
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
+  /** Starts the daemon on a host again on the newer build the machine
+      has: every session and terminal there stops, and the window hears
+      the host lost and back. */
+  remoteRestart(host: string): Promise<void>;
+  /** Asks the daemon on a connected host to step aside for the newer
+      build there, where it runs nothing. Says whether it did. */
+  remoteRetire(host: string): Promise<boolean>;
+  /** What the latest opening of each host heard of its daemon this run,
+      for a window that starts later. */
+  remoteDaemons(): Promise<RemoteDaemon[]>;
+  /** What each opening of a host heard of its daemon. */
+  onRemoteDaemon(handler: (seen: RemoteDaemon) => void): Promise<() => void>;
   /** Where each host that is not connected stands, as `remote_state`
       last said, for a window that starts while one is away. */
   remoteStates(): Promise<RemoteState[]>;
@@ -4301,6 +4739,16 @@ export interface Core {
   /** A remote terminal's bytes jumped past the earlier ones, which the
       machine no longer keeps: by the pty's id. */
   onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
+  /** Every session and terminal a connected machine runs, with what its
+      start said of it; none for a machine not connected. */
+  remoteRunning(host: string): Promise<RunningEntry[]>;
+  /** This app as a client of the machines it reaches. */
+  remoteClient(): Promise<By>;
+  /** A session or terminal started on a connected machine, by any
+      computer. */
+  onStarted(handler: (entry: RunningEntry) => void): Promise<() => void>;
+  /** Which computers are connected to a machine, each time that changes. */
+  onClients(handler: (news: ClientsNews) => void): Promise<() => void>;
 }
 
 /**
@@ -4327,6 +4775,14 @@ const tauriCore: Core = {
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
+  manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
+  manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
+  manifestFolder: () => invoke<string>("manifest_folder"),
+  manifestCheck: (fields, replaces, today) =>
+    invoke<ManifestChecked>("manifest_check", { fields, replaces, today }),
+  manifestWrite: (file, text, hash, previous) =>
+    invoke<void>("manifest_write", { file, text, hash, previous }),
+  manifestUndo: (file, hash, previous) => invoke<void>("manifest_undo", { file, hash, previous }),
   welcomeContinue: (motion, answered) =>
     invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),
   welcomeShow: () => invoke("welcome_show"),
@@ -4431,6 +4887,8 @@ const tauriCore: Core = {
   integratedStopCommand: (id, command) => invoke<void>("integrated_stop_command", { id, command }),
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
+  integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
+  integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
       id,
@@ -4478,7 +4936,11 @@ const tauriCore: Core = {
   },
 
   write: (id, data) => invoke("pty_write", { id, data }),
-  resize: (id, cols, rows) => invoke("pty_resize", { id, cols, rows }),
+  resize: (id, cols, rows, active = false) =>
+    invoke<PtySize | null>("pty_resize", { id, cols, rows, active }),
+  async onPtySized(handler) {
+    return listen<PtySized>("pty_sized", (event) => handler(event.payload));
+  },
   kill: (id) => invoke("pty_kill", { id }),
   ptyCwd: (id) => invoke<string | null>("pty_cwd", { id }),
   ptyProcesses: (id) => invoke<Process[]>("pty_processes", { id }),
@@ -4600,6 +5062,8 @@ const tauriCore: Core = {
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
   runWaive: (project, token, gate, reason, seen) =>
     invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
+  runAllowRound: (project, token, gate, seen) =>
+    invoke<RunAllowance[]>("run_allow_round", { project, token, gate, seen }),
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },
@@ -4659,6 +5123,13 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
+  conductAsking: (id, cwd, asking) =>
+    invoke<void>("conduct_asking", { id, cwd, asking }),
+  async onConductAsking(handler) {
+    return listen<ConductAsking>("conduct_asking", (event) =>
+      handler(event.payload),
+    );
+  },
   async onBrowserRequest(handler) {
     return listen<BrowserRequest>("browser_request", (event) =>
       handler(event.payload),
@@ -4877,10 +5348,13 @@ const tauriCore: Core = {
     invoke<HookStatus>("hook_uninstall", { project, accounts }),
 
   gitStatus: (root) => invoke<ChangedFile[]>("git_status", { root }),
+  gitReviewTargets: (root) => invoke<ReviewTargets>("git_review_targets", { root }),
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
   gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),
+  gitRangeStatus: (root, range) => invoke<ChangedFile[]>("git_range_status", { root, range }),
+  gitRangeDiff: (root, range, file) => invoke<FileDiff>("git_range_diff", { root, range, file }),
   gitContent: (root, file) =>
     invoke<FileContent>("git_content", { root, file }),
   gitWatch: (root) => invoke("git_watch", { root }),
@@ -4913,6 +5387,9 @@ const tauriCore: Core = {
   },
   leaveHeard: (generation) => invoke("leave_heard", { generation }),
   leaveConfirmed: (kind) => invoke("leave_confirmed", { kind }),
+  async onAppEnding(handler) {
+    return listen("app_ending", () => handler());
+  },
   async onMenuAction(handler) {
     return listen<string>("menu_action", (event) => handler(event.payload));
   },
@@ -4930,6 +5407,12 @@ const tauriCore: Core = {
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteRestart: (host) => invoke<void>("remote_restart", { host }),
+  remoteRetire: (host) => invoke<boolean>("remote_retire", { host }),
+  remoteDaemons: () => invoke<RemoteDaemon[]>("remote_daemons"),
+  async onRemoteDaemon(handler) {
+    return listen<RemoteDaemon>("remote_daemon", (event) => handler(event.payload));
+  },
   remoteStates: () => invoke<RemoteState[]>("remote_states"),
   async onRemoteState(handler) {
     return listen<RemoteState>("remote_state", (event) => handler(event.payload));
@@ -4939,6 +5422,14 @@ const tauriCore: Core = {
   },
   async onPtyTruncated(handler) {
     return listen<{ id: string }>("pty_truncated", (event) => handler(event.payload.id));
+  },
+  remoteRunning: (host) => invoke<RunningEntry[]>("remote_running", { host }),
+  remoteClient: () => invoke<By>("remote_client"),
+  async onStarted(handler) {
+    return listen<RunningEntry>("started", (event) => handler(event.payload));
+  },
+  async onClients(handler) {
+    return listen<ClientsNews>("clients", (event) => handler(event.payload));
   },
 };
 
@@ -4953,11 +5444,29 @@ const detachedCore: Core = {
   async setupChecks() {
     return { checks: [], fromLoginShell: false };
   },
+  async manifestHarnesses() {
+    return [];
+  },
+  async manifestHarnessSet() {
+    throw new Error("no core to turn the harness on with");
+  },
+  async manifestFolder() {
+    throw new Error("no core to show the folder with");
+  },
+  async manifestCheck() {
+    throw new Error("no core to check the manifest with");
+  },
+  async manifestWrite() {
+    throw new Error("no core to write the manifest with");
+  },
+  async manifestUndo() {
+    throw new Error("no core to take the manifest back with");
+  },
   async welcomeContinue() {},
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
   },
   async pickProject() {
     return null;
@@ -5031,6 +5540,12 @@ const detachedCore: Core = {
   },
   async integratedStopCommand() {},
   async integratedCompact() {},
+  async integratedReview() {
+    throw new Error("not connected to Chord's core");
+  },
+  async integratedSignIn() {
+    throw new Error("not connected to Chord's core");
+  },
   async integratedAnswer() {},
   async integratedReply() {},
   async integratedConfigure() {
@@ -5077,7 +5592,12 @@ const detachedCore: Core = {
     return () => {};
   },
   async write() {},
-  async resize() {},
+  async resize() {
+    return null;
+  },
+  async onPtySized() {
+    return () => {};
+  },
   async kill() {},
   async ptyProcesses() {
     return [];
@@ -5190,6 +5710,9 @@ const detachedCore: Core = {
   async runWaive() {
     throw new Error("not connected to Chord's core");
   },
+  async runAllowRound() {
+    throw new Error("not connected to Chord's core");
+  },
   async onRunChanged() {
     return () => {};
   },
@@ -5253,6 +5776,10 @@ const detachedCore: Core = {
     return () => {};
   },
   async conductAnswer() {},
+  async conductAsking() {},
+  async onConductAsking() {
+    return () => {};
+  },
   async onBrowserRequest() {
     return () => {};
   },
@@ -5578,6 +6105,9 @@ const detachedCore: Core = {
   async gitStatus() {
     return [];
   },
+  async gitReviewTargets() {
+    return { branch: null, defaultBranch: null, branches: [], commits: [] };
+  },
   async gitFiles() {
     return [];
   },
@@ -5585,6 +6115,12 @@ const detachedCore: Core = {
     return { hits: [], truncated: false };
   },
   async gitDiff() {
+    return { lines: [], binary: false, truncated: false };
+  },
+  async gitRangeStatus() {
+    return [];
+  },
+  async gitRangeDiff() {
     return { lines: [], binary: false, truncated: false };
   },
   async gitContent() {
@@ -5620,6 +6156,9 @@ const detachedCore: Core = {
   },
   async leaveHeard() {},
   async leaveConfirmed() {},
+  async onAppEnding() {
+    return () => {};
+  },
   async onMenuAction() {
     return () => {};
   },
@@ -5642,6 +6181,16 @@ const detachedCore: Core = {
   async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
+  async remoteRestart() {},
+  async remoteRetire() {
+    return false;
+  },
+  async remoteDaemons() {
+    return [];
+  },
+  async onRemoteDaemon() {
+    return () => {};
+  },
   async remoteStates() {
     return [];
   },
@@ -5652,6 +6201,18 @@ const detachedCore: Core = {
     return () => {};
   },
   async onPtyTruncated() {
+    return () => {};
+  },
+  async remoteRunning() {
+    return [];
+  },
+  async remoteClient() {
+    return { client: "", label: "" };
+  },
+  async onStarted() {
+    return () => {};
+  },
+  async onClients() {
     return () => {};
   },
 };

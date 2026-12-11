@@ -95,6 +95,7 @@ beforeEach(async () => {
       fake.run(id, command, text, offered),
     integratedStopCommand: async (id: string, command: string) => fake.stopCommand(id, command),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    conductAsking: async () => {},
     conductAnswer: async (id: string, _cwd: string, content: string | null, error: string | null) => {
       answers.push({ id, content, error });
     },

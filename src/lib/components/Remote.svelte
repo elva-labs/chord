@@ -2,7 +2,9 @@
   import { onMount, tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
-  import { browse, choose, closeRemote, connect, pair, parentOf, pathOn, remote } from "$lib/remote.svelte";
+  import { browse, choose, closeRemote, connect, machineName, pair, parentOf, pathOn, remote } from "$lib/remote.svelte";
+  import { machines, updateCommands } from "$lib/machines.svelte";
+  import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
    * Reaching a machine. Over the workbench like the settings, and closed the
@@ -44,6 +46,23 @@
   );
 
   let up = $derived(remote.listing === null ? null : parentOf(remote.listing.path));
+
+  /** When the latest Connect began. */
+  let tried = $state(0);
+  $effect(() => {
+    if (remote.busy) untrack(() => (tried = Date.now()));
+  });
+
+  /** A machine whose Chord is too old for this app, with nothing newer
+      there, as its daemon said while Connect tried it: the command to run
+      there stands in place of the error. */
+  let tooOld = $derived(
+    remote.error === null
+      ? null
+      : (Object.values(machines.heard)
+          .filter((heard) => heard.refused === "daemon" && heard.waiting === null && heard.at >= tried - 1_000)
+          .sort((a, b) => b.at - a.at)[0] ?? null),
+  );
 
   /** The folders are one stop, walked with the arrows. Going into one by
       keyboard keeps the keyboard in the list, on the first of the next. */
@@ -200,7 +219,15 @@
         </div>
       {/if}
 
-      {#if remote.error !== null}
+      {#if tooOld !== null}
+        {@const name = machineName(tooOld.host)}
+        <div class="old" data-testid="remote-too-old">
+          <p class="error">
+            {name} has Chord {tooOld.version}, too old for this app. Run this on {name} to update it, then Connect again:
+          </p>
+          <UpdateCommand commands={updateCommands(tooOld.host)} />
+        </div>
+      {:else if remote.error !== null}
         <p class="error" data-testid="remote-error">{remote.error}</p>
       {/if}
     </div>
@@ -429,5 +456,11 @@
     font-size: 12px;
     line-height: 1.5;
     color: var(--del);
+  }
+
+  .old {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
   }
 </style>

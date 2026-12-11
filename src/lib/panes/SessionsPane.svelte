@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { othersNamed, waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -29,6 +30,7 @@
     ownerSettled,
   } from "$lib/editor.svelte";
   import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
+  import { fork, forkGlyphTitle, forkOffer, isFork } from "$lib/forks.svelte";
   import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
@@ -113,10 +115,12 @@
     disconnect,
     machineName,
     offFor,
+    offTurns,
     offWord,
     reachOf,
     stopLine,
     tryNow,
+    updateNote,
   } from "$lib/reconnect.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
@@ -151,7 +155,7 @@
   import { tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
-  import { linkOf } from "$lib/integrated.svelte";
+  import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
@@ -174,6 +178,7 @@
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
+  import { reviewingSaid } from "$lib/review";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -602,6 +607,13 @@
     ];
   }
 
+  /** The other computers connected to a project's machine, as a sentence
+      names them: null for a project here, or with nobody else there. */
+  function alsoHereOn(path: string): string | null {
+    const host = hostOf(path);
+    return host === null ? null : othersNamed(host);
+  }
+
   /** Whether the project's menu offers filing it under Inactive: only a
       project in the list that nothing running or waiting holds there. The
       orchestrator folder is listed by its own rule and is never filed. */
@@ -702,6 +714,20 @@
                   : "Stop it, and go on with the same conversation in the agent's own terminal",
               disabled: false,
               run: () => void reopenAsking(session, other),
+            },
+          ]),
+      ...(forkOffer(session.key) === null
+        ? []
+        : [
+            {
+              id: "session-menu-fork",
+              label: "Fork",
+              title: forkOffer(session.key)!.title,
+              ...(forkOffer(session.key)!.why === null ? {} : { detail: forkOffer(session.key)!.why! }),
+              disabled: !forkOffer(session.key)!.can,
+              run: () => {
+                if (fork(session.key) !== null) focusPane("agent");
+              },
             },
           ]),
       ...(wentOnNow === null
@@ -2112,7 +2138,12 @@
   {@const chatSaid = isChat(session) && session.note === null && news.length === 0 ? chatLine(session) : null}
   <!-- The chat that started a session drawn in its own project. -->
   {@const byChat = chatOf(session)}
-  {@const line = folded
+  <!-- A call of its that another computer carries out waits on the user
+       there, which says so in place of its note. -->
+  {@const there = waitsThere(session.token)}
+  {@const line = there !== null
+    ? `Waiting for you on ${there}`
+    : folded
     ? startedWords(kids)
     : (session.note ??
       chatSaid ??
@@ -2152,7 +2183,10 @@
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
   {@const off = offFor(session.project)}
-  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
+  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
+  <!-- A review running, and what it reviews. -->
+  {@const reviewNow = reviewingOf(session.key)}
+  {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2171,7 +2205,8 @@
         step !== null ||
         line !== null ||
         marks.length > 0 ||
-        goalSaid !== null}
+        goalSaid !== null ||
+        reviewSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2192,6 +2227,9 @@
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first">
+        {#if isFork(session)}
+          <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
+        {/if}
         <span
           class="label"
           class:strong={session.status !== "dormant"}
@@ -2209,7 +2247,7 @@
       {#if off !== null}
         <span class="second">
           <span class="note" data-testid="session-off"
-            ><OffWord turning={off === "reconnecting"} text={offWord(off)} /></span
+            ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
       {:else if away !== null}
@@ -2221,10 +2259,12 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
-      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null}
+      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
           {#if goalSaid !== null}
             <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
+          {:else if reviewSaid !== null}
+            <span class="note" title={reviewSaid} data-testid="session-review">{reviewSaid}</span>
           {:else if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
@@ -2234,19 +2274,22 @@
           {:else}
           <span
             class="note"
-            class:asking={owned
+            class:asking={there !== null ||
+              (owned
               ? session.needs === "permission"
               : chatSaid !== null
                 ? chatStarted(session).some(isAsking)
                 : subsSaid !== null
                 ? drawnSubs.some((one) => one.state === "asking")
-                : kids.some(isAsking)}
+                : kids.some(isAsking))}
             class:first-say={news.length > 0}
             class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
               : line}
-            data-testid={owned
+            data-testid={there !== null
+              ? "session-waits-there"
+              : owned
               ? "session-note"
               : resumesSaid
                 ? "session-resumes"
@@ -2387,10 +2430,12 @@
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
           disabled={item.disabled}
+          class:told={item.detail !== undefined}
           title={item.title}
           data-testid={item.id}
         >
           <span>{item.label}</span>
+          {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
       {/each}
     </div>
@@ -2675,6 +2720,12 @@
       role="menu"
       data-testid="project-menu"
     >
+      {#if alsoHereOn(path) !== null}
+        {@const alsoHere = alsoHereOn(path)}
+        <!-- The one place that says another computer is connected. -->
+        <p class="who-here" data-testid="project-menu-also"><span class="pc"></span>Also connected from {alsoHere}</p>
+        <div class="separator" role="separator"></div>
+      {/if}
       {#each projectItems as item, index (item.id)}
         {#if item.syncRow}
           {@const syncState = projectSyncMenuState(path)}
@@ -3991,12 +4042,39 @@
     cursor: default;
   }
 
-  .project-menu button.told {
+  .project-menu button.told,
+  .session-menu button.told {
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
   }
 
+  /* Another computer on the project's machine, said quietly at the menu's
+     top, with the dot a connected computer wears. */
+  .project-menu .who-here {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    padding: 5px 12px 4px;
+    font-size: var(--label-size);
+    color: var(--ink-3);
+  }
+
+  .project-menu .who-here .pc {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--add);
+  }
+
+  .session-menu button.told {
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .session-menu .detail,
   .project-menu .detail {
     max-width: 260px;
     font-size: var(--label-size);
@@ -4112,6 +4190,16 @@
   .first .label,
   .second .note {
     flex: 1;
+  }
+
+  /* A fork's glyph, one icon's width before its name. */
+  .fork-glyph {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    margin-right: 4px;
+    color: var(--ink-3);
   }
 
   /* The chat a session drawn in its project was started by: a small

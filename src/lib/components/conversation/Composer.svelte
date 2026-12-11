@@ -8,6 +8,7 @@
   import {
     agentEffort,
     compact,
+    review,
     configure,
     follow,
     goOnIfCold,
@@ -67,6 +68,7 @@
   import { pieces } from "$lib/completion";
   import {
     asksToCompact,
+    asksToReview,
     complete,
     goesAsCommand,
     named,
@@ -101,6 +103,9 @@
   import { profileOf } from "$lib/codexProfiles.svelte";
   import ChoiceMenu from "../ChoiceMenu.svelte";
   import CompletionMenu, { rowId } from "./CompletionMenu.svelte";
+  import ReviewPicker from "./ReviewPicker.svelte";
+  import { customTarget } from "$lib/review";
+  import type { ReviewTarget } from "$lib/core";
   import Icon from "./Icon.svelte";
   import Plain from "./Plain.svelte";
   import { shown } from "$lib/unseen";
@@ -142,6 +147,11 @@
    * typed. Escape puts the menu away and stops nothing. A message that is
    * the compact command asks the agent to compact, for an agent Chord can
    * ask; another agent's own compact command goes to it as any command.
+   * For an agent Chord can ask to review code, the review command, taken
+   * from the menu or sent alone, opens the picker of what to review in the
+   * menu's place, and Escape there goes back to the commands; sent with
+   * words after it, it reviews by those words. The plus offers the same
+   * picker.
    *
    * An `@` typed at the start or after a space opens the project's files in
    * the same menu: what changed first, then the top of the project, and,
@@ -237,6 +247,8 @@
     /** Its machine is out of reach: why it takes no message, in place of
         its prompt. */
     offLine?: string | null;
+    /** The session is a fork on its way: it takes nothing until it is. */
+    forking?: boolean;
   }
 
   let {
@@ -264,6 +276,7 @@
     backable = false,
     goal = null,
     offLine = null,
+    forking = false,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -272,6 +285,8 @@
   let leads = $derived(runs.of[sessionKey] != null && runs.of[sessionKey]?.run.lead === byKey(sessionKey)?.token);
   let back = $derived(backOf(sessionKey));
   let backChoices = $derived(back.phase === "choices" ? choicesOf(sessionKey) : []);
+  /** One of the choices forks a new session from before the message. */
+  let backForks = $derived(backChoices.some((choice) => choice.way === "fork"));
   let backId = $derived(`back-${sessionKey.replace(/[^\w-]/g, "_")}`);
   let backRow = $derived(back.rows[back.marked]);
   /** How long a second Escape has to come to make a pair with the first. */
@@ -343,7 +358,8 @@
 
   /** What the list holds, for a screen reader, as it opens and turns. */
   let backAnnounced = $derived.by(() => {
-    if (back.phase === "choices") return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back`;
+    if (back.phase === "choices")
+      return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back${backForks ? " or fork" : ""}`;
     if (back.reading) return "Reading where the conversation can go back to";
     if (back.rows.length === 0) return back.why ?? "";
     return `${back.rows.length === 1 ? "One message" : `${back.rows.length} messages`} to go back to before`;
@@ -440,6 +456,10 @@
       a new word marks its best match. */
   let marked = $state({ query: "", index: 0 });
 
+  /** The picker of what to review, while it is open, and what opened it:
+      the review command, or the plus. */
+  let reviewing = $state<"slash" | "plus" | null>(null);
+
   /** Chord's own `/goal`, in place of any the agent lists. */
   const GOAL_COMMAND: IntegratedCommand = {
     name: "goal",
@@ -457,7 +477,9 @@
   /** A slash opens the menu: the agent lists commands, or Chord's `/goal`
       is offered. */
   let menus = $derived(slash || goal !== null);
-  let word = $derived(menus && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
+  let word = $derived(
+    menus && focused && reviewing === null && dismissed !== link.draft ? slashWord(link.draft, caret) : null,
+  );
   let groups = $derived(
     word === null || (slash && conversation.ready === null) ? [] : slashGroups(commands, word.query),
   );
@@ -679,12 +701,59 @@
   function completeAt(index: number) {
     const command = matches[index]?.item;
     if (command === undefined || word === null) return;
+    if (asksToReview(command.name, harness)) {
+      openReview("slash");
+      return;
+    }
     const done = complete(link.draft, word, command.name);
     link.draft = done.text;
     caret = done.caret;
     void tick().then(() => {
       field?.focus();
       field?.setSelectionRange(done.caret, done.caret);
+    });
+  }
+
+  /** Opens the picker of what to review. From the review command, the
+      message is the command alone while it is open. */
+  function openReview(from: "slash" | "plus") {
+    menu = null;
+    link.reviewError = null;
+    if (from === "slash") link.draft = "/review";
+    reviewing = from;
+  }
+
+  /** Puts the picker away and gives the keyboard back to the field: from
+      the review command, on Escape, back to the commands with the command
+      still written. */
+  function closeReview(back: boolean) {
+    const from = reviewing;
+    reviewing = null;
+    const at = from === "slash" && back ? link.draft.length : null;
+    if (at !== null) dismissed = null;
+    void tick().then(() => {
+      field?.focus();
+      if (at !== null) {
+        field?.setSelectionRange(at, at);
+        caret = at;
+      }
+    });
+  }
+
+  /** Asks the agent to review the target picked. The review command goes
+      from the field, and comes back if the review could not be asked for. */
+  function startReview(target: ReviewTarget) {
+    const from = reviewing;
+    reviewing = null;
+    const typed = link.draft;
+    const held = link;
+    if (from === "slash") link.draft = "";
+    void tick().then(() => {
+      grow();
+      field?.focus();
+    });
+    void review(sessionKey, target).then((done) => {
+      if (!done && from === "slash" && held.draft === "") held.draft = typed;
     });
   }
 
@@ -869,6 +938,15 @@
     digit = null;
     const asked =
       slash && link.images.length === 0 && link.files.length === 0 ? named(link.draft, commands) : null;
+    if (asked !== null && asksToReview(asked.command.name, harness)) {
+      const target = customTarget(asked.rest);
+      if (target === null) openReview("slash");
+      else {
+        reviewing = "slash";
+        startReview(target);
+      }
+      return false;
+    }
     if (asked !== null && asksToCompact(asked.command.name, harness)) {
       // The words come back if the compaction could not be asked for.
       const typed = link.draft;
@@ -1460,13 +1538,15 @@
   /** What the plus offers: the settings the agent and the session take that
       are not shown. */
   let more = $derived.by(() => {
-    const list: { value: Setting | "goal"; name: string; about: string }[] = [];
+    const list: { value: Setting | "goal" | "review"; name: string; about: string }[] = [];
     if (workflow === null && !showAgent && switches.agents)
       list.push({ value: "agent", name: "Agent", about: "Who the session works as" });
     if (modes.length > 0 && mode !== null && !showMode)
       list.push({ value: "mode", name: "Mode", about: "What the session may do without asking" });
     if (goal !== null && !goal.has)
       list.push({ value: "goal", name: "Goal", about: `One thing ${agent} keeps working on across turns` });
+    if (capsOf(harness).reviews)
+      list.push({ value: "review", name: "Review", about: `${agent} reviews changes, a branch or a commit` });
     if (choosable && !showWorkflow && working === null && !switches.agents)
       list.push({ value: "workflow", name: "Workflow", about: "Who directs, works and reviews" });
     if (resumable && resumeFollows === null && !showResume)
@@ -1478,6 +1558,10 @@
     if (value === "goal") {
       menu = null;
       goal?.open("");
+      return;
+    }
+    if (value === "review") {
+      openReview("plus");
       return;
     }
     const which = value as Setting;
@@ -1521,8 +1605,18 @@
   });
 </script>
 
-<div class="composer" class:sh={shell !== null} bind:this={box} data-drop={sessionKey} data-testid="composer">
-  {#if back.phase === "list"}
+<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={sessionKey} data-testid="composer">
+  {#if reviewing !== null}
+    <ReviewPicker
+      id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
+      {agent}
+      {root}
+      backTo={reviewing === "slash" ? "back to the commands" : "close"}
+      onstart={startReview}
+      onback={() => closeReview(true)}
+      onclose={() => closeReview(false)}
+    />
+  {:else if back.phase === "list"}
     <CompletionMenu
       id={backId}
       label="Go back to before"
@@ -1572,7 +1666,10 @@
       testid="back-choices"
     >
       {#snippet head()}
-        <p class="back-head">Go back to before {backRow.at === null ? "this message" : clock(backRow.at)}</p>
+        <p class="back-head">
+          {backForks ? "Go back or fork, before" : "Go back to before"}
+          {backRow.at === null ? "this message" : clock(backRow.at)}
+        </p>
         <p class="back-quote">“<Plain text={backRow.line} />”</p>
       {/snippet}
       {#snippet row(choice)}
@@ -1596,7 +1693,11 @@
         {/if}
       {/snippet}
       {#snippet keys()}
-        {#if backChoices.every((choice) => choice.undoable)}
+        {#if backForks && backChoices.every((choice) => choice.undoable)}
+          <span
+            >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{` ${choice.way === "fork" ? "fork" : "go back"} `}{/each}</span
+          >
+        {:else if backChoices.every((choice) => choice.undoable)}
           <span
             >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{" "}{/each}or <kbd>↵</kbd> go back</span
           >
@@ -1765,9 +1866,11 @@
       }}
       onblur={() => (focused = false)}
       rows="1"
-      readonly={offLine !== null}
+      readonly={offLine !== null || forking}
       placeholder={offLine !== null
         ? offLine
+        : forking
+        ? "Forking…"
         : answers
         ? "↑ to answer, or write a message"
         : leads
@@ -2099,6 +2202,11 @@
     {#if link.configureError !== null}
       <span class="error" title={shown(link.configureError)}>Not changed: <Plain text={link.configureError} /></span>
     {/if}
+    {#if link.reviewError !== null}
+      <span class="error" title={shown(link.reviewError)} data-testid="review-error"
+        >Not reviewed: <Plain text={link.reviewError} /></span
+      >
+    {/if}
     {#if link.compactError !== null}
       <span class="error" title={shown(link.compactError)} data-testid="compact-error"
         >Not compacted: <Plain text={link.compactError} /></span
@@ -2150,6 +2258,11 @@
     border-radius: calc(var(--radius) * 2);
     background: var(--surface-2);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+  }
+
+  /* A fork on its way takes nothing yet. */
+  .composer.forking {
+    opacity: 0.6;
   }
 
   .composer:focus-within {

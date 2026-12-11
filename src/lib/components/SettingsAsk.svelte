@@ -15,7 +15,10 @@
     settingsAsk,
     undoChange,
     UNDO_FOR,
+    type HarnessShown,
   } from "$lib/settingsTools.svelte";
+  import type { ManifestCommands } from "$lib/core";
+  import { shorten } from "$lib/paths";
 
   /**
    * An agent's ask to change the settings, in the place over the window
@@ -59,6 +62,54 @@
     { id: "decline", label: "Don't allow", testid: "settings-decline", key: 2, run: declineChange },
   ];
 
+  /** The commands a harness starts a session with, by the settings'
+      labels, each with what it was where a change moves it; then, on a
+      change, everything else it runs whose value the change moves, by
+      the Setup row's labels. */
+  function runsOf(shown: HarnessShown): { label: string; now: string; was: string | null }[] {
+    const now = shown.checked.commands;
+    const before = shown.checked.previous?.commands ?? null;
+    const row = (label: string, pick: (commands: ManifestCommands) => string | null, always: boolean) => {
+      const command = pick(now);
+      const was = before === null ? null : pick(before);
+      const moved = before !== null && was !== command;
+      return (command === null && was === null) || (!always && !moved)
+        ? []
+        : [{ label, now: command ?? "none", was: moved ? (was ?? "none") : null }];
+    };
+    return [
+      ...row("In Chord", (commands) => commands.conversation, true),
+      ...row("In a terminal", (commands) => commands.terminal, true),
+      ...row("Resume", (commands) => commands.resume, true),
+      ...row("Model", (commands) => commands.model, false),
+      ...row("Effort", (commands) => commands.effort, false),
+      ...row("Mode", (commands) => commands.mode, false),
+      ...row("Prompt", (commands) => commands.prompt, false),
+      ...row("Version", (commands) => commands.version, false),
+      ...row("Sign in", (commands) => commands.signIn, false),
+      ...row("Sign in (browser)", (commands) => commands.signInBrowser, false),
+      ...row("Status", (commands) => commands.status, false),
+      ...row("Hooks file", (commands) => commands.hooksFile, false),
+      ...row("Env", (commands) => commands.env, false),
+    ];
+  }
+
+  /** A command's text in pieces, its placeholders marked. */
+  function pieces(command: string): { text: string; placeholder: boolean }[] {
+    return command
+      .split(/(\{[a-z]+\})/)
+      .filter((text) => text !== "")
+      .map((text) => ({ text, placeholder: /^\{[a-z]+\}$/.test(text) }));
+  }
+
+  /** The file opens on the first line a change moves past its heading. */
+  function toFirstChange(node: HTMLElement) {
+    const first = [...node.querySelectorAll<HTMLElement>("[data-kind='del'], [data-kind='add']")].find(
+      (line) => line.dataset.line !== "1",
+    );
+    if (first !== undefined) node.scrollTop = Math.max(0, first.offsetTop - node.offsetTop - 40);
+  }
+
   /** A colour of a theme being saved, the default palette's where it sets none. */
   function tone(shown: CustomTheme, appearance: "light" | "dark", token: string): string {
     return shown[appearance][token] ?? DEFAULTS[appearance][token];
@@ -77,10 +128,81 @@
         factId="settings-ask-fact"
         meansId="settings-ask-means"
         fact={ask.reason === null ? undefined : reason}
-        {thing}
+        thing={ask.harness === null ? thing : undefined}
         data-testid="settings-ask"
       >
-        {#snippet what()}<b><Plain text={ask.caller} /></b> wants to change settings{/snippet}
+        {#snippet what()}<b><Plain text={ask.caller} /></b>
+          {ask.harness === null
+            ? "wants to change settings"
+            : ask.harness.checked.previous === null
+              ? "wants to add a harness"
+              : "wants to change a harness"}{/snippet}
+        {#if ask.harness !== null}
+          {@const shown = ask.harness}
+          {@const changed = Math.max(
+            shown.lines.filter((line) => line.kind === "add").length,
+            shown.lines.filter((line) => line.kind === "del").length,
+          )}
+          <div class="harness" data-testid="settings-ask-harness">
+            <div class="head">
+              <b><Plain text={shown.checked.product} /></b>
+              <span class="bin">{shown.checked.binary}</span>
+              <span class="path" data-testid="settings-ask-harness-file">{shorten(shown.checked.path)}</span>
+            </div>
+            <dl class="runs" data-testid="settings-ask-harness-runs">
+              {#each runsOf(shown) as run (run.label)}
+                <dt>{run.label}</dt>
+                <dd>
+                  {#if run.was !== null}
+                    <code class="was" data-testid="settings-ask-harness-was"
+                      ><span class="p" aria-hidden="true">−</span><span class="sr">was </span>{#each pieces(run.was) as piece, at (at)}<span
+                          class:ph={piece.placeholder}>{piece.text}</span
+                        >{/each}</code
+                    >
+                  {/if}
+                  <code class="now"
+                    ><span class="p" aria-hidden="true">{run.was === null ? "$" : "+"}</span>{#if run.was !== null}<span
+                        class="sr">now </span
+                      >{/if}{#each pieces(run.now) as piece, at (at)}<span class:ph={piece.placeholder}>{piece.text}</span
+                      >{/each}</code
+                  >
+                </dd>
+              {/each}
+            </dl>
+            <p class="label">
+              The whole file{shown.checked.previous === null
+                ? ""
+                : `, ${changed} ${changed === 1 ? "line" : "lines"} changed`}
+            </p>
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+            <pre
+              class="file"
+              tabindex="0"
+              role="region"
+              aria-label="The whole file"
+              data-testid="settings-ask-harness-text"
+              use:toFirstChange>{#each shown.lines as line, at (at)}<span
+                  class="line"
+                  data-kind={line.kind}
+                  data-line={line.new ?? line.old}
+                  >{#if shown.checked.previous !== null}<span class="mark" aria-hidden="true"
+                      >{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span
+                    >{#if line.kind !== "ctx"}<span class="sr">{line.kind === "add" ? "added " : "removed "}</span
+                      >{/if}{/if}{line.text}</span
+                >{/each}</pre>
+            <p class="off" data-testid="settings-ask-harness-off">
+              {#if shown.checked.previous === null}
+                It is written switched off. You turn it on in Settings, under Setup, and Chord offers it after
+                it next starts.
+              {:else if shown.checked.previous.on}
+                <Plain text={shown.checked.product} /> is on. A changed file goes off: it runs as it was until
+                Chord starts again, then is off until you turn it on again in Settings, under Setup.
+              {:else}
+                It stays off. You turn it on in Settings, under Setup.
+              {/if}
+            </p>
+          </div>
+        {/if}
         {#if ask.css !== null && ask.css.trim() !== ""}
           <pre class="css" data-testid="settings-ask-css">{ask.css}</pre>
         {/if}
@@ -115,8 +237,11 @@
         {#snippet actions()}
           <AskChoices {choices} {armed} bind:pointed describedby="settings-ask-means" />
         {/snippet}
-        {#snippet means()}{#if pointed === "decline"}Changes nothing, and <Plain text={ask.caller} /> is told you did not
-            allow it.{:else}Makes the change now. It can be undone for {UNDO_FOR / 1000} seconds after.{/if}{/snippet}
+        {#snippet means()}{#if pointed === "decline"}{ask.harness === null ? "Changes nothing" : "Writes nothing"}, and
+            <Plain text={ask.caller} /> is told you did not allow it.{:else if ask.harness === null}Makes the change
+            now. It can be undone for {UNDO_FOR / 1000} seconds after.{:else if ask.harness.checked.previous === null}Writes
+            the file, switched off. It can be taken back for {UNDO_FOR / 1000} seconds after.{:else}Writes the
+            changed file. It can be put back as it was for {UNDO_FOR / 1000} seconds after.{/if}{/snippet}
       </AskCard>
     </div>
   {/key}
@@ -144,9 +269,10 @@
   <div class="over undo-over" data-card use:coversBrowser use:aboveFoot>
     <div class="undo" role="status" data-testid="settings-undo">
       <span class="said">
-        <Plain text={undo.caller} /> changed {undo.changes.length === 1
-          ? undo.changes[0].label.toLowerCase()
-          : "the settings"}
+        <Plain text={undo.caller} />
+        {#if undo.did !== undefined}<Plain text={undo.did} />{:else}changed {undo.changes.length === 1
+            ? undo.changes[0].label.toLowerCase()
+            : "the settings"}{/if}
       </span>
       <button type="button" class="go" onclick={undoChange} data-testid="settings-undo-button">Undo</button>
       <button
@@ -248,6 +374,146 @@
     line-height: 1.45;
     color: var(--ink);
     white-space: pre;
+  }
+
+  /* A harness manifest: the commands it runs first and largest, then the
+     whole file as it will be written, a change's lines marked where they
+     stand. */
+  .harness {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-left: var(--indent);
+    min-width: 0;
+  }
+
+  .head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+    color: var(--ink);
+  }
+
+  .head b {
+    font-weight: 600;
+  }
+
+  .bin,
+  .path {
+    font-family: var(--mono);
+    font-size: 0.92em;
+  }
+
+  .bin {
+    color: var(--ink-3);
+  }
+
+  .path {
+    margin-left: auto;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .runs {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 10px;
+    align-items: baseline;
+    margin: 0;
+    padding: 9px 11px;
+    border-radius: var(--radius);
+    background: color-mix(in srgb, var(--accent) 9%, var(--surface-2));
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+
+  .runs dt {
+    color: var(--ink-2);
+    font-size: 0.95em;
+  }
+
+  .runs dd {
+    margin: 0;
+    min-width: 0;
+  }
+
+  .runs code {
+    display: block;
+    font-family: var(--mono);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .runs .p {
+    margin-right: 0.5ch;
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .runs .was {
+    color: var(--ink-2);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--del) 70%, transparent);
+  }
+
+  .runs .was .p {
+    color: var(--del);
+  }
+
+  .runs .was + .now .p {
+    color: var(--add);
+  }
+
+  .ph {
+    color: var(--accent);
+  }
+
+  .label {
+    margin: 2px 0 -3px;
+    color: var(--ink-2);
+    font-size: 0.95em;
+  }
+
+  .file {
+    flex: none;
+    margin: 0;
+    max-height: 168px;
+    overflow: auto;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    font-family: var(--mono);
+    font-size: var(--ask-fine, 12px);
+    line-height: 1.45;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .file .line {
+    display: block;
+    min-height: 1lh;
+  }
+
+  .file .line[data-kind="del"] {
+    background: color-mix(in srgb, var(--del) 13%, transparent);
+  }
+
+  .file .line[data-kind="add"] {
+    background: color-mix(in srgb, var(--add) 13%, transparent);
+  }
+
+  .off {
+    margin: 0;
+    color: var(--ink-2);
+  }
+
+  :global(:root[data-look="terminal"]) .runs {
+    border-radius: 0;
   }
 
   /* The theme as it would paint, one small card on its ground for each

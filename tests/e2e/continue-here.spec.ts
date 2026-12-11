@@ -272,6 +272,46 @@ test("continuing shows its steps with Cancel, and a cancel says what was undone"
   await expect(card.getByTestId("continue-here")).toBeVisible();
 });
 
+test("what placing the conversation costs, read once it came, shows on the card before going on", async ({ page }) => {
+  const cost = {
+    kind: "placing",
+    harness: "codex",
+    level: "warn",
+    text: "A message was taken back on the other machine. To continue here, Codex deletes its copy and reads the conversation again: what it kept for it here, such as its name, pins and logs, is lost, even if you undo, and it lists only the turns since the message taken back.",
+    id: "placing-cost",
+  };
+  await open(
+    page,
+    {
+      __continueChecks: { "away-1": checks({ harness: "codex" }) },
+      __continueOutcome: { "away-1": { outcome: "refused", lines: [cost] } },
+    },
+    { ...session, harness: "codex" },
+  );
+  await page.evaluate(() => {
+    const w = window as unknown as { __continueHold: Promise<void>; __continueLetGo: () => void };
+    w.__continueHold = new Promise((go) => (w.__continueLetGo = go));
+  });
+  const card = page.getByTestId("elsewhere-card");
+  await expect(card.getByTestId("continue-here")).toHaveText("Continue here");
+  await card.getByTestId("continue-here").click();
+  // The checks read after the run stopped hold the cost.
+  await set(page, { __continueChecks: { "away-1": checks({ harness: "codex", warned: true, lines: [...checks().lines, cost] }) } });
+  await page.evaluate(() => (window as unknown as { __continueLetGo: () => void }).__continueLetGo());
+  await expect(card.getByTestId("continue-ended")).toContainText(
+    "A warning came up once its conversation was read. Nothing was done here.",
+  );
+  const line = card.locator("[data-testid='continue-check'][data-level='warn']");
+  await expect(line).toContainText("Continuing loses what Codex here kept of it");
+  await line.getByTestId("info-tip-trigger").hover();
+  await expect(page.getByTestId("info-tip")).toContainText("such as its name, pins and logs, is lost");
+  await expect(card.getByTestId("continue-here")).toHaveText("Continue anyway");
+  await card.getByTestId("continue-here").click();
+  await expect
+    .poll(async () => (await accountCalls(page)).filter((call) => call[0] === "continue").at(-1)?.[1])
+    .toMatchObject({ warnings: ["placing-cost"] });
+});
+
 test("another machine taking it first says so", async ({ page }) => {
   await open(page, {
     __continueOutcome: { "away-1": { outcome: "moved", machineId: "d3", machine: "Linux box", left: null } },

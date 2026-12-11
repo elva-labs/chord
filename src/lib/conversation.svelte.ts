@@ -1,4 +1,5 @@
 import type {
+  By,
   IntegratedCommandState,
   IntegratedEventBody,
   IntegratedFileChange,
@@ -12,6 +13,7 @@ import type {
   IntegratedToolKind,
   IntegratedUsage,
   PermissionChoice,
+  ReviewTarget,
 } from "$lib/core";
 import { SvelteSet } from "svelte/reactivity";
 import { asks, phraseText } from "$lib/thread";
@@ -81,6 +83,8 @@ export interface Message {
   /** A command about the session's goal, drawn as a goal line rather
       than in the thread. */
   goal?: boolean;
+  /** The computer that sent it, where the machine named one. */
+  by?: By;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -199,8 +203,9 @@ export interface ToolCall extends Timed {
   parts: Part[];
   /** The tasks this call started. */
   tasks: Task[];
-  /** How the user answered a permission the call asked for. */
-  answer: { choice: PermissionChoice; message: string | null } | null;
+  /** How the user answered a permission the call asked for, and on
+      which computer, where the machine named one. */
+  answer: { choice: PermissionChoice; message: string | null; by?: By } | null;
   /** The agent withdrew a permission the call asked for before it was
       answered. */
   withdrawn: boolean;
@@ -224,6 +229,8 @@ export interface QuestionPart extends Timed {
   answers: (string[] | null)[] | null;
   /** `inChat`: the user's message settled it in place of an answer. */
   outcome: "open" | "answered" | "declined" | "inChat" | "withdrawn";
+  /** The computer it was settled on, where the machine named one. */
+  by?: By;
 }
 
 export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
@@ -248,6 +255,35 @@ export interface Turn {
   /** The usage limit the agent said refused the turn, where it failed so:
       the window used up and when it resets, in seconds. */
   limit: { window: string | null; resetsAt: number | null } | null;
+  /** What the turn reviews, in the agent's words, for a turn that is a
+      review; null for any other. */
+  review: string | null;
+}
+
+/** Where signing in again to an MCP server stands, why it failed, and
+    the command that signs in from a terminal. */
+export interface SignIn {
+  server: string;
+  state: "needed" | "signingIn" | "done" | "failed";
+  error: string | null;
+  login: string | null;
+}
+
+/** What the note of a sign-in says, and in what tone. */
+export function signInNote(signIn: SignIn): { text: string; tone: "info" | "error" } {
+  const server = signIn.server;
+  switch (signIn.state) {
+    case "needed":
+      return { text: `The ${server} MCP server needs you to sign in again.`, tone: "info" };
+    case "signingIn":
+      return { text: `Signing in to ${server} in your browser`, tone: "info" };
+    case "done":
+      return { text: `Signed in to ${server}. Its tools are there from the next message.`, tone: "info" };
+    case "failed": {
+      const why = signIn.error?.trim().replace(/\.$/, "") ?? "";
+      return { text: why === "" ? `Signing in to ${server} failed.` : `Signing in to ${server} failed: ${why}.`, tone: "error" };
+    }
+  }
 }
 
 export type Entry =
@@ -260,6 +296,9 @@ export type Entry =
       tone: "info" | "warning" | "error";
       text: string;
       at: number;
+      /** The note tells where signing in again to an MCP server stands,
+          and changes with it. */
+      signIn?: SignIn;
     }
   | {
       kind: "compaction";
@@ -275,11 +314,23 @@ export type Entry =
     }
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
-  | { kind: "rewound"; key: string; at: number; undo: boolean }
+  | { kind: "rewound"; key: string; at: number; undo: boolean; by?: By }
   /** Where the conversation was read again from its machine. */
   | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
-  | { kind: "team"; key: string; at: number; text: string };
+  | { kind: "team"; key: string; at: number; text: string }
+  /** A review began, above the run of its turn: what it reviews in the
+      agent's words, and the target the window asked for where it did. `review` is what the agent wrote, once the review is done. */
+  | {
+      kind: "review";
+      key: string;
+      at: number;
+      turn: number;
+      target: string;
+      asked: ReviewTarget | null;
+      review: string | null;
+      reviewedAt: number | null;
+    };
 
 type Asked = Extract<IntegratedEventBody, { type: "permissionAsked" | "questionAsked" }>;
 export type Ready = Extract<IntegratedEventBody, { type: "ready" }>;
@@ -292,6 +343,7 @@ export interface Request {
     choice: PermissionChoice;
     answers: (string[] | null)[] | null;
     message: string | null;
+    by?: By;
   } | null;
   /** An answer is on its way from this window. */
   answering: boolean;
@@ -306,6 +358,9 @@ export class Conversation {
   /** What the agent said of itself and what it offers, once ready, with
       its commands as they now are. */
   ready = $state<Ready | null>(null);
+  /** The models a fork's original offered, which name the models in the
+      thread it takes up until the fork is ready and offers its own. */
+  inheritedModels = $state<Ready["models"]>([]);
   settings = $state<IntegratedSettings>({ model: null, mode: null, effort: null });
   /** Whether the session reads only, as the core last said: the agent's
       own tools that change files are refused. */
@@ -336,7 +391,9 @@ export class Conversation {
   /** The agent said the account it runs under is not signed in. */
   notLoggedIn = $state(false);
   errors = $state<{ kind: string; message: string }[]>([]);
-  ended = $state<{ code: number | null; clean: boolean } | null>(null);
+  /** How the agent ended, and the computer that stopped it, where the
+      machine named one. */
+  ended = $state<{ code: number | null; clean: boolean; by?: By } | null>(null);
   /** Rebuilt from a snapshot: the turns before it are in the transcript. */
   late = $state(false);
   /** Where reading what was said before stands: not asked for, on its
@@ -384,17 +441,26 @@ export class Conversation {
   #turnCount = 0;
   /** The usage limit the agent last said refused the running turn. */
   #limitHeard: Turn["limit"] = null;
+  /** The target this window asked the agent to review, until the review
+      begins. */
+  #reviewAsked: ReviewTarget | null = null;
   /** Turns made for runs no turn of the agent's held: what a subagent this
       window never saw start said, or what a window that came late heard of
       a turn before it knew one ran. */
   #loose = new Set<number>();
   #entryCount = 0;
   #revisions = 0;
+  /** A quiet line that goes under what was said before, once that is
+      laid. */
+  #underEarlier: string | null = null;
   /** What was said before is being laid: a command read stands where the
       transcript has it. */
   #laying = false;
   /** The conversation the item being laid was read from, where known. */
   #layingIn: string | null = null;
+  /** The conversation a fork's thread was copied from, until something is
+      said in the fork: its messages are the fork's own from then. */
+  #inherited: string | null = null;
   /** What the thread held before it went back, while that can be undone. */
   #before: {
     entries: Entry[];
@@ -424,6 +490,18 @@ export class Conversation {
 
   get turn(): Turn | null {
     return this.current === null ? null : (this.turns[this.current] ?? null);
+  }
+
+  /** What the running turn reviews, in the agent's words, while it is a
+      review; null otherwise. */
+  get reviewing(): string | null {
+    return this.turn?.review ?? null;
+  }
+
+  /** This window asked the agent to review this target: the review that
+      begins next is of it. Null where the asking failed. */
+  reviewAsked(target: ReviewTarget | null) {
+    this.#reviewAsked = target;
   }
 
   /** The requests still waiting for an answer, in the order asked. */
@@ -754,7 +832,7 @@ export class Conversation {
    * that left, oldest first; none where the thread does not hold the
    * message.
    */
-  rewound(message: string, at: number): string[] {
+  rewound(message: string, at: number, by?: By): string[] {
     const index = this.entries.findIndex((entry) => entry.kind === "user" && entry.message === message);
     if (index < 0) return [];
     this.#changed();
@@ -782,7 +860,7 @@ export class Conversation {
     this.current = null;
     this.entries = this.entries.slice(0, index);
     for (const entry of left) if (entry.kind === "team") this.#push({ ...entry });
-    this.#push({ kind: "rewound", key: "", at, undo: false });
+    this.#push({ kind: "rewound", key: "", at, undo: false, ...(by === undefined ? {} : { by }) });
     return gone;
   }
 
@@ -791,6 +869,55 @@ export class Conversation {
   teamLine(text: string, at: number) {
     this.#changed();
     this.#push({ kind: "team", key: "", at, text });
+  }
+
+  /**
+   * Takes up what `from` holds as far as the message of the user's
+   * `before` names, or all of it, as a fork of it goes on from there: the
+   * messages, commands, turns and lines in its thread, copied, each
+   * message as one of `from`'s conversation until something is said in
+   * the fork, which keeps nothing of them before. Until the fork is ready,
+   * it shows the original's settings and names its models as the original
+   * did. Lines that only mark where
+   * `from` went back or was read again stay behind. Answers the key of the
+   * last entry taken, or null where none was.
+   */
+  inherit(from: Conversation, before: string | null): string | null {
+    const cut =
+      before === null ? -1 : from.entries.findIndex((entry) => entry.kind === "user" && entry.message === before);
+    const taken = (cut < 0 ? from.entries : from.entries.slice(0, cut)).filter(
+      (entry) => entry.kind !== "rewound" && entry.kind !== "reread",
+    );
+    const copy = <T>(value: T): T => structuredClone($state.snapshot(value)) as T;
+    const said = new Set(taken.flatMap((entry) => (entry.kind === "user" ? [entry.message] : [])));
+    const ran = new Set(taken.flatMap((entry) => (entry.kind === "command" ? [entry.command] : [])));
+    const ended = new Set(taken.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
+    this.#changed();
+    if (this.ready === null) {
+      this.inheritedModels = copy(from.ready?.models ?? from.inheritedModels);
+      this.settings = copy(from.settings);
+    }
+    this.entries = [...copy(taken), ...this.entries];
+    for (const id of said) {
+      const message = from.messages[id];
+      if (message !== undefined) this.messages[id] = { ...copy(message), conversationId: message.conversationId ?? from.sessionId };
+    }
+    for (const id of ran) {
+      const command = from.commands[id];
+      if (command !== undefined) this.commands[id] = copy(command);
+    }
+    for (const id of ended) {
+      const turn = from.turns[id];
+      if (turn !== undefined) this.turns[id] = copy(turn);
+    }
+    this.order = [...from.order.filter((id) => said.has(id) || ran.has(id)), ...this.order];
+    this.#inherited = from.sessionId;
+    this.#turnCount = Math.max(this.#turnCount, ...ended);
+    for (const entry of this.entries) {
+      const n = Number(entry.key.slice(1));
+      if (Number.isFinite(n)) this.#entryCount = Math.max(this.#entryCount, n);
+    }
+    return taken.at(-1)?.key ?? null;
   }
 
   /** Going back can be undone from the line that marks it, or no longer. */
@@ -856,12 +983,37 @@ export class Conversation {
     this.earlierWhy = why;
     if (this.began?.after === null) this.began = null;
     const lines = this.#teamLinesToPlace();
-    if (lines.length === 0) return;
+    if (lines.length === 0 && this.#underEarlier === null) return;
     this.#changed();
     const later = this.entries;
     this.entries = [];
     for (const line of lines) this.#push({ kind: "team", key: "", at: line.at, text: line.text });
+    this.#placeUnderEarlier();
     this.entries = [...this.entries, ...later];
+  }
+
+  /** A quiet line under what was said before, as a read again is drawn:
+      what happened to the session before this run. While what was said
+      before is on its way, the line waits to go under it; otherwise it
+      goes at the end, above where this run began when that line is
+      already drawn there. */
+  lineUnderEarlier(text: string) {
+    if (this.earlier === "loading") {
+      this.#underEarlier = text;
+      return;
+    }
+    const last = this.entries[this.entries.length - 1]?.key ?? null;
+    const line = this.#push({ kind: "reread", key: "", text });
+    if (this.began !== null && this.began.after === last) this.began = { ...this.began, after: line.key };
+  }
+
+  /** Places the line waiting to go under what was said before, if one
+      is: whether one was. */
+  #placeUnderEarlier(): boolean {
+    if (this.#underEarlier === null) return false;
+    this.#push({ kind: "reread", key: "", text: this.#underEarlier });
+    this.#underEarlier = null;
+    return true;
   }
 
   /** The kept team lines the thread does not draw yet, oldest first. */
@@ -880,7 +1032,8 @@ export class Conversation {
    * run has a time. A turn left open by what was read is this run's,
    * which the session's own events and snapshot settle, unless all of it
    * is from before, or the thread already has a turn running: then it is
-   * over, and with all of it from before its calls with no finish failed.
+   * over, and with all of it from before its calls with no finish failed,
+   * unless a line waits to go under it saying why it stopped.
    * The kept team lines go where they stood: each before the first of the
    * main thread's events after it, else after all that was read.
    */
@@ -912,6 +1065,9 @@ export class Conversation {
       }
     }
     for (; line < lines.length; line++) this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
+    // A line that says why the conversation stopped says what became of
+    // the turn it cut short: its calls stopped, not failed.
+    const said = this.#placeUnderEarlier();
     this.#laying = false;
     this.#layingIn = null;
     this.stoppedAt = stoppedAt;
@@ -922,7 +1078,7 @@ export class Conversation {
     this.current = running;
     if (left !== null) {
       const over = run !== null && run.since === null;
-      if (over || running !== null || later.length > 0) this.#endRead(left, over);
+      if (over || running !== null || later.length > 0) this.#endRead(left, !over ? null : said ? "stopped" : "failed");
       else this.current = left;
     }
     if (run !== null && run.since !== null) {
@@ -938,9 +1094,10 @@ export class Conversation {
   }
 
   /** Ends a turn that was read with no end: its blocks are whole, and
-      with `failed` its calls with no finish failed, as the core says of a
-      live session's when its turn ends. */
-  #endRead(id: number, failed: boolean) {
+      its calls with no finish `failed`, as the core says of a live
+      session's when its turn ends, or `stopped` with it, as the end of a
+      session nobody heard leaves them. */
+  #endRead(id: number, calls: "failed" | "stopped" | null) {
     const turn = this.turns[id];
     if (turn === undefined) return;
     turn.endedAt = turn.endedAt ?? turn.startedAt;
@@ -950,9 +1107,9 @@ export class Conversation {
       if (entry.kind !== "agent" || entry.turn !== id) continue;
       for (const part of entry.parts) {
         if ((part.kind === "text" || part.kind === "thinking") && !part.done) part.done = true;
-        if (failed && part.kind === "tool" && !part.done) {
+        if (calls !== null && part.kind === "tool" && !part.done) {
           part.done = true;
-          part.error = true;
+          part.error = calls === "failed";
           part.result = part.output;
           part.inputDone = true;
         }
@@ -1122,14 +1279,16 @@ export class Conversation {
         if (request === undefined || request.state !== "open") break;
         request.state = "answered";
         request.answering = false;
+        const by = event.by === undefined ? {} : { by: event.by };
         request.answer = {
           choice: event.choice,
           answers: event.answers,
           message: event.message,
+          ...by,
         };
         if (request.asked.type === "permissionAsked" && request.asked.call !== null) {
           const call = this.#calls.get(request.asked.call);
-          if (call !== undefined) call.answer = { choice: event.choice, message: event.message };
+          if (call !== undefined) call.answer = { choice: event.choice, message: event.message, ...by };
         }
         const question = this.#question(event.request);
         if (question !== null) {
@@ -1137,6 +1296,7 @@ export class Conversation {
             event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
           question.answers = event.answers;
           question.until = now;
+          if (event.by !== undefined) question.by = event.by;
         }
         break;
       }
@@ -1236,6 +1396,12 @@ export class Conversation {
       case "compactFailed":
         this.#compactionOver(event.error, now);
         break;
+      case "reviewStarted":
+        this.#reviewStarted(event.target, now);
+        break;
+      case "reviewed":
+        this.#reviewed(event.review, now);
+        break;
       case "context":
         this.context = { used: event.used, size: event.size };
         break;
@@ -1247,6 +1413,9 @@ export class Conversation {
           text: event.message,
           at: now,
         });
+        break;
+      case "mcpSignIn":
+        this.#signIn(event, now);
         break;
       case "skipped":
         this.skipped += event.pieces;
@@ -1277,7 +1446,7 @@ export class Conversation {
         else this.#push({ kind: "note", key: "", tone: "error", text: event.message, at: now });
         break;
       case "ended":
-        this.#end(event.code, event.clean, now);
+        this.#end(event.code, event.clean, now, false, event.by);
         break;
     }
   }
@@ -1350,6 +1519,33 @@ export class Conversation {
     this.entries = [...this.entries.slice(0, at), line, ...this.entries.slice(at)];
   }
 
+  /** A quiet line at the end of the thread, as a read again is drawn:
+      what happened to the session between two runs. */
+  lineAtEnd(text: string) {
+    this.#push({ kind: "reread", key: "", text });
+  }
+
+  /** Signing in to a server changes the note that tells of it, which
+      stays where it first stood; a server that needs signing in again
+      once that is done gets a note of its own. */
+  #signIn(event: Extract<IntegratedEventBody, { type: "mcpSignIn" }>, now: number) {
+    const signIn: SignIn = {
+      server: event.server,
+      state: event.state,
+      error: event.error ?? null,
+      login: event.login ?? null,
+    };
+    const told = signInNote(signIn);
+    const last = this.entries.findLast((entry) => entry.kind === "note" && entry.signIn?.server === event.server);
+    if (last?.kind === "note" && !(last.signIn?.state === "done" && event.state === "needed")) {
+      last.signIn = signIn;
+      last.text = told.text;
+      last.tone = told.tone;
+      return;
+    }
+    this.#push({ kind: "note", key: "", ...told, at: now, signIn });
+  }
+
   #push(entry: Entry): Entry {
     entry.key = `e${++this.#entryCount}`;
     this.entries.push(entry);
@@ -1375,6 +1571,7 @@ export class Conversation {
       message.images = event.images;
     }
     if (event.goal === true) message.goal = true;
+    if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
@@ -1414,6 +1611,19 @@ export class Conversation {
     if (message.goal === true) return;
     message.conversationId = this.#laying ? this.#layingIn : this.sessionId;
     this.#push({ kind: "user", key: "", message: message.id });
+    if (!this.#laying) this.#adopt();
+  }
+
+  /** Something is said in a fork: the messages copied from the
+      conversation it was forked from stand in the fork's own conversation,
+      which the harness keeps from now, so they can be gone back to and
+      forked from there. */
+  #adopt() {
+    const from = this.#inherited;
+    if (from === null || this.sessionId === null) return;
+    this.#inherited = null;
+    for (const message of Object.values(this.messages))
+      if (message.conversationId === from) message.conversationId = this.sessionId;
   }
 
   /** Where a command stands. One that has begun stands in the thread once
@@ -1469,6 +1679,7 @@ export class Conversation {
     if (command.placed) return;
     command.placed = true;
     this.#push({ kind: "command", key: "", command: command.id });
+    if (!this.#laying) this.#adopt();
   }
 
   /** The commands that began while a turn ran take their place in the
@@ -1519,9 +1730,60 @@ export class Conversation {
       diff: null,
       retrying: null,
       limit: null,
+      review: null,
     };
     this.current = id;
     this.#push({ kind: "agent", key: "", turn: id, parts: [], at: now });
+  }
+
+  /** A review began in the running turn, or in one of its own where none
+      runs: its line stands above the turn's run while nothing was drawn in
+      that run yet, and at the end of the thread otherwise. */
+  #reviewStarted(target: string, now: number) {
+    if (this.current === null) this.#startTurn([], now);
+    const turn = this.turn!;
+    turn.review = target;
+    const asked = this.#reviewAsked;
+    this.#reviewAsked = null;
+    const line: Entry = {
+      kind: "review",
+      key: `e${++this.#entryCount}`,
+      at: now,
+      turn: turn.id,
+      target,
+      asked,
+      review: null,
+      reviewedAt: null,
+    };
+    const last = this.entries.length - 1;
+    const run = this.entries[last];
+    if (run?.kind === "agent" && run.turn === turn.id && run.parts.length === 0) this.entries.splice(last, 0, line);
+    else this.entries.push(line);
+  }
+
+  /** The agent wrote its review: the running turn's review has it, or one
+      whose start was never heard stands for it at the end. */
+  #reviewed(review: string, now: number) {
+    const turn = this.current;
+    const open = this.entries.findLast((entry) => entry.kind === "review" && (turn === null || entry.turn === turn));
+    if (open !== undefined && open.kind === "review") {
+      open.review = review;
+      open.reviewedAt = now;
+      return;
+    }
+    if (turn === null) this.#startTurn([], now);
+    const id = this.current!;
+    this.turns[id].review = "";
+    this.#push({
+      kind: "review",
+      key: "",
+      at: now,
+      turn: id,
+      target: "",
+      asked: null,
+      review,
+      reviewedAt: now,
+    });
   }
 
   /** A compaction ends without compacting: the open one says so, or one
@@ -1681,6 +1943,7 @@ export class Conversation {
       diff: null,
       retrying: null,
       limit: null,
+      review: null,
     };
     return id;
   }
@@ -1779,7 +2042,7 @@ export class Conversation {
     this.#end(null, false, this.#clock(), true);
   }
 
-  #end(code: number | null, clean: boolean, now: number, unheard = false) {
+  #end(code: number | null, clean: boolean, now: number, unheard = false, by?: By) {
     if (this.ended !== null) return;
     for (const block of this.#blocks.values())
       if (!block.done) {
@@ -1826,6 +2089,6 @@ export class Conversation {
     }
     this.compacting = false;
     this.interrupting = false;
-    this.ended = { code, clean };
+    this.ended = { code, clean, ...(by === undefined ? {} : { by }) };
   }
 }

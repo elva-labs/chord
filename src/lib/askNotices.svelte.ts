@@ -156,7 +156,9 @@ function fromConduct(ask: ConductAsk): Waiting {
   const given = ask.request.arguments?.name;
   const body =
     ask.round !== null
-      ? `Wants another round of ${ask.round.step} on “${ask.round.name}”`
+      ? ask.round.gate !== undefined
+        ? `Wants another round of ${ask.round.step} on ${ask.round.name}`
+        : `Wants another round of ${ask.round.step} on “${ask.round.name}”`
       : typeof given === "string" && given.trim() !== ""
         ? `Wants to start “${given.trim()}”`
         : "Wants to start a session";
@@ -173,7 +175,13 @@ function fromSettings(ask: SettingsAsk): Waiting {
   return {
     name: JSON.stringify(["settings", ask.request.id]),
     title: row === null ? ask.caller : titleFor(row),
-    body: line(`Wants to change ${kinds(ask)}`),
+    body: line(
+      ask.harness === null
+        ? `Wants to change ${kinds(ask)}`
+        : ask.harness.checked.previous === null
+          ? "Wants to add a harness"
+          : "Wants to change a harness",
+    ),
     at: null,
   };
 }

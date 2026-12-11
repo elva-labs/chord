@@ -60,6 +60,17 @@ pub struct Caps {
     pub goes_back: bool,
     /// Going back in a conversation can put its files back as they were.
     pub files_back: bool,
+    /// A conversation at rest can be forked from its end: a new session
+    /// goes on from everything said so far, and the original stays as it
+    /// was.
+    pub forks: bool,
+    /// A conversation can also be forked from before a message of the
+    /// user's, where it can go back to.
+    pub forks_at_message: bool,
+    /// What the user types in a terminal session of the harness to fork
+    /// it there, where it has such a command. Chord forks only the
+    /// conversations it runs.
+    pub fork_command: Option<&'static str>,
     /// A conversation goes back, and goes on after a limit, by starting its
     /// run again from its record, and is held at the point until it does.
     pub restarts_on_going_back: bool,
@@ -95,6 +106,9 @@ pub struct Caps {
     /// should keep. One that cannot compacts on its own, or through a
     /// command of its own where it lists one.
     pub compacts_when_asked: bool,
+    /// Chord can ask a conversation to review code, on a target the user
+    /// picks, in a turn of its own.
+    pub reviews: bool,
     /// A run compacts at the context figure Chord gives it, and keeps its
     /// cache for as long as Chord says.
     pub compacts_at_figure: bool,
@@ -167,6 +181,9 @@ impl Caps {
         reports_mode: false,
         goes_back: false,
         files_back: false,
+        forks: false,
+        forks_at_message: false,
+        fork_command: None,
         restarts_on_going_back: false,
         goes_on_after_limit: false,
         goes_on_from_notes: false,
@@ -178,6 +195,7 @@ impl Caps {
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
+        reviews: false,
         compacts_at_figure: false,
         message_closes_questions: false,
         turn_models: false,
@@ -268,6 +286,10 @@ pub struct Description {
     /// runs, with `{product}` for its name. Empty for a harness that runs
     /// no goals of its own.
     pub goal_check: Cow<'static, str>,
+    /// A goal it runs itself is found met by a check at the end of a turn,
+    /// which the thread draws as a check. False where it says only that the
+    /// goal is met, and for a harness that runs no goals of its own.
+    pub goal_met_checked: bool,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
@@ -860,6 +882,12 @@ pub trait Harness: Send + Sync {
 
     fn id(&self) -> &str {
         &self.describe().id
+    }
+
+    /// The manifest file the harness was read from, in the manifests'
+    /// folder, for a harness a manifest describes. None for one built in.
+    fn source(&self) -> Option<&str> {
+        None
     }
 
     /// Where the agent's binary lives, looked up on the captured environment's
@@ -2042,6 +2070,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
+    goal_met_checked: false,
     caps: Caps {
         resumable: true,
         acp: true,
@@ -2094,6 +2123,20 @@ impl Default for Registry {
 }
 
 impl Registry {
+    /// The built-in harnesses, then each manifest harness turned on on the
+    /// machine whose home is `home`, in its file's order. One whose id is
+    /// taken is left out, as the settings say.
+    pub fn with_manifests(home: Option<&Path>) -> Self {
+        let mut registry = Self::default();
+        for (file, manifest) in home.map(crate::manifest::turned_on).unwrap_or_default() {
+            let harness = crate::manifest_harness::ManifestHarness::new(&file, manifest);
+            if let Err(error) = registry.register(std::sync::Arc::new(harness)) {
+                eprintln!("{file}: {error}");
+            }
+        }
+        registry
+    }
+
     /// Adds a harness after the others, or names its id when already registered.
     pub fn register(&mut self, harness: std::sync::Arc<dyn Harness>) -> Result<(), String> {
         if self.adapter_for(harness.id()).is_some() {
@@ -2659,6 +2702,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
 
         // Untrusted path outside the allow-list is refused before writing or recording a receipt.

@@ -438,11 +438,9 @@ const REACHES_IN: &[(&str, usize)] = &[
     ("limits.rs", 9),
     // The earlier keys of an account's directories, read by harness.
     ("settings.rs", 4),
-    // Claude Code's history and carry hold what the others' share: the
-    // quoting and keeping of a conversation's history, and reading a
-    // program's version.
+    // Claude Code's history holds what the others' share: the quoting and
+    // keeping of a conversation's history.
     ("antigravity_history.rs", 1),
-    ("codex_carry.rs", 1),
     ("codex_rollout.rs", 1),
     ("going_on.rs", 1),
 ];

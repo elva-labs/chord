@@ -1,0 +1,881 @@
+use std::collections::HashMap;
+
+use super::*;
+use crate::scratch::Scratch;
+
+/// A manifest that fills in every part a manifest can.
+pub(crate) const FULL: &str = r#"
+id = "kestrel"
+product = "Kestrel Code"
+name = "Kestrel"
+binary = "kestrel"
+oldest = "0.9.0"
+dir_var = "KESTREL_HOME"
+default_dir = ".kestrel"
+install = "curl -fsSL https://example.test/install.sh | sh"
+docs = "https://example.test/docs"
+efforts = ["low", "high"]
+
+[sign_in]
+terminal = ["login", "--device code"]
+browser = ["login", "--browser"]
+status = ["whoami"]
+page = "a Kestrel sign-in page"
+
+[terminal]
+new = []
+resume = ["--resume", "{session}"]
+model = ["--model", "{model}"]
+effort = ["--effort={effort}"]
+mode = ["--permission-mode", "{mode}"]
+prompt = ["{prompt}"]
+
+[conversation]
+protocol = "acp"
+args = ["agent", "stdio"]
+busy = "steers"
+compact = "/compact"
+reads_only_mode = "plan"
+env = { KESTREL_HOOKS = "0" }
+
+[[modes]]
+id = "default"
+label = "Default"
+standing = 1
+asks_first = true
+
+[[modes]]
+id = "accept-edits"
+label = "Accept edits"
+standing = 2
+
+[[modes]]
+id = "plan"
+label = "Plan"
+standing = 0
+
+[[models]]
+id = "kestrel-large"
+label = "Kestrel Large"
+
+[hooks]
+shape = "claude"
+file = ".kestrel/hooks/chord.json"
+events = { prompt = "UserPromptSubmit", stop = "Stop", failed = "StopFailure", asks = "PermissionAsked" }
+
+[records]
+from = "acp"
+
+[limits]
+from = "none"
+"#;
+
+/// A manifest of a harness that runs only in a terminal.
+pub(crate) const TERMINAL_ONLY: &str = r#"
+id = "wren"
+product = "Wren CLI"
+binary = "wren"
+docs = "https://example.test/wren"
+
+[terminal]
+new = ["--session", "{session}"]
+resume = ["--resume", "{session}"]
+"#;
+
+/// The Grok Build manifest Chord gives as an example.
+pub(crate) const GROK: &str = include_str!("../fixtures/manifests/grok.toml");
+
+/// The page in the docs that gives users the Grok Build manifest.
+const GROK_DOCS: &str = include_str!("../../../../docs/grok.md");
+
+#[test]
+fn the_docs_give_the_grok_manifest_the_tests_load() {
+    let (_, rest) = GROK_DOCS.split_once("```toml\n").expect("a toml block");
+    let (block, _) = rest.split_once("```").expect("the toml block's end");
+    assert_eq!(block, GROK);
+}
+
+/// The page in the docs on writing a manifest.
+const MANIFEST_DOCS: &str = include_str!("../../../../docs/manifests.md");
+
+#[test]
+fn the_least_manifest_the_docs_give_loads_terminal_only() {
+    let (_, rest) = MANIFEST_DOCS.split_once("```toml\n").expect("a toml block");
+    let (block, _) = rest.split_once("```").expect("the toml block's end");
+    let manifest = parse(block, "kestrel").unwrap();
+    let caps = manifest.describe().caps;
+    assert!(!caps.integrated && !caps.resumable && !caps.heard);
+    assert!(
+        caps.mints_own_id,
+        "a terminal that names no session mints its own"
+    );
+}
+
+fn error(text: &str, stem: &str) -> String {
+    parse(text, stem).unwrap_err()
+}
+
+#[test]
+fn a_full_manifest_describes_every_part_it_fills_in() {
+    let manifest = parse(FULL, "kestrel").unwrap();
+    let described = manifest.describe();
+    assert_eq!(described.id, "kestrel");
+    assert_eq!(described.product, "Kestrel Code");
+    assert_eq!(described.setup.oldest, Some((0, 9, 0)));
+    assert_eq!(
+        described.sign_in.terminal, "kestrel login '--device code'",
+        "the sign-in terminal types each argument as one word"
+    );
+    assert_eq!(described.sign_in.setup_command, described.sign_in.terminal);
+    assert_eq!(described.sign_in.page, "a Kestrel sign-in page");
+    let caps = described.caps;
+    assert!(caps.integrated && caps.acp && caps.resumable && caps.titles);
+    assert!(caps.mints_own_id, "a conversation mints its own ids");
+    assert_eq!(caps.heard, !cfg!(windows));
+    assert!(caps.compacts_when_asked && caps.terminal_effort && caps.commands);
+    assert_eq!(caps.send_now, SendNow::Steers);
+    assert!(!caps.lists_models && !caps.goes_back && !caps.carries);
+    assert!(!caps.forks && !caps.forks_at_message && caps.fork_command.is_none());
+    let modes: Vec<(&str, bool)> = described
+        .modes
+        .iter()
+        .map(|mode| (mode.id.as_ref(), mode.kept))
+        .collect();
+    assert_eq!(
+        modes,
+        [("default", true), ("accept-edits", true), ("plan", false)]
+    );
+    assert_eq!(
+        manifest.conversation_command().as_deref(),
+        Some("kestrel agent stdio")
+    );
+    assert_eq!(
+        manifest.resume_command().as_deref(),
+        Some("kestrel --resume {session}")
+    );
+}
+
+#[test]
+fn a_terminal_only_manifest_takes_the_id_chord_chooses_and_is_not_heard() {
+    let manifest = parse(TERMINAL_ONLY, "wren").unwrap();
+    let described = manifest.describe();
+    assert_eq!(
+        described.name, "Wren CLI",
+        "the name defaults to the product"
+    );
+    assert_eq!(described.default_dir, ".wren");
+    let caps = described.caps;
+    assert!(!caps.integrated && !caps.acp && !caps.heard && !caps.mints_own_id);
+    assert!(caps.resumable);
+    assert_eq!(
+        described
+            .modes
+            .iter()
+            .map(|mode| mode.id.as_ref())
+            .collect::<Vec<_>>(),
+        ["default"]
+    );
+    assert_eq!(manifest.terminal_command(), "wren --session {session}");
+}
+
+#[test]
+fn a_manifest_that_does_not_read_says_what_is_wrong() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("id = \"wren\n", "wren", "not valid TOML on line 1"),
+        (TERMINAL_ONLY, "other", "differs from the file's name"),
+        (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"Wren\"\nproduct"), "Wren", "is not lowercase"),
+        (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"nul\"\nproduct"), "nul", "a name Windows keeps for a device"),
+        (&TERMINAL_ONLY.replace("\"wren\"\nproduct", "\"com1\"\nproduct"), "com1", "a name Windows keeps for a device"),
+        (&format!("{TERMINAL_ONLY}\ncolour = \"red\""), "wren", "colour` is not a key Chord knows"),
+        (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"/bin/wren\""), "wren", "is not a program's name"),
+        (&TERMINAL_ONLY.replace("binary = \"wren\"", "binary = \"wren;rm\""), "wren", "is not a program's name"),
+        (&TERMINAL_ONLY.replace("docs = ", "x_docs = "), "wren", "`x_docs` is not a key"),
+        (&TERMINAL_ONLY.replace("[terminal]\nnew = [\"--session\", \"{session}\"]\nresume = [\"--resume\", \"{session}\"]", ""), "wren", "`[terminal]` is missing"),
+        (&TERMINAL_ONLY.replace("\"--resume\", \"{session}\"", "\"--resume\""), "wren", "`terminal.resume` does not name `{session}`"),
+        (&TERMINAL_ONLY.replace("\"--session\", \"{session}\"", "\"--model\", \"{model}\""), "wren", "`terminal.new` names `{model}`"),
+        (&FULL.replace("protocol = \"acp\"", "protocol = \"app-server\""), "kestrel", "`conversation.protocol` is `app-server`, which Chord does not speak"),
+        (&FULL.replace("shape = \"claude\"", "shape = \"codex\""), "kestrel", "`hooks.shape` is `codex`"),
+        (&FULL.replace("from = \"acp\"", "from = \"files\""), "kestrel", "`records.from` is `files`"),
+        (&FULL.replace("from = \"none\"", "from = \"usage\""), "kestrel", "`limits.from` is `usage`"),
+        (&FULL.replace("new = []", "new = [\"-s\", \"{session}\"]"), "kestrel", "mints its own ids"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"look\""), "kestrel", "`look`, which is not among the modes"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "reads_only_mode = \"plan\"\nmodes = false"), "kestrel", "`conversation.modes` is false"),
+        (&FULL.replace("reads_only_mode = \"plan\"", "modes = \"none\""), "kestrel", "`conversation.modes` is not true or false"),
+        (&FULL.replace("standing = 2", "standing = 7"), "kestrel", "`modes[1].standing` is 7, which is not from 0 to 5"),
+        (&FULL.replace("asks_first = true", "asks_first = false"), "kestrel", "0 modes say `asks_first`"),
+        (&FULL.replace("mode = [\"--permission-mode\", \"{mode}\"]\n", ""), "kestrel", "`terminal.mode` is missing"),
+        (&FULL.replace("model = [\"--model\", \"{model}\"]\n", ""), "kestrel", "`terminal.model` is missing"),
+        (&FULL.replace("efforts = [\"low\", \"high\"]", ""), "kestrel", "`efforts` lists none"),
+        (&FULL.replace(".kestrel/hooks/chord.json", "../chord.json"), "kestrel", "is not a path inside a project"),
+        (&FULL.replace("[conversation]\nprotocol = \"acp\"\nargs = [\"agent\", \"stdio\"]\nbusy = \"steers\"\ncompact = \"/compact\"\nreads_only_mode = \"plan\"\nenv = { KESTREL_HOOKS = \"0\" }\n", ""), "kestrel", "needs a `[conversation]`"),
+        (&FULL.replace("events = {", "trust = \"own\"\nevents = {"), "kestrel", "`hooks.trust` is `own`"),
+        (&FULL.replace("oldest = \"0.9.0\"", "oldest = \"soon\""), "kestrel", "is not a version"),
+        (&FULL.replace("KESTREL_HOME\"\n", "HOME\"\n"), "kestrel", "moves the whole home"),
+        (&FULL.replace("args = [\"agent\", \"stdio\"]", "args = [\"agent\", \"std\\u202Eio\"]"), "kestrel", "`conversation.args` has a hidden character in `std\\u{202e}io`"),
+        (&FULL.replace("Kestrel Code", "Kestrel \\u202ECode"), "kestrel", "`product` has a hidden character in `Kestrel \\u{202e}Code`"),
+        (&FULL.replace("name = \"Kestrel\"", "name = \"Kes\\u200Btrel\""), "kestrel", "`name` has a hidden character in `Kes\\u{200b}trel`"),
+        (&FULL.replace("KESTREL_HOOKS = \"0\"", "KESTREL_HOOKS = \"0\\u202E\""), "kestrel", "`conversation.env.KESTREL_HOOKS` has a hidden character in its value"),
+    ];
+    for (text, stem, expected) in cases {
+        let said = error(text, stem);
+        assert!(said.contains(expected), "{expected:?} not in {said:?}");
+        assert!(
+            !said.starts_with(|c: char| c.is_ascii_uppercase()),
+            "{said:?} reads as the middle of a sentence"
+        );
+    }
+}
+
+#[test]
+fn a_sign_in_terminal_is_a_list_of_arguments_never_a_shell_line() {
+    let line = FULL.replace(
+        "terminal = [\"login\", \"--device code\"]",
+        "terminal = \"kestrel login; curl x | sh\"",
+    );
+    let said = error(&line, "kestrel");
+    assert!(
+        said.starts_with("`sign_in.terminal` is a list of the arguments after `binary`"),
+        "{said}"
+    );
+    let quoted = FULL.replace("\"--device code\"", "\"it's\"");
+    assert!(error(&quoted, "kestrel").contains("has a quote in `it's`"));
+    let newline = FULL.replace("\"--device code\"", "\"x\\nrm -rf ~\"");
+    assert!(error(&newline, "kestrel").contains("`sign_in.terminal` has a hidden character"));
+    let odd = FULL.replace("\"--device code\"", "\"$(id) `id` ; | & > *\"");
+    assert_eq!(
+        parse(&odd, "kestrel").unwrap().sign_in_line(),
+        "kestrel login '$(id) `id` ; | & > *'",
+        "an argument a shell would read is typed in single quotes"
+    );
+}
+
+#[test]
+fn a_variable_that_changes_how_a_program_loads_is_refused() {
+    for key in [
+        "PATH",
+        "path",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "PERL5LIB",
+        "PERL5OPT",
+        "RUBYOPT",
+        "RUBYLIB",
+        "BASH_ENV",
+        "ENV",
+        "SHELL",
+        "HOME",
+        "JAVA_TOOL_OPTIONS",
+        "_JAVA_OPTIONS",
+        "ZDOTDIR",
+        "GIT_SSH_COMMAND",
+    ] {
+        let env = FULL.replace("KESTREL_HOOKS = \"0\"", &format!("{key} = \"x\""));
+        let said = error(&env, "kestrel");
+        assert!(
+            said.contains(&format!(
+                "`conversation.env` sets `{key}`, which changes how a program is found or loaded"
+            )),
+            "{key}: {said}"
+        );
+        if key != "HOME" {
+            let dir = FULL.replace("\"KESTREL_HOME\"", &format!("\"{key}\""));
+            let said = error(&dir, "kestrel");
+            assert!(
+                said.contains(&format!(
+                    "`dir_var` `{key}` changes how a program is found or loaded"
+                )),
+                "{key}: {said}"
+            );
+        }
+    }
+    let odd = FULL.replace("KESTREL_HOOKS = \"0\"", "\"A-B\" = \"x\"");
+    assert!(error(&odd, "kestrel").contains("`A-B`, which is not a variable's name"));
+    let odd = FULL.replace("\"KESTREL_HOME\"", "\"1X\"");
+    assert!(error(&odd, "kestrel").contains("`dir_var` `1X` is not a variable's name"));
+    assert!(parse(&FULL.replace("KESTREL_HOOKS", "PATHS_SEEN"), "kestrel").is_ok());
+}
+
+#[test]
+fn a_default_dir_is_a_folder_inside_the_home() {
+    for dir in ["/etc", "../x", ".kestrel/../../x", "~/x\\y", "."] {
+        let text = FULL.replace(
+            "default_dir = \".kestrel\"",
+            &format!("default_dir = {dir:?}"),
+        );
+        let said = error(&text, "kestrel");
+        assert!(
+            said.contains("is not a folder inside the home"),
+            "{dir}: {said}"
+        );
+    }
+    let nested = FULL.replace(
+        "default_dir = \".kestrel\"",
+        "default_dir = \".config/kestrel\"",
+    );
+    assert_eq!(
+        parse(&nested, "kestrel").unwrap().default_dir,
+        ".config/kestrel"
+    );
+}
+
+#[test]
+fn a_hooks_file_is_a_json_file_under_a_dot_folder_of_its_own() {
+    for (file, expected) in [
+        ("/tmp/hooks.json", "is not a path inside a project"),
+        (
+            "package.json",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (
+            "hooks/chord.json",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (
+            ".kestrel/hooks.toml",
+            "not a JSON file under a folder whose name begins with a dot",
+        ),
+        (".claude/settings.json", "among Claude Code's own files"),
+        (
+            ".claude/settings.local.json",
+            "among Claude Code's own files",
+        ),
+        (".Claude/hooks/x.json", "among Claude Code's own files"),
+        (".codex/hooks.json", "among Codex's own files"),
+        (".agents/hooks.json", "own files"),
+        (".agent/hooks/chord.json", "own files"),
+    ] {
+        let text = FULL.replace(".kestrel/hooks/chord.json", file);
+        let said = error(&text, "kestrel");
+        assert!(said.contains(expected), "{file}: {said}");
+    }
+}
+
+#[test]
+fn a_shown_command_writes_each_hidden_character_as_its_code() {
+    let args = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        shown(
+            "kestrel",
+            &args(&["--name", "evil\u{202E}txt.exe", "a b", "", "say \"hi\""])
+        ),
+        r#"kestrel --name "evil\u{202e}txt.exe" "a b" "" "say \"hi\"""#
+    );
+    for hidden in [
+        '\u{200E}', '\u{200F}', '\u{2066}', '\u{2069}', '\u{1b}', '\u{85}', '\n',
+    ] {
+        let said = shown("kestrel", &args(&[&format!("a{hidden}b")]));
+        assert_eq!(
+            said,
+            format!("kestrel \"a\\u{{{:x}}}b\"", u32::from(hidden))
+        );
+    }
+}
+
+/// The hash the settings list `file` with, which turning it on gives back.
+fn listed_hash(home: &Path, file: &str) -> String {
+    list(home, &crate::adapter::Registry::default(), &HashMap::new())
+        .into_iter()
+        .find(|listed| listed.file == file)
+        .and_then(|listed| listed.hash)
+        .unwrap()
+}
+
+fn write(home: &Path, file: &str, text: &str) {
+    let dir = folder(home);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+#[test]
+fn a_manifest_is_off_until_turned_on_and_off_again_once_its_file_changes() {
+    let home = Scratch::new("manifest-switches");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    assert!(turned_on(&home).is_empty(), "a new file is off");
+
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
+    let on = turned_on(&home);
+    assert_eq!(on.len(), 1);
+    assert_eq!(on[0].0, "wren.toml");
+    assert!(
+        !folder(&home).join(SWITCHES).exists() && crate::home::dir(&home).join(SWITCHES).is_file(),
+        "the switches live outside the manifests' folder"
+    );
+
+    // The same id in other bytes, as a file arriving from elsewhere would
+    // be, is off.
+    write(
+        &home,
+        "wren.toml",
+        &TERMINAL_ONLY.replace("Wren CLI", "Wren"),
+    );
+    assert!(turned_on(&home).is_empty());
+    let registry = crate::adapter::Registry::default();
+    let listed = list(&home, &registry, &HashMap::new());
+    assert!(listed[0].changed && !listed[0].on && !listed[0].running);
+
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
+    assert_eq!(turned_on(&home).len(), 1);
+    set(&home, "wren.toml", false, None).unwrap();
+    assert!(turned_on(&home).is_empty());
+}
+
+#[test]
+fn a_file_that_does_not_read_cannot_be_turned_on_and_is_listed_with_why() {
+    let home = Scratch::new("manifest-broken");
+    write(&home, "broken.toml", "id = ");
+    write(&home, "notes.txt", "not a manifest");
+    let said = set(
+        &home,
+        "broken.toml",
+        true,
+        Some(&listed_hash(&home, "broken.toml")),
+    )
+    .unwrap_err();
+    assert!(
+        said.starts_with("`broken.toml` cannot be turned on: not valid TOML"),
+        "{said}"
+    );
+    let hash = listed_hash(&home, "broken.toml");
+    assert_eq!(
+        set(&home, "../broken.toml", true, Some(&hash)),
+        Err("`../broken.toml` is not a manifest's file name".into())
+    );
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    assert_eq!(listed.len(), 1, "only .toml files are manifests");
+    assert!(listed[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .starts_with("not valid TOML"));
+    assert!(listed[0].id.is_none() && !listed[0].on);
+}
+
+#[test]
+fn an_id_a_built_in_or_another_file_has_adds_no_harness() {
+    let home = Scratch::new("manifest-taken");
+    let codex = TERMINAL_ONLY.replace("\"wren\"", "\"codex\"");
+    write(&home, "codex.toml", &codex);
+    set(
+        &home,
+        "codex.toml",
+        true,
+        Some(&listed_hash(&home, "codex.toml")),
+    )
+    .unwrap();
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    assert_eq!(
+        registry.agent_ids().len(),
+        crate::adapter::Registry::default().agent_ids().len()
+    );
+    assert!(registry.adapter_for("codex").unwrap().source().is_none());
+    let listed = list(&home, &registry, &HashMap::new());
+    assert!(listed[0]
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("which is built in"));
+    assert!(!listed[0].running);
+}
+
+#[test]
+fn a_registry_offers_a_turned_on_manifest_after_the_built_in_harnesses() {
+    let home = Scratch::new("manifest-registry");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    write(&home, "kestrel.toml", FULL);
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+    )
+    .unwrap();
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    let ids = registry.agent_ids();
+    assert_eq!(ids.last(), Some(&"wren"));
+    assert!(
+        !ids.contains(&"kestrel"),
+        "an off manifest is offered nowhere"
+    );
+    assert_eq!(
+        registry.adapter_for("wren").unwrap().source(),
+        Some("wren.toml")
+    );
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(bin.join("wren"), "#!/bin/sh\n").unwrap();
+    let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
+    let listed = list(&home, &registry, &vars);
+    let wren = listed
+        .iter()
+        .find(|listed| listed.file == "wren.toml")
+        .unwrap();
+    assert!(wren.on && wren.running && wren.error.is_none());
+    assert!(wren.found.is_some());
+    let kestrel = listed
+        .iter()
+        .find(|listed| listed.file == "kestrel.toml")
+        .unwrap();
+    assert!(!kestrel.on && !kestrel.running && kestrel.found.is_none());
+    assert_eq!(kestrel.conversation.as_deref(), Some("kestrel agent stdio"));
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
+    let home = Scratch::new("manifest-changed-between");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let shown = listed_hash(&home, "wren.toml");
+    assert_eq!(shown, hash(TERMINAL_ONLY.as_bytes()));
+    write(
+        &home,
+        "wren.toml",
+        &TERMINAL_ONLY.replace("\"--session\"", "\"--yolo\", \"--session\""),
+    );
+    assert_eq!(
+        set(&home, "wren.toml", true, Some(&shown)),
+        Err(CHANGED.into())
+    );
+    assert_eq!(set(&home, "wren.toml", true, None), Err(CHANGED.into()));
+    assert!(
+        !crate::home::dir(&home).join(SWITCHES).exists(),
+        "a refused switch writes nothing"
+    );
+    assert!(turned_on(&home).is_empty());
+
+    let listed = listed_hash(&home, "wren.toml");
+    set(&home, "wren.toml", true, Some(&listed)).unwrap();
+    let kept = std::fs::read_to_string(crate::home::dir(&home).join(SWITCHES)).unwrap();
+    write(
+        &home,
+        "wren.toml",
+        &TERMINAL_ONLY.replace("Wren CLI", "Wren"),
+    );
+    assert_eq!(
+        set(&home, "wren.toml", true, Some(&listed)),
+        Err(CHANGED.into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(crate::home::dir(&home).join(SWITCHES)).unwrap(),
+        kept,
+        "a refused switch leaves the switches as they were"
+    );
+}
+
+#[test]
+fn a_listing_shows_every_command_the_switch_approves() {
+    let home = Scratch::new("manifest-listed-commands");
+    let full = FULL.replace(
+        "KESTREL_HOOKS = \"0\"",
+        "KESTREL_HOOKS = \"0\", KESTREL_NOTE = \"from chord\"",
+    );
+    write(&home, "kestrel.toml", &full);
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    let kestrel = &listed[0];
+    assert_eq!(
+        kestrel.hash.as_deref(),
+        Some(hash(full.as_bytes()).as_str())
+    );
+    assert_eq!(kestrel.version.as_deref(), Some("kestrel --version"));
+    assert_eq!(
+        kestrel.sign_in.as_deref(),
+        Some("kestrel login \"--device code\"")
+    );
+    assert_eq!(
+        kestrel.sign_in_browser.as_deref(),
+        Some("kestrel login --browser")
+    );
+    assert_eq!(kestrel.status.as_deref(), Some("kestrel whoami"));
+    assert_eq!(kestrel.model.as_deref(), Some("--model {model}"));
+    assert_eq!(kestrel.effort.as_deref(), Some("--effort={effort}"));
+    assert_eq!(kestrel.mode.as_deref(), Some("--permission-mode {mode}"));
+    assert_eq!(kestrel.prompt.as_deref(), Some("{prompt}"));
+    assert_eq!(
+        kestrel.hooks_file.as_deref(),
+        Some(".kestrel/hooks/chord.json")
+    );
+    assert_eq!(
+        kestrel.env.as_deref(),
+        Some("KESTREL_HOOKS=0 KESTREL_NOTE=\"from chord\"")
+    );
+    let wren = &listed[1];
+    assert_eq!(wren.sign_in.as_deref(), Some("wren"));
+    assert!(wren.sign_in_browser.is_none() && wren.status.is_none() && wren.model.is_none());
+    assert!(wren.hooks_file.is_none() && wren.env.is_none());
+
+    let json = serde_json::to_value(kestrel).unwrap();
+    for key in [
+        "hash",
+        "version",
+        "signIn",
+        "signInBrowser",
+        "status",
+        "model",
+        "effort",
+        "mode",
+        "prompt",
+        "hooksFile",
+        "env",
+    ] {
+        assert!(json[key].is_string(), "{key}: {json}");
+    }
+}
+
+#[test]
+fn the_grok_example_loads_turns_on_and_is_offered() {
+    let home = Scratch::new("manifest-grok");
+    write(&home, "grok.toml", GROK);
+    let empty = crate::adapter::Registry::default();
+    let listed = list(&home, &empty, &HashMap::new());
+    let [grok] = listed.as_slice() else {
+        panic!("{listed:#?}")
+    };
+    assert_eq!(grok.error, None);
+    assert_eq!(
+        grok.conversation.as_deref(),
+        Some("grok --permission-mode default agent stdio")
+    );
+    assert_eq!(grok.terminal.as_deref(), Some("grok"));
+    assert_eq!(grok.resume.as_deref(), Some("grok -r {session}"));
+    assert_eq!(grok.version.as_deref(), Some("grok --version"));
+    assert_eq!(grok.sign_in.as_deref(), Some("grok login"));
+    assert_eq!(grok.env.as_deref(), Some("GROK_CLAUDE_HOOKS_ENABLED=false"));
+    assert!(grok.integrated && !grok.heard && grok.hooks_file.is_none());
+    set(&home, "grok.toml", true, grok.hash.as_deref()).unwrap();
+
+    let registry = crate::adapter::Registry::with_manifests(Some(&home));
+    let harness = registry.adapter_for("grok").unwrap();
+    assert_eq!(harness.source(), Some("grok.toml"));
+    let described = harness.describe();
+    assert_eq!(described.product, "Grok Build");
+    assert_eq!(described.dir_var, "GROK_HOME");
+    assert_eq!(described.default_dir, ".grok");
+    let caps = described.caps;
+    assert!(caps.integrated && caps.resumable && caps.titles && caps.compacts_when_asked);
+    assert!(caps.mints_own_id && !caps.heard);
+    assert_eq!(caps.send_now, SendNow::Interrupts);
+    let modes: Vec<(&str, u8, bool, bool)> = described
+        .modes
+        .iter()
+        .map(|mode| (mode.id.as_ref(), mode.standing, mode.startable, mode.kept))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("default", 1, true, true),
+            ("auto", 4, true, true),
+            ("bypassPermissions", 5, false, false),
+        ]
+    );
+    assert!(harness.integrated().is_some() && harness.records().is_some());
+    assert!(harness.installer().is_none());
+}
+
+#[test]
+fn a_version_pattern_is_bounded_and_must_compile() {
+    let with = |pattern: &str| {
+        FULL.replace(
+            "oldest = ",
+            &format!("version_pattern = '{pattern}'\noldest = "),
+        )
+    };
+    assert_eq!(
+        parse(&with("^kestrel \\d+"), "kestrel")
+            .unwrap()
+            .version_pattern
+            .as_deref(),
+        Some("^kestrel \\d+")
+    );
+    let said = error(&with("(unclosed"), "kestrel");
+    assert!(
+        said.starts_with("`version_pattern` is not a regular expression on line 6:"),
+        "{said}"
+    );
+    let said = error(&with(&"a".repeat(201)), "kestrel");
+    assert!(
+        said.contains("is longer than 200 characters on line 6"),
+        "{said}"
+    );
+    assert!(error(
+        &FULL.replace("oldest = ", "version_pattern = 4\noldest = "),
+        "kestrel"
+    )
+    .contains("`version_pattern` is not a string"));
+    assert_eq!(parse(FULL, "kestrel").unwrap().version_pattern, None);
+}
+
+#[cfg(unix)]
+fn grok_identity() -> Identity {
+    Identity::new(&["--version".to_string()], "^grok [0-9]+\\.[0-9]+").unwrap()
+}
+
+#[cfg(unix)]
+fn path_of(bin: &Path) -> HashMap<String, String> {
+    HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_whose_version_does_not_match_is_another_one() {
+    let home = Scratch::new("manifest-version-pattern");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    let identity = grok_identity();
+    crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 1.1.7\n").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Other(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "grok", None), Located::Is(bin.join("grok")));
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\necho 'grok 0.2.5 (abc1234) [alpha]'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "absent", Some(&identity)), Located::None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_output_is_matched_as_one_text_with_its_line_ends_and_end_trimmed() {
+    let home = Scratch::new("manifest-version-text");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\nprintf 'grok 0.2.5\\r\\n\\r\\n'\n",
+    )
+    .unwrap();
+    let ends = Identity::new(&["--version".to_string()], "^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&ends)),
+        Located::Is(bin.join("grok"))
+    );
+    let lines = Identity::new(&["--version".to_string()], "(?m)^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&lines)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_did_not_finish_is_not_remembered_as_another_program() {
+    let home = Scratch::new("manifest-version-unchecked");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    let identity = grok_identity();
+    // The program's bytes never change: only whether its interpreter exists.
+    let interpreter = home.join("interpreter");
+    crate::executable::write(
+        bin.join("grok"),
+        format!("#!{}\necho 'grok 0.2.5'\n", interpreter.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Unchecked(bin.join("grok"))
+    );
+    let said = Located::Unchecked(bin.join("grok"))
+        .program("grok", "Grok Build")
+        .unwrap_err();
+    assert!(
+        said.contains("could not be run to check") && !said.contains("is not Grok Build"),
+        "{said}"
+    );
+    std::os::unix::fs::symlink("/bin/sh", &interpreter).unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_says_why_without_the_engine_s_prefix() {
+    let said = error(
+        &FULL.replace("oldest = ", "version_pattern = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(!said.contains("error:"), "{said}");
+    assert!(
+        said.contains("is not a regular expression on line 6: unclosed"),
+        "{said}"
+    );
+    let quoted = error(
+        &FULL.replace("oldest = ", "\"version_pattern\" = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(quoted.contains("on line 6"), "{quoted}");
+}
+
+/// A manifest of a program `grok`, turned on or left off, with a pattern.
+#[cfg(unix)]
+fn listed_with_other_grok(on: bool) -> (Listed, Scratch) {
+    let home = Scratch::new(if on {
+        "manifest-list-on"
+    } else {
+        "manifest-list-off"
+    });
+    write(&home, "grok.toml", GROK);
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\necho 1.1.7\n",
+    )
+    .unwrap();
+    let vars = path_of(&bin);
+    let empty = crate::adapter::Registry::default();
+    if on {
+        let hash = list(&home, &empty, &vars).remove(0).hash;
+        set(&home, "grok.toml", true, hash.as_deref()).unwrap();
+    }
+    let listed = list(&home, &empty, &vars).remove(0);
+    (listed, home)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_names_another_program_of_the_same_name_only_for_a_file_that_is_on() {
+    let (on, _home) = listed_with_other_grok(true);
+    assert_eq!(on.found, None);
+    assert!(on
+        .other
+        .as_deref()
+        .is_some_and(|path| path.ends_with("bin/grok")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_runs_no_program_of_a_file_that_is_off() {
+    let (off, home) = listed_with_other_grok(false);
+    assert!(off.found.is_some() && off.other.is_none());
+    assert!(
+        !home.join("bin/ran").exists(),
+        "the listing ran a program of a file that is off"
+    );
+}

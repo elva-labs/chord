@@ -29,7 +29,8 @@ struct Home {
 /// account's limits, holds a turn for each message until its stdin closes,
 /// and then says it has gone into the fifo `GONE` names, where one does.
 /// It never says it took a message, so one sent stays waiting, and the
-/// session counts as at work.
+/// session counts as at work. A message saying "ask me" puts a question
+/// first and ends its turn once it is answered.
 const CLAUDE: &str = r#"#!/bin/sh
 for request in initialize get_settings get_usage; do
   read -r line
@@ -42,6 +43,12 @@ for request in initialize get_settings get_usage; do
 done
 while read -r line; do
   case "$line" in
+    *'ask me'*)
+      printf '%s\n' '{"type":"system","subtype":"init","model":"m"}'
+      printf '%s\n' '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}'
+      read -r line
+      printf '%s\n' '{"type":"result","subtype":"success","is_error":false}'
+      ;;
     *'"type":"user"'*)
       printf '%s\n' '{"type":"system","subtype":"init","model":"m"}'
       printf '%s\n' '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"from afar"}]},"parent_tool_use_id":null}'
@@ -222,11 +229,22 @@ impl Front {
     }
 
     fn send_hello(&mut self, resume: Option<(&str, u64)>) -> u64 {
+        self.send_hello_as("test", resume)
+    }
+
+    /// A hello from the computer named `label`, with an id of its own.
+    fn hello_as(&mut self, label: &str) -> Value {
+        let id = self.send_hello_as(label, None);
+        self.answer(id)["result"].clone()
+    }
+
+    fn send_hello_as(&mut self, label: &str, resume: Option<(&str, u64)>) -> u64 {
         let mut params = json!({
-            "client": "test",
-            "label": "test",
+            "client": format!("client-{label}"),
+            "label": label,
             "protocol": [PROTOCOL_OLDEST, PROTOCOL],
             "daemon": true,
+            "conducts": true,
         });
         if let Some((instance, seq)) = resume {
             params["resume"] = json!({ "instance": instance, "seq": seq });
@@ -391,6 +409,225 @@ fn sessions_outlive_the_connection_and_the_next_one_resumes_or_is_told_what_runs
 
     assert_eq!(home.stop(), "stopped the daemon and its sessions");
     assert_eq!(home.stop(), "no daemon runs");
+}
+
+#[test]
+fn a_message_from_a_second_computer_reaches_the_first_named_by_its_hello() {
+    let home = Home::new("daemon-two-computers");
+    let mut studio = home.front();
+    studio.hello_as("studio");
+    let int = agent(&mut studio, &home.dir, false);
+    let mut laptop = home.front();
+    laptop.hello_as("laptop");
+    let message = "22222222-2222-4222-8222-222222222222";
+    let sent = laptop.call(
+        "integrated_send",
+        json!({ "id": int, "message": message, "text": "from the laptop" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let first_of = |lines: &[Value]| {
+        lines
+            .iter()
+            .find(|l| {
+                l["event"] == "integrated_event"
+                    && l["payload"]["type"] == "message"
+                    && l["payload"]["message"] == message
+            })
+            .cloned()
+    };
+    for front in [&studio, &laptop] {
+        let heard = front.heard.until(|lines| first_of(lines).is_some());
+        let told = first_of(&heard).unwrap();
+        assert_eq!(told["payload"]["text"], "from the laptop");
+        assert_eq!(
+            told["payload"]["by"],
+            json!({ "client": "client-laptop", "label": "laptop" })
+        );
+    }
+    assert!(laptop.close().success());
+    assert!(studio.close().success());
+    assert_eq!(home.stop(), "stopped the daemon and its sessions");
+}
+
+/// The first event of `kind` from session `id`, where one was heard.
+fn event_of(lines: &[Value], id: &str, kind: &str) -> Option<Value> {
+    lines
+        .iter()
+        .find(|l| {
+            l["event"] == "integrated_event"
+                && l["payload"]["id"] == id
+                && l["payload"]["type"] == kind
+        })
+        .map(|l| l["payload"].clone())
+}
+
+#[test]
+fn two_computers_share_one_session_and_one_terminal() {
+    let home = Home::new("daemon-two-share");
+    let mut studio = home.front();
+    studio.hello_as("studio");
+    let int = agent(&mut studio, &home.dir, false);
+    let pty = shell(&mut studio, &home.dir);
+
+    // The second finds both where the first left them.
+    let mut laptop = home.front();
+    let hello = laptop.hello_as("laptop");
+    assert_eq!(
+        hello["sessions"]["integrated"][0]["id"],
+        int.as_str(),
+        "{hello}"
+    );
+    assert_eq!(hello["sessions"]["ptys"][0]["id"], pty.as_str(), "{hello}");
+    let attached = laptop.call("pty_attach", json!({ "id": pty, "from": 0 }));
+    assert!(attached.get("error").is_none(), "{attached}");
+
+    // Both write into one terminal and read one ring, in one order.
+    studio.call(
+        "pty_write",
+        json!({ "id": pty, "data": "echo first-$((40+1))\n" }),
+    );
+    studio
+        .heard
+        .until(|lines| bytes_of(lines, &pty).contains("first-41"));
+    laptop.call(
+        "pty_write",
+        json!({ "id": pty, "data": "echo second-$((40+2))\n" }),
+    );
+    for front in [&studio, &laptop] {
+        let heard = front.heard.until(|lines| {
+            let bytes = bytes_of(lines, &pty);
+            bytes.contains("first-41") && bytes.contains("second-42")
+        });
+        let bytes = bytes_of(&heard, &pty);
+        assert!(bytes.find("first-41") < bytes.find("second-42"), "{bytes}");
+    }
+
+    // The terminal runs at the size of the window used last; one that
+    // only measured is told whose it runs at.
+    let resize = |front: &mut Front, cols: u16, rows: u16, active: bool| {
+        front.call(
+            "pty_resize",
+            json!({ "id": pty, "cols": cols, "rows": rows, "active": active }),
+        )["result"]
+            .clone()
+    };
+    resize(&mut studio, 100, 30, true);
+    let runs = resize(&mut laptop, 80, 24, false);
+    assert_eq!(
+        (runs["cols"].as_u64(), runs["rows"].as_u64()),
+        (Some(100), Some(30))
+    );
+    assert_eq!(runs["by"]["label"], "studio");
+    resize(&mut laptop, 80, 24, true);
+    studio.heard.until(|lines| {
+        lines.iter().any(|l| {
+            l["event"] == "pty_sized"
+                && l["payload"]["by"]["label"] == "laptop"
+                && l["payload"]["cols"] == 80
+        })
+    });
+
+    // The first asks; the second answers; the first hears who did.
+    let message = "33333333-3333-4333-8333-333333333333";
+    let sent = studio.call(
+        "integrated_send",
+        json!({ "id": int, "message": message, "text": "ask me" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let heard = laptop
+        .heard
+        .until(|lines| event_of(lines, &int, "questionAsked").is_some());
+    let asked = event_of(&heard, &int, "questionAsked").unwrap();
+    let request = asked["request"].as_str().unwrap().to_string();
+    let replied = laptop.call(
+        "integrated_reply",
+        json!({ "id": int, "request": request, "answers": [["Blue"]] }),
+    );
+    assert!(replied.get("error").is_none(), "{replied}");
+    let heard = studio
+        .heard
+        .until(|lines| event_of(lines, &int, "answered").is_some());
+    let answered = event_of(&heard, &int, "answered").unwrap();
+    assert_eq!(answered["answers"], json!([["Blue"]]));
+    assert_eq!(
+        answered["by"],
+        json!({ "client": "client-laptop", "label": "laptop" })
+    );
+    // The first's own answer, too late, is refused.
+    let late = studio.call(
+        "integrated_reply",
+        json!({ "id": int, "request": request, "answers": [["Red"]] }),
+    );
+    assert!(late.get("error").is_some(), "{late}");
+    studio
+        .heard
+        .until(|lines| event_of(lines, &int, "turnEnded").is_some());
+
+    assert!(laptop.close().success());
+    assert!(studio.close().success());
+    assert_eq!(home.stop(), "stopped the daemon and its sessions");
+}
+
+#[test]
+fn a_second_computer_is_told_what_the_first_started_with_what_its_start_said() {
+    let home = Home::new("daemon-started-elsewhere");
+    let mut studio = home.front();
+    studio.hello_as("studio");
+    let dir = home.dir.to_path_buf();
+    let trust = json!({ "agent": "claude-code", "project": dir });
+    studio.call("integrated_trust", trust);
+    let about = json!({ "token": "tok-1", "project": dir, "title": "Write the tests" });
+    let start = json!({ "agent": "claude-code", "project": dir, "about": about });
+    let started = studio.call("integrated_start", start);
+    let int = started["result"]["id"].as_str().unwrap().to_string();
+
+    let mut laptop = home.front();
+    let hello = laptop.hello_as("laptop");
+    let listed = &hello["sessions"]["integrated"][0];
+    assert_eq!(listed["id"], int.as_str(), "{hello}");
+    assert_eq!(listed["about"]["token"], "tok-1");
+    assert_eq!(listed["startedBy"]["label"], "studio");
+    let labels: Vec<&str> = hello["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["studio", "laptop"]);
+    let running = laptop.call("running", json!({}));
+    assert_eq!(running["result"][0]["about"]["title"], "Write the tests");
+
+    // A shell the first starts now reaches the second as it starts.
+    let shell = json!({ "project": dir, "cols": 80, "rows": 24, "about": { "kind": "shell" } });
+    let pty = studio.call("pty_shell", shell)["result"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let heard = laptop.heard.until(|lines| {
+        lines
+            .iter()
+            .any(|l| l["event"] == "started" && l["payload"]["id"] == pty.as_str())
+    });
+    let told = heard
+        .iter()
+        .find(|l| l["event"] == "started" && l["payload"]["id"] == pty.as_str())
+        .unwrap();
+    assert_eq!(told["payload"]["kind"], "pty");
+    assert_eq!(told["payload"]["about"]["kind"], "shell");
+    assert_eq!(told["payload"]["startedBy"]["label"], "studio");
+
+    // The first hears the second leave.
+    assert!(laptop.close().success());
+    studio.heard.until(|lines| {
+        lines.iter().any(|l| {
+            l["event"] == "clients"
+                && l["payload"]["clients"]
+                    .as_array()
+                    .is_some_and(|c| c.len() == 1 && c[0]["label"] == "studio")
+        })
+    });
+    assert!(studio.close().success());
+    assert_eq!(home.stop(), "stopped the daemon and its sessions");
 }
 
 #[test]
@@ -623,6 +860,71 @@ fn a_front_of_another_build_replaces_an_idle_daemon_and_keeps_a_busy_one() {
     let mut front = home.front();
     let fifth = front.hello(None)["instance"].as_str().unwrap().to_string();
     assert_eq!(fifth, fourth);
+    assert!(front.close().success());
+}
+
+/// A busy daemon older than the build on the disk: the answer to a hello
+/// says the newer build waits, a refused hello also says what runs, and a
+/// hello that asks for a restart stops the older daemon and its sessions
+/// and is answered by this build's.
+#[test]
+fn a_busy_older_daemon_says_an_update_waits_and_a_restart_replaces_it() {
+    let home = Home::new("daemon-waiting");
+    let place = home.place();
+    let mut front = home.front();
+    let first = front.hello(None);
+    assert!(first["about"]["waiting"].is_null());
+    shell(&mut front, &home.dir);
+    assert!(front.close().success());
+    let mut record = Record::read(&place).unwrap();
+    record.version = "0.0.1".into();
+    std::fs::write(place.record(), serde_json::to_string(&record).unwrap()).unwrap();
+
+    let mut front = home.front();
+    let id = front.send_hello(None);
+    let answer = front.answer(id);
+    assert_eq!(answer["result"]["instance"], first["instance"]);
+    assert_eq!(answer["about"]["waiting"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 1 })
+    );
+    assert!(front.close().success());
+
+    let mut front = home.front();
+    let refused = front.send(
+        "hello",
+        json!({ "protocol": [PROTOCOL + 1, PROTOCOL + 1], "daemon": true }),
+    );
+    let answer = front.answer(refused);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(answer["about"]["waiting"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 1 })
+    );
+    let _ = front.close();
+
+    let mut front = home.front();
+    let id = front.send(
+        "hello",
+        json!({
+            "client": "client-test",
+            "label": "test",
+            "protocol": [PROTOCOL_OLDEST, PROTOCOL],
+            "daemon": true,
+            "restart": true,
+        }),
+    );
+    let answer = front.answer(id);
+    assert_ne!(answer["result"]["instance"], first["instance"]);
+    assert!(answer["about"]["waiting"].is_null());
+    let ptys = answer["result"]["sessions"]["ptys"].as_array().unwrap();
+    assert!(ptys.is_empty(), "{answer}");
+    assert_eq!(
+        Record::read(&place).unwrap().version,
+        env!("CARGO_PKG_VERSION")
+    );
     assert!(front.close().success());
 }
 

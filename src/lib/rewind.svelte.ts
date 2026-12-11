@@ -6,6 +6,7 @@ import { senderOf } from "$lib/senders.svelte";
 import { byKey } from "$lib/sessions.svelte";
 import { capsOf, harnessLabel } from "$lib/harness.svelte";
 import { spoken } from "$lib/instructions";
+import { canForkAt, fork } from "$lib/forks.svelte";
 
 /**
  * Going back to an earlier message, as the window offers it.
@@ -43,9 +44,10 @@ export interface BackRow {
     or why it could not be. */
 export type Preview = IntegratedPreview | "reading" | { error: string };
 
-/** One of the choices for the marked message. */
+/** One of the choices for the marked message: a way to go back, or a
+    new session forked from before it. */
 export interface BackChoice {
-  way: BackWay;
+  way: BackWay | "fork";
   label: string;
   /** What it does, every file it puts back named. */
   detail: string;
@@ -70,7 +72,7 @@ export class Back {
   /** The marked choice, in the choices. */
   choice = $state(0);
   /** The choices whose files are all named, past the first few. */
-  named = $state<BackWay[]>([]);
+  named = $state<BackChoice["way"][]>([]);
   /** The core is asked where the conversation can go back to. */
   reading = $state(false);
   /** Why nothing can be gone back to, said in place of the rows. */
@@ -305,6 +307,15 @@ export function choicesOf(key: string): BackChoice[] {
       files: null,
       undoable: restarts,
     });
+  const said = linkOf(key)?.conversation.messages[row.message];
+  if (row.conversation && said !== undefined && canForkAt(key, said))
+    out.push({
+      way: "fork",
+      label: "A new session from here",
+      detail: "Starts from before this message, with it in the new composer. This conversation stays as it is.",
+      files: null,
+      undoable: true,
+    });
   if (row.conversation && files.length > 0)
     out.push({
       way: "both",
@@ -352,6 +363,11 @@ export async function pickBack(key: string, index: number): Promise<string | nul
   if (row === undefined || choice === undefined) return "There is nothing to go back to.";
   const shown = previewFiles(back.previews[row.message]);
   closeBack(key);
+  if (choice.way === "fork") {
+    const why = fork(key, row.message) === null ? "It cannot fork now." : null;
+    await tick();
+    return why;
+  }
   const why = await goBack(key, row.message, choice.way, shown);
   const link = linkOf(key);
   if (why !== null && link !== null && link.backSaid === null) link.backSaid = `It did not go back: ${why}`;
@@ -386,13 +402,28 @@ export function backSaidOf(key: string, agent: string): string {
     undone. Putting only the files back starts nothing again, so it costs
     nothing said here. */
 export function backCostOf(key: string): string {
+  const cost = goingBackCosts(key);
+  const choices = backOf(key).phase === "choices" ? choicesOf(key) : [];
+  const forking = choices.findIndex((choice) => choice.way === "fork");
+  const session = byKey(key);
+  const marked = choices[backOf(key).choice]?.way;
+  if (forking < 0 || session === null || marked === "both" || marked === "files") return cost;
+  const product = harnessLabel(session.agent);
+  const back = choices.findIndex((choice) => choice.way === "conversation");
+  const going = back < 0 ? cost : cost.replace(/ for this\.$/, ` for ${back + 1}.`);
+  return `${going === "" ? "" : `${going} `}${forking + 1} starts a second ${product} session.`;
+}
+
+/** What going back the marked way costs, as `backCostOf` says it. */
+function goingBackCosts(key: string): string {
   const session = byKey(key);
   const link = linkOf(key);
   if (session === null || link === null) return "";
   const caps = capsOf(session.agent);
   const product = harnessLabel(session.agent);
   const back = backOf(key);
-  if (caps.filesBack && back.phase === "choices" && choicesOf(key)[back.choice]?.way === "files") return "";
+  const marked = back.phase === "choices" ? choicesOf(key)[back.choice]?.way : undefined;
+  if (caps.filesBack && marked === "files") return "";
   const files = caps.filesBack ? "" : `${product} cannot put files back: they stay as they are now. `;
   if (!caps.restartsOnGoingBack) return `${files}Going back cannot be undone.`;
   const running = link.conversation.tasks

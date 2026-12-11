@@ -7,6 +7,7 @@
     | "setup"
     | "chordAccount"
     | "accounts"
+    | "machines"
     | "plugins"
     | "keys"
     | "notifications";
@@ -60,6 +61,7 @@
   import { lastSegment } from "$lib/paths";
   import { core, type AccountDirs, type HarnessId, type PluginInfo, type PluginSource } from "$lib/core";
   import { checkSetup, setup } from "$lib/setup.svelte";
+  import { readManifests } from "$lib/manifests.svelte";
   import { blocked, unsure } from "$lib/setupRows";
   import { hook, overrideOf, reapply, setEverywhere, setOverride } from "$lib/hook.svelte";
   import {
@@ -126,6 +128,7 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
+  import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
   import SettingsAccountFoot from "$lib/components/SettingsAccountFoot.svelte";
   import { ACCOUNT_SHOWN, forgetAnswered } from "$lib/chordAccount.svelte";
 
@@ -160,6 +163,7 @@
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
     { name: "accounts", label: "Agent accounts" },
+    { name: "machines", label: "Remote machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
@@ -205,9 +209,11 @@
           ? "chordAccount"
           : settings.accounts
             ? "accounts"
-            : settings.newAgent
-              ? "agents"
-              : remembered,
+            : settings.machines
+              ? "machines"
+              : settings.newAgent
+                ? "agents"
+                : remembered,
     ),
   );
 
@@ -288,6 +294,14 @@
     if (!settings.accounts) return;
     settings.accounts = false;
     remembered = "accounts";
+  });
+
+  /** Opened on the Remote machines tab, from a machine's toast or a
+      session's foot. */
+  onMount(() => {
+    if (!settings.machines) return;
+    settings.machines = false;
+    remembered = "machines";
   });
 
   /** Opened on the Chord account tab, from the status bar's mark. */
@@ -704,7 +718,10 @@
           >
           <button
             class="s-btn ground"
-            onclick={() => void checkSetup(true)}
+            onclick={() => {
+              void checkSetup(true);
+              void readManifests();
+            }}
             disabled={setup.busy}
             data-testid="setup-check">{setup.busy ? "Checking" : "Check again"}</button
           >
@@ -1213,13 +1230,15 @@
             <AgentsTab bind:this={agentsTab} />
           {:else if tab === "setup"}
             <section data-testid="settings-setup">
-              <SetupChecks />
+              <SetupChecks added />
               {#if setupDemand}
                 <p class="s-after" role="status" data-testid="setup-demand">{setupDemand}</p>
               {/if}
             </section>
           {:else if tab === "chordAccount"}
             <ChordAccountTab />
+          {:else if tab === "machines"}
+            <RemoteMachinesTab />
           {:else if tab === "accounts"}
             <section data-testid="settings-accounts">
               <p class="s-lede">Each account keeps its own sign-in.</p>

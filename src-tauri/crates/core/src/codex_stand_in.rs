@@ -252,6 +252,7 @@ fn start_on(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -1410,6 +1411,97 @@ fn a_message_sent_while_a_question_is_open_goes_into_the_turn_and_declines_it() 
     assert!(
         reply(&h.sessions, &h.id, "9", None).is_err(),
         "the question is settled"
+    );
+    h.stop();
+}
+
+#[test]
+fn a_form_keeps_its_question_open_through_a_wrong_answer_and_a_message_cancels_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        format!(r#"say {{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"{THREAD}","turnId":"turn-1","serverName":"tickets","mode":"form","message":"How many?","requestedSchema":{{"type":"object","properties":{{"count":{{"type":"integer","minimum":1,"maximum":5}}}}}},"_meta":null}}}}"#),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("form-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    let asked = h.until_type("questionAsked");
+    assert_eq!(
+        asked.last().unwrap()["questions"][0]["question"],
+        "The tickets MCP server asks: How many? A whole number from 1 to 5"
+    );
+    h.until_state("asking");
+    let error = reply(&h.sessions, &h.id, "9", Some(&[vec!["9".into()]])).unwrap_err();
+    assert!(error.contains("at most 5"), "{error}");
+    assert!(
+        !kinds(&h.events()).contains(&"answered".to_string()),
+        "a turned-back answer leaves the question open"
+    );
+    assert!(!h.answers().contains_key(&9));
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Make it three",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert_eq!(
+        h.answers()[&9]["result"],
+        json!({"action": "cancel", "content": null})
+    );
+    h.stop();
+}
+
+#[test]
+fn a_message_sent_while_a_page_waits_to_open_cancels_it() {
+    let scenario = [
+        ready_scenario(),
+        take("turn-1"),
+        format!(r#"say {{"id":9,"method":"mcpServer/elicitation/request","params":{{"threadId":"{THREAD}","turnId":"turn-1","serverName":"linear","mode":"url","message":"Sign in to Linear","url":"https://linear.app/oauth","elicitationId":"e1","_meta":null}}}}"#),
+        r#"expect "method":"turn/steer""#.into(),
+        r#"reply {"id":@ID@,"result":{"turnId":"turn-1"}}"#.into(),
+        r#"expect "id":9"#.into(),
+        done("turn-1", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let h = start("page-in-chat", &scenario);
+    h.until_type("ready");
+    h.send("sign me in");
+    let asked = h.until_type("permissionAsked");
+    assert_eq!(asked.last().unwrap()["page"], "https://linear.app/oauth");
+    h.until_state("asking");
+    let message = uuid::Uuid::new_v4().to_string();
+    reply_in_chat(
+        &h.sessions,
+        &h.id,
+        &["9".to_string()],
+        &message,
+        "Not now, use the cached tickets",
+        &[],
+    )
+    .unwrap();
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["choice"], "deny");
+    assert_eq!(answered[0]["inChat"], message.as_str());
+    assert_eq!(
+        h.answers()[&9]["result"],
+        json!({"action": "cancel", "content": null})
     );
     h.stop();
 }
@@ -2628,6 +2720,7 @@ fn real_codex_holds_turns_approvals_an_interrupt_and_a_resume() {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -2923,6 +3016,7 @@ fn real_codex_lead(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only,
         home: Some(&run),
         start: &crate::adapter::NO_START,
@@ -3055,6 +3149,7 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
             instructions: workflow.then_some(told),
             start_only,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -3156,11 +3251,18 @@ fn real_codex_under_a_workflow_reads_its_instructions_and_has_no_subagent_tools(
     assert!(has(&taken, "spawn_agent"), "{taken}");
 }
 
+/// The review the replayed session's review ends with, as Codex writes it.
+const REVIEW_TEXT: &str = "The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two.";
+
+/// The item that ends the replayed session's review.
+const REVIEW_EXITED: &str = r#"{"type":"exitedReviewMode","id":"rv-out","review":"The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two."}"#;
+
 /// One session through the real driver that holds what a window drawing a
 /// Codex session must know: a mode the user's configuration sets that is
 /// not among the modes, a command as Codex wraps it, its output only at the
 /// end, a question that resolves itself, an approval withdrawn at the
-/// turn's end, and a message Codex refuses. The events go to a file the
+/// turn's end, a message Codex refuses, and a review with the agent message
+/// Codex says it again in. The events go to a file the
 /// window's tests replay, so the view is tried against what the driver
 /// says rather than a guess at it. `CHORD_WRITE_FIXTURES=1` writes the
 /// file anew; otherwise the events must match it.
@@ -3187,6 +3289,17 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
         done("turn-1", "completed"),
         r#"expect "method":"turn/start""#.into(),
         r#"reply {"id":@ID@,"error":{"code":-32600,"message":"the input is too long"}}"#.into(),
+        r#"expect "method":"review/start""#.into(),
+        format!(r#"reply {{"id":@ID@,"result":{{"reviewThreadId":"{THREAD}","turn":{{"id":"turn-3","status":"inProgress","items":[]}}}}}}"#),
+        notify("turn/started", &format!(r#"{{"threadId":"{THREAD}","turn":{{"id":"turn-3","status":"inProgress","items":[]}}}}"#)),
+        item("item/started", "turn-3", r#"{"type":"enteredReviewMode","id":"rv-in","review":"current changes"}"#),
+        item("item/completed", "turn-3", r#"{"type":"enteredReviewMode","id":"rv-in","review":"current changes"}"#),
+        item("item/started", "turn-3", REVIEW_EXITED),
+        item("item/completed", "turn-3", REVIEW_EXITED),
+        item("item/started", "turn-3", r#"{"type":"agentMessage","id":"rv-echo","text":""}"#),
+        notify("item/agentMessage/delta", &format!(r#"{{"threadId":"{THREAD}","turnId":"turn-3","itemId":"rv-echo","delta":{REVIEW_TEXT:?}}}"#)),
+        item("item/completed", "turn-3", &format!(r#"{{"type":"agentMessage","id":"rv-echo","text":{REVIEW_TEXT:?}}}"#)),
+        done("turn-3", "completed"),
         "drain".into(),
     ]
     .join("\n");
@@ -3210,6 +3323,16 @@ fn the_events_a_window_replays_are_the_ones_the_driver_emits() {
     )
     .unwrap();
     h.until(|e| e["type"] == "message" && e["state"] == "dropped");
+    control(
+        &h.sessions,
+        &h.id,
+        &Control::Review {
+            target: crate::integrated::ReviewTarget::UncommittedChanges,
+        },
+    )
+    .unwrap();
+    h.until(|e| e["type"] == "reviewed");
+    h.until(|e| e["type"] == "turnEnded" && e["outcome"] == "done");
     let project = h.dir.to_string_lossy().to_string();
     let events: Vec<Value> = h
         .events()
@@ -3487,6 +3610,7 @@ fn real_codex_reads_back_what_a_session_heard_under_the_same_ids() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -3895,7 +4019,6 @@ fn a_placed_thread_is_read_in_by_an_app_server_under_the_account_s_home() {
 #[ignore = "runs the real codex app-server on PATH"]
 fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     use crate::carry::{Carried, CarriedFile, Carry, CarryCtx, Origin, Platform, Target};
-    use std::io::{BufRead, BufReader, Write};
     let port = model::serve();
     let base = Arc::new(Scratch::new("real-codex-carry"));
     let config = format!(
@@ -3911,80 +4034,8 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     };
     let environment = crate::env::environment();
     let codex = crate::env::find_on_path(&environment.vars, "codex").expect("codex on PATH");
-    // Turns on a thread through an app-server of its own, started or
-    // resumed in `work`; answers the thread's id.
     let run = |home: &Path, work: &Path, resume: Option<&str>, texts: &[&str]| -> String {
-        let mut child = crate::adapter::process(&codex, &environment.vars)
-            .args(["app-server", "-c", "features.plugins=false"])
-            .env("CODEX_HOME", home)
-            .current_dir(work)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut ask = |id: i64, method: &str, params: Value, until: Option<&str>| -> Value {
-            writeln!(
-                stdin,
-                "{}",
-                json!({ "id": id, "method": method, "params": params })
-            )
-            .unwrap();
-            let mut answer = Value::Null;
-            loop {
-                let mut line = String::new();
-                assert!(stdout.read_line(&mut line).unwrap() > 0, "codex ended");
-                let value: Value = serde_json::from_str(&line).unwrap_or_default();
-                if value["id"] == id && value.get("method").is_none() {
-                    assert!(value.get("error").is_none(), "{method}: {value}");
-                    answer = value;
-                    if until.is_none() {
-                        return answer;
-                    }
-                } else if until.is_some_and(|method| value["method"] == method) {
-                    return answer;
-                }
-            }
-        };
-        ask(
-            1,
-            "initialize",
-            json!({ "clientInfo": { "name": "carry", "title": "carry", "version": "0" }, "capabilities": { "experimentalApi": false } }),
-            None,
-        );
-        let opened = match resume {
-            Some(thread) => ask(
-                2,
-                "thread/resume",
-                json!({ "threadId": thread, "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
-                None,
-            ),
-            None => ask(
-                2,
-                "thread/start",
-                json!({ "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
-                None,
-            ),
-        };
-        let thread = opened["result"]["thread"]["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(opened["result"]["cwd"], json!(work.to_string_lossy()));
-        for (at, text) in texts.iter().enumerate() {
-            ask(
-                3 + at as i64,
-                "turn/start",
-                json!({ "threadId": thread, "clientUserMessageId": format!("m-{text}"), "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
-                Some("turn/completed"),
-            );
-        }
-        drop(ask);
-        drop(stdin);
-        let _ = child.wait();
-        thread
+        real_turns(&codex, home, work, resume, None, texts).0
     };
 
     let (a_home, a_work) = machine("a");
@@ -4033,6 +4084,7 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
         folder: b_work.clone(),
         home: PathBuf::from("/nowhere-b"),
         platform: Platform::current(),
+        agreed: Vec::new(),
     };
     assert_eq!(
         crate::adapter::Codex.can_place(
@@ -4080,6 +4132,7 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
         folder: c_work.clone(),
         home: PathBuf::from("/nowhere-c"),
         platform: Platform::current(),
+        agreed: Vec::new(),
     };
     let placed = crate::adapter::Codex
         .place(&c, &carried, &from, &to_c, &mut |_| Ok(()))
@@ -4088,6 +4141,297 @@ fn real_codex_carries_a_thread_to_another_home_and_resumes_it_there() {
     crate::adapter::Codex.unplace(&c, &placed.receipt).unwrap();
     assert!(crate::codex::rollout_path(&c_home, &thread).is_none());
     assert!(crate::codex::thread_missing(&c_home, &thread));
+}
+
+/// Turns on a thread through the real `codex` app-server of its own under
+/// `home`, started or resumed in `work`, first taking the thread back to
+/// before the turn `revert` names; answers the thread's id and the ids of
+/// the turns run.
+fn real_turns(
+    codex: &Path,
+    home: &Path,
+    work: &Path,
+    resume: Option<&str>,
+    revert: Option<&str>,
+    texts: &[&str],
+) -> (String, Vec<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let environment = crate::env::environment();
+    let mut child = crate::adapter::process(codex, &environment.vars)
+        .args(["app-server", "-c", "features.plugins=false"])
+        .env("CODEX_HOME", home)
+        .current_dir(work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: i64, method: &str, params: Value, until: Option<&str>| -> Value {
+        writeln!(
+            stdin,
+            "{}",
+            json!({ "id": id, "method": method, "params": params })
+        )
+        .unwrap();
+        let mut answer = Value::Null;
+        loop {
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "codex ended");
+            let value: Value = serde_json::from_str(&line).unwrap_or_default();
+            if value["id"] == id && value.get("method").is_none() {
+                assert!(value.get("error").is_none(), "{method}: {value}");
+                answer = value;
+                if until.is_none() {
+                    return answer;
+                }
+            } else if until.is_some_and(|method| value["method"] == method) {
+                return answer;
+            }
+        }
+    };
+    ask(
+        1,
+        "initialize",
+        json!({ "clientInfo": { "name": "carry", "title": "carry", "version": "0" }, "capabilities": { "experimentalApi": false } }),
+        None,
+    );
+    let opened = match resume {
+        Some(thread) => ask(
+            2,
+            "thread/resume",
+            json!({ "threadId": thread, "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+            None,
+        ),
+        None => ask(
+            2,
+            "thread/start",
+            json!({ "cwd": work.to_string_lossy(), "approvalPolicy": "never", "sandbox": "danger-full-access" }),
+            None,
+        ),
+    };
+    let thread = opened["result"]["thread"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(opened["result"]["cwd"], json!(work.to_string_lossy()));
+    if let Some(turn) = revert {
+        ask(
+            3,
+            "thread/revert",
+            json!({ "threadId": thread, "beforeTurnId": turn }),
+            None,
+        );
+    }
+    let mut turns = Vec::new();
+    for (at, text) in texts.iter().enumerate() {
+        let answer = ask(
+            4 + at as i64,
+            "turn/start",
+            json!({ "threadId": thread, "clientUserMessageId": format!("m-{text}"), "input": [{ "type": "text", "text": text, "text_elements": [] }] }),
+            Some("turn/completed"),
+        );
+        turns.push(answer["result"]["turn"]["id"].as_str().unwrap().to_string());
+    }
+    drop(ask);
+    drop(stdin);
+    let _ = child.wait();
+    (thread, turns)
+}
+
+/// A thread run by the real `codex app-server` under home a, carried to
+/// home b, where its last turn is taken back and another run, and carried
+/// back to a: placing there costs a's copy, an undone placing leaves Codex
+/// resuming a's copy, and a placing kept resumes b's revision with its
+/// earlier turns. Run by hand:
+/// `cargo test -p chord-core real_codex_continues_a_thread_taken_back -- --ignored --nocapture`.
+#[test]
+#[ignore = "runs the real codex app-server on PATH"]
+fn real_codex_continues_a_thread_taken_back_on_the_other_machine() {
+    use crate::carry::{
+        CanPlace, Carried, CarriedFile, Carry, CarryCtx, Error, Origin, Platform, Target,
+    };
+    let port = model::serve();
+    let base = Arc::new(Scratch::new("real-codex-take-back"));
+    let config = format!(
+        "model = \"mock-1\"\nmodel_provider = \"mock\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n"
+    );
+    let machine = |name: &str| {
+        let home = base.join(format!("{name}-home"));
+        let work = base.join(format!("{name}-work"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(home.join("config.toml"), &config).unwrap();
+        (home, dunce::canonicalize(&work).unwrap())
+    };
+    let environment = crate::env::environment();
+    let codex = crate::env::find_on_path(&environment.vars, "codex").expect("codex on PATH");
+    let state = Scratch::new("real-codex-take-back-state");
+    fn carry_ctx<'a>(
+        home: &'a Path,
+        state: &'a Path,
+        vars: &'a HashMap<String, String>,
+    ) -> CarryCtx<'a> {
+        CarryCtx {
+            account_dir: home,
+            state_dir: state,
+            vars,
+        }
+    }
+    let vars = &environment.vars;
+    let carried_from = |home: &Path, thread: &str, work: &Path| -> Carried {
+        let ctx = carry_ctx(home, &state, vars);
+        let conversation = crate::adapter::Codex
+            .conversation(&ctx, thread, work)
+            .unwrap();
+        let taken = crate::adapter::Codex.take_out(&ctx, &conversation).unwrap();
+        Carried {
+            conversation,
+            version: Carry::version(&crate::adapter::Codex, &ctx).unwrap(),
+            files: taken
+                .entries
+                .iter()
+                .map(|entry| CarriedFile {
+                    path: entry.path.clone(),
+                    bytes: std::fs::read(entry.path.join_under(&taken.root)).unwrap(),
+                })
+                .collect(),
+        }
+    };
+    let at = |work: &Path, home: &str| Origin {
+        project_root: work.to_string_lossy().into(),
+        folder: work.to_string_lossy().into(),
+        home: home.into(),
+        platform: Platform::current(),
+    };
+    let to = |work: &Path, home: &str| Target {
+        project_root: work.to_path_buf(),
+        folder: work.to_path_buf(),
+        home: PathBuf::from(home),
+        platform: Platform::current(),
+        agreed: Vec::new(),
+    };
+    let messages = |home: &Path, work: &Path, thread: &str| -> Vec<String> {
+        let history = crate::codex_history::read_within(
+            &environment.vars,
+            Some(home),
+            work,
+            None,
+            thread,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        history
+            .items
+            .iter()
+            .map(|said| serde_json::to_value(&said.event).unwrap())
+            .filter(|e| e["type"] == "message")
+            .map(|e| e["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let (a_home, a_work) = machine("a");
+    let (thread, turns) = real_turns(&codex, &a_home, &a_work, None, None, &["PONG", "SECOND"]);
+    let (b_home, b_work) = machine("b");
+    real_turns(&codex, &b_home, &b_work, None, None, &[]);
+    let placed = crate::adapter::Codex
+        .place(
+            &carry_ctx(&b_home, &state, vars),
+            &carried_from(&a_home, &thread, &a_work),
+            &at(&a_work, "/nowhere-a"),
+            &to(&b_work, "/nowhere-b"),
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    carry_ctx(&b_home, &state, vars)
+        .discard_receipt(&placed)
+        .unwrap();
+    real_turns(
+        &codex,
+        &b_home,
+        &b_work,
+        Some(&thread),
+        Some(&turns[1]),
+        &["REDO"],
+    );
+    let on_b = crate::codex::rollout_path(&b_home, &thread).unwrap();
+    println!("b resumes {}", on_b.display());
+    assert!(on_b.to_string_lossy().contains(&format!("{thread}_")));
+
+    let a_rollout = crate::codex::rollout_path(&a_home, &thread).unwrap();
+    let a_bytes = std::fs::read(&a_rollout).unwrap();
+    let back = carried_from(&b_home, &thread, &b_work);
+    let a = carry_ctx(&a_home, &state, vars);
+    let CanPlace::Warn(cost) = crate::adapter::Codex.placing_costs(&a, &back) else {
+        panic!("no cost said");
+    };
+    println!("cost: {cost}");
+    // Without the cost agreed, nothing changes.
+    assert!(matches!(
+        crate::adapter::Codex.place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to(&a_work, "/nowhere-a"),
+            &mut |_| Ok(()),
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    let to_a = Target {
+        agreed: vec![cost.clone()],
+        ..to(&a_work, "/nowhere-a")
+    };
+
+    // Undone, Codex on a resumes a's own copy as it was.
+    let placed = crate::adapter::Codex
+        .place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to_a,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    assert_ne!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    crate::adapter::Codex.unplace(&a, &placed.receipt).unwrap();
+    assert_eq!(
+        crate::codex::rollout_path(&a_home, &thread).unwrap(),
+        a_rollout
+    );
+    assert_eq!(std::fs::read(&a_rollout).unwrap(), a_bytes);
+    // Codex lists the turns again once the thread is resumed.
+    real_turns(&codex, &a_home, &a_work, Some(&thread), None, &[]);
+    let undone = messages(&a_home, &a_work, &thread);
+    println!("a after undoing: {undone:?}");
+    assert_eq!(undone, ["PONG", "SECOND"]);
+
+    // Kept, Codex on a resumes b's revision and runs a turn on it.
+    let placed = crate::adapter::Codex
+        .place(
+            &a,
+            &back,
+            &at(&b_work, "/nowhere-b"),
+            &to_a,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+    a.discard_receipt(&placed).unwrap();
+    let listed = crate::codex::list(&a_home, &a_work);
+    assert!(listed.iter().any(|t| t.id == thread), "not listed on a");
+    real_turns(&codex, &a_home, &a_work, Some(&thread), None, &["AGAIN"]);
+    let kept = messages(&a_home, &a_work, &thread);
+    println!("a after continuing: {kept:?}");
+    // Codex lists the turns from the one taken back on, as it does for
+    // a taken-back thread carried to any machine.
+    assert_eq!(kept, ["REDO", "AGAIN"]);
 }
 
 /// Codex's own subagents, end to end: a start names its subagent's thread,
@@ -4956,6 +5300,72 @@ fn codex_goes_on_with_a_goal_by_itself_and_chord_counts_none_of_its_turns_as_tri
 }
 
 #[test]
+fn codex_finding_its_goal_met_in_the_middle_of_a_turn_keeps_no_check() {
+    use crate::goals::GoalStatus;
+    let started = |turn: &str| {
+        notify(
+            "turn/started",
+            &format!(
+                r#"{{"threadId":"{THREAD}","turn":{{"id":"{turn}","status":"inProgress","items":[]}}}}"#
+            ),
+        )
+    };
+    let said = |turn: &str, id: &str, text: &str| {
+        item(
+            "item/completed",
+            turn,
+            &format!(r#"{{"type":"agentMessage","id":"{id}","text":"{text}"}}"#),
+        )
+    };
+    let scenario = [
+        ready_scenario(),
+        r#"expect "method":"thread/goal/clear""#.into(),
+        goal_cleared(false),
+        r#"expect "method":"thread/goal/set""#.into(),
+        goal_answer(&codex_goal("ship", "active", None, (0, 0), (1000, 1000))),
+        "await go".into(),
+        started("goal-1"),
+        said("goal-1", "m1", "Columns done."),
+        done("goal-1", "completed"),
+        started("goal-2"),
+        said("goal-2", "m2", "Dates next."),
+        goal_updated(&codex_goal(
+            "ship",
+            "complete",
+            None,
+            (200, 2),
+            (1000, 1002),
+        )),
+        said("goal-2", "m3", "All shipped."),
+        done("goal-2", "completed"),
+        "drain".into(),
+    ]
+    .join("\n");
+    let (_home, core) = goal_core("goal-met-mid-turn");
+    let h = goal_session(&core, "goal-met-mid-turn", &scenario, |_| {});
+    h.until_type("ready");
+    let set = core
+        .goal_set(THREAD, "codex", Some(&h.id), "ship", None)
+        .unwrap();
+    std::fs::write(h.dir.join("go"), "").unwrap();
+    let met = kept_until(&core, |goal| {
+        goal.is_some_and(|goal| goal.status == GoalStatus::Met)
+    })
+    .unwrap();
+    assert_eq!(met.generation, set.generation);
+    // Codex's "Goal met" line says it: no check line is kept for it.
+    assert_eq!(met.met_check, None);
+    h.until_state("idle");
+    assert!(core
+        .session_store()
+        .unwrap()
+        .goal_checks(THREAD)
+        .unwrap()
+        .is_empty());
+    h.stop();
+}
+
+#[test]
 fn a_goal_codex_refuses_or_for_another_thread_is_not_kept() {
     let scenario = [
         ready_scenario(),
@@ -5329,4 +5739,57 @@ fn a_goal_the_store_cannot_keep_leaves_codex_with_the_goal_kept() {
         ]
     );
     h.stop();
+}
+
+const FORKED_FROM: &str = "019a0000-0000-7000-8000-0000000000aa";
+
+/// A fork is a thread of its own, which Codex names, made by the fork's own
+/// app-server from the thread forked, keeping its turns as far as the
+/// one given, without them in the answer.
+#[test]
+fn a_fork_is_a_thread_codex_makes_from_the_one_forked() {
+    let scenario = [ready_scenario(), "drain".to_string()].join("\n");
+    let h = start_with("fork", &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+        launch.resume_at = Some("turn-1");
+    });
+    let ready = h.until_type("ready");
+    assert_eq!(ready.last().unwrap()["sessionId"], THREAD);
+    let params = &h.sent("thread/fork")[0]["params"];
+    assert_eq!(params["threadId"], FORKED_FROM);
+    assert_eq!(params["lastTurnId"], "turn-1");
+    assert_eq!(params["excludeTurns"], true);
+    assert!(h.sent("thread/start").is_empty());
+    assert!(h.sent("thread/resume").is_empty());
+    h.stop();
+}
+
+/// A fork Codex refuses ends the session with Codex's words.
+#[test]
+fn a_fork_codex_refuses_ends_the_session_saying_why() {
+    let scenario = [
+        r#"expect "method":"initialize","#,
+        r#"reply {"id":@ID@,"result":{"userAgent":"chord/0.169.0 (stand-in)","codexHome":"/h","platformFamily":"unix","platformOs":"macos"}}"#,
+        r#"expect "method":"initialized""#,
+        r#"expect "method":"account/read""#,
+        r#"reply {"id":@ID@,"result":{"account":{"type":"chatgpt","email":null,"planType":"plus"},"requiresOpenaiAuth":true}}"#,
+        r#"expect "method":"model/list""#,
+        r#"reply {"id":@ID@,"result":{"data":[]}}"#,
+        r#"expect "method":"config/read""#,
+        r#"reply {"id":@ID@,"result":{"config":{},"origins":{}}}"#,
+        r#"expect "method":"thread/fork""#,
+        r#"reply {"id":@ID@,"error":{"code":-32600,"message":"turn not found: turn-9"}}"#,
+        "drain",
+    ]
+    .join("\n");
+    let h = start_with("fork-refused", &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+        launch.resume_at = Some("turn-9");
+    });
+    let why = ready(&h.sessions, &h.id).unwrap_err();
+    assert!(
+        why.contains(&format!("Codex could not fork the thread {FORKED_FROM}"))
+            && why.contains("turn not found: turn-9"),
+        "{why}"
+    );
 }

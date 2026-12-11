@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::caller::By;
+
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
 
@@ -224,6 +226,10 @@ pub enum Event {
         /// user's. Left out when it is not.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         goal: bool,
+        /// The client that sent the message, on its first event, or that
+        /// took it back, on `withdrawn`, where a client of a daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -347,6 +353,8 @@ pub enum Event {
     /// reading only puts to the user, so that allowing it may let the
     /// session change something. `tool` is the name the window shows;
     /// `requested` the name as the agent made it, where that differs.
+    /// `page` is a web address an MCP server asks the user to open, the
+    /// server being `tool`: allowing opens it and lets the server go on.
     PermissionAsked {
         request: String,
         call: Option<String>,
@@ -360,6 +368,8 @@ pub enum Event {
         path: Option<String>,
         reads_only: bool,
         choices: Vec<Offer>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
     },
     /// The agent asks the user something, answered with `reply`: each
     /// question with options to pick from, and, where it says so, room for
@@ -375,7 +385,8 @@ pub enum Event {
     /// `allow` and the `answers`, or `deny` with none when it was declined.
     /// The answer to a secret question is left out, as null in its place.
     /// `message` is what went to the agent with a denial. `in_chat` names
-    /// the user's message that settled a question in place of an answer.
+    /// the user's message that settled a question in place of an answer,
+    /// or a page offered to open, which is then `deny`.
     Answered {
         request: String,
         choice: Choice,
@@ -383,6 +394,9 @@ pub enum Event {
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         in_chat: Option<String>,
+        /// The client that answered, where a client of a daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
     /// The agent no longer waits for an answer to a permission request or
     /// a question: the turn was interrupted, or the session ended.
@@ -434,6 +448,12 @@ pub enum Event {
     },
     /// The agent began compacting the conversation.
     Compacting,
+    /// The agent began reviewing code in the running turn: `target` is
+    /// what it reviews, in its own words.
+    ReviewStarted { target: String },
+    /// The review the running turn made, as the agent wrote it. It comes
+    /// just before the end of a turn that was done, and for no other.
+    Reviewed { review: String },
     /// The conversation was compacted, asked for or because it was full,
     /// where the agent says which.
     Compacted {
@@ -494,6 +514,21 @@ pub enum Event {
     /// turn: that it fell back to another model, that its instructions are
     /// long, that something it uses is going away.
     Notice { level: NoticeLevel, message: String },
+    /// An MCP server the agent uses needs the user to sign in to it again,
+    /// which the window offers: `needed` until it is asked for with
+    /// [`Control::SignIn`], `signingIn` while its page is out in the
+    /// browser, then `done`, or `failed` with the agent's `error`. Each
+    /// tells where signing in to `server` stands now. `login` is the
+    /// command that signs in from a terminal on the machine the agent
+    /// runs on, for a window that cannot open the page there.
+    McpSignIn {
+        server: String,
+        state: SignInState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        login: Option<String>,
+    },
     /// A request to the agent's model failed and the agent will try again
     /// by itself: the turn goes on. `attempt` of `attempts`, where told.
     Retrying {
@@ -511,8 +546,14 @@ pub enum Event {
     Skipped { pieces: u64 },
     /// Something went wrong that the window should say.
     Error { kind: ErrorKind, message: String },
-    /// The process is gone. Nothing follows it.
-    Ended { code: Option<i32>, clean: bool },
+    /// The process is gone. Nothing follows it. `by` is the client that
+    /// stopped the session, where a client of a daemon did.
+    Ended {
+        code: Option<i32>,
+        clean: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
+    },
     /// What the agent said of the session's goal, drawn as a goal line in
     /// place of the lines that carried it. `command` is the message of a
     /// goal command it answers; `setting` counts the goals the agent set in
@@ -534,6 +575,10 @@ pub enum Event {
         message: String,
         conversation: bool,
         files: Vec<String>,
+        /// The client that took the session back, where a client of a
+        /// daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
 }
 
@@ -766,6 +811,16 @@ pub enum NoticeLevel {
     Warning,
 }
 
+/// Where signing in to an MCP server stands, as [`Event::McpSignIn`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    Needed,
+    SigningIn,
+    Done,
+    Failed,
+}
+
 /// What sort of tool a call is, whatever the agent calls it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -848,7 +903,8 @@ pub enum StepStatus {
 /// `multiple` whether more than one option may be picked; `secret` whether
 /// the answer is one not to show, such as a password, which no window is
 /// told; `other` whether the user may answer in words of their own rather
-/// than with an option.
+/// than with an option; `optional` whether it may be sent with no answer at
+/// all, which goes back as an empty list.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
@@ -858,6 +914,7 @@ pub struct Question {
     pub multiple: bool,
     pub secret: bool,
     pub other: bool,
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1005,6 +1062,7 @@ impl Event {
             text: None,
             images: vec![],
             goal: false,
+            by: None,
         }
     }
 
@@ -1067,7 +1125,15 @@ pub struct Launch<'a> {
     pub start_only: bool,
     /// For a resumed conversation, the entry of the agent's record it goes
     /// on from, leaving out everything after it; from its newest when None.
+    /// For a fork, the point of the conversation forked that the fork goes
+    /// on from, in the harness's own terms: an entry of its record, or the
+    /// last turn it keeps.
     pub resume_at: Option<&'a str>,
+    /// The conversation this one is a fork of: the session starts a new
+    /// conversation that goes on from it, as far as `resume_at` where given,
+    /// and leaves it as it was. `session` is then the fork's own id, for an
+    /// agent that takes one.
+    pub fork: Option<&'a str>,
     /// Whether the session starts reading only: the agent's own tools that
     /// change files are refused.
     pub reads_only: bool,
@@ -1189,6 +1255,10 @@ pub enum Control {
     Compact {
         instructions: Option<String>,
     },
+    /// Has the agent review code, in a turn of its own.
+    Review {
+        target: ReviewTarget,
+    },
     SetModel(String),
     SetMode(String),
     SetEffort(String),
@@ -1220,6 +1290,35 @@ pub enum Control {
         ask: crate::goals::Ask,
         goal: Box<crate::goals::Goal>,
     },
+    /// Starts signing in to the MCP server named, for an agent that signs
+    /// in to its servers itself. The reply holds the page the user signs
+    /// in on under `url`, for the window to open in the browser; how it
+    /// ends comes as [`Event::McpSignIn`].
+    SignIn {
+        server: String,
+    },
+}
+
+/// What a review looks at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ReviewTarget {
+    /// The working tree: staged, unstaged and untracked files.
+    UncommittedChanges,
+    /// The current branch against a base branch.
+    BaseBranch { branch: String },
+    /// One commit, with its subject where the window knows it.
+    Commit {
+        sha: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// What to look at, in the user's words.
+    Custom { instructions: String },
 }
 
 /// A process ready to start, and the files written for it, which go when
@@ -1354,9 +1453,10 @@ pub trait Driver: Send {
     /// the user's own words; None declines to answer.
     fn reply(&mut self, request: &str, answers: Option<&[Vec<String>]>) -> Result<String, String>;
 
-    /// The line that settles a question with the user's message written
-    /// just before it, in place of an answer: the agent stops waiting on
-    /// the question and takes the message into the same turn.
+    /// The line that settles a question, or a page offered to open, with
+    /// the user's message written just before it, in place of an answer:
+    /// the agent stops waiting on it and takes the message into the same
+    /// turn.
     fn reply_in_chat(&mut self, _request: &str) -> Result<String, String> {
         Err("the agent takes no message in place of an answer".into())
     }
@@ -2175,6 +2275,24 @@ impl Tracker {
         }
     }
 
+    /// How a message of the user's settles `request` in place of an
+    /// answer, if it can: a question as answered in the chat, a page
+    /// offered to open as left unopened. A permission of any other kind
+    /// waits for its choice.
+    fn settled_in_chat(&self, request: &str) -> Option<Choice> {
+        self.asking.iter().find_map(|asked| match asked {
+            Event::QuestionAsked {
+                request: asking, ..
+            } if asking == request => Some(Choice::Allow),
+            Event::PermissionAsked {
+                request: asking,
+                page: Some(_),
+                ..
+            } if asking == request => Some(Choice::Deny),
+            _ => None,
+        })
+    }
+
     /// The questions of an open question request.
     fn questions(&self, request: &str) -> Option<&[Question]> {
         self.asking.iter().find_map(|asked| match asked {
@@ -2460,7 +2578,8 @@ struct Machine {
     ready: Option<Sender<()>>,
     deadlines: Deadlines,
     ended: bool,
-    /// Why the process ended, where it ended badly by itself.
+    /// Why the process ended, where it ended badly by itself or the core
+    /// ended it for a reason of its own.
     said: Option<String>,
     /// The session is going back, from the moment it was found at rest to
     /// the answer: no message or compaction is taken meanwhile.
@@ -2544,8 +2663,14 @@ impl Machine {
             && self.commanding().is_none()
             && !self.driver.recording()
             && !self.tracker.asking.is_empty()
-            && self.tracker.asking.iter().all(|asked| {
-                matches!(asked, Event::QuestionAsked { request, .. } if replying.contains(request))
+            && self.tracker.asking.iter().all(|asked| match asked {
+                Event::QuestionAsked { request, .. }
+                | Event::PermissionAsked {
+                    request,
+                    page: Some(_),
+                    ..
+                } => replying.contains(request),
+                _ => false,
             })
     }
 
@@ -2577,6 +2702,9 @@ struct Live {
     /// Set when the session is ended on purpose: by a stop, or by the core
     /// after saying why.
     stopping: AtomicBool,
+    /// The client that stopped the session, where a client of a daemon
+    /// did.
+    stopped_by: Mutex<Option<By>>,
     deadlines: Deadlines,
     /// Set once the process is gone and the session's last event has gone
     /// out.
@@ -2601,6 +2729,7 @@ impl Live {
             writer: Mutex::new(Some(writer)),
             kill: Mutex::new(kill),
             stopping: AtomicBool::new(false),
+            stopped_by: Mutex::new(None),
             over: Mutex::new(false),
             gone: Condvar::new(),
         })
@@ -2700,7 +2829,13 @@ impl Live {
             } = &event
             {
                 if let Some(requests) = machine.replying.remove(message) {
-                    taken.push((message.clone(), requests));
+                    // The client that sent it, as its own telling said,
+                    // read before taking it in lets that go.
+                    let by = match machine.tracker.told.get(message) {
+                        Some(Event::Message { by, .. }) => by.clone(),
+                        _ => None,
+                    };
+                    taken.push((message.clone(), requests, by));
                 }
             }
             if let Event::Ready { session_id, .. } = &event {
@@ -2732,8 +2867,8 @@ impl Live {
         self.unsteer(machine, reading.unsteered, &mut out);
         // A reply the agent took settles its questions; one it would not
         // take, or that went otherwise, leaves them open.
-        for (message, requests) in taken {
-            let (answered, _) = settle_in_chat(self, machine, &requests, &message);
+        for (message, requests, by) in taken {
+            let (answered, _) = settle_in_chat(self, machine, &requests, &message, by);
             for answered in answered {
                 machine.tracker.observe(answered, &mut out);
             }
@@ -2752,6 +2887,7 @@ impl Live {
             // there a little later is asked to end. Nothing held is handed
             // over any more.
             if !self.stopping.swap(true, Ordering::SeqCst) {
+                machine.said.get_or_insert_with(|| message.clone());
                 out.push(Event::Error { kind, message });
                 self.writer.lock().expect("writer lock").take();
                 let kill = self.kill.lock().expect("kill lock").clone();
@@ -3327,9 +3463,15 @@ impl Live {
         }
     }
 
-    /// Ends the session for a reason the core gives, said once.
+    /// Ends the session for a reason the core gives, said once, and kept
+    /// as why it ended.
     fn abandon(&self, kind: ErrorKind, message: String) {
         if !self.stopping.swap(true, Ordering::SeqCst) {
+            self.machine
+                .lock()
+                .expect("machine lock")
+                .said
+                .get_or_insert_with(|| message.clone());
             self.fail(kind, message);
         }
         self.kill();
@@ -3443,7 +3585,13 @@ pub struct Sessions {
     inner: Mutex<HashMap<String, Arc<Live>>>,
     /// The deadlines each session started here keeps.
     deadlines: Deadlines,
+    /// Why the sessions that ended last ended, newest last, for a wait on
+    /// one that ended before it was looked for.
+    last_words: Mutex<VecDeque<(String, String)>>,
 }
+
+/// How many of the sessions that ended last [`Sessions`] keeps why for.
+const LAST_WORDS: usize = 16;
 
 impl Sessions {
     /// Sessions that keep `deadlines` rather than the real ones.
@@ -3451,7 +3599,27 @@ impl Sessions {
         Self {
             inner: Mutex::default(),
             deadlines,
+            last_words: Mutex::default(),
         }
+    }
+
+    /// Keeps why a session ended, among the last few.
+    fn ended(&self, id: &str, said: String) {
+        let mut words = self.last_words.lock().expect("last words lock");
+        if words.len() == LAST_WORDS {
+            words.pop_front();
+        }
+        words.push_back((id.to_string(), said));
+    }
+
+    /// Why a session that is gone ended, where it is among the last few.
+    fn said_at_end(&self, id: &str) -> Option<String> {
+        let words = self.last_words.lock().expect("last words lock");
+        words
+            .iter()
+            .rev()
+            .find(|(ended, _)| ended == id)
+            .map(|(_, said)| said.clone())
     }
 
     fn get(&self, id: &str) -> Result<Arc<Live>, String> {
@@ -3599,6 +3767,8 @@ pub fn start(
                 .remove(&live.id);
             let said = tail.lock().expect("stderr lock").trim().to_string();
             finish(&live, name, status, said);
+            let last = live.machine.lock().expect("machine lock").said.clone();
+            sessions.ended(&live.id, last.unwrap_or_else(|| ENDED_AT_START.to_string()));
             let id = live.id.clone();
             let done = Arc::clone(&live);
             live.put(Out::Last(Box::new(move || {
@@ -4055,7 +4225,8 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
             message,
         });
     }
-    out.push(Event::Ended { code, clean });
+    let by = live.stopped_by.lock().expect("stopped lock").clone();
+    out.push(Event::Ended { code, clean, by });
     live.emit(&out);
     machine.ended = true;
 }
@@ -4096,6 +4267,16 @@ pub fn send_when_idle(
         &[],
         Some((conversation, activity)),
     )
+}
+
+/// Whether the session `id` was handed the message `message` to send, sent
+/// or held to go: true from inside the [`send`] that hands it over, before
+/// any event names it; false where it was refused or no such session runs.
+pub fn given(sessions: &Sessions, id: &str, message: &str) -> bool {
+    sessions.get(id).is_ok_and(|live| {
+        let machine = live.machine.lock().expect("machine lock");
+        machine.tracker.used.contains(message)
+    })
 }
 
 /// The session's activity as it stands: moved on by each message or
@@ -4244,7 +4425,13 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let (settled, last) = settle_in_chat(&live, &mut machine, replying, message);
+                    let (settled, last) = settle_in_chat(
+                        &live,
+                        &mut machine,
+                        replying,
+                        message,
+                        crate::caller::current(),
+                    );
                     answered = settled;
                     Some(last.unwrap_or(went))
                 }
@@ -4265,6 +4452,7 @@ fn deliver(
             text: Some(text.to_string()),
             images: images.to_vec(),
             goal: images.is_empty() && machine.driver.goal_command(text),
+            by: crate::caller::current(),
         };
         machine
             .tracker
@@ -4284,22 +4472,23 @@ fn deliver(
     }
 }
 
-/// Settles each of the questions `requests` still open with the user's
-/// message `message`, which the agent has or takes before them, in place
-/// of an answer. Hands back the answers to tell, and where to hear the
-/// last line went where one did.
+/// Settles each of the questions and pages `requests` still open with
+/// the user's message `message`, which the agent has or takes before
+/// them, in place of an answer. Hands back the answers to tell, and where
+/// to hear the last line went where one did.
 fn settle_in_chat(
     live: &Live,
     machine: &mut Machine,
     requests: &[String],
     message: &str,
+    by: Option<By>,
 ) -> (Vec<Event>, Option<Receiver<Result<(), String>>>) {
     let mut answered = Vec::new();
     let mut last = None;
     for request in requests {
-        if machine.tracker.questions(request).is_none() {
+        let Some(choice) = machine.tracker.settled_in_chat(request) else {
             continue;
-        }
+        };
         let Some(went) = machine
             .driver
             .reply_in_chat(request)
@@ -4311,10 +4500,11 @@ fn settle_in_chat(
         last = Some(went);
         answered.push(Event::Answered {
             request: request.clone(),
-            choice: Choice::Allow,
+            choice,
             answers: None,
             message: None,
             in_chat: Some(message.to_string()),
+            by: by.clone(),
         });
     }
     (answered, last)
@@ -4392,6 +4582,7 @@ pub fn answer(
         answers: None,
         message: said.map(str::to_string),
         in_chat: None,
+        by: crate::caller::current(),
     };
     settle(
         &live,
@@ -4450,6 +4641,7 @@ pub fn reply(
             }),
             message: None,
             in_chat: None,
+            by: crate::caller::current(),
         })
     };
     settle(&live, answered, |driver| driver.reply(request, answers))
@@ -4558,8 +4750,22 @@ fn asked(
     }
     let (went, waiting) = {
         let mut machine = live.machine.lock().expect("machine lock");
-        if machine.going_back && matches!(control, Control::Compact { .. }) {
+        if machine.going_back && matches!(control, Control::Compact { .. } | Control::Review { .. })
+        {
             return Err(GOING_BACK.into());
+        }
+        // A review is a turn of its own, so it starts only on a session at
+        // rest, with nothing of the user's waiting to go first.
+        if matches!(control, Control::Review { .. }) {
+            if machine.tracker.turn || machine.tracker.compacting {
+                return Err("a turn runs".into());
+            }
+            if let Some(why) = machine.commanding() {
+                return Err(why.into());
+            }
+            if !machine.held.is_empty() || !machine.tracker.pending.is_empty() {
+                return Err("a message waits".into());
+            }
         }
         let sending = match control {
             Control::SendNow => {
@@ -4603,7 +4809,11 @@ fn asked(
                     let withdrawn = if held.command {
                         Event::command(message, CommandState::Withdrawn, &held.text)
                     } else {
-                        Event::message(message, MessageState::Withdrawn, None)
+                        let mut withdrawn = Event::message(message, MessageState::Withdrawn, None);
+                        if let Event::Message { by, .. } = &mut withdrawn {
+                            *by = crate::caller::current();
+                        }
+                        withdrawn
                     };
                     Sending::Local {
                         reply: Value::Null,
@@ -4746,8 +4956,6 @@ pub fn rest(sessions: &Sessions, id: &str) -> Result<(), String> {
     }
 }
 
-/// The conversation a session is on, as the agent named it when it was
-/// ready.
 /// Whether a session's agent offers `command`, as it said when it was
 /// ready; None for a session not here or not ready, or whose agent named no
 /// commands.
@@ -4757,6 +4965,8 @@ pub fn offers(sessions: &Sessions, id: &str, command: &str) -> Option<bool> {
     machine.tracker.offers(command)
 }
 
+/// The conversation a session is on, as the agent named it when it was
+/// ready.
 pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
     let live = sessions.get(id)?;
     let machine = live.machine.lock().expect("machine lock");
@@ -4764,6 +4974,14 @@ pub fn conversation(sessions: &Sessions, id: &str) -> Result<String, String> {
         .tracker
         .conversation()
         .ok_or_else(|| "the agent is not ready yet".to_string())
+}
+
+/// The settings a session runs on now, as its events say them: those a
+/// session that goes on from it starts on.
+pub fn settings(sessions: &Sessions, id: &str) -> Result<Settings, String> {
+    let live = sessions.get(id)?;
+    let machine = live.machine.lock().expect("machine lock");
+    Ok(machine.tracker.kept())
 }
 
 /// What putting the files back as they were before `message` would change,
@@ -4844,10 +5062,12 @@ pub fn rewind(
         }
         None => Vec::new(),
     };
+    let by = crate::caller::current();
     let rewound = |conversation: bool| Event::Rewound {
         message: message.to_string(),
         conversation,
         files: put_back.clone(),
+        by: by.clone(),
     };
     let here = |files: Vec<String>| WentBack {
         id: Some(id.to_string()),
@@ -5041,12 +5261,24 @@ fn up(
     }
 }
 
+/// Why a session that ended before it was ready ended, where it said
+/// nothing of it.
+const ENDED_AT_START: &str = "the agent ended as it started";
+
 /// Waits for a session just started to say it is ready, and answers the
 /// conversation it is on. Fails with why where it ended first, or did not
 /// say so in time.
-fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
+pub(crate) fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
     let Ok(live) = sessions.get(id) else {
-        return Err("the agent ended as it started".into());
+        // Gone already: why it ended is kept once its end is told.
+        let by = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < by {
+            if let Some(said) = sessions.said_at_end(id) {
+                return Err(said);
+            }
+            std::thread::sleep(POLL);
+        }
+        return Err(ENDED_AT_START.into());
     };
     let by = Instant::now() + live.deadlines.ready + Duration::from_secs(1);
     loop {
@@ -5059,7 +5291,7 @@ fn ready(sessions: &Sessions, id: &str) -> Result<String, String> {
                 return Err(machine
                     .said
                     .clone()
-                    .unwrap_or_else(|| "the agent ended as it started".into()));
+                    .unwrap_or_else(|| ENDED_AT_START.into()));
             }
         }
         if Instant::now() >= by {
@@ -5099,7 +5331,9 @@ fn tell(sessions: &Sessions, id: &str, event: Event) {
 /// at once; [`Event::Ended`] says when it is gone.
 pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
     let live = sessions.get(id)?;
-    live.stopping.store(true, Ordering::SeqCst);
+    if !live.stopping.swap(true, Ordering::SeqCst) {
+        *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
+    }
     {
         let mut machine = live.machine.lock().expect("machine lock");
         let running = machine
@@ -5226,6 +5460,7 @@ pub(crate) mod tests {
             path: None,
             reads_only: false,
             choices: vec![],
+            page: None,
         }
     }
 
@@ -5798,6 +6033,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: true,
                             other: true,
+                            optional: false,
                         },
                         Question {
                             header: None,
@@ -5811,6 +6047,7 @@ pub(crate) mod tests {
                             multiple: false,
                             secret: false,
                             other: false,
+                            optional: false,
                         },
                     ],
                 }],
@@ -5977,7 +6214,9 @@ pub(crate) mod tests {
                 | Control::RewindFiles { .. }
                 | Control::Revert { .. }
                 | Control::SetReadsOnly(_)
-                | Control::Goal { .. } => return Err("not here".into()),
+                | Control::Review { .. }
+                | Control::Goal { .. }
+                | Control::SignIn { .. } => return Err("not here".into()),
             };
             self.model = model.clone();
             Ok(Sending::Local {
@@ -6382,6 +6621,24 @@ pub(crate) mod tests {
             .unwrap()
             .messages
             .is_empty());
+    }
+
+    #[test]
+    fn a_held_message_taken_back_by_a_client_names_it() {
+        let bench = two_held();
+        let laptop = crate::caller::By {
+            client: "client-laptop".into(),
+            label: "laptop".into(),
+        };
+        crate::caller::acting(Some(laptop.clone()), || {
+            control(&bench.sessions, "int-bench", &Control::Withdraw(M2.into())).unwrap()
+        });
+        let events = bench.events();
+        let withdrawn = events
+            .iter()
+            .find(|e| e["message"] == M2 && e["state"] == "withdrawn")
+            .unwrap();
+        assert_eq!(withdrawn["by"], serde_json::to_value(&laptop).unwrap());
     }
 
     #[test]
@@ -7043,6 +7300,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reply_the_agent_takes_later_names_the_client_that_sent_it() {
+        let bench = steering(&["q1"]);
+        let studio = crate::caller::By {
+            client: "client-studio".into(),
+            label: "studio".into(),
+        };
+        crate::caller::acting(Some(studio.clone()), || {
+            reply_in_chat(
+                &bench.sessions,
+                "int-bench",
+                &["q1".to_string()],
+                M2,
+                "use the default",
+                &[],
+            )
+        })
+        .unwrap();
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered = answered(&bench);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["by"], serde_json::to_value(&studio).unwrap());
+    }
+
+    #[test]
     fn a_message_steered_in_settles_both_of_two_questions_it_names() {
         let bench = steering(&["q1", "q2"]);
         reply_in_chat(
@@ -7268,6 +7551,7 @@ pub(crate) mod tests {
             instructions: None,
             start_only: false,
             resume_at: None,
+            fork: None,
             reads_only: false,
             home: None,
             start: &crate::adapter::NO_START,
@@ -8072,6 +8356,7 @@ pub(crate) mod tests {
                         instructions: every.then_some("1. Direct the work.\n2. Report."),
                         start_only: every,
                         resume_at: every.then_some("6a1d3c2f-8b5e-4d2c-8f40-3b7c9d1e2f30"),
+                        fork: None,
                         reads_only: every,
                         home: every.then_some(home.path()),
                         start: extras,

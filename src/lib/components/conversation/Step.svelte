@@ -6,7 +6,9 @@
     callInput,
     foldKey,
     glyph,
+    isOwn,
     longCommand,
+    mcpName,
     showsFields,
     showsOutput,
     span,
@@ -15,7 +17,9 @@
     stepTitle,
   } from "$lib/thread";
   import { markedCall } from "$lib/callShown.svelte";
+  import { conductedElsewhere, elsewhere } from "$lib/computers.svelte";
   import { askingCalls } from "$lib/stepAsking";
+  import { callerToken } from "$lib/stepCaller";
   import { threadOpener } from "$lib/subagentThread.svelte";
   import { asked } from "$lib/subagents";
   import Copy from "./Copy.svelte";
@@ -46,6 +50,7 @@
 
 
   const asking = askingCalls();
+  const caller = callerToken();
   const openThread = threadOpener();
 
   /** The run of a subagent the call set working, for a call that started
@@ -80,14 +85,41 @@
       : { lead: [part.done ? "Thought" : "Thinking"], object: null },
   );
 
-  let status = $derived.by((): { text: string; tone: "run" | "bad" | "quiet" } | null => {
+  /** Where a call on a conductor's tool was carried out, where that was
+      another computer than this one. */
+  let there = $derived.by(() => {
     if (part.kind !== "tool") return null;
+    const named = mcpName(part.name);
+    return named === null || !isOwn(named.server)
+      ? null
+      : conductedElsewhere(caller(), named.tool, callInput(part));
+  });
+
+  /** How a step went, and on or from which other computer, if any. */
+  interface Status {
+    text: string;
+    tone: "run" | "bad" | "quiet";
+    place?: string;
+    word?: "on" | "from";
+  }
+
+  let status = $derived.by((): Status | null => {
+    if (part.kind !== "tool") return null;
+    // A call another computer carries out says where: waiting on the
+    // user there, or once done, that it was done from there.
+    if (there !== null && !part.done && there.waiting)
+      return { text: "Waiting for you", tone: "run", place: there.label };
+    if (there !== null && part.done && !part.error)
+      return { text: "", tone: "quiet", place: there.label, word: "from" };
     // A call whose subagent asks says so, as the subagent's row does.
     if (part.tool === "agent" && asking().has(part.call)) return { text: "asking", tone: "run" };
-    if (part.answer !== null && part.answer.choice !== "allow")
+    // Allowed once here says nothing; on another computer it says where.
+    const place = part.answer === null ? null : elsewhere(part.answer.by);
+    if (part.answer !== null && (part.answer.choice !== "allow" || place !== null))
       return {
         text: answered(part.answer.choice),
         tone: part.answer.choice === "deny" || part.answer.choice === "cancel" ? "bad" : "quiet",
+        ...(place === null ? {} : { place }),
       };
     if (part.withdrawn && part.answer === null) return { text: "permission withdrawn", tone: "quiet" };
     // A subagent that runs on after the call that started it returned
@@ -156,7 +188,9 @@
           <Copy label="Copy command" text={() => command ?? ""} host="command" place="overlay" testid="copy-command" />
         {/if}
         {#if status !== null}
-          <span class="status {status.tone}" id="{id}-status" data-testid="step-status">{status.text}</span>
+          <span class="status {status.tone}" id="{id}-status" data-testid="step-status"
+            >{status.text}{#if status.place !== undefined}{#if status.text !== ""}{" "}{/if}<b class="place">{status.word ?? "on"} <Plain text={status.place} /></b>{/if}</span
+          >
         {/if}
       </span>
     {/if}
@@ -440,6 +474,12 @@
 
   .status.run {
     color: var(--accent);
+  }
+
+  /* The other computer an answer came from. */
+  .status .place {
+    font-weight: 500;
+    color: var(--ink);
   }
 
   .status.bad {

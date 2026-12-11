@@ -274,6 +274,7 @@ fn start_tapped(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -394,6 +395,7 @@ impl Harness {
             instructions: None,
             start_only: false,
             resume_at: again.at.as_deref(),
+            fork: None,
             reads_only: again.settings.reads_only,
             home: None,
             start: &crate::adapter::NO_START,
@@ -2230,6 +2232,7 @@ fn a_missing_agent_explains_itself() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2273,6 +2276,7 @@ fn real_claude_holds_a_short_turn() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2844,6 +2848,7 @@ fn a_goal_handed_to_the_judge_stops_after_its_tries_and_counts_each_turn_once() 
             Ok(Answer {
                 verdict: Verdict::NotMet,
                 reason: "not yet".into(),
+                judge: None,
             })
         });
     }
@@ -3153,4 +3158,185 @@ fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
     assert_eq!(hub.attached(), 0);
     assert!(!hub.flush(never_reads, Duration::ZERO));
     h.stop();
+}
+
+fn computer(label: &str) -> crate::caller::By {
+    crate::caller::By {
+        client: format!("client-{label}"),
+        label: label.to_string(),
+    }
+}
+
+#[test]
+fn of_two_clients_answering_one_question_the_first_wins_and_is_named() {
+    let scenario = [
+        READY,
+        r#"expect "type":"user""#,
+        TAKE,
+        INIT,
+        r#"say {"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red"},{"label":"Blue"}],"multiSelect":false}]}}}"#,
+        r#"expect "request_id":"q1""#,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("two-answers", &scenario);
+    h.until_type("ready");
+    h.send("ask me");
+    h.until_type("questionAsked");
+    let answering: Vec<_> = ["studio", "laptop"]
+        .into_iter()
+        .map(|label| {
+            let (sessions, id) = (Arc::clone(&h.sessions), h.id.clone());
+            std::thread::spawn(move || {
+                crate::caller::acting(Some(computer(label)), || {
+                    reply(&sessions, &id, "q1", Some(&[vec!["Red".into()]]))
+                })
+                .map(|()| label)
+            })
+        })
+        .collect();
+    let outcomes: Vec<Result<&str, String>> =
+        answering.into_iter().map(|t| t.join().unwrap()).collect();
+    let won: Vec<&str> = outcomes.iter().filter_map(|o| o.clone().ok()).collect();
+    assert_eq!(won.len(), 1, "{outcomes:?}");
+    let refused = outcomes.iter().find_map(|o| o.clone().err()).unwrap();
+    assert!(refused.contains("not waiting"), "{refused}");
+    let events = h.until_type("turnEnded");
+    let answered: Vec<&Value> = events.iter().filter(|e| e["type"] == "answered").collect();
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0]["by"]["label"], won[0]);
+    assert_eq!(answered[0]["by"]["client"], format!("client-{}", won[0]));
+    h.stop();
+}
+
+#[test]
+fn messages_from_two_clients_go_in_the_order_taken_each_naming_its_sender() {
+    let scenario = [
+        READY,
+        r#"expect "first""#,
+        TAKE,
+        INIT,
+        r#"expect "second""#,
+        DONE,
+        TAKE,
+        INIT,
+        DONE,
+        "drain",
+    ]
+    .join("\n");
+    let h = start("two-senders", &scenario);
+    h.until_type("ready");
+    let first = crate::caller::acting(Some(computer("studio")), || h.send("first"));
+    h.until_type("turnStarted");
+    let second = crate::caller::acting(Some(computer("laptop")), || h.send("second"));
+    h.until(|e| e["type"] == "message" && e["state"] == "queued");
+    let told: Vec<(Value, Value, Value)> = h
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "message" && e.get("text").is_some_and(|t| !t.is_null()))
+        .map(|e| {
+            (
+                e["message"].clone(),
+                e["state"].clone(),
+                e["by"]["label"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (json!(first), json!("sent"), json!("studio")),
+            (json!(second), json!("queued"), json!("laptop")),
+        ]
+    );
+    h.until_type("turnEnded");
+    h.until_type("turnEnded");
+    let started: Vec<Value> = h
+        .events()
+        .into_iter()
+        .filter(|e| e["type"] == "turnStarted")
+        .map(|e| e["messages"].clone())
+        .collect();
+    assert_eq!(started, [json!([first]), json!([second])]);
+    h.stop();
+}
+
+#[test]
+fn a_stop_names_the_client_and_nothing_is_named_with_no_caller() {
+    let scenario = [READY, r#"expect "first""#, TAKE, INIT, "drain"].join("\n");
+    let h = start("stop-by", &scenario);
+    h.until_type("ready");
+    let mine = h.send("first");
+    h.until_type("turnStarted");
+    let first = h
+        .events()
+        .into_iter()
+        .find(|e| e["type"] == "message" && e["message"] == mine.as_str())
+        .unwrap();
+    assert!(first.get("by").is_none(), "{first}");
+    crate::caller::acting(Some(computer("studio")), || {
+        stop(&h.sessions, &h.id).unwrap()
+    });
+    let ended = h.until_type("ended").pop().unwrap();
+    assert_eq!(ended["by"]["label"], "studio");
+}
+
+/// A fork is a new conversation under the id Chord chose, copied from the
+/// one forked as far as the entry given, which is left as it was.
+#[test]
+fn a_fork_starts_a_new_conversation_from_the_one_forked_as_far_as_the_entry() {
+    let h = start_with("fork", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+        launch.resume_at = Some("entry-before");
+        // The record the stand-in checks the entry in, there before it
+        // starts.
+        let entry = json!({ "type": "assistant", "uuid": "entry-before" });
+        std::fs::write(launch.project.join("transcript"), entry.to_string()).unwrap();
+    });
+    h.until_type("ready");
+    let args = h.args(1);
+    assert_eq!(
+        value_after(&args, "--resume").as_deref(),
+        Some("the-original")
+    );
+    assert!(args.contains(&"--fork-session".to_string()));
+    assert_eq!(value_after(&args, "--session-id"), Some(h.session.clone()));
+    assert_eq!(
+        value_after(&args, "--resume-session-at").as_deref(),
+        Some("entry-before")
+    );
+    assert_eq!(h.stop()["clean"], true);
+}
+
+/// From the end of the conversation forked, the fork names no entry.
+#[test]
+fn a_fork_from_the_end_names_no_entry() {
+    let h = start_with("fork-end", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+    });
+    h.until_type("ready");
+    let args = h.args(1);
+    assert_eq!(
+        value_after(&args, "--resume").as_deref(),
+        Some("the-original")
+    );
+    assert_eq!(value_after(&args, "--session-id"), Some(h.session.clone()));
+    assert!(!args.contains(&"--resume-session-at".to_string()));
+    assert_eq!(h.stop()["clean"], true);
+}
+
+/// A fork from an entry the agent does not have ends before it is ready,
+/// in the agent's own words, and the core's wait for it says them.
+#[test]
+fn a_fork_from_an_entry_the_agent_lacks_ends_saying_why() {
+    let h = start_with("fork-lost", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+        launch.resume_at = Some(BACK_TO);
+    });
+    let why = ready(&h.sessions, &h.id).unwrap_err();
+    assert!(
+        why.contains("No message found with message.uuid of"),
+        "{why}"
+    );
 }
