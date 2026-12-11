@@ -703,6 +703,7 @@ dependencies = [
  "portable-pty",
  "rand_core 0.10.1",
  "rand_core 0.6.4",
+ "regex",
  "rusqlite",
  "secret-service",
  "security-framework",

@@ -19,10 +19,11 @@ turn it on again; see [turning it on](manifests.md#turning-it-on).
 
 ## What to know first
 
-- The community grok-cli also installs a program called `grok`, and Chord
-  cannot tell the two apart. Where it is installed, Chord takes it for Grok
-  Build, and it would take the command that starts a conversation as its
-  first message. Leave this manifest off on a machine that has it.
+- The community grok-cli also installs a program called `grok`. Grok Build
+  prints `grok` and its version, such as `grok 0.2.5`, and the manifest
+  holds the program to that with `version_pattern`. A `grok` that prints
+  anything else is never started, and Settings says it is a different
+  program.
 - Grok's turns in a terminal are not heard: Chord does not see when a
   terminal session works, waits or asks. Grok runs a project's hooks only
   once the folder is trusted. Its conversations in Chord are heard.
@@ -39,16 +40,16 @@ turn it on again; see [turning it on](manifests.md#turning-it-on).
 # conversations in Chord are heard; its turns in a terminal are not, since
 # Grok runs a project's hooks only once the folder is trusted.
 #
-# The community grok-cli also installs a program called `grok`, and Chord
-# cannot tell the two apart: it would be taken for Grok Build, and would
-# take a conversation's `agent stdio` as its first message. Do not turn
-# this manifest on where that one is installed.
+# The community grok-cli also installs a program called `grok`. Grok Build
+# prints `grok`, a space and its version, so a program that prints anything
+# else is not run, and Settings says it is a different one.
 
 id = "grok"
 product = "Grok Build"
 name = "Grok"
 binary = "grok"
 version = ["--version"]
+version_pattern = '^grok [0-9]+\.[0-9]+\.[0-9]+'
 dir_var = "GROK_HOME"
 default_dir = ".grok"
 # On Windows, xAI's line is
