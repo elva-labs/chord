@@ -107,6 +107,9 @@ pub enum Check {
     Version { from: String, here: String },
     /// It ran on another operating system.
     AcrossSystems { from: Platform, to: Platform },
+    /// The harness's word on placing its conversation here, read once the
+    /// conversation came.
+    Placing { harness: String },
     /// Where the work goes, and onto what branch.
     WorkGoes {
         into: Destination,
@@ -654,6 +657,11 @@ struct Left {
     doubt: Option<String>,
 }
 
+/// What placing a session's conversation here costs, by token: the head
+/// of the conversation's stream and the harness's folder for the account
+/// it was read for, and what the card says.
+pub(super) type Costs = std::collections::HashMap<String, (String, PathBuf, CheckLine)>;
+
 /// What the checks read, kept for continuing.
 struct Read {
     checks: ContinueChecks,
@@ -847,6 +855,16 @@ impl Inner {
                 }
             }
             (Some(_), None) => {}
+        }
+        if let Some(stream) = &carrying.stream {
+            let slot = self.slot();
+            if let Some((_, _, cost)) = slot
+                .costs
+                .get(token)
+                .filter(|(head, dir, _)| *head == stream.head && account_dir.as_ref() == Some(dir))
+            {
+                lines.push(cost.clone());
+            }
         }
         if carrying.conversation.is_none() || carrying.stream.is_none() || carrying.origin.is_none()
         {
@@ -1237,6 +1255,7 @@ impl Inner {
             laid: None,
             placed: None,
             account_dir,
+            warnings: choice.warnings.clone(),
         };
         run.go(carrying, view, project, plan)
     }
@@ -1813,10 +1832,15 @@ struct Run<'a> {
     laid: Option<Laid>,
     placed: Option<(String, Placed)>,
     account_dir: PathBuf,
+    /// The ids of the warnings the user went on past.
+    warnings: Vec<String>,
 }
 
 /// How a step ended short of done.
 enum Stop {
+    /// A check read once the conversation came refuses, or warns of what
+    /// the user has not gone on past; nothing was done.
+    Refused(Vec<CheckLine>),
     Failed(String),
     Cancelled,
     Moved(Id),
@@ -1852,7 +1876,10 @@ impl Run<'_> {
         let mut step = Step::Conversation;
         let result = self.steps(&carrying, &view, &project, &plan, &mut step);
         match result {
-            Ok(continued) => Ok(ContinueOutcome::Continued(Box::new(continued))),
+            Ok(continued) => {
+                self.inner.slot().costs.remove(&self.token);
+                Ok(ContinueOutcome::Continued(Box::new(continued)))
+            }
             Err(Stop::Unsure(reason, home, continued)) => {
                 self.tell(step, StepState::Failed, None, None);
                 let (Some(laid), Some(placed)) = (self.laid.take(), self.placed.take()) else {
@@ -1898,6 +1925,7 @@ impl Run<'_> {
                 Ok(match stop {
                     Stop::Failed(reason) => ContinueOutcome::Failed { step, reason, left },
                     Stop::Cancelled => ContinueOutcome::Cancelled { step, left },
+                    Stop::Refused(lines) => ContinueOutcome::Refused { lines },
                     Stop::Moved(id) => ContinueOutcome::Moved {
                         machine_id: id.to_string(),
                         machine: self.inner.label_of(&id),
@@ -1985,16 +2013,39 @@ impl Run<'_> {
             .adapter_for(&harness_id)
             .and_then(|harness| harness.carry())
             .ok_or_else(|| Stop::Failed("Its agent cannot carry conversations here.".into()))?;
-        {
-            let (state_dir, vars) = self.ctx();
-            let ctx = CarryCtx {
-                account_dir: &self.account_dir,
-                state_dir: &state_dir,
-                vars,
-            };
-            carry
-                .ready_here(&ctx, &carried.conversation, Some(&carried))
-                .map_err(Stop::Failed)?;
+        let (state_dir, vars) = self.ctx();
+        let ctx = CarryCtx {
+            account_dir: &self.account_dir,
+            state_dir: &state_dir,
+            vars,
+        };
+        carry
+            .ready_here(&ctx, &carried.conversation, Some(&carried))
+            .map_err(Stop::Failed)?;
+        let check = Check::Placing {
+            harness: harness_id.clone(),
+        };
+        let cost = match carry.placing_costs(&ctx, &carried) {
+            CanPlace::Yes => None,
+            CanPlace::Warn(text) => Some(line(check, Level::Warn, text)),
+            CanPlace::No(text) => Some(line(check, Level::Refuse, text)),
+        };
+        // The cost the user went on past, which placing may then incur.
+        let mut agreed = Vec::new();
+        match cost {
+            None => {
+                self.inner.slot().costs.remove(&self.token);
+            }
+            Some(cost) => {
+                self.inner.slot().costs.insert(
+                    self.token.clone(),
+                    (stream.head.clone(), self.account_dir.clone(), cost.clone()),
+                );
+                if cost.level == Level::Refuse || !self.warnings.contains(&cost.id) {
+                    return Err(Stop::Refused(vec![cost]));
+                }
+                agreed.push(cost.text);
+            }
         }
         self.tell(Step::Conversation, StepState::Done, Some(bytes), None);
 
@@ -2126,6 +2177,7 @@ impl Run<'_> {
             folder: folder.clone(),
             home: self.inner.home.clone(),
             platform: Platform::current(),
+            agreed,
         };
         let (state_dir, vars) = self.ctx();
         let ctx = CarryCtx {
