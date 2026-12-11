@@ -20,7 +20,7 @@
 //! watcher ignores or never sees it, and the viewer reads the file again.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
@@ -330,6 +330,20 @@ fn real(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// The inode of the folder at `path`, where the system has them.
+fn inode(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::symlink_metadata(path).ok().map(|meta| meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Watches a worktree, and optionally one more path: the file the PostToolUse
 /// hook writes. Both mean the same thing to the pane, which is that the tree
 /// may have moved. The shown files, when there are any, join the new watcher.
@@ -398,9 +412,10 @@ fn watch_with(
     }
     let shown = watchers.shown.given.lock().expect("shown lock").clone();
     registry.attach_shown(&watchers.shown, &shown);
+    let stop = Arc::new(Stop::default());
+    registry.stop = Arc::clone(&stop);
     let registry = Arc::new(Mutex::new(registry));
 
-    let stop = Arc::new(Stop::default());
     std::thread::spawn({
         let stop = Arc::clone(&stop);
         let root = root.clone();
@@ -490,6 +505,12 @@ struct Registry {
     /// directory it is in, watched so the file is seen when it is made.
     global: Option<(PathBuf, PathBuf)>,
     global_dir: Option<PathBuf>,
+    /// Whether the global excludes file itself is watched.
+    global_watched: bool,
+    /// The inode of each folder watched one by one, when it was watched.
+    inodes: HashMap<PathBuf, u64>,
+    /// Set when the tree is no longer watched, which ends a walk under way.
+    stop: Arc<Stop>,
     /// Set when the watches may no longer match the tree: the system lost
     /// events, or a folder appeared that was not seen being made.
     stale: bool,
@@ -517,6 +538,9 @@ impl Registry {
             dirs: HashSet::new(),
             global: None,
             global_dir: None,
+            global_watched: false,
+            inodes: HashMap::new(),
+            stop: Arc::new(Stop::default()),
             stale: false,
         }
     }
@@ -524,6 +548,15 @@ impl Registry {
     /// Watches the global excludes file at `file`, and its directory, in
     /// place of the one watched before.
     fn set_global(&mut self, file: Option<PathBuf>) {
+        let same = self.global.as_ref().map(|(given, _)| given) == file.as_ref()
+            && file.as_deref().is_none_or(|file| {
+                self.global_watched == file.is_file()
+                    && self.global_dir.is_some() == file.parent().is_some_and(Path::is_dir)
+            });
+        if same {
+            return;
+        }
+        self.global_watched = false;
         if let Some((given, _)) = self.global.take() {
             let _ = self.watcher.unwatch(&given);
         }
@@ -541,7 +574,10 @@ impl Registry {
         // The file itself too, since a link to it is followed to where it
         // is changed, which may be another directory.
         if file.is_file() {
-            let _ = self.watcher.watch(&file, RecursiveMode::NonRecursive);
+            self.global_watched = self
+                .watcher
+                .watch(&file, RecursiveMode::NonRecursive)
+                .is_ok();
         }
         self.global = Some((file.clone(), real(&file)));
     }
@@ -571,6 +607,9 @@ impl Registry {
             match self.watcher.watch(dir, RecursiveMode::NonRecursive) {
                 Ok(()) => {
                     self.folders.insert(dir.to_path_buf());
+                    if let Some(inode) = inode(dir) {
+                        self.inodes.insert(dir.to_path_buf(), inode);
+                    }
                     return;
                 }
                 Err(error) if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) => {
@@ -633,6 +672,9 @@ impl Registry {
             return;
         }
         if every != self.polling_at || self.poller.is_none() {
+            // A new poller takes what it first sees as its baseline, so a
+            // change since the last poll goes untold by it. The folder
+            // event that changed the count refreshes the pane anyway.
             self.poller = None;
             let Some(mut poller) = self.poller_at(every) else {
                 return;
@@ -655,7 +697,15 @@ impl Registry {
         );
     }
 
+    /// Whether the folder at `dir` is watched as the folder now there,
+    /// and not one that stood there before.
+    fn watches(&self, dir: &Path) -> bool {
+        self.folders.contains(dir)
+            && inode(dir).is_some_and(|now| self.inodes.get(dir) == Some(&now))
+    }
+
     fn forget(&mut self, dir: &Path) {
+        self.inodes.remove(dir);
         if self.folders.remove(dir) && !self.dirs.contains(dir) {
             let _ = self.watcher.unwatch(dir);
         }
@@ -729,10 +779,18 @@ fn sync(registry: &Mutex<Registry>, ignored: &Ignored) {
     };
     let mut wanted = HashSet::new();
     walk(ignored, &root, |dir| {
-        lock(registry).add(dir);
+        let mut registry = lock(registry);
+        if registry.stop.stopped() {
+            return false;
+        }
+        registry.add(dir);
         wanted.insert(dir.to_path_buf());
+        true
     });
     let mut registry = lock(registry);
+    if registry.stop.stopped() {
+        return;
+    }
     let gone: Vec<PathBuf> = registry
         .folders
         .iter()
@@ -839,8 +897,16 @@ fn follow(registry: &Mutex<Registry>, event: &notify::Result<Event>, ignored: &I
     for start in walks {
         walk(ignored, &start, |dir| {
             let mut registry = lock(registry);
-            registry.forget(dir);
-            registry.add(dir);
+            if registry.stop.stopped() {
+                return false;
+            }
+            // A folder a walk just watched is kept; one that stood here
+            // before is another folder, and is watched again.
+            if !registry.watches(dir) {
+                registry.forget(dir);
+                registry.add(dir);
+            }
+            true
         });
     }
     lock(registry).pace();
@@ -848,19 +914,22 @@ fn follow(registry: &Mutex<Registry>, event: &notify::Result<Event>, ignored: &I
 
 /// Calls `watch` on each folder from `start` down worth a watch of its
 /// own, breadth first, before the folder is read: a folder made in it while
-/// the walk goes on is then either read here or reported by the watch.
+/// the walk goes on is then either read here or reported by the watch. The
+/// walk ends when `watch` says to stop.
 /// None is inside a folder whose changes cannot show in the status. A
 /// repository nested in the tree is watched itself, not inside, so its
 /// `.git` going is seen; of the tree's own `.git` only itself and `info`,
 /// where the files that matter are.
-fn walk(ignored: &Ignored, start: &Path, mut watch: impl FnMut(&Path)) {
+fn walk(ignored: &Ignored, start: &Path, mut watch: impl FnMut(&Path) -> bool) {
     let git = ignored.root.join(".git");
     let mut queue = VecDeque::from([start.to_path_buf()]);
     while let Some(dir) = queue.pop_front() {
         if !dir.is_dir() {
             continue;
         }
-        watch(&dir);
+        if !watch(&dir) {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -871,18 +940,17 @@ fn walk(ignored: &Ignored, start: &Path, mut watch: impl FnMut(&Path)) {
             let path = entry.path();
             if entry.file_name() == ".git" {
                 if path == git {
-                    watch(&path);
                     let info = path.join("info");
-                    if info.is_dir() {
-                        watch(&info);
+                    if !watch(&path) || (info.is_dir() && !watch(&info)) {
+                        return;
                     }
                 }
                 continue;
             }
             if !ignored.dir_covered(&path) {
                 queue.push_back(path);
-            } else if path.join(".git").exists() {
-                watch(&path);
+            } else if path.join(".git").exists() && !watch(&path) {
+                return;
             }
         }
     }
@@ -937,14 +1005,17 @@ fn debounce(
         }
 
         let tree = |event: &notify::Result<Event>| {
-            interesting(event) && !ignored.covers(event) && !shown.only_outside(event)
+            interesting(event)
+                && !ignored.stray(event)
+                && !ignored.covers(event)
+                && !shown.only_outside(event)
         };
         let every = |event: &notify::Result<Event>| {
             ignored.heed(event);
             if let Some(registry) = registry.upgrade() {
                 follow(&registry, event, &ignored);
             }
-            ignored.news(event) && !shown.only_outside(event)
+            ignored.news(event) && !ignored.stray(event) && !shown.only_outside(event)
         };
         let Some(burst) = gather(&first, &receiver, flooded, tree, every, &shown) else {
             return;
@@ -1068,7 +1139,16 @@ struct Ignored {
     folders: RefCell<BTreeMap<PathBuf, bool>>,
     /// Set when what is covered may have changed since it was last taken.
     moved: Cell<bool>,
+    /// The project's index file, as git names it and resolved.
+    index_file: Option<(PathBuf, PathBuf)>,
+    /// The project's index, with the stamp of the file it was read from,
+    /// read again only once the file moves.
+    index: RefCell<Option<(Option<IndexStamp>, git2::Index)>>,
 }
+
+/// What the index file is known by between two reads: its time, size and,
+/// where the system has them, inode.
+type IndexStamp = (std::time::SystemTime, u64, Option<u64>);
 
 impl Ignored {
     fn for_root(root: &Path, global: Option<PathBuf>) -> Self {
@@ -1078,11 +1158,14 @@ impl Ignored {
     }
 
     fn with(root: &Path, repo: Option<Repository>) -> Self {
-        let exclude = repo.as_ref().map(|repo| {
-            let file = repo.commondir().join("info").join("exclude");
+        let named = |file: PathBuf| {
             let resolved = real(&file);
             (file, resolved)
-        });
+        };
+        let exclude = repo
+            .as_ref()
+            .map(|repo| named(repo.commondir().join("info").join("exclude")));
+        let index_file = repo.as_ref().map(|repo| named(repo.path().join("index")));
         Self {
             root: root.to_path_buf(),
             repo,
@@ -1090,6 +1173,8 @@ impl Ignored {
             exclude,
             folders: RefCell::new(BTreeMap::new()),
             moved: Cell::new(false),
+            index_file,
+            index: RefCell::new(None),
         }
     }
 
@@ -1142,14 +1227,63 @@ impl Ignored {
         {
             self.folders.borrow_mut().clear();
             self.moved.set(true);
+        } else if event.paths.iter().any(|path| named(&self.index_file, path)) {
+            self.uncover_tracked();
         }
     }
 
-    fn rules(&self, path: &Path) -> bool {
-        let named = |pair: &Option<(PathBuf, PathBuf)>| {
-            pair.as_ref()
-                .is_some_and(|(given, resolved)| path == given || path == resolved)
+    /// Forgets each covered folder the index now holds files under, a file
+    /// added with `git add -f` say, so it is asked about and watched again.
+    /// Only the outermost covered folders are asked: the folders under one
+    /// hold nothing it does not.
+    fn uncover_tracked(&self) {
+        let Some(repo) = self.repo.as_ref() else {
+            return;
         };
+        let mut tracked = Vec::new();
+        let mut outer: Option<PathBuf> = None;
+        for (folder, &covered) in self.folders.borrow().iter() {
+            if !covered || outer.as_ref().is_some_and(|top| folder.starts_with(top)) {
+                continue;
+            }
+            outer = Some(folder.clone());
+            if folder
+                .to_str()
+                .is_some_and(|name| self.tracked_under(repo, name))
+            {
+                tracked.push(folder.clone());
+            }
+        }
+        if tracked.is_empty() {
+            return;
+        }
+        for folder in &tracked {
+            self.forget_under(folder);
+        }
+        self.moved.set(true);
+    }
+
+    /// Whether the event touches only files in the global excludes file's
+    /// directory other than that file, outside the tree. That directory is
+    /// watched only to see the file made, and is often the home directory,
+    /// which a shell writes to on every command.
+    fn stray(&self, event: &notify::Result<Event>) -> bool {
+        let Ok(event) = event else { return false };
+        let global = self.global.borrow();
+        let Some((given, resolved)) = global.as_ref() else {
+            return false;
+        };
+        !event.paths.is_empty()
+            && event.paths.iter().all(|path| {
+                path != given
+                    && path != resolved
+                    && !path.starts_with(&self.root)
+                    && (path.parent() == given.parent() || path.parent() == resolved.parent())
+            })
+    }
+
+    fn rules(&self, path: &Path) -> bool {
+        let named = |pair: &Option<(PathBuf, PathBuf)>| named(pair, path);
         path.file_name()
             .is_some_and(|name| name == ".gitignore" || name == ".git")
             || (inside_git(path)
@@ -1253,7 +1387,7 @@ impl Ignored {
         {
             return true;
         }
-        repo.status_should_ignore(relative).unwrap_or(false) && !tracked(repo, relative)
+        repo.status_should_ignore(relative).unwrap_or(false) && !self.tracked(repo, relative)
     }
 
     /// Whether the folder at `path`, anywhere, is covered.
@@ -1290,7 +1424,7 @@ impl Ignored {
             || (repo.status_should_ignore(relative).unwrap_or(false)
                 && relative
                     .to_str()
-                    .is_some_and(|name| !tracked_under(repo, name)))
+                    .is_some_and(|name| !self.tracked_under(repo, name)))
             || self.nested_repository(repo, relative);
         if self.root.join(relative).is_dir() {
             let mut folders = self.folders.borrow_mut();
@@ -1305,32 +1439,55 @@ impl Ignored {
     fn nested_repository(&self, repo: &Repository, relative: &Path) -> bool {
         self.root.join(relative).join(".git").exists()
             && relative.to_str().is_some_and(|name| {
-                !tracked_under(repo, name) && repo.find_submodule(name).is_err()
+                !self.tracked_under(repo, name) && repo.find_submodule(name).is_err()
             })
     }
 }
 
-/// The project's index as it stands on disk now.
-fn index_now(repo: &Repository) -> Option<git2::Index> {
-    let mut index = repo.index().ok()?;
-    index.read(false).ok()?;
-    Some(index)
+/// Whether `path` is the file `pair` names, as given or resolved.
+fn named(pair: &Option<(PathBuf, PathBuf)>, path: &Path) -> bool {
+    pair.as_ref()
+        .is_some_and(|(given, resolved)| path == given || path == resolved)
 }
 
-/// Whether the project's index holds any file under the folder `name`, as
-/// it stands on disk now. Unsure means it does.
-fn tracked_under(repo: &Repository, name: &str) -> bool {
-    let Some(index) = index_now(repo) else {
-        return true;
-    };
-    let prefix = format!("{}/", name.replace('\\', "/"));
-    index.find_prefix(prefix.as_str()).is_ok()
-}
+impl Ignored {
+    /// `ask` of the project's index as it stands on disk now. The index is
+    /// read again only when its file's stamp moved, or moved too lately to
+    /// tell from a write to come. None when it cannot be read.
+    fn with_index<T>(&self, repo: &Repository, ask: impl FnOnce(&git2::Index) -> T) -> Option<T> {
+        let file = repo.path().join("index");
+        // No file yet is an empty index, known by having no stamp.
+        let stamp: Option<IndexStamp> = std::fs::metadata(&file)
+            .ok()
+            .and_then(|meta| Some((meta.modified().ok()?, meta.len(), inode(&file))));
+        let young = stamp.is_some_and(|(modified, _, _)| {
+            std::time::SystemTime::now()
+                .duration_since(modified)
+                .map_or(true, |age| age < Duration::from_secs(3))
+        });
+        let mut held = self.index.borrow_mut();
+        if young || held.as_ref().is_none_or(|(was, _)| *was != stamp) {
+            let mut index = repo.index().ok()?;
+            index.read(false).ok()?;
+            *held = Some((stamp, index));
+        }
+        held.as_ref().map(|(_, index)| ask(index))
+    }
 
-/// Whether the project's index holds the file at `relative`. Unsure means
-/// it does.
-fn tracked(repo: &Repository, relative: &Path) -> bool {
-    index_now(repo).is_none_or(|index| index.get_path(relative, 0).is_some())
+    /// Whether the index holds any file under the folder `name`. Unsure
+    /// means it does.
+    fn tracked_under(&self, repo: &Repository, name: &str) -> bool {
+        let prefix = format!("{}/", name.replace('\\', "/"));
+        self.with_index(repo, |index| index.find_prefix(prefix.as_str()).is_ok())
+            .unwrap_or(true)
+    }
+
+    /// Whether the index holds the file at `relative`. Unsure means it
+    /// does.
+    fn tracked(&self, repo: &Repository, relative: &Path) -> bool {
+        self.with_index(repo, |index| index.get_path(relative, 0).is_some())
+            .unwrap_or(true)
+    }
 }
 
 /// Whether an event may be worth a refresh by its paths alone. Events the
@@ -2222,6 +2379,7 @@ mod tests {
                 std::fs::create_dir(dir.join("src/late")).unwrap();
             }
             seen.push(folder.to_path_buf());
+            true
         });
         assert_eq!(seen, [dir.join("src"), dir.join("src/late")]);
     }
@@ -2456,5 +2614,119 @@ mod tests {
         assert!(registry.polled.is_empty());
         assert!(registry.poller.is_none());
         assert!(registry.folders.contains(&dir.join("a/b")));
+    }
+
+    // The global excludes file's directory is watched for that file alone:
+    // the other writes there, a shell's history in the home directory say,
+    // never refresh the pane.
+    #[test]
+    fn other_files_beside_the_global_excludes_file_are_nothing() {
+        let dir = repo_with_ignore("global-home");
+        let dir = real(&dir);
+        let home = Scratch::new("watch-global-home");
+        let home = real(&home);
+        let global = home.join(".gitignore_global");
+        std::fs::write(&global, "").unwrap();
+        let ignored = Ignored::for_root(&dir, Some(global.clone()));
+        assert!(ignored.stray(&event(&[home.join(".zsh_history")])));
+        assert!(!ignored.stray(&event(std::slice::from_ref(&global))));
+        assert!(!ignored.stray(&event(&[dir.join("a.txt")])));
+        assert!(!ignored.stray(&event(&[home.join(".zsh_history"), dir.join("a.txt")])));
+
+        Repository::open(&dir)
+            .unwrap()
+            .config()
+            .unwrap()
+            .set_str("core.excludesFile", &global.to_string_lossy())
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
+        let watchers = Watchers::default();
+        let whole = Tuning {
+            mode: Mode::Whole,
+            ..per_folder(usize::MAX)
+        };
+        watch_with(sink, &watchers, dir.clone(), None, whole).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        for n in 0..5 {
+            std::fs::write(home.join(".zsh_history"), format!("{n}\n")).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(CALM.most + Duration::from_millis(500));
+        assert!(!refreshed(&recorder));
+        std::fs::write(&global, "target/\n").unwrap();
+        until("refreshed for the global excludes file", || {
+            refreshed(&recorder)
+        });
+        unwatch(&watchers);
+    }
+
+    // A file added to the index under a folder already known as covered,
+    // with `git add -f` say, has the folder asked about again.
+    #[test]
+    fn a_folder_the_index_now_tracks_files_in_is_covered_no_more() {
+        let dir = repo_with_ignore("force-added");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("target/keep")).unwrap();
+        std::fs::write(dir.join("target/keep/a.txt"), "a").unwrap();
+        let ignored = Ignored::for_root(&dir, None);
+        assert!(ignored.dir_covered(&dir.join("target/keep")));
+        ignored.heed(&event(&[dir.join(".git/index")]));
+        assert!(!ignored.moved.take());
+
+        let repo = Repository::open(&dir).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("target/keep/a.txt")).unwrap();
+        index.write().unwrap();
+        ignored.heed(&event(&[dir.join(".git/index")]));
+        assert!(ignored.moved.take());
+        assert!(!ignored.dir_covered(&dir.join("target")));
+        assert!(!ignored.covers(&event(&[dir.join("target/keep/a.txt")])));
+    }
+
+    // A tree no longer watched ends a walk under way.
+    #[test]
+    fn a_walk_ends_once_the_tree_is_no_longer_watched() {
+        let dir = repo_with_ignore("walk-stops");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        let ignored = Ignored::for_root(&dir, None);
+        let registry = Mutex::new(registry(&dir, Mode::PerFolder, usize::MAX));
+        lock(&registry).stop.stop();
+        sync(&registry, &ignored);
+        assert_eq!(lock(&registry).folders, HashSet::from([dir.clone()]));
+    }
+
+    // A folder watched is known as the folder now there; one made again
+    // in its place is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_again_is_not_the_one_watched() {
+        let dir = repo_with_ignore("same-folder");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let mut registry = registry(&dir, Mode::PerFolder, usize::MAX);
+        registry.add(&dir.join("src"));
+        assert!(registry.watches(&dir.join("src")));
+        std::fs::create_dir_all(dir.join("other")).unwrap();
+        std::fs::remove_dir(dir.join("src")).unwrap();
+        std::fs::rename(dir.join("other"), dir.join("src")).unwrap();
+        assert!(!registry.watches(&dir.join("src")));
+    }
+
+    // The index is read again once its file changes, and only then.
+    #[test]
+    fn the_index_is_read_again_once_it_changes() {
+        let dir = repo_with_ignore("index-held");
+        let dir = real(&dir);
+        let ignored = Ignored::for_root(&dir, None);
+        let repo = ignored.repo.as_ref().unwrap();
+        assert!(!ignored.tracked(repo, Path::new("a.txt")));
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        let other = Repository::open(&dir).unwrap();
+        let mut index = other.index().unwrap();
+        index.add_path(Path::new("a.txt")).unwrap();
+        index.write().unwrap();
+        assert!(ignored.tracked(repo, Path::new("a.txt")));
     }
 }
