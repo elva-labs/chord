@@ -319,7 +319,8 @@ impl<'a> Reader<'a> {
             .include_untracked(true)
             .recurse_untracked_dirs(true)
             .include_ignored(false)
-            .exclude_submodules(true);
+            .exclude_submodules(true)
+            .disable_pathspec_match(true);
         for top in tops {
             options.pathspec(format!("{top}/"));
         }
@@ -451,9 +452,12 @@ mod tests {
             "v2/node_modules/x/y.js",
             "v2/empty-of-all-but-ignored/z.log",
             "solo/file.txt",
+            "[id]/sub/page.tsx",
         ] {
             write(&dir, name);
         }
+        #[cfg(unix)]
+        write(&dir, "a*b/sub/f.txt");
         std::fs::write(dir.join("v2/.gitignore"), "*.log\n").unwrap();
         Repository::init(dir.join("v2/clone")).unwrap();
         write(&dir, "v2/clone/inside.txt");
@@ -469,6 +473,10 @@ mod tests {
         let (dir, repo) = tree("afresh");
         assert_eq!(listed(&repo), walked(&repo));
         assert!(!walked(&repo).iter().any(|path| path.contains("clone")));
+        // Folder names are names, not patterns.
+        assert!(listed(&repo).contains(&"[id]/sub/page.tsx".to_string()));
+        #[cfg(unix)]
+        assert!(listed(&repo).contains(&"a*b/sub/f.txt".to_string()));
         assert!(kept_folders(repo.workdir().unwrap()) > 0);
         drop(dir);
     }

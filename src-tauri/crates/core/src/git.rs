@@ -591,6 +591,7 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
     let mut options = DiffOptions::new();
     options
         .pathspec(file)
+        .disable_pathspec_match(true)
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .show_untracked_content(true)
@@ -734,7 +735,7 @@ fn range_diff_of<'r>(
 ) -> Result<git2::Diff<'r>, String> {
     let (old, new) = range_trees(repo, range)?;
     let mut options = DiffOptions::new();
-    options.context_lines(3);
+    options.context_lines(3).disable_pathspec_match(true);
     for path in paths {
         options.pathspec(inside_worktree(path)?);
     }
@@ -947,6 +948,8 @@ pub fn grep(root: &Path, query: &str, paths: Option<&[String]>) -> Result<GrepRe
         query,
     ]);
     if let Some(paths) = paths {
+        // Files by name, so a `[id]` folder is not read as a pattern.
+        command.env("GIT_LITERAL_PATHSPECS", "1");
         command.arg("--");
         command.args(paths);
     }
@@ -2264,6 +2267,27 @@ mod tests {
                 .output()
                 .unwrap();
         }
+    }
+
+    // A file in a `[id]` folder is diffed and searched by its name, not
+    // read as a pattern matching `i` and `d`.
+    #[test]
+    fn a_path_with_pattern_characters_is_taken_literally() {
+        let dir = repo("literal");
+        write(&dir, "seed.txt", "seed\n");
+        commit(&dir);
+        write(&dir, "[id]/a.txt", "one needle\n");
+        write(&dir, "i/a.txt", "two needle\nthree\n");
+        let diff = diff(&dir, "[id]/a.txt").unwrap();
+        let added: Vec<&str> = diff
+            .lines
+            .iter()
+            .filter(|line| line.kind == "add")
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(added, ["one needle"]);
+        let found = grep(&dir, "needle", Some(&["[id]/a.txt".to_string()])).unwrap();
+        assert_eq!(found.hits.len(), 1, "{:?}", found.hits);
     }
 
     fn head_sha(dir: &Path) -> String {
