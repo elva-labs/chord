@@ -75,6 +75,7 @@ mod claude_place;
 pub mod claude_records;
 pub mod claude_stream;
 pub mod client;
+pub mod cmd_shim;
 pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;

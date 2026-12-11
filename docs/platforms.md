@@ -39,10 +39,17 @@ does what the desktop does, and the app does not take it away.
 ## Windows
 
 WebView2 renders the window, undecorated, with app-drawn controls. Harnesses
-installed by npm are `claude.cmd` and `codex.cmd`, which the core runs
-through `cmd /c`; a project path is handed to it in the plain form, since
-`cmd` refuses the verbatim `\\?\` form and would start the harness in the
-Windows directory. `cmd` ends a command at its first line break, so a
+installed by npm are `claude.cmd` and `codex.cmd`. The core reads such an
+npm shim for the script it wraps and runs that script with node, with no
+command interpreter between, so each argument arrives as given. Any other
+`.cmd` or `.bat` runs through `cmd /c`, its whole line handed over in a
+variable that the interpreter expands once and with delayed expansion off,
+and each argument quoted so that the interpreter reads none of its
+characters as syntax and the program reads the argument back as given; an
+argument holding a line break is refused there. A project path is handed
+to it in the plain form, since `cmd` refuses the verbatim `\\?\` form and
+would start the harness in the Windows directory. `cmd` ends a command at
+its first line break, so a
 workflow's instructions reach Claude Code by file, and a Codex session under
 a workflow is refused there; see [harnesses](adapters.md#under-a-workflow).
 Nothing is installed for Antigravity CLI there, so its terminal sessions are
