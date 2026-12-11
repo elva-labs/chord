@@ -4,11 +4,14 @@ name: CI
 # the core on Linux, Windows and macOS, and builds the remote daemon against
 # musl. The real app's Windows job takes far longer, so it runs when the
 # release workflow calls this one before it builds, where a failure blocks
-# the release, or on request from the Actions tab.
+# the release, or on request from the Actions tab. Pull requests merge
+# through the merge queue, which runs this on each group before it lands on
+# main; "CI passed" is the one check the queue requires.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -287,3 +290,23 @@ jobs:
       - run: bash scripts/driver.sh
         env:
           CI: true
+
+  # The one check the merge queue and pull requests require: every job above
+  # passed, or was skipped by its own condition.
+  passed:
+    name: CI passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [gate, signing, frontend, browser, core, daemon, driver, driver-windows]
+    if: always()
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "::error::A job ended $result."; exit 1 ;;
+            esac
+          done
