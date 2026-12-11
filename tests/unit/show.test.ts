@@ -21,18 +21,32 @@ import {
   sessions,
   started,
 } from "$lib/sessions.svelte";
-import { reset as resetWorkspace, workspace } from "$lib/workspace.svelte";
+import {
+  followedWorktree,
+  reset as resetWorkspace,
+  watchRoot,
+  workspace,
+} from "$lib/workspace.svelte";
 import { projects, resetProjects } from "$lib/projects.svelte";
 
 const shown: unknown[][] = [];
 const diffed: unknown[][] = [];
 const shells: unknown[][] = [];
+const unshown: unknown[][] = [];
+/** The root the pane watched each time the opening waited for its tree. */
+const settledOn: (string | null)[] = [];
 vi.mock("$lib/files.svelte", () => ({
   showRange: async (...args: unknown[]) => {
     shown.push(args);
   },
   showDiff: async (...args: unknown[]) => {
     diffed.push(args);
+  },
+  cannotShow: (...args: unknown[]) => {
+    unshown.push(args);
+  },
+  settled: async () => {
+    settledOn.push(watchRoot());
   },
 }));
 vi.mock(import("$lib/terminals.svelte"), async (importOriginal) => {
@@ -64,10 +78,15 @@ const repo = (path: string) => ({
   isGit: true,
 });
 
+/** Lets an opening started without being awaited run to its end. */
+const landed = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 beforeEach(() => {
   shown.length = 0;
   diffed.length = 0;
   shells.length = 0;
+  unshown.length = 0;
+  settledOn.length = 0;
   resetHeld();
   resetWorkspace();
   resetSessions();
@@ -146,7 +165,9 @@ describe("showing a place", () => {
       session: null,
     });
     expect(workspace.active).toBe("/two");
-    expect(diffed).toEqual([["src/a.rs", "The rename."]]);
+    expect(diffed).toEqual([["src/a.rs", "The rename.", null]]);
+    // The tree of the project brought forward was waited for.
+    expect(settledOn).toEqual(["/two"]);
     await diffRequested({
       path: "/elsewhere/a.rs",
       note: null,
@@ -154,6 +175,70 @@ describe("showing a place", () => {
       session: null,
     });
     expect(diffed).toHaveLength(1);
+  });
+
+  // A lead's diff of a file a sub-session committed in its own worktree:
+  // the pane reads that worktree, and the commit named is what is shown.
+  it("opens a file in another session's worktree from that worktree", async () => {
+    workspace.open.push(repo("/one"));
+    workspace.active = "/one";
+    const tree = "/one/.claude/worktrees/fix";
+    await diffRequested({
+      path: `${tree}/src/a.rs`,
+      note: "The fix.",
+      cwd: "/one",
+      session: null,
+      root: tree,
+      commit: "dac43e15",
+    });
+    expect(watchRoot()).toBe(tree);
+    expect(followedWorktree()).toBe("fix");
+    expect(settledOn).toEqual([tree]);
+    expect(diffed).toEqual([["src/a.rs", "The fix.", "dac43e15"]]);
+
+    // A file of the project's own checkout lets the worktree go.
+    await showRequested({ path: "/one/src/b.rs", from: 2, to: 2, note: null, cwd: "/one", session: null, root: "/one" });
+    expect(watchRoot()).toBe("/one");
+    expect(shown).toEqual([["src/b.rs", 2, 2, null]]);
+  });
+
+  it("lets the followed worktree go when the session on screen changes", async () => {
+    workspace.open.push(repo("/one"));
+    workspace.active = "/one";
+    const a = create("/one");
+    started(a.key, "pty-1", "s1");
+    select(a.key);
+    await diffRequested({
+      path: "/one/.claude/worktrees/fix/a.rs",
+      note: null,
+      cwd: "/one",
+      session: a.token,
+      root: "/one/.claude/worktrees/fix",
+    });
+    expect(watchRoot()).toBe("/one/.claude/worktrees/fix");
+    const b = create("/one");
+    started(b.key, "pty-2", "s2");
+    select(b.key);
+    expect(watchRoot()).toBe("/one");
+  });
+
+  // A checkout outside the project is not taken in: the viewer says the
+  // file cannot be shown rather than standing empty.
+  it("says why when the file's checkout is outside the project", async () => {
+    workspace.open.push(repo("/one"));
+    workspace.active = "/one";
+    await diffRequested({
+      path: "/elsewhere/a.rs",
+      note: null,
+      cwd: "/one",
+      session: null,
+      root: "/elsewhere",
+    });
+    expect(watchRoot()).toBe("/one");
+    expect(diffed).toEqual([]);
+    expect(unshown).toEqual([
+      ["/elsewhere/a.rs", "/elsewhere/a.rs is outside /one, so the viewer cannot show it."],
+    ]);
   });
 
   it("does nothing for a file outside every open project", async () => {
@@ -176,7 +261,7 @@ describe("showing a place", () => {
     const session = create("/one");
     started(session.key, "pty-1", "s1");
     referenced(session.key, "src/b.rs", 12);
-    await Promise.resolve();
+    await landed();
     expect(shown).toEqual([["src/b.rs", 12, 12, null]]);
   });
 
@@ -227,11 +312,11 @@ describe("a call from a session the user is not looking at", () => {
     expect(shown).toEqual([]);
     select(a.key);
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toEqual([["src/a.rs", 3, 5, "Here."]]);
     // Opened once: switching again opens nothing more.
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toHaveLength(1);
   });
 
@@ -251,9 +336,9 @@ describe("a call from a session the user is not looking at", () => {
     });
     select(a.key);
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toEqual([]);
-    expect(diffed).toEqual([["src/b.rs", "The rename."]]);
+    expect(diffed).toEqual([["src/b.rs", "The rename.", null]]);
   });
 
   it("holds a terminal the same way, and brings the project forward with it", async () => {
@@ -303,7 +388,7 @@ describe("a call from a session the user is not looking at", () => {
     expect(shown).toEqual([]);
     select(a.key);
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toHaveLength(1);
   });
 
@@ -352,7 +437,7 @@ describe("a call from a session the user is not looking at", () => {
     // Nothing waits on the session the id belongs to.
     select(a.key);
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toHaveLength(1);
     expect(diffed).toHaveLength(1);
   });
@@ -433,7 +518,7 @@ describe("a call from a session the user is not looking at", () => {
     await showRequested(place(a.token));
     resetSessions();
     switched(a.key);
-    await Promise.resolve();
+    await landed();
     expect(shown).toEqual([]);
   });
 
@@ -446,7 +531,7 @@ describe("a call from a session the user is not looking at", () => {
     const b = create("/one");
     started(b.key, "pty-2", "s2");
     referenced(a.key, "src/b.rs", 12);
-    await Promise.resolve();
+    await landed();
     expect(shown).toEqual([["src/b.rs", 12, 12, null]]);
   });
 });

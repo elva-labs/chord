@@ -126,6 +126,11 @@
       >
       <button class="close" onclick={onClose} aria-label="Close the viewer">Esc</button>
     </div>
+  {:else if files.unshown !== null}
+    <div class="bar">
+      <span class="path" title={files.unshown.path}>{files.unshown.path}</span>
+      <button class="close" onclick={onClose} aria-label="Close the viewer">Esc</button>
+    </div>
   {:else if entry !== null}
     <div class="bar">
       <span class="path" title={entry.path}>{entry.path}</span>
@@ -144,6 +149,21 @@
   {#if target?.note}
     <p class="note" data-testid="viewer-note">{target.note}</p>
   {/if}
+  {#if target?.diff && !files.loading && files.error === null}
+    <!-- What the agent asked for, said plainly: the change in a commit, or
+         no change to show, in which case the file shows as it is. -->
+    {#if diff !== null && (diff.lines.length > 0 || diff.binary)}
+      {#if target.rev}
+        <p class="said" data-testid="viewer-diff-of">The change to this file in {target.rev}.</p>
+      {/if}
+    {:else if content !== null}
+      <p class="said" data-testid="viewer-unchanged">
+        {target.rev
+          ? `This file did not change in ${target.rev}, so it shows as it is.`
+          : "This file has no uncommitted changes, so it shows as it is."}
+      </p>
+    {/if}
+  {/if}
   {#if files.pluginView !== null}
     <PluginView page={files.pluginView} />
   {:else if files.picture !== null}
@@ -152,6 +172,8 @@
     </div>
   {:else if files.media !== null}
     <MediaStack item={files.media} />
+  {:else if files.unshown !== null}
+    <p class="empty" data-testid="viewer-unshown">{files.unshown.why}</p>
   {:else if entry === null}
     <p class="empty">Pick a file to read it.</p>
   {:else if isPicture(entry) || view === "rendered"}
@@ -265,6 +287,15 @@
      has gone with the keyboard. */
   tr.picked td {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+
+  .said {
+    margin: 0;
+    padding: 6px 12px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--muted);
+    border-bottom: 1px solid var(--head-rule);
   }
 
   .note {

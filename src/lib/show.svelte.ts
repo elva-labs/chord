@@ -27,7 +27,7 @@ import type {
   TerminalRequest,
 } from "$lib/core";
 import { openFile } from "$lib/editor.svelte";
-import { showDiff, showRange } from "$lib/files.svelte";
+import { cannotShow, settled, showDiff, showRange } from "$lib/files.svelte";
 import { focusPane, layout, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
 import {
   agentNamed,
@@ -38,7 +38,14 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { create as createShell, ownerOnScreen as shellOwner } from "$lib/terminals.svelte";
-import { activate, watchRoot, workspace } from "$lib/workspace.svelte";
+import {
+  activate,
+  follow,
+  ownRoot,
+  unfollow,
+  watchRoot,
+  workspace,
+} from "$lib/workspace.svelte";
 import { chats, isChatsFolder } from "$lib/chats.svelte";
 
 /** Whether `path` is `root` or under it. */
@@ -88,10 +95,7 @@ export async function showRequested(request: ShowRequest) {
 }
 
 async function openPlace(request: ShowRequest, project: string) {
-  if (workspace.active !== project) activate(project);
-  const root = watchRoot() ?? project;
-  const relative =
-    relativeTo(request.path, root) ?? relativeTo(request.path, project);
+  const relative = await placed(request, project);
   if (relative === null) return;
   if (layout.mode === "editing") {
     await openFile(relative, { line: request.from, to: request.to, note: request.note });
@@ -100,25 +104,50 @@ async function openPlace(request: ShowRequest, project: string) {
   await showRange(relative, request.from, request.to, request.note);
 }
 
-/** The agent asked to open the file's diff: the same way, or not at all
-    for a file outside every open project. */
+/** The agent asked to open the file's diff, against the last commit or in
+    the commit or range it named: the same way, or not at all for a file
+    outside every open project. */
 export async function diffRequested(request: DiffRequest) {
   const project = projectFor({ ...request, from: 1, to: 1 });
   if (project === null) return;
   const open = async () => {
-    if (workspace.active !== project) activate(project);
-    const root = watchRoot() ?? project;
-    const relative =
-      relativeTo(request.path, root) ?? relativeTo(request.path, project);
+    const relative = await placed(request, project);
     if (relative === null) return;
     if (layout.mode === "editing") {
       await openFile(relative, { view: "diff", note: request.note });
       return;
     }
-    await showDiff(relative, request.note);
+    await showDiff(relative, request.note, request.commit ?? null);
   };
   if (held(request, open)) return;
   await open();
+}
+
+/** Brings the request's project forward, and the checkout the file is in
+    when the request names one other than the pane's own: another
+    session's worktree in the project is read from there. Waits for the
+    tree of that root to be read, then gives the file relative to it, or
+    null when the viewer cannot show it, which the viewer then says. */
+async function placed(
+  request: { path: string; root?: string | null },
+  project: string,
+): Promise<string | null> {
+  if (workspace.active !== project) activate(project);
+  const wanted = request.root ?? null;
+  if (wanted !== null) {
+    if (wanted === ownRoot()) unfollow();
+    else if (within(wanted, project) || within(project, wanted)) follow(wanted);
+  }
+  await settled();
+  const root = watchRoot() ?? project;
+  const relative = relativeTo(request.path, root) ?? relativeTo(request.path, project);
+  if (relative === null) {
+    cannotShow(
+      request.path,
+      `${request.path} is outside ${project}, so the viewer cannot show it.`,
+    );
+  }
+  return relative;
 }
 
 /** The open project a request with only a directory is for. */

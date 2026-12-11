@@ -278,21 +278,29 @@ fn added_lines(mut reader: impl Read, probe: bool) -> Option<u32> {
     Some(lines)
 }
 
-pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
+/// The file's diff: against the last commit, or, with `rev`, in a commit
+/// (against its first parent) or across a range `from..to`.
+pub fn diff(root: &Path, file: &str, rev: Option<&str>) -> Result<FileDiff, String> {
     let repo = open(root)?;
 
     let mut options = DiffOptions::new();
-    options
-        .pathspec(file)
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .show_untracked_content(true)
-        .context_lines(3);
+    options.pathspec(file).context_lines(3);
 
-    let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
-    let diff = repo
-        .diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut options))
-        .map_err(|e| format!("could not diff {file}: {}", e.message()))?;
+    let diff = match rev {
+        None => {
+            options
+                .include_untracked(true)
+                .recurse_untracked_dirs(true)
+                .show_untracked_content(true);
+            let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+            repo.diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut options))
+        }
+        Some(rev) => {
+            let (old, new) = revision_trees(&repo, rev)?;
+            repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options))
+        }
+    }
+    .map_err(|e| format!("could not diff {file}: {}", e.message()))?;
 
     let mut lines = Vec::new();
     let mut binary = false;
@@ -337,6 +345,45 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
         binary,
         truncated,
     })
+}
+
+/// The two trees a commit or a range names: a commit against its first
+/// parent, none for a root commit, and `from..to` as the two ends.
+fn revision_trees<'r>(
+    repo: &'r Repository,
+    rev: &str,
+) -> Result<(Option<git2::Tree<'r>>, git2::Tree<'r>), String> {
+    let unknown = |e: git2::Error| format!("{rev} is not a commit or range here: {}", e.message());
+    let spec = repo.revparse(rev).map_err(unknown)?;
+    let tree = |object: &git2::Object<'r>| object.peel_to_tree().map_err(unknown);
+    if spec.mode().contains(git2::RevparseMode::RANGE) {
+        let (Some(from), Some(to)) = (spec.from(), spec.to()) else {
+            return Err(format!("{rev} is not a commit or range here"));
+        };
+        if spec.mode().contains(git2::RevparseMode::MERGE_BASE) {
+            return Err(format!("{rev} is a range of three dots; name it with two"));
+        }
+        return Ok((Some(tree(from)?), tree(to)?));
+    }
+    let commit = spec
+        .from()
+        .ok_or_else(|| format!("{rev} is not a commit or range here"))?
+        .peel_to_commit()
+        .map_err(unknown)?;
+    let parent = match commit.parent(0) {
+        Ok(parent) => Some(parent.tree().map_err(unknown)?),
+        Err(_) => None,
+    };
+    Ok((parent, commit.tree().map_err(unknown)?))
+}
+
+/// The working tree of the repository `path` lies in: the checkout or the
+/// worktree, not the main repository it shares objects with. None when it
+/// is in none, or in a bare one.
+pub fn repository_of(path: &Path) -> Option<PathBuf> {
+    let start = if path.is_file() { path.parent()? } else { path };
+    let repo = Repository::discover(start).ok()?;
+    Some(repo.workdir()?.components().collect())
 }
 
 /// A path inside the worktree, and nothing else: the frontend only ever asks
@@ -1834,7 +1881,7 @@ mod tests {
         commit(&dir);
         write(&dir, "a.txt", "one\nTWO\n");
 
-        let result = diff(&dir, "a.txt").unwrap();
+        let result = diff(&dir, "a.txt", None).unwrap();
         assert!(!result.binary);
         assert!(result.lines.iter().any(|l| l.kind == "hunk"));
 
@@ -1852,7 +1899,7 @@ mod tests {
         commit(&dir);
         write(&dir, "a.txt", "one\nTWO\n");
 
-        let result = diff(&dir, "a.txt").unwrap();
+        let result = diff(&dir, "a.txt", None).unwrap();
         let context = result.lines.iter().find(|l| l.kind == "ctx").unwrap();
         assert_eq!(context.old, Some(1));
         assert_eq!(context.new, Some(1));
@@ -1869,9 +1916,56 @@ mod tests {
         commit(&dir);
         write(&dir, "new.txt", "alpha\nbeta\n");
 
-        let result = diff(&dir, "new.txt").unwrap();
+        let result = diff(&dir, "new.txt", None).unwrap();
         assert!(result.lines.iter().filter(|l| l.kind == "add").count() >= 2);
         assert!(result.lines.iter().all(|l| l.kind != "del"));
+    }
+
+    #[test]
+    fn diffs_a_file_in_a_commit_and_across_a_range() {
+        let dir = repo("revdiff");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        let first = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "a.txt", "one\ntwo\n");
+        commit(&dir);
+        write(&dir, "a.txt", "one\ntwo\nthree\n");
+        commit(&dir);
+
+        // Committed, so nothing against the last commit.
+        assert!(diff(&dir, "a.txt", None).unwrap().lines.is_empty());
+
+        let added = |rev: &str| -> Vec<String> {
+            diff(&dir, "a.txt", Some(rev))
+                .unwrap()
+                .lines
+                .into_iter()
+                .filter(|l| l.kind == "add")
+                .map(|l| l.text)
+                .collect()
+        };
+        assert_eq!(added("HEAD"), ["three"]);
+        assert_eq!(added(&format!("{first}..HEAD")), ["two", "three"]);
+        // A root commit is diffed against nothing.
+        assert_eq!(added(&first), ["one"]);
+        assert!(diff(&dir, "a.txt", Some("no-such-branch")).is_err());
+    }
+
+    #[test]
+    fn names_the_worktree_a_file_is_in() {
+        let dir = repo("repository-of");
+        write(&dir, "src/a.txt", "x\n");
+        commit(&dir);
+        let tree = worktree_add(&dir, "side").unwrap();
+
+        let of = |path: &Path| repository_of(path).map(|p| p.canonicalize().unwrap());
+        let canonical = |path: &Path| Some(path.canonicalize().unwrap());
+        assert_eq!(of(&dir.join("src/a.txt")), canonical(&dir));
+        assert_eq!(
+            of(&Path::new(&tree).join("src/a.txt")),
+            canonical(Path::new(&tree))
+        );
+        assert_eq!(repository_of(Path::new("/")), None);
     }
 
     #[test]

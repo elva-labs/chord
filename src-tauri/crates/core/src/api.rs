@@ -3695,8 +3695,15 @@ impl Core {
         }
     }
 
-    pub fn git_diff(&self, root: &Path, file: &str) -> Result<git::FileDiff, String> {
-        git::diff(root, file)
+    /// The file's diff against the last commit, or in the commit or range
+    /// `rev` names.
+    pub fn git_diff(
+        &self,
+        root: &Path,
+        file: &str,
+        rev: Option<&str>,
+    ) -> Result<git::FileDiff, String> {
+        git::diff(root, file, rev)
     }
 
     pub fn git_content(&self, root: &Path, file: &str) -> Result<git::FileContent, String> {

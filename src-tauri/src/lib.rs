@@ -1447,15 +1447,16 @@ async fn git_diff(
     remotes: State<'_, Arc<Remotes>>,
     root: String,
     file: String,
+    rev: Option<String>,
 ) -> Result<Value, String> {
-    let f = file.clone();
+    let (f, r) = (file.clone(), rev.clone());
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&root),
         "git_diff",
-        move |rest| json!({ "root": rest, "file": file }),
-        move |core, root| core.git_diff(Path::new(root), &f),
+        move |rest| json!({ "root": rest, "file": file, "rev": rev }),
+        move |core, root| core.git_diff(Path::new(root), &f, r.as_deref()),
     )
     .await
 }

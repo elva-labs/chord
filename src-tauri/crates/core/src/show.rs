@@ -84,6 +84,10 @@ pub struct ShowRequest {
     /// The session the agent runs as, when its environment named one.
     #[serde(default)]
     pub session: Option<String>,
+    /// The checkout or worktree the file is in, which the viewer reads it
+    /// from: another session's worktree as well as the agent's own.
+    #[serde(default)]
+    pub root: Option<String>,
 }
 
 /// Media the agent wants the user to see, one or several files, the first
@@ -115,6 +119,13 @@ pub struct DiffRequest {
     pub cwd: String,
     #[serde(default)]
     pub session: Option<String>,
+    /// The checkout or worktree the file is in, as for a show request.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The commit or range `from..to` whose change to the file is shown,
+    /// in place of its uncommitted changes.
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 /// A command the agent wants typed into a new terminal for the user to
@@ -867,6 +878,7 @@ mod tests {
             note: None,
             cwd: "/p".into(),
             session: Some("s-1".into()),
+            root: None,
         });
         let media = Request::Present(PresentRequest {
             files: vec!["/p/shot.png".into(), "/p/plan.pdf".into()],

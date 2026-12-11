@@ -12,6 +12,7 @@ import {
   filtering,
   isPicture,
   openAt,
+  showDiff,
   showRange,
   requestField,
   search,
@@ -73,6 +74,7 @@ const fake = {
   grepFail: null as string | null,
   grepTruncated: false,
   diffCalls: 0,
+  diffRevs: [] as (string | null | undefined)[],
   fail: null as string | null,
   browserOpenCalls: [] as { url: string | null; owner: unknown }[],
 };
@@ -92,8 +94,9 @@ vi.mock("$lib/core", () => ({
       if (fake.grepFail !== null) throw new Error(fake.grepFail);
       return { hits: fake.hits, truncated: fake.grepTruncated };
     },
-    async gitDiff() {
+    async gitDiff(_root: string, _file: string, rev?: string | null) {
       fake.diffCalls += 1;
+      fake.diffRevs.push(rev);
       return fake.diff;
     },
     async gitContent() {
@@ -172,6 +175,7 @@ beforeEach(() => {
   ];
   fake.statusCalls = 0;
   fake.diffCalls = 0;
+  fake.diffRevs = [];
   fake.fail = null;
   fake.hits = [];
   fake.grepCalls = [];
@@ -416,6 +420,65 @@ describe("the search field", () => {
       to: 2,
       note: null,
     });
+  });
+
+  // The diff tool on a file the listing lacks, such as one in another
+  // checkout taken relative to this one: the viewer says why it shows
+  // nothing rather than standing empty.
+  it("says plainly when the file the agent named is not in the tree", async () => {
+    await refresh();
+    await showDiff(".claude/worktrees/fix/src/a.rs", "The fix.");
+    expect(layout.mode).toBe("reviewing");
+    expect(files.selected).toBeNull();
+    expect(files.unshown).toEqual({
+      path: ".claude/worktrees/fix/src/a.rs",
+      why: ".claude/worktrees/fix/src/a.rs is not among the files git lists in repo, so the viewer cannot show it. Git may ignore it.",
+    });
+    // Choosing a file puts the explanation away.
+    await select("src/lib.rs");
+    expect(files.unshown).toBeNull();
+  });
+
+  // A file made after the tree was last read is looked for in a fresh read.
+  it("finds a file made since the tree was read", async () => {
+    await refresh();
+    await setScope("all");
+    fake.fileList = [...fake.fileList, "src/new.rs"];
+    await showDiff("src/new.rs", null);
+    expect(files.selected).toBe("src/new.rs");
+    expect(files.unshown).toBeNull();
+    expect(files.target).toMatchObject({ path: "src/new.rs", diff: true });
+  });
+
+  // A committed file has no uncommitted diff: it opens as it is, marked as
+  // asked for as a diff so the viewer says so.
+  it("opens an unchanged file as it is when its diff is asked for", async () => {
+    await refresh();
+    await showDiff("src/main.rs", "The entry point.");
+    expect(files.selected).toBe("src/main.rs");
+    expect(effectiveView()).toBe("content");
+    expect(fake.diffCalls).toBe(0);
+    expect(files.target).toEqual({
+      path: "src/main.rs",
+      line: 0,
+      note: "The entry point.",
+      diff: true,
+      rev: null,
+    });
+  });
+
+  // With a commit named, the file's change in it is the diff shown, though
+  // git sees no uncommitted change to it.
+  it("shows the file's change in the commit the agent named", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "dac43e15");
+    expect(fake.diffRevs).toEqual(["dac43e15"]);
+    expect(views()).toContain("diff");
+    expect(effectiveView()).toBe("diff");
+    expect(files.diff).toEqual(fake.diff);
+    // Another file is read against the last commit again.
+    await select("src/lib.rs");
+    expect(fake.diffRevs.at(-1)).toBeNull();
   });
 
   it("hands the field to a chord in the mode asked for", () => {

@@ -122,7 +122,7 @@
     isLive,
     type Session,
   } from "$lib/sessions.svelte";
-  import { activeProject, followedWorktree, goTo, projectLabel, watchRoot, workspace } from "$lib/workspace.svelte";
+  import { activeProject, followedWorktree, goTo, projectLabel, unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
   import { offFor } from "$lib/reconnect.svelte";
   import { putAway } from "$lib/popover";
   import { isOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
@@ -662,6 +662,8 @@
   $effect(() => {
     const watching = root;
     untrack(() => {
+      // A checkout held for another project or session is let go.
+      if (workspace.viewing !== null && workspace.viewing.root !== watching) unfollow();
       clear();
       if (watching === null) return;
       watch(watching);

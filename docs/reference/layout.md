@@ -697,7 +697,17 @@ keeps the keyboard on the tree.
 ## Inside the viewer
 
 A file opens as its diff or as it is, with a line or a range a tool pointed
-at highlighted and the tool's note above. A Markdown, HTML, Mermaid or SVG
+at highlighted and the tool's note above.
+
+A file the agent's show or diff tool names is read from the checkout it is
+in. When that is another session's worktree in the project, the changes
+pane follows that worktree, its header naming it, until the viewer closes
+or the project or session on screen changes. The diff tool shows the file's
+change since the last commit, or in the commit or range the agent named. A
+file with no change to show opens as it is, with a line saying it has no
+uncommitted changes, or none in that commit. A file the viewer cannot show,
+one outside the project or one git does not list, opens no file: the viewer
+says which it is. A Markdown, HTML, Mermaid or SVG
 file has a third view, rendered as a reader sees it, drawn as what the agent
 presents is, with the same limits: an HTML page keeps to its own frame and
 fetches nothing from the network, and a Markdown document fetches an image

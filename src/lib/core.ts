@@ -1301,6 +1301,10 @@ export interface ShowRequest {
   /** The token of the session the agent runs as, when its environment
       named one; from a plugin, the agent's own id for the session. */
   session: string | null;
+  /** The checkout or worktree the file is in, which the viewer reads it
+      from: another session's worktree as well as the agent's own. Absent
+      from a plugin, and for a file in no repository. */
+  root?: string | null;
 }
 
 /** A file whose diff the agent asked to open, absolute, with a note. */
@@ -1309,6 +1313,11 @@ export interface DiffRequest {
   note: string | null;
   cwd: string;
   session: string | null;
+  /** The checkout or worktree the file is in, as for a show request. */
+  root?: string | null;
+  /** The commit or range `from..to` whose change to the file to show, in
+      place of its uncommitted changes. */
+  commit?: string | null;
 }
 
 /** A command the agent asked to have typed into a new terminal. */
@@ -4206,7 +4215,9 @@ export interface Core {
     query: string,
     scope: "changed" | "all",
   ): Promise<GrepResult>;
-  gitDiff(root: string, file: string): Promise<FileDiff>;
+  /** The file's diff against the last commit, or in the commit or range
+      `rev` names. */
+  gitDiff(root: string, file: string, rev?: string | null): Promise<FileDiff>;
   gitContent(root: string, file: string): Promise<FileContent>;
   /** Starts watching a worktree, replacing whatever was watched before. */
   gitWatch(root: string): Promise<void>;
@@ -4880,7 +4891,8 @@ const tauriCore: Core = {
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
-  gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),
+  gitDiff: (root, file, rev) =>
+    invoke<FileDiff>("git_diff", { root, file, rev: rev ?? null }),
   gitContent: (root, file) =>
     invoke<FileContent>("git_content", { root, file }),
   gitWatch: (root) => invoke("git_watch", { root }),

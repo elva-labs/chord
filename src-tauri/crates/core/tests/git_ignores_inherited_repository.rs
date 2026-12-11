@@ -138,7 +138,7 @@ fn variables_naming_another_repository_do_not_misdirect_the_core() {
     let mut paths: Vec<_> = changed.iter().map(|change| change.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, ["found.txt", "project.txt"]);
-    assert!(!chord_core::git::diff(&project, "project.txt")
+    assert!(!chord_core::git::diff(&project, "project.txt", None)
         .unwrap()
         .lines
         .is_empty());

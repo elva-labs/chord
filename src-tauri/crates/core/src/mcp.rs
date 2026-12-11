@@ -693,12 +693,13 @@ pub fn diff_tool() -> Value {
     json!({
         "name": "diff",
         "annotations": { "readOnlyHint": true },
-        "description": "Opens a file's diff against the last commit in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. A file with no changes opens as it is.",
+        "description": "Opens a file's diff in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. The diff is against the last commit; for a change already committed, name the commit or range. A file in another session's worktree opens from there. The answer says what the viewer shows.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "The file, relative to the working directory or absolute." },
-                "note": { "type": "string", "description": "One sentence on what changed, shown above the diff." }
+                "note": { "type": "string", "description": "One sentence on what changed, shown above the diff." },
+                "commit": { "type": "string", "description": "A commit, shown against its parent, or a range from..to." }
             },
             "required": ["path"]
         }
@@ -1933,6 +1934,7 @@ fn show_call(
         .filter(|note| !note.is_empty())
         .map(str::to_string);
     let absolute = resolve(cwd, path);
+    let root = checkout_of(&absolute);
     let request = ShowRequest {
         path: absolute.to_string_lossy().to_string(),
         from,
@@ -1940,8 +1942,13 @@ fn show_call(
         note,
         cwd: cwd.to_string_lossy().to_string(),
         session: session.map(str::to_string),
+        root: root.as_ref().map(|root| root.to_string_lossy().to_string()),
     };
-    let text = format!("Shown: {} lines {from} to {to}.", request.path);
+    let text = format!(
+        "Shown: {} lines {from} to {to}.{}",
+        request.path,
+        elsewhere(cwd, root.as_deref())
+    );
     show::append(home, &Request::Show(request))?;
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
 }
@@ -1963,19 +1970,83 @@ fn diff_call(
         .map(str::trim)
         .filter(|note| !note.is_empty())
         .map(str::to_string);
+    let commit = arguments
+        .get("commit")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .map(str::to_string);
     let absolute = resolve(cwd, path);
     if !absolute.is_file() {
         return Err(format!("{} is not a file", absolute.display()));
     }
+    let root = checkout_of(&absolute);
+    let shown = absolute.to_string_lossy().to_string();
+    // What the viewer will show, read the way it reads it, so the answer
+    // says what the user sees.
+    let changed = match &root {
+        None if commit.is_some() => {
+            return Err(format!(
+                "{shown} is in no git repository, so it has no commits"
+            ));
+        }
+        None => false,
+        Some(root) => {
+            let relative = absolute
+                .strip_prefix(root)
+                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                .map_err(|_| format!("{shown} is not inside {}", root.display()))?;
+            let diff = crate::git::diff(root, &relative, commit.as_deref())?;
+            diff.binary || !diff.lines.is_empty()
+        }
+    };
+    let mut text = match (changed, &commit) {
+        (true, None) => format!("Opened the diff of {shown} against the last commit."),
+        (true, Some(commit)) => format!("Opened the diff of {shown} in {commit}."),
+        (false, None) if root.is_none() => format!(
+            "{shown} is in no git repository, so the viewer shows the file as it is."
+        ),
+        (false, None) => format!(
+            "{shown} has no uncommitted changes, so the viewer shows the file as it is, with a line saying so. To show what a commit changed in it, call diff again with commit."
+        ),
+        (false, Some(commit)) => format!(
+            "{shown} did not change in {commit}, so the viewer shows the file as it is, with a line saying so."
+        ),
+    };
+    text.push_str(&elsewhere(cwd, root.as_deref()));
     let request = DiffRequest {
-        path: absolute.to_string_lossy().to_string(),
+        path: shown,
         note,
         cwd: cwd.to_string_lossy().to_string(),
         session: session.map(str::to_string),
+        root: root.map(|root| root.to_string_lossy().to_string()),
+        commit,
     };
-    let text = format!("Opened the diff of {}.", request.path);
     show::append(home, &Request::Diff(request))?;
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+}
+
+/// The checkout or worktree a file is in, in the form `resolve` gives
+/// paths, so the file's path starts with it.
+fn checkout_of(file: &Path) -> Option<PathBuf> {
+    let root = crate::git::repository_of(file)?;
+    Some(dunce::canonicalize(&root).unwrap_or(root))
+}
+
+/// A sentence for an answer when the file is in another checkout than
+/// the one the agent runs in, which the viewer then reads it from; empty
+/// when it is the same.
+fn elsewhere(cwd: &Path, root: Option<&Path>) -> String {
+    let Some(root) = root else {
+        return String::new();
+    };
+    if checkout_of(cwd).as_deref() == Some(root) {
+        return String::new();
+    }
+    format!(
+        " It is in the checkout at {}, not the one you run in, so the viewer reads it from there.",
+        root.display()
+    )
 }
 
 fn terminal_call(
@@ -4293,7 +4364,7 @@ mod tests {
         assert!(answer["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Opened the diff of "));
+            .ends_with("a.rs is in no git repository, so the viewer shows the file as it is."));
         let Request::Diff(request) = first(&home) else {
             panic!("not a diff request");
         };
@@ -4302,6 +4373,90 @@ mod tests {
         assert_eq!(request.session.as_deref(), Some("s-4"));
         let missing = test_handle(&home, &cwd, None, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"diff","arguments":{"path":"src/b.rs"}}}"#).unwrap();
         assert_eq!(missing["result"]["isError"], true);
+    }
+
+    /// A lead's diff of a file a sub-session committed in its own worktree:
+    /// the request names that worktree, the answer says the file has no
+    /// uncommitted changes, and with the commit named, its diff is shown.
+    #[test]
+    fn a_diff_call_names_the_worktree_and_says_what_is_shown() {
+        let home = home("workbench-mcp-diff-worktree");
+        let lead = home.join("project");
+        std::fs::create_dir_all(lead.join("src")).unwrap();
+        let git = |dir: &Path, args: &[&str]| git_in(dir, args);
+        git(&lead, &["init", "-q", "-b", "main"]);
+        git(&lead, &["config", "user.email", "test@example.com"]);
+        git(&lead, &["config", "user.name", "Test"]);
+        std::fs::write(lead.join("src/a.rs"), "a\n").unwrap();
+        git(&lead, &["add", "-A"]);
+        git(&lead, &["commit", "-qm", "first"]);
+        std::fs::write(lead.join("b.txt"), "b\n").unwrap();
+        git(&lead, &["add", "-A"]);
+        git(&lead, &["commit", "-qm", "second"]);
+        let tree = crate::git::worktree_add(&lead, "fix").unwrap();
+        let tree = Path::new(&tree);
+        std::fs::write(tree.join("src/a.rs"), "a\nb\n").unwrap();
+        git(tree, &["commit", "-qam", "fix"]);
+        let fix = git(tree, &["rev-parse", "--short", "HEAD"]);
+        let file = tree.join("src/a.rs").to_string_lossy().to_string();
+        let call = |id: u32, arguments: Value| {
+            let line = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "diff", "arguments": arguments}});
+            let answer = test_handle(&home, &lead, Some("s-4"), &line.to_string()).unwrap();
+            answer["result"].clone()
+        };
+        let last = || {
+            let text = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+            match show::classify(text.lines().last().unwrap()).unwrap() {
+                Request::Diff(request) => request,
+                _ => panic!("not a diff request"),
+            }
+        };
+        let root = dunce::canonicalize(tree)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let shown = dunce::canonicalize(tree.join("src/a.rs"))
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let away = format!(" It is in the checkout at {root}, not the one you run in, so the viewer reads it from there.");
+
+        let unchanged = call(1, json!({ "path": file }));
+        assert_eq!(
+            unchanged["content"][0]["text"],
+            format!("{shown} has no uncommitted changes, so the viewer shows the file as it is, with a line saying so. To show what a commit changed in it, call diff again with commit.{away}")
+        );
+        assert_eq!(last().root.as_deref(), Some(root.as_str()));
+        assert_eq!(last().commit, None);
+
+        let committed = call(2, json!({ "path": file, "commit": fix }));
+        assert_eq!(
+            committed["content"][0]["text"],
+            format!("Opened the diff of {shown} in {fix}.{away}")
+        );
+        assert_eq!(last().commit.as_deref(), Some(fix.as_str()));
+
+        let untouched = call(3, json!({ "path": file, "commit": "main" }));
+        assert_eq!(
+            untouched["content"][0]["text"],
+            format!("{shown} did not change in main, so the viewer shows the file as it is, with a line saying so.{away}")
+        );
+
+        let unknown = call(4, json!({ "path": file, "commit": "no-such-commit" }));
+        assert_eq!(unknown["isError"], true);
+
+        // A file of the agent's own checkout, changed: its diff, and no
+        // word of another checkout.
+        std::fs::write(lead.join("src/a.rs"), "A\n").unwrap();
+        let own = call(5, json!({ "path": "src/a.rs" }));
+        assert!(own["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Opened the diff of "));
+        assert!(own["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(" against the last commit."));
     }
 
     #[test]

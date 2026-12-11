@@ -857,6 +857,15 @@ struct FileParams {
     file: String,
 }
 
+/// A file's diff, against the last commit or in a commit or range.
+#[derive(Deserialize)]
+struct DiffParams {
+    root: PathBuf,
+    file: String,
+    #[serde(default)]
+    rev: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct FileWriteParams {
     root: PathBuf,
@@ -1232,8 +1241,8 @@ pub fn dispatch(
             value(core.git_grep(&p.root, &p.query, &p.scope)?)
         }
         "git_diff" => {
-            let p: FileParams = parse(params)?;
-            value(core.git_diff(&p.root, &p.file)?)
+            let p: DiffParams = parse(params)?;
+            value(core.git_diff(&p.root, &p.file, p.rev.as_deref())?)
         }
         "git_content" => {
             let p: FileParams = parse(params)?;

@@ -1,3 +1,4 @@
+import { tick } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
 import { core, type ChangedFile, type DiffLine, type GrepHit } from "$lib/core";
 import type { MediaItem } from "$lib/media.svelte";
@@ -11,7 +12,7 @@ import {
 import { enterReview, exitReview, layout, togglePane } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
 import { pathOn } from "$lib/remote.svelte";
-import { watchRoot, workspace } from "$lib/workspace.svelte";
+import { unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
 
 /**
  * What the changes pane is showing.
@@ -101,7 +102,16 @@ export const files = $state({
     line: number;
     to?: number;
     note?: string | null;
+    /** The agent asked for the file's diff: the viewer says so when there
+        is none to show. */
+    diff?: boolean;
+    /** The commit or range whose change to the file is shown, in place of
+        its uncommitted changes. */
+    rev?: string | null;
   } | null,
+  /** A file an agent asked to open that the viewer cannot show, and why,
+      in place of any file. */
+  unshown: null as { path: string; why: string } | null,
   /** The lines the user selected with the mouse in the viewer. Kept, and
       drawn, after the keyboard has gone elsewhere, so what was pointed at
       is still on screen when the agent is asked about it. */
@@ -482,31 +492,60 @@ export async function showRange(
   to: number,
   note: string | null,
 ) {
-  if (
-    files.scope !== "all" &&
-    !files.changed.some((file) => file.path === path)
-  ) {
-    await setScope("all");
-  }
+  await widen(path);
   files.target = { path, line: from, to: Math.max(from, to), note };
   files.view = "content";
-  await select(path);
+  await choose(path);
   enterReview();
 }
 
 /** Opens a file's diff in the viewer with a note above it: what the agent
-    asked to show of its changes. A file git has not changed opens as it is,
-    which is what the viewer does with an empty diff. */
-export async function showDiff(path: string, note: string | null) {
-  if (
-    files.scope !== "all" &&
-    !files.changed.some((file) => file.path === path)
-  ) {
-    await setScope("all");
-  }
-  files.target = { path, line: 0, note };
+    asked to show of its changes, against the last commit or in the commit
+    or range `rev`. A file with no change to show opens as it is, and the
+    viewer says so. */
+export async function showDiff(path: string, note: string | null, rev: string | null = null) {
+  await widen(path);
+  files.target = { path, line: 0, note, diff: true, rev };
   files.view = "diff";
+  await choose(path);
+  enterReview();
+}
+
+/** Lists every file when `path` is not among the changed ones. */
+async function widen(path: string) {
+  if (files.scope !== "all" && !files.changed.some((file) => file.path === path))
+    await setScope("all");
+}
+
+/** Selects the file the agent named. One the listing does not have yet,
+    made since the tree was last read, is looked for once more in a fresh
+    read; one it still lacks the viewer says it cannot show. */
+async function choose(path: string) {
   await select(path);
+  if (selectedEntry() !== null) return;
+  await refresh();
+  await select(path);
+  if (selectedEntry() !== null) return;
+  cannotShow(
+    path,
+    `${path} is not among the files git lists in ${lastSegment(watchRoot() ?? "")}, so the viewer cannot show it. Git may ignore it.`,
+  );
+}
+
+/** Resolves once the tree for the root on screen has been read. A change
+    of project, session or followed checkout clears the tree and reads it
+    again after the change lands, so what opens a file waits for that
+    rather than choosing from a tree about to be cleared. */
+export async function settled(): Promise<void> {
+  await tick();
+  await reading;
+}
+
+/** Says in the viewer that a file the agent asked to open cannot be shown,
+    and why, in place of any file. */
+export function cannotShow(path: string, why: string) {
+  deselect();
+  files.unshown = { path, why };
   enterReview();
 }
 
@@ -519,9 +558,18 @@ export function selectedEntry(): FileEntry | null {
   return listed().find((file) => file.path === files.selected) ?? null;
 }
 
-/** A file has a diff to show if git changed it and it is not binary. */
+/** A file has a diff to show if git changed it and it is not binary, or
+    the agent asked for its change in a commit or range. */
 export function canDiff(entry: FileEntry | null): boolean {
+  if (revOf(entry) !== null) return entry?.binary !== true;
   return entry !== null && entry.status !== null && entry.binary !== true;
+}
+
+/** The commit or range the agent asked to see the file's change in, when
+    it is this file the viewer was asked for. */
+export function revOf(entry: FileEntry | null): string | null {
+  if (entry === null || files.target?.path !== entry.path) return null;
+  return files.target.rev ?? null;
 }
 
 /** A file can be shown rendered if it is a Markdown document still there. */
@@ -619,7 +667,7 @@ async function loadSelected() {
 
   files.loading = true;
   try {
-    const diff = canDiff(entry) ? await core().gitDiff(root, entry.path) : null;
+    const diff = canDiff(entry) ? await core().gitDiff(root, entry.path, revOf(entry)) : null;
     // A deleted file has a diff but nothing left to read.
     const content =
       entry.status === "D" ? null : await core().gitContent(root, entry.path);
@@ -644,6 +692,7 @@ export function shownChanged() {
     page, or the browser. Called by whichever kind is taking the viewer, so
     only one is ever showing. */
 function leaveOtherKinds() {
+  files.unshown = null;
   files.media = null;
   files.picture = null;
   files.pluginView = null;
@@ -736,6 +785,7 @@ export async function newBrowserTab() {
 export function closeViewer() {
   deselect();
   exitReview();
+  unfollow();
 }
 
 export async function setScope(scope: Scope) {
@@ -860,6 +910,7 @@ export function clear() {
   files.hitsTruncated = false;
   files.searching = false;
   files.target = null;
+  files.unshown = null;
   files.picture = null;
   files.pluginView = null;
   loadFolds();
