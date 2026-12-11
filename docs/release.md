@@ -12,13 +12,12 @@ the core on Windows too. The queue requires one check, `CI passed`, which
 fails when any job failed or was cancelled. The core's tests run under
 cargo-nextest, each test in its own process with a time limit, so a test
 that hangs is killed and named in the log and a failure does not hide the
-others. The driver tier on Windows
-takes far longer, so it runs before every release, where a failure stops
-the build, or on request from the Actions tab. Every push to main
-also checks that the organisation's signing secrets reach this repository,
-so a grant lost on the organisation side fails the next push and not the
-next release; pull requests skip that check, since a fork never sees
-secrets.
+others. The driver tier on Windows takes far longer, so it runs before
+every release, where a failure stops the build, or on request from the
+Actions tab. Every push to main also checks that the organisation's
+signing secrets reach this repository, so a grant lost on the organisation
+side fails the next push and not the next release; pull requests skip that
+check, since a fork never sees secrets.
 [Testing](testing.md) says what each tier covers.
 
 ## Cutting a release
