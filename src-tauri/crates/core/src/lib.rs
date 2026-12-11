@@ -141,6 +141,8 @@ pub mod run;
 pub mod running;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
+pub mod secret_channel;
+pub mod secrets;
 pub mod selection;
 pub mod session_store;
 pub mod settings;

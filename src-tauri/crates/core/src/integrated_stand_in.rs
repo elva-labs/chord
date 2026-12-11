@@ -1698,6 +1698,32 @@ fn what_the_agent_left_running_goes_with_it() {
 }
 
 #[test]
+fn an_agent_that_has_ended_names_no_session_before_it_is_reaped() {
+    // What it left running keeps the session in the table a little after
+    // the agent ends: the group's grace and the drain.
+    let h = start_keeping(
+        "reaped",
+        &format!("{READY}\ndeaf\nsleep 0.3\nexit 0"),
+        short_graces(),
+    );
+    h.until_type("ready");
+    let agent = h.sessions.agent_pid(&h.id).unwrap();
+    // Once the agent is reaped its pid could be given to another process:
+    // by then the session no longer names it.
+    let until = Instant::now() + Duration::from_secs(10);
+    while crate::secret_channel::ended(agent, false).is_ok() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        crate::secret_channel::ended(agent, false).is_err(),
+        "reaped"
+    );
+    assert!(h.sessions.holds(&h.id), "still in the table");
+    assert_eq!(h.sessions.agent_pid(&h.id), None);
+    h.until_type("ended");
+}
+
+#[test]
 fn a_session_that_lingers_is_asked_to_end_before_it_is_killed() {
     // The agent ends what it left running in the background when it is
     // asked to end; killed outright, it cannot.

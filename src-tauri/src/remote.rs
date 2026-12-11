@@ -241,7 +241,8 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
         | chord_core::show::CONDUCT_REQUEST
         | chord_core::show::CONDUCT_CANCEL
         | chord_core::show::BROWSER_REQUEST
-        | chord_core::show::SETTINGS_REQUEST => {
+        | chord_core::show::SETTINGS_REQUEST
+        | chord_core::secrets::SECRET_REQUEST => {
             put_back(&mut payload, "cwd", |path| with_host(host, path));
         }
         chord_core::show::DIFF_REQUEST => {
@@ -2241,6 +2242,39 @@ mod tests {
         assert_eq!(call["cwd"], "ssh://lab/srv/api");
         assert_eq!(call["tool"], "settings_change");
         assert_eq!(call["arguments"]["palette"], "amber");
+    }
+
+    #[test]
+    fn a_secret_ask_comes_home_with_the_host_on_where_it_was_made() {
+        let ask = homeward(
+            "lab",
+            chord_core::secrets::SECRET_REQUEST,
+            json!({
+                "id": "k-1",
+                "name": "DB_PASSWORD",
+                "why": "To run the migration",
+                "cwd": "/srv/api",
+                "session": "a-1"
+            }),
+        );
+        assert_eq!(ask["cwd"], "ssh://lab/srv/api");
+        assert_eq!(ask["name"], "DB_PASSWORD");
+        assert_eq!(ask["why"], "To run the migration");
+        assert_eq!(ask["session"], "a-1");
+    }
+
+    #[test]
+    fn a_secret_s_end_and_the_names_held_come_home_as_they_are() {
+        let cancel = json!({ "id": "k-1" });
+        assert_eq!(
+            homeward("lab", chord_core::secrets::SECRET_CANCEL, cancel.clone()),
+            cancel
+        );
+        let changed = json!({ "session": "a-1", "names": ["API_TOKEN", "DB_PASSWORD"] });
+        assert_eq!(
+            homeward("lab", chord_core::secrets::SECRETS_CHANGED, changed.clone()),
+            changed
+        );
     }
 
     #[test]

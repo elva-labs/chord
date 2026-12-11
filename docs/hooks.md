@@ -218,6 +218,9 @@ a line of its own, `tools.notify.approval_mode = "approve"`:
 - `settings_change`, `theme_save`, `styles_write` and `harness_save`, for
   which the window shows the change and asks the user every time before
   making it.
+- `secret_ask`, for which the window asks the user for a secret, whose
+  answer is only whether it was given (see
+  [secrets](reference/sessions.md#secrets)).
 - `plan`, `gate_add`, `keep`, `hand_over`, `verdict` and `gates`, which write and read
   the [team's run](teams.md#the-runs-tools) the caller is in, listed only
   to the run's sessions.
@@ -240,6 +243,8 @@ answers itself:
   [orchestrator](orchestrator.md#what-the-user-is-asked));
 - the browser's tools, which act in sites signed into in Chord's
   browser, and `send` and `stop`;
+- `secret_run`, which runs a command with a secret the session holds, as
+  a shell command is run;
 - every plugin's tools, since a plugin's tool reaches the agent under the
   plugin's name and the tool's, which any plugin enabled under that name
   could publish;
