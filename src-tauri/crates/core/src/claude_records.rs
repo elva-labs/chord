@@ -223,6 +223,33 @@ impl Records for ClaudeCodeRecords {
         mark.at.map(Some).ok_or_else(|| FIRST.to_string())
     }
 
+    /// The entry the conversation is held at, where it went back, else
+    /// its newest.
+    fn fork_end(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+    ) -> Option<String> {
+        let path = crate::claude_history::find(&ctx.dir, project, cwd, session)?;
+        let leaf = crate::claude_history::leaf(&path);
+        ctx.held.at(session, leaf.as_deref()).or(leaf)
+    }
+
+    /// Read from the transcript.
+    fn holds(
+        &self,
+        ctx: &RecordsCtx,
+        project: &Path,
+        cwd: Option<&Path>,
+        session: &str,
+        entry: &str,
+    ) -> bool {
+        crate::claude_history::find(&ctx.dir, project, cwd, session)
+            .is_some_and(|path| crate::claude_history::holds(&path, entry))
+    }
+
     /// Read from the transcript.
     fn last_turn(
         &self,

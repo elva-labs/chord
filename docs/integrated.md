@@ -1227,10 +1227,31 @@ once it has a turn.
 Where each fork came from is kept in the session store: the conversation
 it goes on from, when, and the message it was forked before, if any. The
 core alone writes it, with the fork's first message, command or review, so
-both ends know of the fork after a restart. A harness keeps nothing of a
-fork before then, Claude Code no transcript and Antigravity CLI no listed
-conversation, so a fork closed before anything is said in it leaves no
-trace in the original.
+both ends know of the fork after a restart. Claude Code and Antigravity
+CLI keep nothing of a fork before then, Claude Code no transcript and
+Antigravity CLI no listed conversation, so a fork closed before anything
+is said in it leaves no trace in the original. Codex writes the fork's
+thread as it forks.
+
+Until something is said in it, the fork's row keeps where it came from in
+the window's record of the sessions open, and a start of that row says so.
+For Claude Code that includes the entry of the original's transcript the
+fork goes on from, also for a fork from the end. The core then looks for
+the fork in the harness's records. Where the harness keeps it, as Codex
+does, the run resumes it. Where it keeps nothing, the run forks the
+original again from the same point, however the original went on since,
+under the fork's own id for Claude Code; Antigravity CLI, which names no
+point, forks from the original's end as it stands then and names a new
+id. So a fork that is open with nothing said in it when Chord quits comes
+back as the same fork, and its thread shows the original as far as the
+point forked. Once something is said in it the session store holds it and
+the row keeps nothing.
+
+Where the fork cannot be made again, as where the original no longer
+holds that point, or the fork fails to start, the session goes on as a
+fresh conversation under a new id. Its row is no longer a fork, and its
+thread says the fork could not be made again, why, and that it goes on as
+a fresh conversation.
 
 ## Account limits
 

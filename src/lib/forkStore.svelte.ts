@@ -43,6 +43,12 @@ export function keepFork(host: string | null, conversation: string, fork: Sessio
   if (!all.has(conversation)) all.set(conversation, fork);
 }
 
+/** Lets go of a fork started here that is no longer a fork, or no longer
+    under this conversation. */
+export function forgetFork(host: string | null, conversation: string) {
+  started.get(host ?? "")?.delete(conversation);
+}
+
 /** Test seam. */
 export function resetForkStore() {
   stored.clear();
