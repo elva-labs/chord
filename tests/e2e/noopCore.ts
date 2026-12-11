@@ -314,6 +314,13 @@ export const noopCore = (): Core => {
     onPtySized: listening,
     onRemoteDaemon: listening,
     onStarted: listening,
+    secretForget: nothing,
+    secretGive: nothing,
+    secretNames: nothing,
+    secretSwap: nothing,
+    onSecretCancel: listening,
+    onSecretRequest: listening,
+    onSecretsChanged: listening,
   } satisfies Core;
 };
 
