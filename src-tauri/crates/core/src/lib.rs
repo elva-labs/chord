@@ -100,6 +100,7 @@ pub mod executable;
 pub mod files;
 pub mod foreign_db;
 pub mod git;
+mod git_untracked;
 pub mod goal_loop;
 pub mod goal_watch;
 pub mod goals;

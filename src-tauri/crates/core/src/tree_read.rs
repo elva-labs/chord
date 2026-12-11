@@ -92,12 +92,7 @@ pub fn read(
     let mine = turn.fetch_add(1, Ordering::SeqCst) + 1;
     let stop = || turn.load(Ordering::SeqCst) != mine;
 
-    let status = git::status_until(root, &stop)?;
-    let files = if all {
-        Some(git::list_files(root)?)
-    } else {
-        None
-    };
+    let git::TreeStatus { status, files } = git::read_until(root, &stop, all)?;
     if stop() {
         return Err(git::SUPERSEDED.to_string());
     }

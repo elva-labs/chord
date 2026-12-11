@@ -2668,8 +2668,11 @@ Each refresh reads the whole status and listing again, but sends the pane
 only what changed since the last: the entries added, changed and removed,
 which is nothing at all when the tree did not move.
 
-The lines of a new file are counted again only once its size or
-modification time changes. A refresh that a newer one overtakes stops
+The files inside a folder git does not track are listed again only in the
+folders whose modification time moved, and only their new entries are
+checked against the ignore rules; a change to any of those rules lists the
+folder whole again. The lines of a new file are counted again only once its
+size or modification time changes. A refresh that a newer one overtakes stops
 counting.
 
 **Harness hooks**, on for a fresh install: hooks written into the project's own harness

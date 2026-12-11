@@ -8,6 +8,7 @@
 //! is on disk, and they run git itself rather than libgit2.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -102,34 +103,118 @@ pub fn status_until(
     root: &Path,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Vec<ChangedFile>, String> {
+    Ok(read_until(root, stop, false)?.status)
+}
+
+/// A tree's status, and its listing when asked, from one walk of it.
+pub struct TreeStatus {
+    pub status: Vec<ChangedFile>,
+    /// As `list_files` answers, when asked.
+    pub files: Option<Vec<String>>,
+}
+
+/// The status as `status_until` reads it, and with `all` the listing as
+/// `list_files` reads it, the untracked files found once for both.
+pub fn read_until(
+    root: &Path,
+    stop: &(dyn Fn() -> bool + Sync),
+    all: bool,
+) -> Result<TreeStatus, String> {
     let repo = open(root)?;
-
-    let mut options = StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(true)
-        .renames_index_to_workdir(true)
-        .include_ignored(false);
-
-    let statuses = repo
-        .statuses(Some(&mut options))
-        .map_err(|e| format!("could not read status: {}", e.message()))?;
-
-    let changed: Vec<(String, Status)> = statuses
-        .iter()
-        .filter(|entry| entry.status() != Status::CURRENT)
-        .filter_map(|entry| {
-            entry
-                .path()
-                .ok()
-                .map(|path| (path.to_string(), entry.status()))
-        })
+    let changed: Vec<(String, Status)> = changed_entries(&repo)?
+        .into_iter()
         .filter(|(path, _)| !is_directory(path))
         .collect();
+    // A file renamed in the tree is named in the status by where it was,
+    // so the listing is read on its own then.
+    let renamed = changed.iter().any(|(_, status)| status.is_wt_renamed());
+    let files = all
+        .then(|| {
+            if renamed {
+                return list_files(root);
+            }
+            tracked_paths(&repo).map(|mut paths| {
+                paths.extend(
+                    changed
+                        .iter()
+                        .filter(|(_, status)| status.is_wt_new())
+                        .map(|(path, _)| path.clone()),
+                );
+                paths.sort();
+                paths.dedup();
+                paths
+            })
+        })
+        .transpose()?;
+    let status = status_of(&repo, changed, stop)?;
+    Ok(TreeStatus { status, files })
+}
 
+/// Every entry of the status that is not current, renames found, the files
+/// of untracked folders listed one by one. Git is asked first without
+/// looking into untracked folders, and their files come from the listings
+/// kept of them; with a file gone from the tree as well, git walks them,
+/// since a file moved into one is a rename only git can find.
+fn changed_entries(repo: &Repository) -> Result<Vec<(String, Status)>, String> {
+    let entries = |recurse: bool| -> Result<Vec<(String, Status)>, String> {
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(recurse)
+            .renames_head_to_index(true)
+            .renames_index_to_workdir(true)
+            .include_ignored(false);
+        let statuses = repo
+            .statuses(Some(&mut options))
+            .map_err(|e| format!("could not read status: {}", e.message()))?;
+        Ok(statuses
+            .iter()
+            .filter(|entry| entry.status() != Status::CURRENT)
+            .filter_map(|entry| {
+                entry
+                    .path()
+                    .ok()
+                    .map(|path| (path.to_string(), entry.status()))
+            })
+            .collect())
+    };
+    let shallow = entries(false)?;
+    let folders: Vec<&str> = shallow
+        .iter()
+        .filter(|(path, status)| *status == Status::WT_NEW && is_directory(path))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    if folders.is_empty() {
+        return Ok(shallow);
+    }
+    if shallow.iter().any(|(_, status)| status.is_wt_deleted()) {
+        return entries(true);
+    }
+    let Some(files) = crate::git_untracked::files_under(repo, &folders) else {
+        return entries(true);
+    };
+    let mut all: Vec<(String, Status)> = shallow;
+    all.extend(files.into_iter().map(|path| (path, Status::WT_NEW)));
+    Ok(all)
+}
+
+/// The paths the index holds.
+fn tracked_paths(repo: &Repository) -> Result<Vec<String>, String> {
+    Ok(repo
+        .index()
+        .map_err(|e| format!("could not read the index: {}", e.message()))?
+        .iter()
+        .filter_map(|entry| String::from_utf8(entry.path).ok())
+        .collect())
+}
+
+fn status_of(
+    repo: &Repository,
+    changed: Vec<(String, Status)>,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<Vec<ChangedFile>, String> {
     let counts = line_counts(
-        &repo,
+        repo,
         changed
             .iter()
             .filter(|(_, status)| *status != Status::WT_NEW)
@@ -144,7 +229,7 @@ pub fn status_until(
     let untracked: HashMap<String, (u32, u32, bool)> = untracked
         .iter()
         .map(|path| path.to_string())
-        .zip(untracked_counts_all(&repo, &untracked, stop).ok_or(SUPERSEDED)?)
+        .zip(untracked_counts_all(repo, &untracked, stop).ok_or(SUPERSEDED)?)
         .collect();
 
     let mut files: Vec<ChangedFile> = changed
@@ -246,8 +331,9 @@ fn untracked_counts_all(
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<(u32, u32, bool)>> {
     let count = |repo: &Repository, part: &[&str]| -> Option<Vec<(u32, u32, bool)>> {
+        let rules = AttrRules::new(repo);
         part.iter()
-            .map(|path| (!stop()).then(|| untracked_counts(repo, path)))
+            .map(|path| (!stop()).then(|| untracked_counts(repo, path, &rules)))
             .collect()
     };
     let workdir = repo.workdir().map(Path::to_path_buf);
@@ -313,24 +399,136 @@ fn keep_count(full: &Path, probe: bool, meta: &std::fs::Metadata, counts: (u32, 
     kept.insert((full.to_path_buf(), probe), (modified, meta.len(), counts));
 }
 
+/// What the `diff` attribute of a path depends on besides the path: the
+/// `.gitattributes` of each folder above it, read from the index where the
+/// tree has none, the repository's `info/attributes` and the global
+/// attributes file. Each folder's stamp is worked out once per count.
+struct AttrRules {
+    workdir: Option<PathBuf>,
+    index: Option<git2::Index>,
+    shared: u64,
+    folders: std::cell::RefCell<HashMap<PathBuf, u64>>,
+}
+
+impl AttrRules {
+    fn new(repo: &Repository) -> Self {
+        let modified = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+        };
+        let global = repo
+            .config()
+            .ok()
+            .and_then(|config| config.get_path("core.attributesFile").ok())
+            .or_else(|| {
+                let config = std::env::var_os("XDG_CONFIG_HOME")
+                    .filter(|dir| !dir.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| crate::api::home_directory().map(|home| home.join(".config")))?;
+                Some(config.join("git").join("attributes"))
+            });
+        let info = repo.commondir().join("info").join("attributes");
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (
+            modified(&info),
+            global.as_deref().and_then(modified),
+            &global,
+        )
+            .hash(&mut hasher);
+        Self {
+            workdir: repo.workdir().map(Path::to_path_buf),
+            index: repo.index().ok(),
+            shared: hasher.finish(),
+            folders: std::cell::RefCell::new(HashMap::new()),
+        }
+    }
+
+    fn stamp(&self, path: &str) -> u64 {
+        self.folder(Path::new(path).parent().unwrap_or(Path::new("")))
+    }
+
+    fn folder(&self, folder: &Path) -> u64 {
+        if let Some(&known) = self.folders.borrow().get(folder) {
+            return known;
+        }
+        let above = match folder.parent() {
+            Some(parent) => self.folder(parent),
+            None => self.shared,
+        };
+        let file = folder.join(".gitattributes");
+        let on_disk = self
+            .workdir
+            .as_ref()
+            .and_then(|dir| std::fs::metadata(dir.join(&file)).ok())
+            .and_then(|meta| meta.modified().ok());
+        let in_index = on_disk
+            .is_none()
+            .then(|| {
+                self.index
+                    .as_ref()?
+                    .get_path(&file, 0)
+                    .map(|entry| entry.id)
+            })
+            .flatten();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (above, on_disk, in_index).hash(&mut hasher);
+        let stamp = hasher.finish();
+        self.folders
+            .borrow_mut()
+            .insert(folder.to_path_buf(), stamp);
+        stamp
+    }
+}
+
+/// What the `diff` attribute said of each untracked file, by its path and
+/// the stamp of the rules it was read under: None when it makes the file
+/// binary, else whether the file is probed. Asking git is most of the cost
+/// of counting a folder of thousands of files that did not change.
+type Said = HashMap<PathBuf, (u64, Option<bool>)>;
+static SAID: std::sync::Mutex<Option<Said>> = std::sync::Mutex::new(None);
+
+fn said(path: &Path, stamp: u64) -> Option<Option<bool>> {
+    let kept = SAID.lock().ok()?;
+    let (when, probe) = kept.as_ref()?.get(path)?;
+    (*when == stamp).then_some(*probe)
+}
+
+fn keep_said(path: &Path, stamp: u64, probe: Option<bool>) {
+    let Ok(mut kept) = SAID.lock() else { return };
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if kept.len() >= COUNTED_KEPT {
+        kept.clear();
+    }
+    kept.insert(path.to_path_buf(), (stamp, probe));
+}
+
 /// Lines and binary-ness of a file git does not track, all of which is added
 /// lines, counted the way git counts them. Only the start of a binary file is
 /// read: a project can hold thousands of untracked screenshots, and status
 /// runs whenever the tree moves.
-fn untracked_counts(repo: &Repository, path: &str) -> (u32, u32, bool) {
+fn untracked_counts(repo: &Repository, path: &str, rules: &AttrRules) -> (u32, u32, bool) {
+    let Some(full) = repo.workdir().map(|dir| dir.join(path)) else {
+        return (0, 0, false);
+    };
     // The `diff` attribute unset makes a file binary and set makes it text,
     // without a look inside. A diff driver named there is probed like no
     // attribute at all: its own `binary` setting is not read.
-    let probe = match repo
-        .get_attr(Path::new(path), "diff", AttrCheckFlags::FILE_THEN_INDEX)
-        .map(AttrValue::from_string)
-    {
-        Ok(AttrValue::False) => return (0, 0, true),
-        Ok(AttrValue::True) => false,
-        _ => true,
-    };
-    let Some(full) = repo.workdir().map(|dir| dir.join(path)) else {
-        return (0, 0, false);
+    let stamp = rules.stamp(path);
+    let probe = said(&full, stamp).unwrap_or_else(|| {
+        let probe = match repo
+            .get_attr(Path::new(path), "diff", AttrCheckFlags::FILE_THEN_INDEX)
+            .map(AttrValue::from_string)
+        {
+            Ok(AttrValue::False) => None,
+            Ok(AttrValue::True) => Some(false),
+            _ => Some(true),
+        };
+        keep_said(&full, stamp, probe);
+        probe
+    });
+    let Some(probe) = probe else {
+        return (0, 0, true);
     };
     let Ok(meta) = std::fs::symlink_metadata(&full) else {
         return (0, 0, false);
@@ -669,12 +867,7 @@ pub fn content(root: &Path, file: &str) -> Result<FileContent, String> {
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let repo = open(root)?;
 
-    let mut paths: Vec<String> = repo
-        .index()
-        .map_err(|e| format!("could not read the index: {}", e.message()))?
-        .iter()
-        .filter_map(|entry| String::from_utf8(entry.path).ok())
-        .collect();
+    let mut paths = tracked_paths(&repo)?;
 
     let mut options = StatusOptions::new();
     options
@@ -2417,6 +2610,68 @@ mod tests {
 
         write(&dir, "new.txt", "one\ntwo\nthree\nfour\n");
         assert_eq!(status(&dir).unwrap()[0].add, 4);
+    }
+
+    // The verdict of the diff attribute is kept per file, and follows a
+    // change to the attributes of the folders above it.
+    #[test]
+    fn a_new_file_follows_a_change_to_its_attributes() {
+        let dir = repo("untracked-attributes");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        write(&dir, "new/deep/x.dat", "one\ntwo\n");
+        let counts = |dir: &Path| {
+            let file = status(dir).unwrap();
+            let file = file
+                .iter()
+                .find(|file| file.path == "new/deep/x.dat")
+                .unwrap();
+            (file.add, file.binary)
+        };
+        assert_eq!(counts(&dir), (2, false));
+        write(&dir, "new/.gitattributes", "*.dat binary\n");
+        assert_eq!(counts(&dir), (0, true));
+        std::fs::remove_file(dir.join("new/.gitattributes")).unwrap();
+        assert_eq!(counts(&dir), (2, false));
+        std::fs::write(dir.join(".git/info/attributes"), "*.dat -diff\n").unwrap();
+        assert_eq!(counts(&dir), (0, true));
+    }
+
+    // Read once for both, the status and listing are what each reads on
+    // its own, and a file moved into a new folder is still a rename.
+    #[test]
+    fn the_status_and_listing_read_together_match_their_own_reads() {
+        let dir = repo("read-together");
+        write(&dir, "moved.txt", &"a line\n".repeat(20));
+        write(&dir, "kept.txt", "one\n");
+        commit(&dir);
+        for n in 0..40 {
+            write(&dir, &format!("v2/f{}/n{n}.md", n % 4), "a\nb\n");
+        }
+        let together = read_until(&dir, &|| false, true).unwrap();
+        assert_eq!(together.files.unwrap(), list_files(&dir).unwrap());
+        let paths = |files: &[ChangedFile]| -> Vec<(String, String)> {
+            files
+                .iter()
+                .map(|file| (file.path.clone(), file.status.clone()))
+                .collect()
+        };
+        assert_eq!(together.status.len(), 40);
+
+        std::fs::rename(dir.join("moved.txt"), dir.join("v2/f0/moved.txt")).unwrap();
+        let repo = Repository::open(&*dir).unwrap();
+        let mut options = StatusOptions::new();
+        options
+            .include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .renames_head_to_index(true)
+            .renames_index_to_workdir(true);
+        let walked = repo.statuses(Some(&mut options)).unwrap().len();
+        let together = read_until(&dir, &|| false, true).unwrap();
+        assert_eq!(together.status.len(), walked);
+        assert_eq!(paths(&together.status), paths(&status(&dir).unwrap()));
+        assert!(together.status.iter().any(|file| file.status == "R"));
+        assert_eq!(together.files.unwrap(), list_files(&dir).unwrap());
     }
 
     #[test]
