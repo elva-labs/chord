@@ -17,11 +17,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
-/// Takes every window and, on macOS, the Dock icon off the screen. The
-/// process goes on until the sessions are gone.
+/// Told to the window as the app begins to end with sessions running,
+/// ahead of the ends of the sessions it stops.
+pub const APP_ENDING: &str = "app_ending";
+
+/// Tells the window the app ends, then takes every window and, on macOS,
+/// the Dock icon off the screen. The process goes on until the sessions
+/// are gone.
 pub fn vanish(app: &AppHandle) {
+    let _ = app.emit(APP_ENDING, ());
     for window in app.webview_windows().values() {
         let _ = window.hide();
     }

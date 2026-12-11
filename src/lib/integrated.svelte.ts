@@ -1709,6 +1709,12 @@ export function keptHandle(key: string): string | null {
   return kept.get(key)?.handle ?? null;
 }
 
+/** Lets go of the handle a row was kept under, for a machine that runs
+    nothing under it any more. */
+export function dropKept(key: string) {
+  kept.delete(key);
+}
+
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
@@ -1871,6 +1877,18 @@ export async function readAgain(key: string, handle: string, line: string | null
     link.conversation = was;
   }
   return how;
+}
+
+/** A quiet line at the end of a conversation's thread: why it stopped
+    before it was taken up again. */
+export function updateLine(key: string, text: string) {
+  links.get(key)?.conversation.lineAtEnd(text);
+}
+
+/** A quiet line in a conversation's thread under what it said before:
+    why it stopped before this run took it up again. */
+export function lineUnderEarlier(key: string, text: string) {
+  linkFor(key).conversation.lineUnderEarlier(text);
 }
 
 /** A session ended on its machine while the window was away from it. */

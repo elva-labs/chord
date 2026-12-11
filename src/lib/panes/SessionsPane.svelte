@@ -115,10 +115,12 @@
     disconnect,
     machineName,
     offFor,
+    offTurns,
     offWord,
     reachOf,
     stopLine,
     tryNow,
+    updateNote,
   } from "$lib/reconnect.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
@@ -2181,7 +2183,7 @@
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
   {@const off = offFor(session.project)}
-  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
+  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
   <!-- A review running, and what it reviews. -->
   {@const reviewNow = reviewingOf(session.key)}
   {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
@@ -2245,7 +2247,7 @@
       {#if off !== null}
         <span class="second">
           <span class="note" data-testid="session-off"
-            ><OffWord turning={off === "reconnecting"} text={offWord(off)} /></span
+            ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
       {:else if away !== null}

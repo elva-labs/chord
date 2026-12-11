@@ -344,6 +344,9 @@ export interface ManifestHarness {
   running: boolean;
   /** Where its program is on the PATH, for a file that reads. */
   found?: string | null;
+  /** Where a program of its name is on the PATH when its version output does
+      not match the manifest's `version_pattern`: another program's. */
+  other?: string | null;
   /** Why it adds no harness: it does not read, or its id is taken. */
   error?: string | null;
 }
@@ -359,6 +362,8 @@ export interface AboutInfo {
   commit: string | null;
   /** The system's version, as `27.2`, when it can be read. */
   osVersion: string | null;
+  /** This run of the app, the same for every call until it quits. */
+  run: string;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -2045,6 +2050,30 @@ export type RemoteState =
       /** The ptys shown here that are gone. */
       ended: string[];
     };
+
+/** What an opening of a host heard of the daemon there, accepted or
+    refused, as `remote_daemon` says it. */
+export interface RemoteDaemon {
+  host: string;
+  /** The daemon's own build. */
+  version: string;
+  /** A newer build on the machine's disk, which the daemon there, busy
+      with sessions, has not stepped aside for; or null. */
+  waiting: string | null;
+  /** How the daemon was put there: `brew` for Homebrew, `script` for
+      anything else, null where it did not say. */
+  installed: "brew" | "script" | null;
+  /** The side to update where the two speak nothing in common: the
+      daemon, too old for this app, or this app, too old for it. */
+  refused: "daemon" | "app" | null;
+  /** What a daemon that refused runs, where a newer build waits. */
+  running: { integrated: number; ptys: number } | null;
+  /** Whether the opening asked for the daemon to be restarted. An app
+      from before it says nothing. */
+  restarted?: boolean;
+  /** When, in milliseconds since the epoch. */
+  at: number;
+}
 
 /** The size a terminal on a machine runs at, and the computer whose
     window it is sized for. */
@@ -4686,6 +4715,8 @@ export interface Core {
   leaveHeard(generation: number): Promise<void>;
   /** The user's answer: close the window, or quit, after all. */
   leaveConfirmed(kind: "window" | "quit"): Promise<void>;
+  /** The app begins to end with sessions running, which it stops next. */
+  onAppEnding(handler: () => void): Promise<() => void>;
   /** An item of the app's own File menu was chosen, by its action. */
   onMenuAction(handler: (action: string) => void): Promise<() => void>;
   /** The chord table, for the menu items that do what an action does to
@@ -4712,6 +4743,18 @@ export interface Core {
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
+  /** Starts the daemon on a host again on the newer build the machine
+      has: every session and terminal there stops, and the window hears
+      the host lost and back. */
+  remoteRestart(host: string): Promise<void>;
+  /** Asks the daemon on a connected host to step aside for the newer
+      build there, where it runs nothing. Says whether it did. */
+  remoteRetire(host: string): Promise<boolean>;
+  /** What the latest opening of each host heard of its daemon this run,
+      for a window that starts later. */
+  remoteDaemons(): Promise<RemoteDaemon[]>;
+  /** What each opening of a host heard of its daemon. */
+  onRemoteDaemon(handler: (seen: RemoteDaemon) => void): Promise<() => void>;
   /** Where each host that is not connected stands, as `remote_state`
       last said, for a window that starts while one is away. */
   remoteStates(): Promise<RemoteState[]>;
@@ -5372,6 +5415,9 @@ const tauriCore: Core = {
   },
   leaveHeard: (generation) => invoke("leave_heard", { generation }),
   leaveConfirmed: (kind) => invoke("leave_confirmed", { kind }),
+  async onAppEnding(handler) {
+    return listen("app_ending", () => handler());
+  },
   async onMenuAction(handler) {
     return listen<string>("menu_action", (event) => handler(event.payload));
   },
@@ -5389,6 +5435,12 @@ const tauriCore: Core = {
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteRestart: (host) => invoke<void>("remote_restart", { host }),
+  remoteRetire: (host) => invoke<boolean>("remote_retire", { host }),
+  remoteDaemons: () => invoke<RemoteDaemon[]>("remote_daemons"),
+  async onRemoteDaemon(handler) {
+    return listen<RemoteDaemon>("remote_daemon", (event) => handler(event.payload));
+  },
   remoteStates: () => invoke<RemoteState[]>("remote_states"),
   async onRemoteState(handler) {
     return listen<RemoteState>("remote_state", (event) => handler(event.payload));
@@ -5442,7 +5494,7 @@ const detachedCore: Core = {
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
   },
   async pickProject() {
     return null;
@@ -6132,6 +6184,9 @@ const detachedCore: Core = {
   },
   async leaveHeard() {},
   async leaveConfirmed() {},
+  async onAppEnding() {
+    return () => {};
+  },
   async onMenuAction() {
     return () => {};
   },
@@ -6154,6 +6209,16 @@ const detachedCore: Core = {
   async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
+  async remoteRestart() {},
+  async remoteRetire() {
+    return false;
+  },
+  async remoteDaemons() {
+    return [];
+  },
+  async onRemoteDaemon() {
+    return () => {};
+  },
   async remoteStates() {
     return [];
   },

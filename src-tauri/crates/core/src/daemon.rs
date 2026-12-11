@@ -177,6 +177,37 @@ impl Place {
     }
 }
 
+/// The answer to a hello as its line, with `about.installed` saying how
+/// this build was put where it runs from, so the desktop offers the one
+/// command that updates it.
+fn answer_line(message: Message) -> Option<String> {
+    let mut line = serde_json::to_value(message).ok()?;
+    if let Some(how) = installed() {
+        line["about"] = json!({ "installed": how });
+    }
+    serde_json::to_string(&line).ok()
+}
+
+/// How this build was put where it runs from, where its path is known:
+/// `brew` for Homebrew's, `script` for anything else, as the install
+/// script's, the desktop's or a build from source.
+fn installed() -> Option<&'static str> {
+    static HOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *HOW.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        Some(if by_homebrew(&real) { "brew" } else { "script" })
+    })
+}
+
+/// Whether a build's own path is one Homebrew keeps: in its cellar, or
+/// under one of its prefixes.
+fn by_homebrew(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == "Cellar")
+        || path.starts_with("/opt/homebrew")
+        || path.starts_with("/home/linuxbrew/.linuxbrew")
+}
+
 /// What the running daemon writes about itself once it listens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Record {
@@ -519,7 +550,7 @@ impl Served {
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
-                let line = serde_json::to_string(&Message::err(hello.id, error)).ok();
+                let line = answer_line(Message::err(hello.id, error));
                 return Err(self
                     .hub
                     .join(writer, closer, None, Hello::default(), |_| line)
@@ -592,7 +623,7 @@ impl Served {
                         "stopped": stopped,
                     });
                 }
-                serde_json::to_string(&Message::ok(id, answer)).ok()
+                answer_line(Message::ok(id, answer))
             },
         );
         Ok(client)
@@ -1092,21 +1123,39 @@ pub fn asks_for_daemon(first: &str) -> bool {
 /// `chord-remote serve` with a hello that asks for the daemon: reaches the
 /// daemon for `home`, starting it with `exe` where none answers and
 /// replacing an older one where it runs nothing, and sends it `hello`.
-/// Hands back the connection and the first of what the daemon said.
+/// Hands back the connection and the first of what the daemon said, its
+/// answer to the hello whole.
+///
+/// Where the daemon it reaches is older than this build, which is the one
+/// on the disk, the answer is given an `about.waiting` with this build's
+/// version and an `about.running` with what that daemon runs, so the
+/// desktop can say an update waits there and what a restart stops. A
+/// hello with `restart: true` stops such an older daemon and every session
+/// it runs first, as `chord-remote stop` does, and the hello goes to this
+/// build's daemon in its place. A daemon of this build or a newer one is
+/// never stopped for it.
 pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8>), String> {
     let place = Place::of(home)?;
     link_agent(&place);
+    let request = serde_json::from_str::<Request>(hello).ok();
+    if request
+        .as_ref()
+        .is_some_and(|request| request.params["restart"] == true)
+        && kept_older(&place)
+    {
+        place.note("a hello asked for a restart: stopping the older daemon");
+        if ask(&place, STOP)?.is_some() {
+            wait_gone_within(&place, START_PATIENCE)?;
+        }
+    }
+    let id = request.map(|request| request.id);
     for _ in 0..FRONT_TRIES {
         let mut stream = connect(exe, &place)?;
         if writeln!(stream, "{}", hello.trim_end()).is_err() {
             continue;
         }
-        let mut heard = vec![0u8; 64 * 1024];
-        match io::Read::read(&mut stream, &mut heard) {
-            Ok(read) if read > 0 => {
-                heard.truncate(read);
-                return Ok((stream, heard));
-            }
+        match first_line(&mut stream) {
+            Ok(heard) if !heard.is_empty() => return Ok((stream, told_waiting(&place, id, heard))),
             // Closed unanswered: the daemon is ending.
             _ => place.note("the daemon closed a connection unanswered; trying again"),
         }
@@ -1115,6 +1164,68 @@ pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8
         "the daemon closed the connection unanswered {FRONT_TRIES} times; {} may say why",
         place.log().display()
     ))
+}
+
+/// What a connection says until its first line ends, that line whole and
+/// whatever came with it; less only where the connection ends first.
+fn first_line(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+    let mut heard = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match io::Read::read(stream, &mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            return Ok(heard);
+        }
+        heard.extend_from_slice(&buffer[..read]);
+        if buffer[..read].contains(&b'\n') {
+            return Ok(heard);
+        }
+    }
+}
+
+/// Whether the running daemon is older than this build: one this build
+/// did not replace, since it runs something or knows no retiring.
+fn kept_older(place: &Place) -> bool {
+    Record::read(place).is_some_and(|record| older(&record.version, env!("CARGO_PKG_VERSION")))
+}
+
+/// `heard` with the answer to the hello `id` told that this build waits,
+/// where the daemon is older than it. Anything else is handed back as it
+/// came.
+fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
+    if !kept_older(place) {
+        return heard;
+    }
+    let Some(end) = heard.iter().position(|&byte| byte == b'\n') else {
+        return heard;
+    };
+    let Ok(mut answer) = serde_json::from_slice::<Value>(&heard[..end]) else {
+        return heard;
+    };
+    if id.is_none() || answer["id"].as_u64() != id {
+        return heard;
+    }
+    let mut about = match answer.get("about") {
+        Some(Value::Object(about)) => Value::Object(about.clone()),
+        _ => json!({}),
+    };
+    about["waiting"] = json!(env!("CARGO_PKG_VERSION"));
+    if let Ok(Some(status)) = ask(place, STATUS) {
+        about["running"] = json!({
+            "integrated": status["integrated"].as_u64().unwrap_or(0),
+            "ptys": status["ptys"].as_u64().unwrap_or(0),
+        });
+    }
+    answer["about"] = about;
+    let Ok(mut told) = serde_json::to_vec(&answer) else {
+        return heard;
+    };
+    told.extend_from_slice(&heard[end..]);
+    told
 }
 
 /// A connection to the running daemon, started where none answers.
@@ -1422,6 +1533,21 @@ mod tests {
         assert!(!older("1.0.1", "1.0.0"));
         assert!(!older("1.0.0", "1.0.0-beta.20"));
         assert!(!older("not a version", "1.0.0"));
+    }
+
+    #[test]
+    fn a_build_homebrew_keeps_is_known_by_its_path() {
+        assert!(by_homebrew(Path::new(
+            "/opt/homebrew/Cellar/chord-remote/0.9.4/bin/chord-remote"
+        )));
+        assert!(by_homebrew(Path::new(
+            "/usr/local/Cellar/chord-remote/0.9.4/bin/chord-remote"
+        )));
+        assert!(by_homebrew(Path::new(
+            "/home/linuxbrew/.linuxbrew/bin/chord-remote"
+        )));
+        assert!(!by_homebrew(Path::new("/home/dev/.chord/bin/chord-remote")));
+        assert!(!by_homebrew(Path::new("/usr/local/bin/chord-remote")));
     }
 
     #[test]

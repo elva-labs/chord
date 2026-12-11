@@ -863,6 +863,71 @@ fn a_front_of_another_build_replaces_an_idle_daemon_and_keeps_a_busy_one() {
     assert!(front.close().success());
 }
 
+/// A busy daemon older than the build on the disk: the answer to a hello
+/// says the newer build waits, a refused hello also says what runs, and a
+/// hello that asks for a restart stops the older daemon and its sessions
+/// and is answered by this build's.
+#[test]
+fn a_busy_older_daemon_says_an_update_waits_and_a_restart_replaces_it() {
+    let home = Home::new("daemon-waiting");
+    let place = home.place();
+    let mut front = home.front();
+    let first = front.hello(None);
+    assert!(first["about"]["waiting"].is_null());
+    shell(&mut front, &home.dir);
+    assert!(front.close().success());
+    let mut record = Record::read(&place).unwrap();
+    record.version = "0.0.1".into();
+    std::fs::write(place.record(), serde_json::to_string(&record).unwrap()).unwrap();
+
+    let mut front = home.front();
+    let id = front.send_hello(None);
+    let answer = front.answer(id);
+    assert_eq!(answer["result"]["instance"], first["instance"]);
+    assert_eq!(answer["about"]["waiting"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 1 })
+    );
+    assert!(front.close().success());
+
+    let mut front = home.front();
+    let refused = front.send(
+        "hello",
+        json!({ "protocol": [PROTOCOL + 1, PROTOCOL + 1], "daemon": true }),
+    );
+    let answer = front.answer(refused);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(answer["about"]["waiting"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        answer["about"]["running"],
+        json!({ "integrated": 0, "ptys": 1 })
+    );
+    let _ = front.close();
+
+    let mut front = home.front();
+    let id = front.send(
+        "hello",
+        json!({
+            "client": "client-test",
+            "label": "test",
+            "protocol": [PROTOCOL_OLDEST, PROTOCOL],
+            "daemon": true,
+            "restart": true,
+        }),
+    );
+    let answer = front.answer(id);
+    assert_ne!(answer["result"]["instance"], first["instance"]);
+    assert!(answer["about"]["waiting"].is_null());
+    let ptys = answer["result"]["sessions"]["ptys"].as_array().unwrap();
+    assert!(ptys.is_empty(), "{answer}");
+    assert_eq!(
+        Record::read(&place).unwrap().version,
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(front.close().success());
+}
+
 #[test]
 fn stop_and_status_with_no_daemon_say_so() {
     let home = Home::new("daemon-none");

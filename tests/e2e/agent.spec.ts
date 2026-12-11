@@ -400,6 +400,11 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onConductAsking: async () => () => {},
         controlsCentre: async () => {},
         onOpenRequested: async () => () => {},
+        onAppEnding: async () => () => {},
+        remoteDaemons: async () => [],
+        onRemoteDaemon: async () => () => {},
+        remoteRestart: async () => {},
+        remoteRetire: async () => true,
         remoteRetry: async () => {},
         remoteStopSessions: async () => {},
         // The account hears of the window's sessions and of the ones that
@@ -1965,10 +1970,11 @@ test.describe("the palettes", () => {
     test("list the commands without a chord and the actions with theirs, and no sessions", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
       const all = await names(page);
-      expect(all.slice(0, 5)).toEqual([
+      expect(all.slice(0, 6)).toEqual([
         "Next session that needs you",
         "New session",
         "New session in one",
+        "Collapse all folders",
         "Open project",
         "Open remote project",
       ]);

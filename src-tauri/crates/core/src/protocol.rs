@@ -178,6 +178,20 @@ pub fn refusal(version: &str, daemon: [u32; 2], app: [u32; 2], behind: Behind) -
     )
 }
 
+/// The daemon's version and the side to update that a [`refusal`] names,
+/// read back from its words; None for any other error.
+pub fn refused(error: &str) -> Option<(String, Behind)> {
+    let (version, _) = error.strip_prefix("chord-remote ")?.split_once(' ')?;
+    let behind = if error.ends_with("; update chord-remote there") {
+        Behind::Daemon
+    } else if error.ends_with("; update this app") {
+        Behind::App
+    } else {
+        return None;
+    };
+    Some((version.to_string(), behind))
+}
+
 #[derive(Deserialize)]
 struct HelloParams {
     protocol: [u32; 2],

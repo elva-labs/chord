@@ -4,7 +4,7 @@
   import { core } from "$lib/core";
   import { elsewhere } from "$lib/computers.svelte";
   import { hostOf } from "$lib/remote.svelte";
-  import { awayFoot, composerOff, machineName } from "$lib/reconnect.svelte";
+  import { askRestart, awayFoot, blockedFoot, composerOff, machineName } from "$lib/reconnect.svelte";
   import { openSignInTerminal } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
@@ -36,7 +36,7 @@
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
   import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
-  import { openSetup } from "$lib/settings.svelte";
+  import { openRemoteMachines, openSetup } from "$lib/settings.svelte";
   import { senderOf } from "$lib/senders.svelte";
   import { spoken } from "$lib/instructions";
   import { agentByTitle } from "$lib/agents.svelte";
@@ -500,6 +500,9 @@
   let away = $derived(awayFoot(session.key, session.project));
   /** Its machine is out of reach, and why it takes no message. */
   let offLine = $derived(composerOff(session.project));
+  /** Its machine runs a Chord this app cannot use: why, in place of the
+      composer. */
+  let cannotUse = $derived(over ? null : blockedFoot(session.project));
 
   /** The other computer that stopped it, where one did. */
   let stoppedFrom = $derived(elsewhere(conversation.ended?.by));
@@ -756,6 +759,15 @@
             <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resume(session.key)} data-testid="resume-session"
               >{session.status === "failed" ? "Try again" : "Resume"}</button
             >
+          {/if}
+        </div>
+      {:else if cannotUse !== null}
+        <div class="ended" data-testid="session-blocked">
+          <span class="why">{cannotUse.text}<small class="why-more">{cannotUse.more}</small></span>
+          {#if cannotUse.action === "restart"}
+            <button tabindex="0" onclick={() => askRestart(cannotUse!.host)} data-testid="blocked-restart">Restart…</button>
+          {:else if cannotUse.action === "show"}
+            <button tabindex="0" onclick={openRemoteMachines} data-testid="blocked-show">Show how</button>
           {/if}
         </div>
       {:else}
