@@ -1970,10 +1970,11 @@ test.describe("the palettes", () => {
     test("list the commands without a chord and the actions with theirs, and no sessions", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
       const all = await names(page);
-      expect(all.slice(0, 5)).toEqual([
+      expect(all.slice(0, 6)).toEqual([
         "Next session that needs you",
         "New session",
         "New session in one",
+        "Collapse all folders",
         "Open project",
         "Open remote project",
       ]);
