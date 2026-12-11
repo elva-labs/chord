@@ -2676,9 +2676,9 @@ folders whose modification time moved, or on Linux and macOS their change
 time, and only their new entries are checked against the ignore rules; a
 change to any of those rules lists the folder whole again. A tracked file
 deleted from the tree has git walk those folders whole once, to find a file
-moved into one, and not again while the same files stay deleted. The lines of a new file are counted again only once its
-size or modification time changes. A refresh that a newer one overtakes stops
-counting.
+moved into one, and not again while the same files stay deleted. The lines
+of a new file are counted again only once its size or modification time
+changes. A refresh that a newer one overtakes stops counting.
 
 **Harness hooks**, on for a fresh install: hooks written into the project's own harness
 configuration, which report each edit the moment a tool finishes and give

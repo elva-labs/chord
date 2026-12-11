@@ -155,8 +155,14 @@ pub fn read_until(
 /// looking into untracked folders, and their files come from the listings
 /// kept of them. A file moved into one is a rename only git can find by
 /// walking them, so with a file gone from the tree git walks them whole,
-/// once for each set of files gone: the renames it found are kept and
-/// applied again while the same files stay gone.
+/// once for each set of files gone: the renames it found for them are kept
+/// and applied again while the same files stay gone.
+///
+/// The kept renames can show a file otherwise than git would, never leave
+/// one out: a file made later in an untracked folder with a gone file's
+/// contents shows as a deletion and a new file where git would pair them,
+/// and a kept rename whose new file is since rewritten past resemblance
+/// still shows as a rename.
 fn changed_entries(repo: &Repository) -> Result<Vec<(String, Status)>, String> {
     let shallow = entries(repo, false)?.0;
     let folders: Vec<&str> = shallow
@@ -175,7 +181,10 @@ fn changed_entries(repo: &Repository) -> Result<Vec<(String, Status)>, String> {
     deleted.sort();
     let workdir = repo.workdir().map(Path::to_path_buf);
     let walk = || -> Result<Vec<(String, Status)>, String> {
-        let (all, renames) = entries(repo, true)?;
+        let (all, mut renames) = entries(repo, true)?;
+        // Only the renames of files gone, which the status that does not
+        // look into untracked folders could not pair itself.
+        renames.retain(|(from, _)| deleted.binary_search(from).is_ok());
         if let Some(workdir) = &workdir {
             if !deleted.is_empty() {
                 crate::git_untracked::keep_renames(workdir, deleted.clone(), renames);
@@ -2766,11 +2775,15 @@ mod tests {
         let dir = repo("gone-once");
         write(&dir, "moved.txt", &"a line\n".repeat(20));
         write(&dir, "gone.txt", "one\n");
+        write(&dir, "kept.txt", &"another line\n".repeat(20));
         commit(&dir);
         for n in 0..8 {
             write(&dir, &format!("v2/f/n{n}.md"), "a\n");
         }
         std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        // A rename between tracked paths beside it is paired without the
+        // walk, and does not keep bringing the walk back.
+        std::fs::rename(dir.join("kept.txt"), dir.join("renamed.txt")).unwrap();
         let walks = || WALKS.with(std::cell::Cell::get);
         let paths = |files: &[ChangedFile]| -> Vec<(String, String)> {
             files
@@ -2781,6 +2794,9 @@ mod tests {
         let before = walks();
         let first = status(&dir).unwrap();
         assert_eq!(walks(), before + 1);
+        assert!(first
+            .iter()
+            .any(|file| file.status == "R" && file.path == "kept.txt"));
         assert_eq!(paths(&status(&dir).unwrap()), paths(&first));
         assert_eq!(walks(), before + 1);
 
