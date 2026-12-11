@@ -305,6 +305,14 @@ describe("stopping a machine's sessions", () => {
     });
   });
 
+  it("speaks of one session as it", () => {
+    sessions.all = [row("a")];
+    expect(stopQuestion(HOST)).toEqual({
+      title: "Stop 1 session on box?",
+      fact: "Its conversation stays here to resume.",
+    });
+  });
+
   it("asks first, and stops only on yes", async () => {
     sessions.all = [row("a")];
     askStopSessions(HOST);

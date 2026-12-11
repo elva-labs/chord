@@ -51,8 +51,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
+use crate::caller::By;
 use crate::events::{Output, Sink};
-use crate::hub::{ClientId, Closer, Hub, Replay};
+use crate::hub::{ClientId, Closer, Hello, Hub, Replay};
 use crate::protocol::{agreed, dispatch, Message, Request, PROTOCOL, PROTOCOL_OLDEST};
 use crate::Core;
 
@@ -389,6 +390,11 @@ struct HelloParams {
     /// The idle limit the client asks for, in seconds.
     #[serde(default)]
     idle_limit: Option<u64>,
+    /// Whether the client carries out only the conductor's, browser's and
+    /// settings calls that name it conductor. One that does not say so is
+    /// never named, and is not told of a call that names another.
+    #[serde(default)]
+    conducts: bool,
 }
 
 #[derive(Deserialize)]
@@ -508,12 +514,16 @@ impl Served {
             *idle = (*idle).max(Duration::from_secs(seconds));
         }
         let no_output = |_: &str| -> Output { Box::new(|_: &[u8]| true) };
+        let who = By::from_hello(&hello.params);
         let result = dispatch(&self.core, "hello", hello.params, no_output);
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
                 let line = serde_json::to_string(&Message::err(hello.id, error)).ok();
-                return Err(self.hub.join(writer, closer, None, 0, |_| line).0);
+                return Err(self
+                    .hub
+                    .join(writer, closer, None, Hello::default(), |_| line)
+                    .0);
             }
         };
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
@@ -523,11 +533,15 @@ impl Served {
             .map(|resume| resume.seq);
         let after = wanted.or_else(|| self.fresh_start());
         // Read before joining: the core is not called under the hub's lock.
-        let integrated: Vec<Value> = self
-            .core
-            .integrated_standings()
+        let running = self.core.running();
+        let integrated: Vec<Value> = running
+            .iter()
+            .filter(|entry| entry["kind"] == "integrated")
+            .cloned()
+            .collect();
+        let pty_entries: Vec<Value> = running
             .into_iter()
-            .map(|session| json!({ "id": session.id, "sessionId": session.conversation }))
+            .filter(|entry| entry["kind"] == "pty")
             .collect();
         let stopped: Vec<Value> = self
             .stopped
@@ -538,21 +552,49 @@ impl Served {
             .collect();
         let id = hello.id;
         let instance = self.instance.clone();
-        let (client, _) = self.hub.join(writer, closer, after, protocol, |joined| {
-            let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
-            let replayed = matches!(joined.replay, Replay::Tail { .. });
-            answer["instance"] = json!(instance);
-            answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
-            answer["resumed"] = json!(resumed);
-            if !resumed {
-                answer["sessions"] = json!({
-                    "integrated": integrated,
-                    "ptys": joined.ptys,
-                    "stopped": stopped,
-                });
-            }
-            serde_json::to_string(&Message::ok(id, answer)).ok()
-        });
+        let (client, _) = self.hub.join(
+            writer,
+            closer,
+            after,
+            Hello {
+                protocol,
+                who,
+                conducts: params.conducts,
+            },
+            |joined| {
+                let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
+                let replayed = matches!(joined.replay, Replay::Tail { .. });
+                answer["instance"] = json!(instance);
+                answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
+                answer["resumed"] = json!(resumed);
+                answer["clients"] = json!(joined.clients);
+                if !resumed {
+                    // Each pty with the offsets its ring holds and what its
+                    // start said of it.
+                    let ptys: Vec<Value> = joined
+                        .ptys
+                        .iter()
+                        .map(|at| {
+                            let mut pty = json!(at);
+                            if let Some(entry) = pty_entries.iter().find(|e| e["id"] == at.id) {
+                                for field in ["about", "startedBy", "startedAt", "shell"] {
+                                    if let Some(value) = entry.get(field) {
+                                        pty[field] = value.clone();
+                                    }
+                                }
+                            }
+                            pty
+                        })
+                        .collect();
+                    answer["sessions"] = json!({
+                        "integrated": integrated,
+                        "ptys": ptys,
+                        "stopped": stopped,
+                    });
+                }
+                serde_json::to_string(&Message::ok(id, answer)).ok()
+            },
+        );
         Ok(client)
     }
 
@@ -929,6 +971,7 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
 
     let hub = Hub::new(crate::hub::Limits::default());
     let core = Arc::new(Core::with_registry(hub.clone(), registry));
+    hub.know_core(&core);
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");
     }
@@ -1501,6 +1544,40 @@ mod tests {
         assert_eq!(heard[0]["result"]["resumed"], false);
         assert_eq!(heard[0]["result"]["seq"], 2);
         assert!(heard[0]["result"]["sessions"].is_object());
+    }
+
+    #[test]
+    fn the_hub_knows_each_client_as_its_hello_named_it() {
+        let served = served();
+        let ours = [PROTOCOL_OLDEST, PROTOCOL];
+        let named = Lines::default();
+        let hello_named = json!({ "client": "c-1", "label": "studio", "protocol": ours });
+        let studio = served
+            .client(
+                io::Cursor::new(hello(hello_named)),
+                Box::new(named.clone()),
+                None,
+            )
+            .unwrap();
+        named.until(|lines| !lines.is_empty());
+        assert_eq!(
+            served.hub.who(studio),
+            By {
+                client: "c-1".into(),
+                label: "studio".into()
+            }
+        );
+        // An older desktop's hello names neither.
+        let unnamed = Lines::default();
+        let old = served
+            .client(
+                io::Cursor::new(hello(json!({ "protocol": ours }))),
+                Box::new(unnamed.clone()),
+                None,
+            )
+            .unwrap();
+        unnamed.until(|lines| !lines.is_empty());
+        assert_eq!(served.hub.who(old), By::default());
     }
 
     #[test]

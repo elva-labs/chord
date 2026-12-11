@@ -158,6 +158,9 @@ pub struct Core {
     held: Arc<crate::rewind::Held>,
     /// The sign-ins the user asked for that are running.
     sign_ins: Arc<crate::sign_in::SignIns>,
+    /// What each start said of the session or pty it started, for a client
+    /// that did not start it.
+    running: Arc<crate::running::Running>,
     /// The starts in the chats folder the user let go from its trust card
     /// while it held files the workbench did not write, each good for one
     /// start.
@@ -591,6 +594,7 @@ impl Core {
             runs,
             held: Arc::new(crate::rewind::Held::new(home.as_deref())),
             sign_ins: Arc::default(),
+            running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
             home,
@@ -3821,6 +3825,63 @@ impl Core {
         self.sessions.standings()
     }
 
+    /// Keeps what a start said of the session or pty `id` it started, and
+    /// tells every client of it.
+    pub fn started(&self, kind: &'static str, id: &str, about: serde_json::Value) {
+        let entry = self.running.started(kind, id, about);
+        let mut told = serde_json::json!(entry);
+        if kind == "integrated" {
+            if let Ok((state, conversation)) = crate::integrated::standing(&self.integrated, id) {
+                told["state"] = serde_json::json!(state);
+                told["sessionId"] = serde_json::json!(conversation);
+            }
+        }
+        self.sink.emit(crate::running::STARTED, told);
+    }
+
+    /// What each start said of what it started, for the hub to find the
+    /// client that started a calling session.
+    pub fn starts(&self) -> Arc<crate::running::Running> {
+        Arc::clone(&self.running)
+    }
+
+    /// What a start said of `id`, where one did and it still runs.
+    pub fn started_entry(&self, id: &str) -> Option<crate::running::Entry> {
+        self.running.get(id)
+    }
+
+    /// Every integrated session and pty that runs, each with what its
+    /// start said of it: the id, the kind, `about`, `startedBy` and
+    /// `startedAt`, and for a session its conversation and state.
+    pub fn running(&self) -> Vec<serde_json::Value> {
+        let integrated = self.integrated_standings();
+        let ptys = self.pty_standings();
+        let entries = self
+            .running
+            .keep(|id| integrated.iter().any(|s| s.id == id) || ptys.iter().any(|p| p.id == id));
+        let told = |kind: &'static str, id: &str| -> serde_json::Value {
+            match entries.get(id) {
+                Some(entry) => serde_json::json!(entry),
+                None => serde_json::json!({ "id": id, "kind": kind, "about": null }),
+            }
+        };
+        let mut listed = Vec::new();
+        for session in &integrated {
+            let mut entry = told("integrated", &session.id);
+            entry["sessionId"] = serde_json::json!(session.conversation);
+            if let Ok((state, _)) = crate::integrated::standing(&self.integrated, &session.id) {
+                entry["state"] = serde_json::json!(state);
+            }
+            listed.push(entry);
+        }
+        for pty in &ptys {
+            let mut entry = told("pty", &pty.id);
+            entry["shell"] = serde_json::json!(pty.shell);
+            listed.push(entry);
+        }
+        listed
+    }
+
     /// Ends every pty, killing outright those still there after `grace`:
     /// for a daemon asked to stop.
     pub fn pty_end_all(&self, grace: std::time::Duration) {
@@ -4868,6 +4929,7 @@ pub(crate) mod tests {
             runs,
             held: Arc::new(crate::rewind::Held::new(Some(home))),
             sign_ins: Arc::default(),
+            running: Arc::default(),
             passes: Arc::default(),
             leading: Arc::default(),
         }

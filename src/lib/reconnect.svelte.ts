@@ -20,6 +20,8 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { hostOf, machineName } from "$lib/remote.svelte";
+import { adoptFrom } from "$lib/clients.svelte";
+import { othersNamed, othersOn } from "$lib/computers.svelte";
 
 /** A machine whose connection is not up. One that is up has none. */
 export type Standing =
@@ -249,9 +251,9 @@ export function stopLine(host: string): string {
     counts.sessions > 0 ? counted(counts.sessions, "session", "sessions") : null,
     counts.shells > 0 ? counted(counts.shells, "shell", "shells") : null,
   ].filter((part) => part !== null);
-  return parts.length === 0
-    ? "Nothing runs there now."
-    : `End its ${parts.join(" and ")} there.`;
+  if (parts.length === 0) return "Nothing runs there now.";
+  const others = othersNamed(host);
+  return others === null ? `End its ${parts.join(" and ")} there.` : `End its ${parts.join(" and ")} there, for ${others} too.`;
 }
 
 /** The stop question's title and fact. */
@@ -269,8 +271,14 @@ export function stopQuestion(host: string): { title: string; fact: string } {
   const facts: string[] = [];
   if (doing.length > 0) facts.push(`${doing.join(" and ")}.`);
   if (counts.sessions > 0 && counts.shells > 0)
-    facts.push(`${counted(counts.shells, "shell closes", "shells close")} with them.`);
-  if (counts.sessions > 0) facts.push("Their conversations stay here to resume.");
+    facts.push(`${counted(counts.shells, "shell closes", "shells close")} with ${counts.sessions === 1 ? "it" : "them"}.`);
+  const others = othersOn(host);
+  if (others.length > 0)
+    facts.push(`${othersNamed(host)} ${others.length === 1 ? "is" : "are"} following ${counts.sessions + counts.shells === 1 ? "it" : "them"} too.`);
+  if (counts.sessions > 0)
+    facts.push(
+      counts.sessions === 1 ? "Its conversation stays here to resume." : "Their conversations stay here to resume.",
+    );
   return { title: `Stop ${what} on ${name}?`, fact: facts.join(" ") };
 }
 
@@ -300,6 +308,8 @@ export function heardState(news: RemoteState) {
   delete reconnect.hosts[host];
   tick();
   back(news);
+  // What another computer started there while this window was away.
+  void adoptFrom(host);
 }
 
 /** A machine is back. Its terminals that are gone end, and where the

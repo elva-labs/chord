@@ -12,6 +12,8 @@
   import { layout, overlayHoldsKeyboard, questionHoldsKeyboard, sliding } from "$lib/layout.svelte";
   import { typed } from "$lib/sessions.svelte";
   import { keptLine, keptRead, terminalOff } from "$lib/reconnect.svelte";
+  import { heardSized, sizedElsewhere } from "$lib/computers.svelte";
+  import { isRemote } from "$lib/remote.svelte";
   import {
     GridFit,
     WriteQueue,
@@ -276,12 +278,15 @@
       // reports that, not every keystroke after it.
       // Its machine out of reach takes no typing until it is back.
       if (ptyId !== null && off === null) {
+        if (elsewhereSize !== null) fitHere();
         typed(ptyId, data);
         keptRead(ptyId);
         core().write(ptyId, data).catch(() => {});
       }
     });
 
+    terminal.onCursorMove(keepCursorInSight);
+    terminal.onResize(keepCursorInSight);
     terminal.onTitleChange((title) => onTitle?.(title));
     // BEL is how Claude Code asks for attention; OSC 9 and OSC 777 are the
     // terminal notifications Codex sends. All three mean the same here.
@@ -333,20 +338,87 @@
     };
   });
 
-  function measure() {
-    if (!fit || !terminal || !active || sliding()) return;
+  /** The size the pty runs at where it is sized for another computer's
+      window: drawn at that size here, top left, and said along its foot. */
+  let elsewhereSize = $derived(sizedElsewhere(ptyId));
+
+  /** The grid this window would draw: its own fit. Measured while hidden,
+      where fit has nothing to work with, it is none; the next observation
+      will have real numbers. */
+  function ownGrid(): { cols: number; rows: number } | null {
     try {
-      fit.fit();
+      return fit?.proposeDimensions() ?? null;
     } catch {
-      // Measured while hidden, where fit has nothing to work with. The next
-      // observation will have real numbers.
+      return null;
+    }
+  }
+
+  /** The rows a grid drawn at a taller window's size is moved up by, so
+      the cursor's row stays in sight above the strip, as tmux scrolls a
+      smaller client's view with the cursor. */
+  let shift = $state(0);
+  /** The height of one row as drawn, in pixels. */
+  let rowHeight = $state(0);
+
+  /** Moves a grid taller than this pane only as far as keeps the cursor
+      in sight, and puts a grid that fits back where it was. */
+  function keepCursorInSight() {
+    const own = terminal !== null && elsewhereSize !== null ? ownGrid() : null;
+    if (terminal === null || own === null) {
+      shift = 0;
       return;
     }
+    // The strip along the foot covers a row.
+    const room = Math.max(1, own.rows - 1);
+    const over = terminal.rows - room;
+    if (over <= 0) {
+      shift = 0;
+      return;
+    }
+    const cursor = terminal.buffer.active.cursorY;
+    let next = shift;
+    if (cursor < next) next = cursor;
+    if (cursor >= next + room) next = cursor - room + 1;
+    shift = Math.min(over, Math.max(0, next));
+    const screen = host.querySelector(".xterm-screen");
+    if (screen instanceof HTMLElement && terminal.rows > 0) rowHeight = screen.clientHeight / terminal.rows;
+  }
 
-    const { cols, rows } = terminal;
-    if (cols === sent.cols && rows === sent.rows) return;
-    sent = { cols, rows };
-    if (ptyId !== null) core().resize(ptyId, cols, rows).catch(() => {});
+  function measure() {
+    if (!fit || !terminal || !active || sliding()) return;
+    const own = ownGrid();
+    if (own === null) return;
+    const other = elsewhereSize;
+    if (other !== null) {
+      if (terminal.cols !== other.cols || terminal.rows !== other.rows) terminal.resize(other.cols, other.rows);
+    } else {
+      fit.fit();
+    }
+    keepCursorInSight();
+    if (own.cols === sent.cols && own.rows === sent.rows) return;
+    sent = own;
+    tell(own, false);
+  }
+
+  /** Tells the pty this window's size, and takes in the size it runs at. */
+  function tell(size: { cols: number; rows: number }, used: boolean) {
+    if (ptyId === null) return;
+    const id = ptyId;
+    core()
+      .resize(id, size.cols, size.rows, used)
+      .then((runs) => {
+        if (runs) heardSized({ id, ...runs });
+      })
+      .catch(() => {});
+  }
+
+  /** Sizes the pty for this window: a key typed in it, a click in it, or
+      Fit here, where it was sized for another computer's. */
+  function fitHere() {
+    const own = ownGrid();
+    if (own === null) return;
+    sent = own;
+    tell(own, true);
   }
 
   async function spawn() {
@@ -361,6 +433,10 @@
     await tick();
     if (!terminal) return;
     measure();
+    // A terminal on a machine other computers reach may run at another
+    // window's size: the machine says whose when told this one's, which a
+    // measure that changed nothing did not.
+    if (sent === spawned && ptyId !== null && isRemote(ptyId)) tell(spawned, false);
     // A dialog or a question that holds the keyboard keeps it.
     if (focused && active && shown && !overlayHoldsKeyboard() && !questionHoldsKeyboard()) terminal.focus();
   }
@@ -452,10 +528,12 @@
   let kept = $derived(keptLine(ptyId));
 
   /* The lines take rows from the grid, so it is measured again as each
-     comes or goes. */
+     comes or goes, and it is drawn again at the size the pty runs at as
+     that moves between windows. */
   $effect(() => {
     void off;
     void kept;
+    void elsewhereSize;
     untrack(() => queueMicrotask(() => measure()));
   });
 </script>
@@ -465,10 +543,27 @@
 {/if}
 {#if off !== null && active}
   <p class="strip" data-testid="terminal-off">{off}</p>
+{:else if elsewhereSize !== null && active}
+  <button
+    type="button"
+    class="strip sized"
+    data-testid="terminal-sized"
+    aria-label="Sized for the window on {elsewhereSize.label}. Fit here"
+    onclick={fitHere}
+  >
+    Sized for the window on {elsewhereSize.label}.<span class="fit">Fit here</span>
+  </button>
 {/if}
+<!-- A click in a terminal sized for another window sizes it for this one. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="term"
+  onmousedown={() => {
+    if (elsewhereSize !== null) fitHere();
+  }}
   class:off={off !== null}
+  class:elsewhere={elsewhereSize !== null}
+  style:--shift={shift > 0 ? `${shift * rowHeight}px` : null}
   class:with-kept={kept !== null}
   class:hidden={!active}
   class:target={drops.over === id}
@@ -530,6 +625,39 @@
     bottom: 0;
     background: var(--surface-2);
     border-top: 1px solid var(--rule);
+  }
+
+  /* Sized for another window: the strip takes clicks, and the grid drawn
+     at that size shows its edge. */
+  .strip.sized {
+    pointer-events: auto;
+    cursor: pointer;
+    border: none;
+    border-top: 1px solid var(--rule);
+    font: inherit;
+    font-size: var(--label-size);
+    text-align: left;
+    color: var(--ink-2);
+    background: color-mix(in srgb, var(--surface-2) 92%, transparent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .strip .fit {
+    margin-left: 6px;
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .term.elsewhere :global(.xterm) {
+    transform: translateY(calc(-1 * var(--shift, 0px)));
+  }
+
+  .term.elsewhere :global(.xterm-screen) {
+    box-shadow:
+      1px 0 0 0 var(--rule-strong),
+      0 1px 0 0 var(--rule-strong);
   }
 
   .term.hidden {

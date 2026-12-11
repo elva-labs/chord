@@ -36,10 +36,12 @@
   import { toggleWrap } from "$lib/wrap.svelte";
   import {
     cancelled as conductCancelled,
+    handedOver as conductHandedOver,
     conductor,
     handle as conductRequested,
   } from "$lib/conductor.svelte";
   import { handle as browserRequested } from "$lib/browserTools.svelte";
+  import { callSettled, conductsHere, heardAsking, heardConductedThere } from "$lib/computers.svelte";
   import { handle as settingsRequested, settingsAsk } from "$lib/settingsTools.svelte";
   import { folderToRead, load as loadOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { chats, isChatsFolder, load as loadChats } from "$lib/chats.svelte";
@@ -283,16 +285,36 @@
       .onNameRequest((request) => nameRequested(request))
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductRequest((request) => void conductRequested(request))
+      .onConductRequest((request) => {
+        // Another computer on the machine carries it out, this window's
+        // own handling of it included where it was handed over.
+        if (!conductsHere(request)) {
+          conductHandedOver(request.id);
+          heardConductedThere(request);
+          return;
+        }
+        callSettled(request.id);
+        void conductRequested(request);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductCancel((request) => conductCancelled(request.id))
+      .onConductCancel((request) => {
+        callSettled(request.id);
+        conductCancelled(request.id);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onBrowserRequest((request) => void browserRequested(request))
+      .onBrowserRequest((request) => {
+        if (conductsHere(request)) void browserRequested(request);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onSettingsRequest((request) => void settingsRequested(request))
+      .onSettingsRequest((request) => {
+        if (conductsHere(request)) void settingsRequested(request);
+      })
+      .then((unlisten) => offs.push(unlisten));
+    core()
+      .onConductAsking(heardAsking)
       .then((unlisten) => offs.push(unlisten));
     core()
       .onBrowserFocused(() => {
