@@ -1,4 +1,5 @@
 import type {
+  By,
   IntegratedCommandState,
   IntegratedEventBody,
   IntegratedFileChange,
@@ -82,6 +83,8 @@ export interface Message {
   /** A command about the session's goal, drawn as a goal line rather
       than in the thread. */
   goal?: boolean;
+  /** The computer that sent it, where the machine named one. */
+  by?: By;
 }
 
 /** What was said before, as it is laid: each item with the agent's id for
@@ -200,8 +203,9 @@ export interface ToolCall extends Timed {
   parts: Part[];
   /** The tasks this call started. */
   tasks: Task[];
-  /** How the user answered a permission the call asked for. */
-  answer: { choice: PermissionChoice; message: string | null } | null;
+  /** How the user answered a permission the call asked for, and on
+      which computer, where the machine named one. */
+  answer: { choice: PermissionChoice; message: string | null; by?: By } | null;
   /** The agent withdrew a permission the call asked for before it was
       answered. */
   withdrawn: boolean;
@@ -225,6 +229,8 @@ export interface QuestionPart extends Timed {
   answers: (string[] | null)[] | null;
   /** `inChat`: the user's message settled it in place of an answer. */
   outcome: "open" | "answered" | "declined" | "inChat" | "withdrawn";
+  /** The computer it was settled on, where the machine named one. */
+  by?: By;
 }
 
 export type Part = TextPart | ToolCall | PlanPart | QuestionPart;
@@ -308,7 +314,7 @@ export type Entry =
     }
   /** Where the conversation went back to before a message, which left
       with everything after it; `undo` while going back can be undone. */
-  | { kind: "rewound"; key: string; at: number; undo: boolean }
+  | { kind: "rewound"; key: string; at: number; undo: boolean; by?: By }
   /** Where the conversation was read again from its machine. */
   | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
@@ -337,6 +343,7 @@ export interface Request {
     choice: PermissionChoice;
     answers: (string[] | null)[] | null;
     message: string | null;
+    by?: By;
   } | null;
   /** An answer is on its way from this window. */
   answering: boolean;
@@ -384,7 +391,9 @@ export class Conversation {
   /** The agent said the account it runs under is not signed in. */
   notLoggedIn = $state(false);
   errors = $state<{ kind: string; message: string }[]>([]);
-  ended = $state<{ code: number | null; clean: boolean } | null>(null);
+  /** How the agent ended, and the computer that stopped it, where the
+      machine named one. */
+  ended = $state<{ code: number | null; clean: boolean; by?: By } | null>(null);
   /** Rebuilt from a snapshot: the turns before it are in the transcript. */
   late = $state(false);
   /** Where reading what was said before stands: not asked for, on its
@@ -441,6 +450,9 @@ export class Conversation {
   #loose = new Set<number>();
   #entryCount = 0;
   #revisions = 0;
+  /** A quiet line that goes under what was said before, once that is
+      laid. */
+  #underEarlier: string | null = null;
   /** What was said before is being laid: a command read stands where the
       transcript has it. */
   #laying = false;
@@ -820,7 +832,7 @@ export class Conversation {
    * that left, oldest first; none where the thread does not hold the
    * message.
    */
-  rewound(message: string, at: number): string[] {
+  rewound(message: string, at: number, by?: By): string[] {
     const index = this.entries.findIndex((entry) => entry.kind === "user" && entry.message === message);
     if (index < 0) return [];
     this.#changed();
@@ -848,7 +860,7 @@ export class Conversation {
     this.current = null;
     this.entries = this.entries.slice(0, index);
     for (const entry of left) if (entry.kind === "team") this.#push({ ...entry });
-    this.#push({ kind: "rewound", key: "", at, undo: false });
+    this.#push({ kind: "rewound", key: "", at, undo: false, ...(by === undefined ? {} : { by }) });
     return gone;
   }
 
@@ -971,12 +983,37 @@ export class Conversation {
     this.earlierWhy = why;
     if (this.began?.after === null) this.began = null;
     const lines = this.#teamLinesToPlace();
-    if (lines.length === 0) return;
+    if (lines.length === 0 && this.#underEarlier === null) return;
     this.#changed();
     const later = this.entries;
     this.entries = [];
     for (const line of lines) this.#push({ kind: "team", key: "", at: line.at, text: line.text });
+    this.#placeUnderEarlier();
     this.entries = [...this.entries, ...later];
+  }
+
+  /** A quiet line under what was said before, as a read again is drawn:
+      what happened to the session before this run. While what was said
+      before is on its way, the line waits to go under it; otherwise it
+      goes at the end, above where this run began when that line is
+      already drawn there. */
+  lineUnderEarlier(text: string) {
+    if (this.earlier === "loading") {
+      this.#underEarlier = text;
+      return;
+    }
+    const last = this.entries[this.entries.length - 1]?.key ?? null;
+    const line = this.#push({ kind: "reread", key: "", text });
+    if (this.began !== null && this.began.after === last) this.began = { ...this.began, after: line.key };
+  }
+
+  /** Places the line waiting to go under what was said before, if one
+      is: whether one was. */
+  #placeUnderEarlier(): boolean {
+    if (this.#underEarlier === null) return false;
+    this.#push({ kind: "reread", key: "", text: this.#underEarlier });
+    this.#underEarlier = null;
+    return true;
   }
 
   /** The kept team lines the thread does not draw yet, oldest first. */
@@ -995,7 +1032,8 @@ export class Conversation {
    * run has a time. A turn left open by what was read is this run's,
    * which the session's own events and snapshot settle, unless all of it
    * is from before, or the thread already has a turn running: then it is
-   * over, and with all of it from before its calls with no finish failed.
+   * over, and with all of it from before its calls with no finish failed,
+   * unless a line waits to go under it saying why it stopped.
    * The kept team lines go where they stood: each before the first of the
    * main thread's events after it, else after all that was read.
    */
@@ -1027,6 +1065,9 @@ export class Conversation {
       }
     }
     for (; line < lines.length; line++) this.#push({ kind: "team", key: "", at: lines[line].at, text: lines[line].text });
+    // A line that says why the conversation stopped says what became of
+    // the turn it cut short: its calls stopped, not failed.
+    const said = this.#placeUnderEarlier();
     this.#laying = false;
     this.#layingIn = null;
     this.stoppedAt = stoppedAt;
@@ -1037,7 +1078,7 @@ export class Conversation {
     this.current = running;
     if (left !== null) {
       const over = run !== null && run.since === null;
-      if (over || running !== null || later.length > 0) this.#endRead(left, over);
+      if (over || running !== null || later.length > 0) this.#endRead(left, !over ? null : said ? "stopped" : "failed");
       else this.current = left;
     }
     if (run !== null && run.since !== null) {
@@ -1053,9 +1094,10 @@ export class Conversation {
   }
 
   /** Ends a turn that was read with no end: its blocks are whole, and
-      with `failed` its calls with no finish failed, as the core says of a
-      live session's when its turn ends. */
-  #endRead(id: number, failed: boolean) {
+      its calls with no finish `failed`, as the core says of a live
+      session's when its turn ends, or `stopped` with it, as the end of a
+      session nobody heard leaves them. */
+  #endRead(id: number, calls: "failed" | "stopped" | null) {
     const turn = this.turns[id];
     if (turn === undefined) return;
     turn.endedAt = turn.endedAt ?? turn.startedAt;
@@ -1065,9 +1107,9 @@ export class Conversation {
       if (entry.kind !== "agent" || entry.turn !== id) continue;
       for (const part of entry.parts) {
         if ((part.kind === "text" || part.kind === "thinking") && !part.done) part.done = true;
-        if (failed && part.kind === "tool" && !part.done) {
+        if (calls !== null && part.kind === "tool" && !part.done) {
           part.done = true;
-          part.error = true;
+          part.error = calls === "failed";
           part.result = part.output;
           part.inputDone = true;
         }
@@ -1237,14 +1279,16 @@ export class Conversation {
         if (request === undefined || request.state !== "open") break;
         request.state = "answered";
         request.answering = false;
+        const by = event.by === undefined ? {} : { by: event.by };
         request.answer = {
           choice: event.choice,
           answers: event.answers,
           message: event.message,
+          ...by,
         };
         if (request.asked.type === "permissionAsked" && request.asked.call !== null) {
           const call = this.#calls.get(request.asked.call);
-          if (call !== undefined) call.answer = { choice: event.choice, message: event.message };
+          if (call !== undefined) call.answer = { choice: event.choice, message: event.message, ...by };
         }
         const question = this.#question(event.request);
         if (question !== null) {
@@ -1252,6 +1296,7 @@ export class Conversation {
             event.inChat !== undefined ? "inChat" : event.choice === "deny" ? "declined" : "answered";
           question.answers = event.answers;
           question.until = now;
+          if (event.by !== undefined) question.by = event.by;
         }
         break;
       }
@@ -1401,7 +1446,7 @@ export class Conversation {
         else this.#push({ kind: "note", key: "", tone: "error", text: event.message, at: now });
         break;
       case "ended":
-        this.#end(event.code, event.clean, now);
+        this.#end(event.code, event.clean, now, false, event.by);
         break;
     }
   }
@@ -1474,6 +1519,12 @@ export class Conversation {
     this.entries = [...this.entries.slice(0, at), line, ...this.entries.slice(at)];
   }
 
+  /** A quiet line at the end of the thread, as a read again is drawn:
+      what happened to the session between two runs. */
+  lineAtEnd(text: string) {
+    this.#push({ kind: "reread", key: "", text });
+  }
+
   /** Signing in to a server changes the note that tells of it, which
       stays where it first stood; a server that needs signing in again
       once that is done gets a note of its own. */
@@ -1520,6 +1571,7 @@ export class Conversation {
       message.images = event.images;
     }
     if (event.goal === true) message.goal = true;
+    if (event.by !== undefined && event.state !== "withdrawn" && message.by === undefined) message.by = event.by;
     switch (event.state) {
       case "sent":
         if (message.state === "sending") message.state = "sent";
@@ -1990,7 +2042,7 @@ export class Conversation {
     this.#end(null, false, this.#clock(), true);
   }
 
-  #end(code: number | null, clean: boolean, now: number, unheard = false) {
+  #end(code: number | null, clean: boolean, now: number, unheard = false, by?: By) {
     if (this.ended !== null) return;
     for (const block of this.#blocks.values())
       if (!block.done) {
@@ -2037,6 +2089,6 @@ export class Conversation {
     }
     this.compacting = false;
     this.interrupting = false;
-    this.ended = { code, clean };
+    this.ended = { code, clean, ...(by === undefined ? {} : { by }) };
   }
 }

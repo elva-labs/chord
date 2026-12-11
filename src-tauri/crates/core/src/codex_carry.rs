@@ -423,6 +423,13 @@ impl Carry for Codex {
         })
     }
 
+    /// Warns that a thread whose message was taken back on the other
+    /// machine since it left here is let go of in Codex here first, losing
+    /// what Codex keeps of it apart from its rollouts.
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        crate::codex_place::costs(ctx, carried)
+    }
+
     fn place(
         &self,
         ctx: &CarryCtx,

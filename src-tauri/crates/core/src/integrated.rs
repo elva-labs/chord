@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::caller::By;
+
 use crate::events::{self, Sink};
 use crate::user_command::{self, Decoder, ForAgent, Shell};
 
@@ -224,6 +226,10 @@ pub enum Event {
         /// user's. Left out when it is not.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         goal: bool,
+        /// The client that sent the message, on its first event, or that
+        /// took it back, on `withdrawn`, where a client of a daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
     /// Where a command of the user's stands: a line typed with a leading
     /// `!`, run in the session's folder, whose output the agent takes as
@@ -388,6 +394,9 @@ pub enum Event {
         message: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         in_chat: Option<String>,
+        /// The client that answered, where a client of a daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
     /// The agent no longer waits for an answer to a permission request or
     /// a question: the turn was interrupted, or the session ended.
@@ -537,8 +546,14 @@ pub enum Event {
     Skipped { pieces: u64 },
     /// Something went wrong that the window should say.
     Error { kind: ErrorKind, message: String },
-    /// The process is gone. Nothing follows it.
-    Ended { code: Option<i32>, clean: bool },
+    /// The process is gone. Nothing follows it. `by` is the client that
+    /// stopped the session, where a client of a daemon did.
+    Ended {
+        code: Option<i32>,
+        clean: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
+    },
     /// What the agent said of the session's goal, drawn as a goal line in
     /// place of the lines that carried it. `command` is the message of a
     /// goal command it answers; `setting` counts the goals the agent set in
@@ -560,6 +575,10 @@ pub enum Event {
         message: String,
         conversation: bool,
         files: Vec<String>,
+        /// The client that took the session back, where a client of a
+        /// daemon did.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        by: Option<By>,
     },
 }
 
@@ -1052,6 +1071,7 @@ impl Event {
             text: None,
             images: vec![],
             goal: false,
+            by: None,
         }
     }
 
@@ -2691,6 +2711,9 @@ struct Live {
     /// Set when the session is ended on purpose: by a stop, or by the core
     /// after saying why.
     stopping: AtomicBool,
+    /// The client that stopped the session, where a client of a daemon
+    /// did.
+    stopped_by: Mutex<Option<By>>,
     deadlines: Deadlines,
     /// Set once the process is gone and the session's last event has gone
     /// out.
@@ -2715,6 +2738,7 @@ impl Live {
             writer: Mutex::new(Some(writer)),
             kill: Mutex::new(kill),
             stopping: AtomicBool::new(false),
+            stopped_by: Mutex::new(None),
             over: Mutex::new(false),
             gone: Condvar::new(),
         })
@@ -2814,7 +2838,13 @@ impl Live {
             } = &event
             {
                 if let Some(requests) = machine.replying.remove(message) {
-                    taken.push((message.clone(), requests));
+                    // The client that sent it, as its own telling said,
+                    // read before taking it in lets that go.
+                    let by = match machine.tracker.told.get(message) {
+                        Some(Event::Message { by, .. }) => by.clone(),
+                        _ => None,
+                    };
+                    taken.push((message.clone(), requests, by));
                 }
             }
             if let Event::Ready { session_id, .. } = &event {
@@ -2846,8 +2876,8 @@ impl Live {
         self.unsteer(machine, reading.unsteered, &mut out);
         // A reply the agent took settles its questions; one it would not
         // take, or that went otherwise, leaves them open.
-        for (message, requests) in taken {
-            let (answered, _) = settle_in_chat(self, machine, &requests, &message);
+        for (message, requests, by) in taken {
+            let (answered, _) = settle_in_chat(self, machine, &requests, &message, by);
             for answered in answered {
                 machine.tracker.observe(answered, &mut out);
             }
@@ -4206,7 +4236,8 @@ fn finish(live: &Live, name: &str, status: Option<std::process::ExitStatus>, sai
             message,
         });
     }
-    out.push(Event::Ended { code, clean });
+    let by = live.stopped_by.lock().expect("stopped lock").clone();
+    out.push(Event::Ended { code, clean, by });
     live.emit(&out);
     machine.ended = true;
 }
@@ -4405,7 +4436,13 @@ fn deliver(
                     if holding {
                         machine.hand(message.to_string());
                     }
-                    let (settled, last) = settle_in_chat(&live, &mut machine, replying, message);
+                    let (settled, last) = settle_in_chat(
+                        &live,
+                        &mut machine,
+                        replying,
+                        message,
+                        crate::caller::current(),
+                    );
                     answered = settled;
                     Some(last.unwrap_or(went))
                 }
@@ -4426,6 +4463,7 @@ fn deliver(
             text: Some(text.to_string()),
             images: images.to_vec(),
             goal: images.is_empty() && machine.driver.goal_command(text),
+            by: crate::caller::current(),
         };
         machine
             .tracker
@@ -4454,6 +4492,7 @@ fn settle_in_chat(
     machine: &mut Machine,
     requests: &[String],
     message: &str,
+    by: Option<By>,
 ) -> (Vec<Event>, Option<Receiver<Result<(), String>>>) {
     let mut answered = Vec::new();
     let mut last = None;
@@ -4476,6 +4515,7 @@ fn settle_in_chat(
             answers: None,
             message: None,
             in_chat: Some(message.to_string()),
+            by: by.clone(),
         });
     }
     (answered, last)
@@ -4553,6 +4593,7 @@ pub fn answer(
         answers: None,
         message: said.map(str::to_string),
         in_chat: None,
+        by: crate::caller::current(),
     };
     settle(
         &live,
@@ -4611,6 +4652,7 @@ pub fn reply(
             }),
             message: None,
             in_chat: None,
+            by: crate::caller::current(),
         })
     };
     settle(&live, answered, |driver| driver.reply(request, answers))
@@ -4778,7 +4820,11 @@ fn asked(
                     let withdrawn = if held.command {
                         Event::command(message, CommandState::Withdrawn, &held.text)
                     } else {
-                        Event::message(message, MessageState::Withdrawn, None)
+                        let mut withdrawn = Event::message(message, MessageState::Withdrawn, None);
+                        if let Event::Message { by, .. } = &mut withdrawn {
+                            *by = crate::caller::current();
+                        }
+                        withdrawn
                     };
                     Sending::Local {
                         reply: Value::Null,
@@ -5027,10 +5073,12 @@ pub fn rewind(
         }
         None => Vec::new(),
     };
+    let by = crate::caller::current();
     let rewound = |conversation: bool| Event::Rewound {
         message: message.to_string(),
         conversation,
         files: put_back.clone(),
+        by: by.clone(),
     };
     let here = |files: Vec<String>| WentBack {
         id: Some(id.to_string()),
@@ -5294,7 +5342,9 @@ fn tell(sessions: &Sessions, id: &str, event: Event) {
 /// at once; [`Event::Ended`] says when it is gone.
 pub fn stop(sessions: &Arc<Sessions>, id: &str) -> Result<(), String> {
     let live = sessions.get(id)?;
-    live.stopping.store(true, Ordering::SeqCst);
+    if !live.stopping.swap(true, Ordering::SeqCst) {
+        *live.stopped_by.lock().expect("stopped lock") = crate::caller::current();
+    }
     {
         let mut machine = live.machine.lock().expect("machine lock");
         let running = machine
@@ -6591,6 +6641,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_held_message_taken_back_by_a_client_names_it() {
+        let bench = two_held();
+        let laptop = crate::caller::By {
+            client: "client-laptop".into(),
+            label: "laptop".into(),
+        };
+        crate::caller::acting(Some(laptop.clone()), || {
+            control(&bench.sessions, "int-bench", &Control::Withdraw(M2.into())).unwrap()
+        });
+        let events = bench.events();
+        let withdrawn = events
+            .iter()
+            .find(|e| e["message"] == M2 && e["state"] == "withdrawn")
+            .unwrap();
+        assert_eq!(withdrawn["by"], serde_json::to_value(&laptop).unwrap());
+    }
+
+    #[test]
     fn a_message_the_agent_never_names_is_dropped_and_the_next_goes() {
         let handover = Duration::from_secs(1);
         let bench = Bench::keeping(
@@ -7246,6 +7314,32 @@ pub(crate) mod tests {
         let answered = answered(&bench);
         assert_eq!(answered.len(), 1);
         assert_eq!(answered[0]["inChat"], M2);
+    }
+
+    #[test]
+    fn a_reply_the_agent_takes_later_names_the_client_that_sent_it() {
+        let bench = steering(&["q1"]);
+        let studio = crate::caller::By {
+            client: "client-studio".into(),
+            label: "studio".into(),
+        };
+        crate::caller::acting(Some(studio.clone()), || {
+            reply_in_chat(
+                &bench.sessions,
+                "int-bench",
+                &["q1".to_string()],
+                M2,
+                "use the default",
+                &[],
+            )
+        })
+        .unwrap();
+        assert!(bench.next().is_some());
+        bench.live.take(&format!("took {M2}"));
+        assert_eq!(bench.next().as_deref(), Some("chat q1"));
+        let answered = answered(&bench);
+        assert_eq!(answered.len(), 1);
+        assert_eq!(answered[0]["by"], serde_json::to_value(&studio).unwrap());
     }
 
     #[test]

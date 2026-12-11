@@ -311,6 +311,9 @@ impl Carry for CodexCarrier {
     ) -> Result<TakenOut, CarryError> {
         crate::adapter::Codex.take_out(&self.ctx(ctx), conversation)
     }
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        crate::adapter::Codex.placing_costs(&self.ctx(ctx), carried)
+    }
     fn place(
         &self,
         ctx: &CarryCtx,
@@ -597,14 +600,25 @@ impl Two {
     /// machine a's checkout and taken out by Codex's own carrier.
     fn publish_codex(&self, snapshot: bool) {
         let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
+        self.publish_codex_rollouts(
+            snapshot,
+            &[(
+                codex_rollout_name(),
+                codex_rollout(&a_repo.join("src").to_string_lossy()),
+            )],
+        );
+    }
+
+    /// Publishes the session as one of Codex's, its thread's rollouts, by
+    /// name, written on machine a and taken out by Codex's own carrier.
+    fn publish_codex_rollouts(&self, snapshot: bool, rollouts: &[(String, String)]) {
+        let a_repo = dunce::canonicalize(&self.a_repo).unwrap();
         let home = self._a_home.join("codex");
-        let rollout = home.join(format!("sessions/2026/12/01/{}", codex_rollout_name()));
-        fs::create_dir_all(rollout.parent().unwrap()).unwrap();
-        fs::write(
-            &rollout,
-            codex_rollout(&a_repo.join("src").to_string_lossy()),
-        )
-        .unwrap();
+        for (name, text) in rollouts {
+            let rollout = home.join(format!("sessions/2026/12/01/{name}"));
+            fs::create_dir_all(rollout.parent().unwrap()).unwrap();
+            fs::write(&rollout, text).unwrap();
+        }
         let vars = std::collections::HashMap::new();
         let ctx = CarryCtx {
             account_dir: &home,
@@ -798,6 +812,7 @@ fn kinds(checks: &ContinueChecks) -> Vec<(&'static str, Level)> {
                 Check::NoConversation => "no-conversation",
                 Check::Version { .. } => "version",
                 Check::AcrossSystems { .. } => "across",
+                Check::Placing { .. } => "placing",
                 Check::WorkGoes { .. } => "work-goes",
                 Check::KeepsChanges { .. } => "keeps-changes",
                 Check::CheckoutBusy => "busy",
@@ -2134,6 +2149,137 @@ fn cancelling_a_codex_session_after_placing_takes_its_rollout_and_thread_away() 
 }
 
 #[test]
+fn a_codex_thread_taken_back_elsewhere_says_what_it_costs_before_it_goes_on() {
+    // The thread ran here first, in this checkout, and Codex here keeps it
+    // in T. On machine a it ran another turn, and a message was taken back
+    // there, which wrote the revision Codex there resumes.
+    let two = Two::new("continue-codex-taken-back");
+    let here_src = dunce::canonicalize(&two.repo)
+        .unwrap()
+        .join("src")
+        .to_string_lossy()
+        .to_string();
+    let a_src = dunce::canonicalize(&two.a_repo)
+        .unwrap()
+        .join("src")
+        .to_string_lossy()
+        .to_string();
+    let turn = |cwd: &str| {
+        format!(
+            "{}\n",
+            json!({"type": "turn_context", "payload": {"cwd": cwd}})
+        )
+    };
+    let t_there = codex_rollout(&a_src) + &turn(&a_src);
+    // Matched as JSON strings, so a Windows path's backslashes are escaped.
+    let (a_json, here_json) = (json!(a_src).to_string(), json!(here_src).to_string());
+    let t_here = codex_rollout(&a_src)
+        .replace(
+            &format!("\"cwd\":{a_json}"),
+            &format!("\"cwd\":{here_json}"),
+        )
+        .replace(
+            &format!("\"runtime_workspace_roots\":[{a_json}]"),
+            &format!("\"runtime_workspace_roots\":[{here_json}]"),
+        );
+    assert!(!t_here.contains(&a_json), "{t_here}");
+    let mut meta: serde_json::Value = serde_json::from_str(
+        crate::codex_carry::tests::first(CODEX_THREAD, &a_src, Some(CODEX_THREAD), "paginated")
+            .trim_end(),
+    )
+    .unwrap();
+    let two_lines = t_there
+        .split_inclusive('\n')
+        .take(2)
+        .map(str::len)
+        .sum::<usize>();
+    meta["payload"]["history_base"]["end_byte_offset"] = json!(two_lines);
+    let revision_name = crate::codex_carry::tests::name(
+        CODEX_THREAD,
+        "11-00-00",
+        Some(crate::codex_carry::tests::REVISION),
+    );
+    let t_path = two
+        .codex
+        .home
+        .join(format!("sessions/2026/12/01/{}", codex_rollout_name()));
+    fs::create_dir_all(t_path.parent().unwrap()).unwrap();
+    fs::write(&t_path, &t_here).unwrap();
+    let db = rusqlite::Connection::open(two.codex.home.join("state_5.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES (?1, ?2)",
+        [CODEX_THREAD, &t_path.to_string_lossy()],
+    )
+    .unwrap();
+    drop(db);
+    two.publish_codex_rollouts(
+        true,
+        &[
+            (codex_rollout_name(), t_there),
+            (revision_name.clone(), format!("{meta}\n") + &turn(&a_src)),
+        ],
+    );
+    assert!(!kinds(&two.checks(None)).contains(&("placing", Level::Warn)));
+
+    // The first run stops once the conversation came, having done nothing,
+    // and the card then says what continuing costs.
+    let (outcome, told) = two.go(None);
+    let ContinueOutcome::Refused { lines } = outcome else {
+        panic!("not refused: {outcome:?}");
+    };
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].level, Level::Warn);
+    assert_eq!(lines[0].text, crate::codex_place::LET_GO);
+    assert_eq!(
+        told,
+        [
+            (Step::Conversation, StepState::Started),
+            (Step::Conversation, StepState::Failed)
+        ]
+    );
+    assert_eq!(fs::read_to_string(&t_path).unwrap(), t_here);
+    assert_eq!(codex_rollouts(&two.codex.home).len(), 1);
+    assert!(two.codex.asked().is_empty());
+    assert_eq!(git(&two.repo, &["branch", "--show-current"]), "main");
+    let checks = two.checks(None);
+    assert!(checks.can_continue && checks.warned, "{:?}", checks.lines);
+    assert!(kinds(&checks).contains(&("placing", Level::Warn)));
+    assert!(checks.lines.iter().any(|line| line.id == lines[0].id));
+    // Read for another account's Codex home, the cost is not this one's.
+    let kept = two.here.inner().slot().costs[TOKEN].clone();
+    let other = (kept.0.clone(), two.repo.join("other"), kept.2.clone());
+    two.here.inner().slot().costs.insert(TOKEN.into(), other);
+    assert!(!kinds(&two.checks(None)).contains(&("placing", Level::Warn)));
+    two.here.inner().slot().costs.insert(TOKEN.into(), kept);
+
+    // Gone on past it, Codex here lets go of the thread and takes it in
+    // afresh: T gains a's turn, and the revision comes beside it.
+    let (outcome, _) = two.go(None);
+    let ContinueOutcome::Continued(continued) = outcome else {
+        panic!("not continued: {outcome:?}");
+    };
+    assert_eq!(continued.placed.session, CODEX_THREAD);
+    assert_eq!(two.codex.asked(), ["delete", "read"]);
+    assert_eq!(
+        fs::read_to_string(&t_path).unwrap(),
+        t_here + &turn(&here_src)
+    );
+    let revision = fs::read_to_string(
+        two.codex
+            .home
+            .join(format!("sessions/2026/12/01/{revision_name}")),
+    )
+    .unwrap();
+    assert!(
+        revision.contains(&format!("\"cwd\":{here_json}")),
+        "{revision}"
+    );
+    assert!(two.here.inner().slot().costs.is_empty());
+}
+
+#[test]
 fn a_session_another_machine_claimed_first_is_undone_and_names_that_machine() {
     let two = Two::new("continue-moved");
     two.publish(true);
@@ -2405,6 +2551,17 @@ fn checks_and_outcomes_reach_the_window_in_its_own_names() {
     assert_eq!(
         serde_json::to_value(&line).unwrap(),
         json!({ "kind": "cutOff", "at": 1, "workAt": 2, "level": "warn", "text": "went quiet", "id": line.id })
+    );
+    let cost = super::line(
+        Check::Placing {
+            harness: "codex".into(),
+        },
+        Level::Warn,
+        "costs",
+    );
+    assert_eq!(
+        serde_json::to_value(&cost).unwrap(),
+        json!({ "kind": "placing", "harness": "codex", "level": "warn", "text": "costs", "id": cost.id })
     );
     let moved = ContinueOutcome::Moved {
         machine_id: "m".into(),

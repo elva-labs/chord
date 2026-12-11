@@ -812,6 +812,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                     text: Some(text),
                     images,
                     goal: false,
+                    by: None,
                 },
             );
             push(&mut out, now, Event::TurnStarted { messages: vec![id] });
@@ -848,6 +849,7 @@ fn turn_events(turn: &Value, all: &[Value], folder: &Path, last: bool) -> Vec<Sa
                             text: Some(text),
                             images,
                             goal: false,
+                            by: None,
                         },
                     );
                 }
@@ -1054,6 +1056,12 @@ impl AppServer {
                 .map_err(Answer::Gone),
             answer => Err(answer),
         }
+    }
+
+    /// Ends Codex and returns once it has ended, so it changes nothing
+    /// after this.
+    pub(crate) fn end(self) {
+        self.process.end();
     }
 
     fn write(&mut self, line: &str) -> Result<(), String> {

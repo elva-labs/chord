@@ -1,4 +1,5 @@
 import type {
+  By,
   HarnessDescriptor,
   HarnessCaps,
   HarnessId,
@@ -143,6 +144,10 @@ export interface FakeIntegrated {
   holdReady: boolean;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
+  /** The computer the machine names behind what is done while this is
+      set, as another computer's client: on a message's first event and on
+      its withdrawal, on an answer and on an end. */
+  by: By | null;
   /** The page a sign-in to an MCP server hands the window, and the refusal
       it fails with instead, while that is set. */
   serverSignInPage: string;
@@ -1015,6 +1020,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     handed: [],
     holdReady: false,
     compactRefusal: null,
+    by: null,
     serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
     serverSignInRefusal: null,
     forkRefusal: null,
@@ -1720,8 +1726,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           session.ended = true;
           break;
       }
-      remember(session, body, told);
-      const event = { ...body, id } as IntegratedEvent;
+      const named =
+        fake.by !== null &&
+        (body.type === "answered" ||
+          body.type === "ended" ||
+          (body.type === "message" && (body.text !== null || body.state === "withdrawn")))
+          ? { ...body, by: fake.by }
+          : body;
+      remember(session, named, told);
+      const event = { ...named, id } as IntegratedEvent;
       fake.events.push(event);
       for (const handler of handlers) handler(event);
       if (body.type === "turnEnded") afterTurn(id);

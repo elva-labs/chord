@@ -212,7 +212,24 @@ projects, in the order they had and under the names they had, with nothing
 running behind them. Their time and their dot are the ones they had: a quit and a start change neither. The session that was on screen
 starts at once, through the harness's resume command, and each of the others
 starts when it is selected, so bringing a project forward starts none. With
-no session on screen at the quit, none is put there. A session closed by hand
+no session on screen at the quit, none is put there.
+
+A session on this machine that was running when the app quit or stopped
+unexpectedly starts again by itself as the app starts, as Resume would,
+wherever it is: the one on screen first, then the others a few at a time.
+One never prompted has nothing to resume and waits to be selected. A
+conversation says in its thread, under what it said before, that it was
+stopped for the restart, or for the update when the app came back on a
+newer version, with the version. A turn the
+quit cut short ends where it stood, its last steps stopped rather than
+failed, and its row says Stopped for the restart, or for the update, until
+it is opened. A terminal session starts again in its terminal, its row
+saying the same when its turn was cut. Shells are not started again. A row
+that came back from an earlier start and was never started since stays as
+it was, starting when it is selected. Sessions on another machine run on
+there through the restart and are taken up again; see
+[remote](../remote.md). Reloading the window starts nothing again: what
+the app still runs is taken up where it is. A session closed by hand
 before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
@@ -2742,17 +2759,31 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
 
 A check that fails stops Continue here when the agent is not installed
 here, cannot carry the conversation here, or its account is not here; when
 the agent says a conversation of that version cannot be placed here, or
-that something on this machine stops it taking the conversation; when the
-conversation has not reached the account or the project is not open here;
-when the checkout is busy, with a session here in a turn in it or git in
-the middle of something; when there is no commit to go on from; and when
-what Chord keeps of runs left waiting cannot be read. Every other check is
-a warning or a line for your information.
+that something on this machine stops it taking the conversation or what
+placing it here costs; when the conversation has not reached the account
+or the project is not open here; when the checkout is busy, with a session
+here in a turn in it or git in the middle of something; when there is no
+commit to go on from; and when what Chord keeps of runs left waiting
+cannot be read. Every other check is a warning or a line for your
+information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the
