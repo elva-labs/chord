@@ -69,6 +69,10 @@ const CALL_MOST: usize = 64 * 1024;
 /// How long a tool server has to write its whole call.
 const CALL_WITHIN: Duration = Duration::from_secs(5);
 
+/// How often the core looks for a tool server writing more, or closing its
+/// end, while it answers a call.
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+
 /// How many times a tool server opens a core's pipe before it moves on,
 /// where each instance it opens is served by another process.
 #[cfg(windows)]
@@ -433,10 +437,15 @@ pub fn socket_path(home: &Path, core: u32) -> Result<PathBuf, String> {
     Ok(folder.join(name))
 }
 
-/// The pipe the core with process id `core` listens on.
+/// The pipe the core with process id `core` listens on for the secret
+/// calls of the sessions under `home`.
 #[cfg(windows)]
-pub fn pipe_name(core: u32) -> String {
-    format!(r"\\.\pipe\chord-secrets-{core}")
+pub fn pipe_name(home: &Path, core: u32) -> String {
+    use sha2::Digest;
+    let run = crate::home::dir(home).join("run");
+    let digest = sha2::Sha256::digest(run.as_os_str().as_encoded_bytes());
+    let short: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!(r"\\.\pipe\chord-secrets-{core}-{short}")
 }
 
 /// Listens for the secret calls of the sessions this core starts, for as
@@ -466,8 +475,7 @@ pub fn serve(home: &Path, secrets: Arc<Secrets>) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let _ = home;
-        pipe::serve(secrets)
+        pipe::serve(&pipe_name(home, std::process::id()), secrets)
     }
 }
 
@@ -517,12 +525,11 @@ pub fn connect(home: &Path) -> Result<Conn, String> {
         }
         #[cfg(windows)]
         {
-            let _ = home;
             // A pipe can have instances from more than one process, and
             // any free one is opened: one served by another process is
             // passed over and the name tried again before moving on.
             for attempt in 0..PIPE_TRIES {
-                let Some(file) = pipe::open(&pipe_name(pid)) else {
+                let Some(file) = pipe::open(&pipe_name(home, pid)) else {
                     break;
                 };
                 if pipe::served_by(&file) == Some(pid) {
@@ -546,11 +553,71 @@ fn listens_as(stream: &std::os::unix::net::UnixStream, pid: u32) -> bool {
         && crate::daemon::peer_pid(stream).is_ok_and(|peer| peer == pid)
 }
 
+/// What one look at the channel found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    /// This many bytes, read into the buffer.
+    Bytes(usize),
+    /// Nothing within the wait.
+    Nothing,
+    /// The other end closed, or the channel failed.
+    Closed,
+}
+
+/// Reads what the other end has written, waiting at most about `wait` for
+/// it. On Windows a pipe handle is synchronous, and a read pending on it
+/// holds up a write from any other thread until the read ends, so a read
+/// is made only of bytes the pipe already has: it never waits.
+pub fn hear(conn: &Conn, into: &mut [u8], wait: Duration) -> Heard {
+    #[cfg(unix)]
+    {
+        let wait = wait.max(Duration::from_millis(1));
+        if conn.set_read_timeout(Some(wait)).is_err() {
+            return Heard::Closed;
+        }
+        match (&*conn).read(into) {
+            Ok(0) => Heard::Closed,
+            Ok(n) => Heard::Bytes(n),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                Heard::Nothing
+            }
+            Err(_) => Heard::Closed,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let until = Instant::now() + wait;
+        loop {
+            let Some(there) = pipe::available(conn) else {
+                return Heard::Closed;
+            };
+            if there > 0 {
+                let most = into.len().min(there as usize);
+                return match (&*conn).read(&mut into[..most]) {
+                    Ok(0) | Err(_) => Heard::Closed,
+                    Ok(n) => Heard::Bytes(n),
+                };
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Heard::Nothing;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    }
+}
+
 /// Reads one line of at most `most` bytes a byte at a time, so nothing
 /// past it is taken from the channel, all of it before `until`.
-#[cfg(unix)]
 pub(crate) fn read_line(
-    mut conn: &std::os::unix::net::UnixStream,
+    conn: &Conn,
     until: Instant,
     most: usize,
 ) -> Option<zeroize::Zeroizing<Vec<u8>>> {
@@ -558,46 +625,17 @@ pub(crate) fn read_line(
     let mut byte = [0u8; 1];
     loop {
         let left = until.checked_duration_since(Instant::now())?;
-        if left.is_zero() || conn.set_read_timeout(Some(left)).is_err() {
+        if left.is_zero() {
             return None;
         }
-        match conn.read(&mut byte) {
-            Ok(0) => return None,
-            Ok(_) if byte[0] == b'\n' => return Some(line),
-            Ok(_) if line.len() >= most => return None,
-            Ok(_) => line.push(byte[0]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return None,
+        match hear(conn, &mut byte, left) {
+            Heard::Closed => return None,
+            Heard::Nothing => {}
+            Heard::Bytes(_) if byte[0] == b'\n' => return Some(line),
+            Heard::Bytes(_) if line.len() >= most => return None,
+            Heard::Bytes(_) => line.push(byte[0]),
         }
     }
-}
-
-/// Reads one line of at most `most` bytes a byte at a time, all of it
-/// before `until`: a pending read is cancelled then.
-#[cfg(windows)]
-fn read_line(
-    mut conn: &std::fs::File,
-    until: Instant,
-    most: usize,
-) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-    let reading = pipe::Deadline::start(conn, until);
-    let mut line = zeroize::Zeroizing::new(Vec::new());
-    let mut byte = [0u8; 1];
-    let read = loop {
-        if Instant::now() >= until {
-            break None;
-        }
-        match conn.read(&mut byte) {
-            Ok(0) => break None,
-            Ok(_) if byte[0] == b'\n' => break Some(()),
-            Ok(_) if line.len() >= most => break None,
-            Ok(_) => line.push(byte[0]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => break None,
-        }
-    };
-    reading.end();
-    read.map(|()| line)
 }
 
 /// The answer a call gets from a process in no session Chord started.
@@ -621,8 +659,6 @@ fn client(secrets: &Arc<Secrets>, conn: Conn, peer: Option<Peer>) {
             Some(line) => answer(secrets, &conn, &session, &line),
         },
     };
-    #[cfg(unix)]
-    let _ = conn.set_read_timeout(None);
     let mut out = serde_json::to_vec(&answer).unwrap_or_default();
     out.push(b'\n');
     let mut conn = conn;
@@ -641,18 +677,26 @@ fn answer(secrets: &Arc<Secrets>, conn: &Conn, session: &str, line: &[u8]) -> An
             error: Some("Chord could not read the secret call.".to_string()),
         };
     };
-    #[cfg(unix)]
-    let _ = conn.set_read_timeout(None);
     let id = uuid::Uuid::new_v4().to_string();
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Ok(watch) = conn.try_clone() {
-        let (secrets, id) = (Arc::clone(secrets), id.clone());
+        let (secrets, id, answered) = (Arc::clone(secrets), id.clone(), Arc::clone(&answered));
         std::thread::spawn(move || {
             let mut heard = [0u8; 64];
-            let _ = (&watch).read(&mut heard);
-            secrets.cancel(&id);
+            while !answered.load(std::sync::atomic::Ordering::SeqCst) {
+                match hear(&watch, &mut heard, WATCH_EVERY) {
+                    Heard::Nothing => {}
+                    Heard::Bytes(_) | Heard::Closed => {
+                        secrets.cancel(&id);
+                        return;
+                    }
+                }
+            }
         });
     }
-    secrets.call(Some(session), &id, &call)
+    let answer = secrets.call(Some(session), &id, &call);
+    answered.store(true, std::sync::atomic::Ordering::SeqCst);
+    answer
 }
 
 /// Windows' named pipes, which tell the core the process id of the client
@@ -663,8 +707,6 @@ mod pipe {
     use std::sync::Arc;
 
     use std::os::windows::io::AsRawHandle;
-    use std::sync::{Arc as Shared, Mutex};
-    use std::time::Instant;
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
@@ -683,11 +725,10 @@ mod pipe {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
-        GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+        GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows_sys::Win32::System::IO::CancelIoEx;
 
     use super::Peer;
     use crate::secrets::Secrets;
@@ -789,32 +830,23 @@ mod pipe {
             .then_some(pid)
     }
 
-    /// Cancels a read on a pipe still pending at a deadline.
-    pub(super) struct Deadline {
-        reading: Shared<Mutex<bool>>,
-    }
-
-    impl Deadline {
-        pub(super) fn start(file: &std::fs::File, until: Instant) -> Deadline {
-            let reading = Shared::new(Mutex::new(true));
-            let handle = file.as_raw_handle() as usize;
-            let watch = Shared::clone(&reading);
-            std::thread::spawn(move || {
-                std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                let reading = watch.lock().unwrap_or_else(|e| e.into_inner());
-                if *reading {
-                    // SAFETY: the handle stays open while `reading` is
-                    // true, which `end` sets false under this lock before
-                    // the file can be closed.
-                    unsafe { CancelIoEx(handle as HANDLE, std::ptr::null()) };
-                }
-            });
-            Deadline { reading }
-        }
-
-        pub(super) fn end(self) {
-            *self.reading.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        }
+    /// How many bytes the pipe `file` holds to read, without waiting;
+    /// None where the other end has closed or the pipe failed.
+    pub(super) fn available(file: &std::fs::File) -> Option<u32> {
+        let mut there = 0u32;
+        // SAFETY: the handle is an open pipe; no buffer is passed, and
+        // `there` is valid to write.
+        let peeked = unsafe {
+            PeekNamedPipe(
+                file.as_raw_handle() as HANDLE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut there,
+                std::ptr::null_mut(),
+            )
+        };
+        (peeked != 0).then_some(there)
     }
 
     /// A new instance of the pipe `name`, the first of them where `first`,
@@ -843,9 +875,8 @@ mod pipe {
         (handle != INVALID_HANDLE_VALUE).then_some(handle)
     }
 
-    pub(super) fn serve(secrets: Arc<Secrets>) -> Result<(), String> {
-        let text = super::pipe_name(std::process::id());
-        let name = wide(&text);
+    pub(super) fn serve(text: &str, secrets: Arc<Secrets>) -> Result<(), String> {
+        let name = wide(text);
         let own = OwnOnly::new().ok_or_else(|| format!("could not secure the pipe {text}"))?;
         let first =
             instance(&name, true, &own).ok_or_else(|| format!("could not open the pipe {text}"))?;
@@ -901,6 +932,30 @@ mod pipe {
             }
         }
         None
+    }
+}
+
+/// Runs `test` on a thread of its own and fails where it has not come back
+/// within `most`, so a channel that never answers fails its test rather
+/// than hanging the run.
+#[cfg(test)]
+pub(crate) fn within<T: Send + 'static>(
+    most: Duration,
+    test: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (done, came) = std::sync::mpsc::channel();
+    let running = std::thread::spawn(move || {
+        let _ = done.send(test());
+    });
+    match came.recv_timeout(most) {
+        Ok(value) => value,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match running.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => unreachable!("the test sent nothing and did not panic"),
+        },
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the test did not finish within {most:?}")
+        }
     }
 }
 
