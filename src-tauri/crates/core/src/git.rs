@@ -153,32 +153,12 @@ pub fn read_until(
 /// Every entry of the status that is not current, renames found, the files
 /// of untracked folders listed one by one. Git is asked first without
 /// looking into untracked folders, and their files come from the listings
-/// kept of them; with a file gone from the tree as well, git walks them,
-/// since a file moved into one is a rename only git can find.
+/// kept of them. A file moved into one is a rename only git can find by
+/// walking them, so with a file gone from the tree git walks them whole,
+/// once for each set of files gone: the renames it found are kept and
+/// applied again while the same files stay gone.
 fn changed_entries(repo: &Repository) -> Result<Vec<(String, Status)>, String> {
-    let entries = |recurse: bool| -> Result<Vec<(String, Status)>, String> {
-        let mut options = StatusOptions::new();
-        options
-            .include_untracked(true)
-            .recurse_untracked_dirs(recurse)
-            .renames_head_to_index(true)
-            .renames_index_to_workdir(true)
-            .include_ignored(false);
-        let statuses = repo
-            .statuses(Some(&mut options))
-            .map_err(|e| format!("could not read status: {}", e.message()))?;
-        Ok(statuses
-            .iter()
-            .filter(|entry| entry.status() != Status::CURRENT)
-            .filter_map(|entry| {
-                entry
-                    .path()
-                    .ok()
-                    .map(|path| (path.to_string(), entry.status()))
-            })
-            .collect())
-    };
-    let shallow = entries(false)?;
+    let shallow = entries(repo, false)?.0;
     let folders: Vec<&str> = shallow
         .iter()
         .filter(|(path, status)| *status == Status::WT_NEW && is_directory(path))
@@ -187,15 +167,95 @@ fn changed_entries(repo: &Repository) -> Result<Vec<(String, Status)>, String> {
     if folders.is_empty() {
         return Ok(shallow);
     }
-    if shallow.iter().any(|(_, status)| status.is_wt_deleted()) {
-        return entries(true);
-    }
-    let Some(files) = crate::git_untracked::files_under(repo, &folders) else {
-        return entries(true);
+    let mut deleted: Vec<String> = shallow
+        .iter()
+        .filter(|(_, status)| status.is_wt_deleted())
+        .map(|(path, _)| path.clone())
+        .collect();
+    deleted.sort();
+    let workdir = repo.workdir().map(Path::to_path_buf);
+    let walk = || -> Result<Vec<(String, Status)>, String> {
+        let (all, renames) = entries(repo, true)?;
+        if let Some(workdir) = &workdir {
+            if !deleted.is_empty() {
+                crate::git_untracked::keep_renames(workdir, deleted.clone(), renames);
+            }
+        }
+        Ok(all)
+    };
+    let renames = if deleted.is_empty() {
+        Vec::new()
+    } else {
+        match workdir
+            .as_deref()
+            .and_then(|workdir| crate::git_untracked::kept_renames(workdir, &deleted))
+        {
+            Some(renames) => renames,
+            None => return walk(),
+        }
+    };
+    let Some(mut files) = crate::git_untracked::files_under(repo, &folders) else {
+        return walk();
     };
     let mut all: Vec<(String, Status)> = shallow;
+    for (from, to) in &renames {
+        let Some(at) = files.iter().position(|file| file == to) else {
+            return walk();
+        };
+        files.swap_remove(at);
+        let Some(entry) = all.iter_mut().find(|(path, _)| path == from) else {
+            return walk();
+        };
+        entry.1 = (entry.1 - Status::WT_DELETED) | Status::WT_RENAMED;
+    }
     all.extend(files.into_iter().map(|path| (path, Status::WT_NEW)));
     Ok(all)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread had git walk the untracked folders.
+    static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The entries of the status that are not current, renames found, git
+/// looking into untracked folders when `recurse`; and the files renamed in
+/// the tree, from where to where.
+type Entries = (Vec<(String, Status)>, Vec<(String, String)>);
+
+fn entries(repo: &Repository, recurse: bool) -> Result<Entries, String> {
+    #[cfg(test)]
+    if recurse {
+        WALKS.with(|walks| walks.set(walks.get() + 1));
+    }
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(recurse)
+        .renames_head_to_index(true)
+        .renames_index_to_workdir(true)
+        .include_ignored(false);
+    let statuses = repo
+        .statuses(Some(&mut options))
+        .map_err(|e| format!("could not read status: {}", e.message()))?;
+    let mut all = Vec::new();
+    let mut renames = Vec::new();
+    for entry in statuses.iter() {
+        if entry.status() == Status::CURRENT {
+            continue;
+        }
+        let Ok(path) = entry.path() else { continue };
+        if entry.status().is_wt_renamed() {
+            let moved = entry.index_to_workdir().and_then(|delta| {
+                let from = delta.old_file().path()?.to_str()?.to_string();
+                let to = delta.new_file().path()?.to_str()?.to_string();
+                Some((from, to))
+            });
+            renames.extend(moved);
+        }
+        all.push((path.to_string(), entry.status()));
+    }
+    Ok((all, renames))
 }
 
 /// The paths the index holds.
@@ -2696,6 +2756,47 @@ mod tests {
         assert_eq!(paths(&together.status), paths(&status(&dir).unwrap()));
         assert!(together.status.iter().any(|file| file.status == "R"));
         assert_eq!(together.files.unwrap(), list_files(&dir).unwrap());
+    }
+
+    // A file gone from the tree has git walk the untracked folders once
+    // for it, not on every read; a file moved into one stays a rename
+    // while it is there, and is walked for again once it is not.
+    #[test]
+    fn a_file_gone_walks_the_untracked_folders_once() {
+        let dir = repo("gone-once");
+        write(&dir, "moved.txt", &"a line\n".repeat(20));
+        write(&dir, "gone.txt", "one\n");
+        commit(&dir);
+        for n in 0..8 {
+            write(&dir, &format!("v2/f/n{n}.md"), "a\n");
+        }
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        let walks = || WALKS.with(std::cell::Cell::get);
+        let paths = |files: &[ChangedFile]| -> Vec<(String, String)> {
+            files
+                .iter()
+                .map(|file| (file.path.clone(), file.status.clone()))
+                .collect()
+        };
+        let before = walks();
+        let first = status(&dir).unwrap();
+        assert_eq!(walks(), before + 1);
+        assert_eq!(paths(&status(&dir).unwrap()), paths(&first));
+        assert_eq!(walks(), before + 1);
+
+        std::fs::rename(dir.join("moved.txt"), dir.join("v2/f/moved.txt")).unwrap();
+        let walked = status(&dir).unwrap();
+        assert_eq!(walks(), before + 2);
+        assert!(walked.iter().any(|file| file.status == "R"), "{walked:?}");
+        assert_eq!(paths(&status(&dir).unwrap()), paths(&walked));
+        assert_eq!(walks(), before + 2);
+
+        std::fs::remove_file(dir.join("v2/f/moved.txt")).unwrap();
+        let gone = status(&dir).unwrap();
+        assert_eq!(walks(), before + 3);
+        assert!(gone
+            .iter()
+            .any(|file| file.path == "moved.txt" && file.status == "D"));
     }
 
     #[test]

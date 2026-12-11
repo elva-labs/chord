@@ -2672,9 +2672,11 @@ only what changed since the last: the entries added, changed and removed,
 which is nothing at all when the tree did not move.
 
 The files inside a folder git does not track are listed again only in the
-folders whose modification time moved, and only their new entries are
-checked against the ignore rules; a change to any of those rules lists the
-folder whole again. The lines of a new file are counted again only once its
+folders whose modification time moved, or on Linux and macOS their change
+time, and only their new entries are checked against the ignore rules; a
+change to any of those rules lists the folder whole again. A tracked file
+deleted from the tree has git walk those folders whole once, to find a file
+moved into one, and not again while the same files stay deleted. The lines of a new file are counted again only once its
 size or modification time changes. A refresh that a newer one overtakes stops
 counting.
 

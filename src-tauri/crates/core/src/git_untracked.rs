@@ -114,7 +114,13 @@ struct Kept {
     tops: HashMap<String, u64>,
     /// Every folder listed, by its place under the tree.
     folders: HashMap<String, Listing>,
+    /// The files gone from the tree when git last walked it whole, and the
+    /// renames into untracked folders it found for them.
+    renames: Option<(Vec<String>, Renames)>,
 }
+
+/// Files renamed in the tree, from where to where.
+pub(crate) type Renames = Vec<(String, String)>;
 
 /// The trees whose listings are kept; past it the one read longest ago goes.
 const KEPT_TREES: usize = 8;
@@ -127,8 +133,11 @@ static KEPT: Mutex<Vec<(PathBuf, Kept)>> = Mutex::new(Vec::new());
 /// repository has no working tree.
 pub(crate) fn files_under(repo: &Repository, tops: &[&str]) -> Option<Vec<String>> {
     let workdir = repo.workdir()?.to_path_buf();
-    let kept = take(&workdir);
-    let mut fresh = Kept::default();
+    let mut kept = take(&workdir);
+    let mut fresh = Kept {
+        renames: kept.renames.take(),
+        ..Kept::default()
+    };
     let reader = Reader::new(repo, &workdir);
     let mut files = Vec::new();
     let mut cold = Vec::new();
@@ -163,6 +172,23 @@ pub(crate) fn files_under(repo: &Repository, tops: &[&str]) -> Option<Vec<String
     }
     put(workdir, fresh);
     Some(files)
+}
+
+/// The renames git found into untracked folders when the files `deleted`
+/// were last gone from the tree, if they were the same files.
+pub(crate) fn kept_renames(workdir: &Path, deleted: &[String]) -> Option<Renames> {
+    let kept = KEPT.lock().expect("untracked listings lock");
+    let (_, kept) = kept.iter().find(|(tree, _)| tree == workdir)?;
+    let (was, renames) = kept.renames.as_ref()?;
+    (was.as_slice() == deleted).then(|| renames.clone())
+}
+
+/// Keeps the renames git found for the files `deleted` walking the tree
+/// whole.
+pub(crate) fn keep_renames(workdir: &Path, deleted: Vec<String>, renames: Renames) {
+    let mut kept = take(workdir);
+    kept.renames = Some((deleted, renames));
+    put(workdir.to_path_buf(), kept);
 }
 
 fn take(workdir: &Path) -> Kept {
