@@ -870,7 +870,9 @@
           ? "once"
           : fromWorkflow.limit === 2
             ? "twice"
-            : `${fromWorkflow.limit} times`}, so the Reviewer still gets {teamRounds(draft)} looks before you are asked.
+            : `${fromWorkflow.limit} times`}, {fromWorkflow.limit + 1 > MOST_ROUNDS
+          ? `so the Reviewer gets ${teamRounds(draft)} looks, the most, one fewer than before.`
+          : `so the Reviewer still gets ${teamRounds(draft)} looks before you are asked.`}
       </p>
     {/if}
   </div>

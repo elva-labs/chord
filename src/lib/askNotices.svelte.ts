@@ -5,6 +5,7 @@ import { linkOf } from "$lib/integrated.svelte";
 import { tell, titleFor, untell } from "$lib/notify.svelte";
 import { byToken, runningByToken, sessions, type Session } from "$lib/sessions.svelte";
 import { settingsAsk, type Ask as SettingsAsk } from "$lib/settingsTools.svelte";
+import { ordinal } from "$lib/runSteps";
 import { asks, phraseText } from "$lib/thread";
 import { askerName, secrets, type SecretAsk } from "$lib/secrets.svelte";
 import { shown } from "$lib/unseen";
@@ -153,6 +154,11 @@ export function program(command: string): string {
   return first.split("/").filter(Boolean).pop() ?? first;
 }
 
+/** An ordinal with its article: a 6th, an 8th, an 11th. */
+function withArticle(place: string): string {
+  return /^(8|11th|18th)/.test(place) ? `an ${place}` : `a ${place}`;
+}
+
 function fromConduct(ask: ConductAsk): Waiting {
   // The session by the name it would have, not by its prompt, which says
   // more than a notification should.
@@ -160,7 +166,7 @@ function fromConduct(ask: ConductAsk): Waiting {
   const body =
     ask.round !== null
       ? ask.round.gate !== undefined
-        ? `Wants round ${ask.round.limit + 1} of ${ask.round.step} on ${ask.round.name}, past its ${ask.round.gate.rounds}`
+        ? `Wants ${withArticle(ordinal(ask.round.limit + 1))} round of ${ask.round.step} on ${ask.round.name}; the gate allows ${ask.round.gate.rounds}`
         : `Wants another round of ${ask.round.step} on “${ask.round.name}”`
       : typeof given === "string" && given.trim() !== ""
         ? `Wants to start “${given.trim()}”`

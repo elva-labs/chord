@@ -518,3 +518,57 @@ test("refuses a seventeenth team", async ({ page }) => {
   await expect(page.getByTestId("team-problem").first()).toHaveText("The settings hold 16 teams at most.");
   expect((await file(page)).teams).toHaveLength(16);
 });
+
+test("a team a workflow gave says where its rounds came from, only while the file has no teams", async ({ page }) => {
+  const workflow = (name: string, limit: number) => ({
+    name,
+    orchestrator: { agent: "claude-code", model: "opus" },
+    startOnly: false,
+    steps: [
+      { kind: "work", name: "Work", models: [{ agent: "claude-code", model: "sonnet" }], parallel: 1 },
+      {
+        kind: "review",
+        name: "Review",
+        models: [{ agent: "claude-code", model: "opus" }],
+        reviewerApproves: true,
+        orchestratorAgrees: true,
+        backTo: "Work",
+        limit,
+      },
+    ],
+  });
+  const given = (name: string, rounds: number) => ({
+    name,
+    members: [{ agent: "Developer" }, { agent: "Reviewer" }],
+    gates: [{ who: "Reviewer", when: "change" }],
+    rounds,
+  });
+  await installFakeCore(page, {
+    settings: { workflows: { list: [workflow("Careful", 3), workflow("Patient", 10)], default: null, overrides: {} } },
+  });
+  await page.addInitScript(
+    (teams) => ((window as unknown as { __teamsInUse: unknown[] }).__teamsInUse = teams),
+    [given("Careful", 4), given("Patient", 10)],
+  );
+  await page.goto("/");
+  await openAgents(page);
+
+  const from = page.getByTestId("team-rounds-from");
+  await page.locator("[data-team='Careful']").click();
+  await expect(from).toHaveText(
+    "From the workflow Careful: its review could send the work back 3 times, so the Reviewer still gets 4 looks before you are asked.",
+  );
+  await page.getByTestId("team-back").click();
+  await page.locator("[data-team='Patient']").click();
+  await expect(from).toHaveText(
+    "From the workflow Patient: its review could send the work back 10 times, so the Reviewer gets 10 looks, the most, one fewer than before.",
+  );
+
+  // The first save makes the teams the file's own, so the line goes.
+  await page.getByTestId("team-save").click();
+  await expect.poll(async () => (await file(page))?.teams?.length).toBe(2);
+  await page.locator("[data-team='Patient']").click();
+  await expect(page.getByTestId("team-editor")).toBeVisible();
+  await expect(page.getByTestId("team-rounds")).toHaveText("10 rounds");
+  await expect(from).toHaveCount(0);
+});
