@@ -1,4 +1,5 @@
 import { heldHere } from "$lib/movedAway.svelte";
+import { earlierIdChanged } from "$lib/earlier.svelte";
 import { lineBack, lineDelivered, takeLine } from "$lib/continuedLines";
 import { tick } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
@@ -712,6 +713,7 @@ const KEEPS_MODE = /permission mode for the rest of this session$/;
 function identify(session: Session, id: string) {
   if (session.id === id) return;
   const before = session.id;
+  earlierIdChanged(session.key, before, id);
   session.id = id;
   keepToken(session);
   adopt(session.project, id);
@@ -2821,6 +2823,7 @@ export async function resumeWhole(key: string): Promise<boolean> {
   if (session.status === "dormant") {
     askWhole(key);
     session.resumedFrom = went.from;
+    earlierIdChanged(key, session.id, went.from);
     session.id = went.from;
     return true;
   }

@@ -609,9 +609,10 @@ session you are in, else your project, or the selected file. Everything in
 the sessions pane is on that cursor, the order and menu
 buttons on its title row, the field that opens go to and the
 new-session button included, the menus' items walked with the arrows while
-one is open. <kbd>Delete</kbd> closes the project or session under the
-cursor, except a session another session started, which only its own × or
-its starter's board stops. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
+one is open. <kbd>Delete</kbd> closes the project under the cursor, and
+moves the session under it into its project's Earlier fold, as the row's ×
+does; on a chat it closes the chat. A session another session started is
+left alone: only its own × or its starter's board stops it. The menu key, or <kbd>Shift</kbd><kbd>F10</kbd>,
 opens the menu of the session under the cursor, as a right click on its row
 does.
 

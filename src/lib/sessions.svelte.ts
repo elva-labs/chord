@@ -46,6 +46,7 @@ import { persist } from "$lib/persist";
 import { backstopFor, backstopsOn, compactFigure } from "$lib/compactAt.svelte";
 import { switches } from "$lib/switches.svelte";
 import { identifiedZoom } from "$lib/zoom.svelte";
+import { earlierIdChanged, earlierRowGone } from "$lib/earlier.svelte";
 import {
   HARNESSES,
   capsOf,
@@ -2130,6 +2131,7 @@ export function identified(
 ) {
   const session = sessions.all.find((candidate) => candidate.ptyId === ptyId);
   if (session === undefined) return;
+  earlierIdChanged(session.key, session.id, sessionId);
   session.id = sessionId;
   keepToken(session);
   identifiedZoom(session.key, sessionId);
@@ -2608,6 +2610,7 @@ export function putUnder(key: string, workflow: Workflow | null, alone: HarnessI
 export function leaveRun(session: Session) {
   const id = session.id;
   session.id = null;
+  earlierIdChanged(session.key, id, null);
   if (id === null) return;
   if (sessions.tokens[id] !== undefined) {
     delete sessions.tokens[id];
@@ -3260,6 +3263,7 @@ export function started(
   runUp(key);
   if (!quiet) changed(session);
   if (sessionId !== null) {
+    earlierIdChanged(key, session.id, sessionId);
     session.id = sessionId;
     // A run in the mode kept for the conversation holds that record until
     // it ends.
@@ -3557,6 +3561,7 @@ export async function resumeWholeTerminal(key: string, from: string): Promise<bo
     if (row === null) return;
     wholeNext(key);
     row.resumedFrom = from;
+    earlierIdChanged(key, row.id, from);
     row.id = from;
     row.prompt = null;
     row.ptyId = null;
@@ -3760,6 +3765,7 @@ export function close(key: string, keepShells = false, pruned = false) {
 
   // The browser tabs opened for the session go with the row.
   void closeOwner({ kind: "session", key });
+  earlierRowGone(key);
 
   const at = sessions.all.indexOf(session);
   sessions.all.splice(at, 1);
