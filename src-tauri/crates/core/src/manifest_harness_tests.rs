@@ -54,12 +54,16 @@ fn ctx<'a>(project: &'a Path, env: &'a HashMap<String, String>, start: &'a Start
     }
 }
 
+/// The arguments the program is given. On Windows the program is a `.cmd`
+/// run as `<interpreter> /c <script> <arguments>`, so the three leading
+/// entries are the interpreter's own.
 fn args(surface: Surface) -> Vec<String> {
     let Surface::Pty(command) = surface;
+    let lead = if cfg!(windows) { 3 } else { 1 };
     command
         .get_argv()
         .iter()
-        .skip(1)
+        .skip(lead)
         .map(|arg| arg.to_string_lossy().to_string())
         .collect()
 }
@@ -515,6 +519,7 @@ fn a_program_that_is_another_one_is_never_started() {
         session: None,
         token: None,
         resume: false,
+        fork: None,
         model: None,
         mode: None,
         effort: None,
