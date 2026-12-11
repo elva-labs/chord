@@ -6,30 +6,75 @@
 //! two states, because re-running `git status` is cheap and being right is
 //! worth more than being clever.
 //!
+//! What git ignores, and what happens inside a repository nested in the
+//! tree, never refreshes the pane. Where the system's watcher costs one
+//! watch per folder, as inotify does on Linux, those folders are not watched
+//! at all: the tree is watched folder by folder, up to a share of the
+//! system's limit, and the folders past it are polled. Where one watch
+//! covers a tree of any size, as FSEvents on macOS does, the tree is watched
+//! whole and the events from those folders are dismissed by their path.
+//!
 //! The files the viewer shows as they are on disk are watched too, wherever
 //! they are: a document presented from a scratchpad, a picture in an ignored
 //! directory. A change to one of them is news of its own, since the tree
 //! watcher ignores or never sees it, and the viewer reads the file again.
 
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use git2::Repository;
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::event::ModifyKind;
+use notify::{
+    Config, Event, EventKind, PollWatcher, RecommendedWatcher, RecursiveMode, Watcher as _,
+};
 
 use crate::events::Sink;
 
+/// How long a burst waits for the tree to go quiet, and how long at most.
+/// A burst that never stops, a build writing into an unignored folder say,
+/// still reaches the pane: after `most` the refresh goes out whether or not
+/// the tree has gone quiet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pace {
+    quiet: Duration,
+    most: Duration,
+}
+
 /// A save is several syscalls, and an agent editing a file is several saves.
 /// Waiting for the noise to stop turns a burst into one refresh.
-const DEBOUNCE: Duration = Duration::from_millis(150);
+const CALM: Pace = Pace {
+    quiet: Duration::from_millis(150),
+    most: Duration::from_secs(1),
+};
 
-/// A burst that never stops (a build writing into an unignored target
-/// directory, say) still has to reach the pane. After this long the refresh
-/// goes out whether or not the tree has gone quiet.
-const MAX_WAIT: Duration = Duration::from_secs(1);
+/// The pace of a burst of more than `FLOOD` changes that can show in the
+/// status, such as an agent writing a folder of thousands of files, and of
+/// every burst after one that ran into its `most`. Each refresh reads the
+/// whole folder, so fewer of them keep the window free.
+const FLOODED: Pace = Pace {
+    quiet: Duration::from_millis(500),
+    most: Duration::from_secs(4),
+};
+
+const FLOOD: usize = 256;
+
+/// The share of the system's limit on watches a tree may take one folder at
+/// a time. The limit is shared by every program the user runs.
+const WATCH_SHARE: usize = 4;
+
+/// The limit assumed when the system does not say: the kernel's default.
+const WATCH_LIMIT: usize = 8192;
+
+/// How often the folders past the budget are looked at.
+const POLL_EVERY: Duration = Duration::from_secs(3);
+
+/// The most folders remembered as covered or not; past it they are
+/// forgotten and asked about again.
+const KNOWN_FOLDERS: usize = 100_000;
 
 pub const GIT_CHANGED: &str = "git_changed";
 /// A file the viewer shows changed on disk. The payload is the paths that
@@ -47,9 +92,7 @@ struct Active {
     root: PathBuf,
     /// The hook's file, once it has joined the watch.
     extra: Option<PathBuf>,
-    /// The directories of the shown files outside the tree, watched flat.
-    dirs: HashSet<PathBuf>,
-    watcher: RecommendedWatcher,
+    registry: Arc<Mutex<Registry>>,
     stop: Arc<Stop>,
 }
 
@@ -60,6 +103,52 @@ impl Default for Watchers {
             shown: Arc::new(Shown::default()),
         }
     }
+}
+
+/// How a tree is put to the system's watcher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    /// One recursive watch on the root.
+    Whole,
+    /// One watch per folder, none in a folder whose changes cannot show.
+    PerFolder,
+}
+
+/// The mode and bounds a watch runs with.
+#[derive(Clone, Copy, Debug)]
+struct Tuning {
+    mode: Mode,
+    /// The most folders watched one by one.
+    budget: usize,
+    poll_every: Duration,
+}
+
+impl Tuning {
+    /// inotify costs a watch per folder; FSEvents and ReadDirectoryChangesW
+    /// cost the same for a tree of any size.
+    fn for_system() -> Self {
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            Self {
+                mode: Mode::PerFolder,
+                budget: watch_limit().unwrap_or(WATCH_LIMIT) / WATCH_SHARE,
+                poll_every: POLL_EVERY,
+            }
+        } else {
+            Self {
+                mode: Mode::Whole,
+                budget: usize::MAX,
+                poll_every: POLL_EVERY,
+            }
+        }
+    }
+}
+
+fn watch_limit() -> Option<usize> {
+    std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The files the viewer shows, as the window gave them and resolved, since
@@ -156,7 +245,8 @@ impl Stop {
 /// directory churns constantly during any git operation, and watching it whole
 /// is how a watcher feeds itself. The exceptions are the few files that mean
 /// the status genuinely changed without a worktree file moving, which is what
-/// a commit or a `git add` looks like from out here.
+/// a commit or a `git add` looks like from out here, and the repository's own
+/// list of ignored paths.
 pub fn is_interesting(path: &Path) -> bool {
     if !inside_git(path) {
         return true;
@@ -168,7 +258,10 @@ pub fn is_interesting(path: &Path) -> bool {
     if name.ends_with(".lock") {
         return false;
     }
-    matches!(name.as_str(), "index" | "HEAD" | "MERGE_HEAD" | "ORIG_HEAD")
+    matches!(
+        name.as_str(),
+        "index" | "HEAD" | "MERGE_HEAD" | "ORIG_HEAD" | "exclude"
+    )
 }
 
 fn inside_git(path: &Path) -> bool {
@@ -193,6 +286,40 @@ fn admin_dir(root: &Path) -> Option<PathBuf> {
     Some(git)
 }
 
+/// The directories outside the tree whose files say what the tree ignores
+/// or what its status is: a linked worktree's own directory under the main
+/// repository, and the main repository's `info`, which holds `exclude`.
+fn outside_git_dirs(root: &Path) -> Vec<PathBuf> {
+    let Some(admin) = admin_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs = vec![admin];
+    if let Ok(repo) = Repository::open(root) {
+        let info = repo.commondir().join("info");
+        if info.is_dir() && !real(&info).starts_with(real(root)) {
+            dirs.push(info);
+        }
+    }
+    dirs
+}
+
+/// The file of ignored paths every repository of the user shares: the one
+/// `core.excludesFile` names, or git's default under the config home.
+fn global_excludes(root: &Path) -> Option<PathBuf> {
+    let named = Repository::open(root)
+        .ok()
+        .and_then(|repo| repo.config().ok())
+        .and_then(|config| config.get_path("core.excludesFile").ok());
+    let path = named.or_else(|| {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| crate::api::home_directory().map(|home| home.join(".config")))?;
+        Some(config.join("git").join("ignore"))
+    })?;
+    path.is_file().then_some(path)
+}
+
 fn real(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -205,6 +332,16 @@ pub fn watch(
     watchers: &Watchers,
     root: PathBuf,
     also: Option<PathBuf>,
+) -> Result<(), String> {
+    watch_with(sink, watchers, root, also, Tuning::for_system())
+}
+
+fn watch_with(
+    sink: Arc<dyn Sink>,
+    watchers: &Watchers,
+    root: PathBuf,
+    also: Option<PathBuf>,
+    tuning: Tuning,
 ) -> Result<(), String> {
     let mut current = watchers.current.lock().expect("watchers lock");
 
@@ -223,80 +360,81 @@ pub fn watch(
     }
 
     let (sender, receiver) = channel::<notify::Result<Event>>();
-    let mut watcher = notify::recommended_watcher(move |event| {
-        // A closed receiver means this watcher has been replaced.
-        let _ = sender.send(event);
+    let mut watcher = notify::recommended_watcher({
+        let sender = sender.clone();
+        move |event| {
+            // A closed receiver means this watcher has been replaced.
+            let _ = sender.send(event);
+        }
     })
     .map_err(|e| format!("could not start watching: {e}"))?;
 
+    let recursive = match tuning.mode {
+        Mode::Whole => RecursiveMode::Recursive,
+        Mode::PerFolder => RecursiveMode::NonRecursive,
+    };
     watcher
-        .watch(&root, RecursiveMode::Recursive)
+        .watch(&root, recursive)
         .map_err(|e| format!("could not watch {}: {e}", root.display()))?;
 
     // Best effort: a tree whose index cannot be watched still follows every
     // edit, and only a commit made inside it waits for the next one.
-    if let Some(admin) = admin_dir(&root) {
-        let _ = watcher.watch(&admin, RecursiveMode::Recursive);
+    for dir in outside_git_dirs(&root) {
+        let _ = watcher.watch(&dir, RecursiveMode::NonRecursive);
     }
+    let global = global_excludes(&root);
+    if let Some(file) = &global {
+        let _ = watcher.watch(file, RecursiveMode::NonRecursive);
+    }
+
+    let mut registry = Registry::new(root.clone(), watcher, sender, tuning);
+    registry.global = global.clone();
+    if tuning.mode == Mode::PerFolder {
+        registry.folders.insert(root.clone());
+    }
+    let shown = watchers.shown.given.lock().expect("shown lock").clone();
+    registry.attach_shown(&watchers.shown, &shown);
+    let registry = Arc::new(Mutex::new(registry));
 
     let stop = Arc::new(Stop::default());
     std::thread::spawn({
         let stop = Arc::clone(&stop);
         let root = root.clone();
         let shown = Arc::clone(&watchers.shown);
-        move || debounce(sink, receiver, root, stop, shown)
+        let registry = Arc::clone(&registry);
+        move || {
+            let ignored = Ignored::for_root(&root, global);
+            debounce(sink, receiver, root, stop, shown, registry, ignored)
+        }
     });
 
     let mut active = Active {
         root,
         extra: None,
-        dirs: HashSet::new(),
-        watcher,
+        registry,
         stop,
     };
     attach_extra(&mut active, also);
-    let shown = watchers.shown.given.lock().expect("shown lock").clone();
-    attach_shown(&mut active, &watchers.shown, &shown);
     *current = Some(active);
     Ok(())
 }
 
 /// Watches the files the viewer shows, replacing the set each time; an
-/// empty set, which is a viewer showing none, stops it. A file under the
-/// tree is already seen by the watcher on it; one outside is watched
-/// through its directory, flat, so an editor that saves by writing a new
-/// file and renaming it over the old is seen too. A change to any of them
-/// is `SHOWN_CHANGED`, whatever the tree watcher makes of it.
+/// empty set, which is a viewer showing none, stops it. A file the tree's
+/// watches already see needs nothing more; any other is watched through its
+/// directory, flat, so an editor that saves by writing a new file and
+/// renaming it over the old is seen too. A change to any of them is
+/// `SHOWN_CHANGED`, whatever the tree watcher makes of it.
 pub fn watch_shown(watchers: &Watchers, files: &[PathBuf]) {
     watchers.shown.set(files);
-    let mut current = watchers.current.lock().expect("watchers lock");
-    if let Some(active) = current.as_mut() {
-        attach_shown(active, &watchers.shown, files);
+    let current = watchers.current.lock().expect("watchers lock");
+    if let Some(active) = current.as_ref() {
+        active
+            .registry
+            .lock()
+            .expect("registry lock")
+            .attach_shown(&watchers.shown, files);
     }
-}
-
-/// The directories to watch for the shown files: each file's, when it is
-/// outside the tree and there to be watched.
-fn shown_dirs(root: &Path, files: &[PathBuf]) -> HashSet<PathBuf> {
-    let root = real(root);
-    files
-        .iter()
-        .filter_map(|file| file.parent())
-        .filter(|dir| dir.is_dir() && !real(dir).starts_with(&root))
-        .map(Path::to_path_buf)
-        .collect()
-}
-
-fn attach_shown(active: &mut Active, shown: &Shown, files: &[PathBuf]) {
-    let wanted = shown_dirs(&active.root, files);
-    for gone in active.dirs.difference(&wanted) {
-        let _ = active.watcher.unwatch(gone);
-    }
-    for new in wanted.difference(&active.dirs) {
-        let _ = active.watcher.watch(new, RecursiveMode::NonRecursive);
-    }
-    shown.set_outside(&wanted);
-    active.dirs = wanted;
 }
 
 /// Absent until the hook has been installed, which is not an error: the
@@ -306,7 +444,8 @@ fn attach_extra(active: &mut Active, also: Option<PathBuf>) {
     if active.extra.as_ref() == Some(&extra) || !extra.exists() {
         return;
     }
-    if active
+    let mut registry = active.registry.lock().expect("registry lock");
+    if registry
         .watcher
         .watch(&extra, RecursiveMode::NonRecursive)
         .is_ok()
@@ -322,6 +461,278 @@ pub fn unwatch(watchers: &Watchers) {
     }
 }
 
+/// The system's watches on one tree.
+struct Registry {
+    root: PathBuf,
+    mode: Mode,
+    watcher: RecommendedWatcher,
+    /// The tree's folders watched one by one, when it is watched per folder.
+    folders: HashSet<PathBuf>,
+    /// The most folders watched one by one; past it they are polled.
+    budget: usize,
+    /// The folders past the budget, and what polls them.
+    polled: HashSet<PathBuf>,
+    poller: Option<PollWatcher>,
+    poll_every: Duration,
+    sender: Sender<notify::Result<Event>>,
+    /// The directories watched for the shown files.
+    dirs: HashSet<PathBuf>,
+    global: Option<PathBuf>,
+    /// Set when the watches may no longer match the tree: the system lost
+    /// events, or a folder appeared that was not seen being made.
+    stale: bool,
+}
+
+impl Registry {
+    fn new(
+        root: PathBuf,
+        watcher: RecommendedWatcher,
+        sender: Sender<notify::Result<Event>>,
+        tuning: Tuning,
+    ) -> Self {
+        Self {
+            root,
+            mode: tuning.mode,
+            watcher,
+            folders: HashSet::new(),
+            budget: tuning.budget,
+            polled: HashSet::new(),
+            poller: None,
+            poll_every: tuning.poll_every,
+            sender,
+            dirs: HashSet::new(),
+            global: None,
+            stale: false,
+        }
+    }
+
+    /// Brings the folders watched in line with the tree: every folder whose
+    /// changes can show, breadth first so a tree past the budget has its
+    /// upper folders watched and its deepest polled.
+    fn sync(&mut self, ignored: &Ignored) {
+        self.stale = false;
+        if self.mode != Mode::PerFolder {
+            return;
+        }
+        let wanted = folders(ignored, &self.root);
+        let set: HashSet<&PathBuf> = wanted.iter().collect();
+        let gone: Vec<PathBuf> = self
+            .folders
+            .iter()
+            .chain(self.polled.iter())
+            .filter(|dir| !set.contains(dir))
+            .cloned()
+            .collect();
+        for dir in gone {
+            self.forget(&dir);
+        }
+        for dir in &wanted {
+            self.add(dir);
+        }
+    }
+
+    fn add(&mut self, dir: &Path) {
+        if self.folders.contains(dir) || self.polled.contains(dir) {
+            return;
+        }
+        if self.folders.len() < self.budget {
+            if self.dirs.contains(dir) {
+                self.folders.insert(dir.to_path_buf());
+                return;
+            }
+            match self.watcher.watch(dir, RecursiveMode::NonRecursive) {
+                Ok(()) => {
+                    self.folders.insert(dir.to_path_buf());
+                    return;
+                }
+                Err(error) if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) => {
+                    eprintln!(
+                        "watch: the system's limit on watches was reached at {} folders of {}",
+                        self.folders.len(),
+                        self.root.display()
+                    );
+                    self.budget = self.folders.len();
+                }
+                // Gone since it was seen, or not readable: nothing to watch.
+                Err(_) => return,
+            }
+        }
+        self.poll(dir);
+    }
+
+    fn poll(&mut self, dir: &Path) {
+        if self.poller.is_none() {
+            let sender = self.sender.clone();
+            let config = Config::default().with_poll_interval(self.poll_every);
+            match PollWatcher::new(move |event| drop(sender.send(event)), config) {
+                Ok(poller) => {
+                    eprintln!(
+                        "watch: {} has more folders than the {} watched one by one; \
+                         the rest are looked at every {:?}",
+                        self.root.display(),
+                        self.budget,
+                        self.poll_every
+                    );
+                    self.poller = Some(poller);
+                }
+                Err(error) => {
+                    eprintln!("watch: could not poll {}: {error}", dir.display());
+                    return;
+                }
+            }
+        }
+        if let Some(poller) = self.poller.as_mut() {
+            if poller.watch(dir, RecursiveMode::NonRecursive).is_ok() {
+                self.polled.insert(dir.to_path_buf());
+            }
+        }
+    }
+
+    fn forget(&mut self, dir: &Path) {
+        if self.folders.remove(dir) && !self.dirs.contains(dir) {
+            let _ = self.watcher.unwatch(dir);
+        }
+        if self.polled.remove(dir) {
+            if let Some(poller) = self.poller.as_mut() {
+                let _ = poller.unwatch(dir);
+            }
+        }
+    }
+
+    /// Follows the folders an event made, moved or removed, so the watches
+    /// keep matching the tree as it changes.
+    fn follow(&mut self, event: &notify::Result<Event>, ignored: &Ignored) {
+        let Ok(event) = event else {
+            self.stale = true;
+            return;
+        };
+        if event.need_rescan() {
+            self.stale = true;
+        }
+        if self.mode != Mode::PerFolder {
+            return;
+        }
+        let made = matches!(
+            event.kind,
+            EventKind::Create(_)
+                | EventKind::Modify(ModifyKind::Name(_))
+                | EventKind::Any
+                | EventKind::Other
+        );
+        let gone = matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) | EventKind::Any
+        );
+        for path in &event.paths {
+            if self.global.as_ref() == Some(path) {
+                // A watch on a file follows the file it was put on, which a
+                // save by rename replaces.
+                let _ = self.watcher.unwatch(path);
+                let _ = self.watcher.watch(path, RecursiveMode::NonRecursive);
+                continue;
+            }
+            if gone && (self.folders.contains(path) || self.polled.contains(path)) && !path.exists()
+            {
+                ignored.forget(path);
+                let under: Vec<PathBuf> = self
+                    .folders
+                    .iter()
+                    .chain(self.polled.iter())
+                    .filter(|dir| dir.starts_with(path))
+                    .cloned()
+                    .collect();
+                for dir in under {
+                    self.forget(&dir);
+                }
+            }
+            if made
+                && !self.folders.contains(path)
+                && !self.polled.contains(path)
+                && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+                && path.starts_with(&self.root)
+                && !inside_git(path.strip_prefix(&self.root).unwrap_or(path))
+                && !ignored.dir_covered(path)
+            {
+                for dir in folders(ignored, path) {
+                    self.add(&dir);
+                }
+            }
+        }
+    }
+
+    /// Watches the directories of the shown files the tree's watches do
+    /// not see, flat, and lets go of the ones no longer needed.
+    fn attach_shown(&mut self, shown: &Shown, files: &[PathBuf]) {
+        let root = real(&self.root);
+        let wanted: HashSet<PathBuf> = files
+            .iter()
+            .filter_map(|file| file.parent())
+            .filter(|dir| dir.is_dir())
+            .filter(|dir| {
+                let resolved = real(dir);
+                !resolved.starts_with(&root)
+                    || (self.mode == Mode::PerFolder
+                        && !self.folders.contains(*dir)
+                        && !self.folders.contains(&resolved))
+            })
+            .map(Path::to_path_buf)
+            .collect();
+        for gone in self.dirs.difference(&wanted) {
+            if !self.folders.contains(gone) {
+                let _ = self.watcher.unwatch(gone);
+            }
+        }
+        for new in wanted.difference(&self.dirs) {
+            if !self.folders.contains(new) {
+                let _ = self.watcher.watch(new, RecursiveMode::NonRecursive);
+            }
+        }
+        let outside: HashSet<PathBuf> = wanted
+            .iter()
+            .filter(|dir| !real(dir).starts_with(&root))
+            .cloned()
+            .collect();
+        shown.set_outside(&outside);
+        self.dirs = wanted;
+    }
+}
+
+/// The folders from `start` down worth a watch of their own, breadth first:
+/// none inside a folder whose changes cannot show in the status, and of the
+/// repository's own directory only itself and `info`, where the files that
+/// matter are.
+fn folders(ignored: &Ignored, start: &Path) -> Vec<PathBuf> {
+    let git = ignored.root.join(".git");
+    let mut found = Vec::new();
+    let mut queue = VecDeque::from([start.to_path_buf()]);
+    while let Some(dir) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        found.push(dir);
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let path = entry.path();
+            if entry.file_name() == ".git" {
+                if path == git {
+                    found.push(path.clone());
+                    let info = path.join("info");
+                    if info.is_dir() {
+                        found.push(info);
+                    }
+                }
+                continue;
+            }
+            if !ignored.dir_covered(&path) {
+                queue.push_back(path);
+            }
+        }
+    }
+    found
+}
+
 /// One event per burst to the pane, and one more naming the shown files
 /// a burst touched, when it touched any. The shown files come down the
 /// same channel as the tree and are told apart by path.
@@ -331,8 +742,16 @@ fn debounce(
     root: PathBuf,
     stop: Arc<Stop>,
     shown: Arc<Shown>,
+    registry: Arc<Mutex<Registry>>,
+    ignored: Ignored,
 ) {
-    let ignored = Ignored::for_root(&root);
+    let resync = |files: &[PathBuf]| {
+        let mut registry = registry.lock().expect("registry lock");
+        registry.sync(&ignored);
+        registry.attach_shown(&shown, files);
+    };
+    resync(&shown.given.lock().expect("shown lock").clone());
+    let mut flooded = false;
     loop {
         // Block until something happens, then wait for the burst to finish.
         let Ok(first) = receiver.recv() else { return };
@@ -343,25 +762,39 @@ fn debounce(
         let tree = |event: &notify::Result<Event>| {
             interesting(event) && !ignored.covers(event) && !shown.only_outside(event)
         };
-        let every = |event: &notify::Result<Event>| ignored.heed(event);
-        let Some((worth_it, hits)) = gather(&first, &receiver, tree, every, &shown) else {
+        let every = |event: &notify::Result<Event>| {
+            ignored.heed(event);
+            registry
+                .lock()
+                .expect("registry lock")
+                .follow(event, &ignored);
+            ignored.news(event) && !shown.only_outside(event)
+        };
+        let Some(burst) = gather(&first, &receiver, flooded, tree, every, &shown) else {
             return;
         };
+        flooded = burst.flooded;
 
         if stop.stopped() {
             return;
         }
-        if worth_it {
+        let stale = registry.lock().expect("registry lock").stale;
+        if ignored.moved.take() || stale {
+            resync(&shown.given.lock().expect("shown lock").clone());
+        }
+        if burst.worth_it {
             sink.emit(
                 GIT_CHANGED,
                 serde_json::Value::String(root.to_string_lossy().to_string()),
             );
         }
-        if !hits.is_empty() {
+        if !burst.hits.is_empty() {
             sink.emit(
                 SHOWN_CHANGED,
                 serde_json::Value::Array(
-                    hits.iter()
+                    burst
+                        .hits
+                        .iter()
                         .map(|path| serde_json::Value::String(path.to_string_lossy().to_string()))
                         .collect(),
                 ),
@@ -370,38 +803,69 @@ fn debounce(
     }
 }
 
-/// Waits out the burst `first` opened: whether any event in it is worth a
-/// refresh, by `tree`, and the shown files it touched. `tree` is asked only
-/// until one event is worth it, since a build in a nested repository sends
-/// thousands; `every` sees each event before it. None when the watcher is
-/// gone.
+/// What a burst came to.
+struct Burst {
+    /// Whether any event in it is worth a refresh.
+    worth_it: bool,
+    /// The shown files it touched.
+    hits: Vec<PathBuf>,
+    /// Whether it was still running when it was cut off, which makes the
+    /// burst after it flooded.
+    flooded: bool,
+}
+
+/// Waits out the burst `first` opened, at the calm pace or, when `flooded`,
+/// the flooded one, which a burst also takes once it holds more than
+/// `FLOOD` events `every` calls news. A burst cut off by its pace's `most`
+/// is flooded for the next. `every` sees each event; `tree`, which
+/// asks git, is asked only until one event is worth it, since a build in a
+/// nested repository sends thousands. None when the watcher is gone.
 fn gather(
     first: &notify::Result<Event>,
     receiver: &Receiver<notify::Result<Event>>,
+    flooded: bool,
     tree: impl Fn(&notify::Result<Event>) -> bool,
-    every: impl Fn(&notify::Result<Event>),
+    mut every: impl FnMut(&notify::Result<Event>) -> bool,
     shown: &Shown,
-) -> Option<(bool, Vec<PathBuf>)> {
-    let started = std::time::Instant::now();
-    every(first);
-    let mut worth_it = tree(first);
-    let mut hits: Vec<PathBuf> = shown.hits(first);
-    while started.elapsed() < MAX_WAIT {
-        match receiver.recv_timeout(DEBOUNCE) {
-            Ok(event) => {
-                every(&event);
-                worth_it = worth_it || tree(&event);
-                for hit in shown.hits(&event) {
-                    if !hits.contains(&hit) {
-                        hits.push(hit);
-                    }
-                }
+) -> Option<Burst> {
+    let started = Instant::now();
+    let mut pace = if flooded { FLOODED } else { CALM };
+    let mut news = 0usize;
+    let mut worth_it = false;
+    let mut hits: Vec<PathBuf> = Vec::new();
+    let mut take = |event: &notify::Result<Event>| {
+        if every(event) {
+            news += 1;
+        }
+        worth_it = worth_it || tree(event);
+        for hit in shown.hits(event) {
+            if !hits.contains(&hit) {
+                hits.push(hit);
             }
-            Err(RecvTimeoutError::Timeout) => break,
+        }
+        news
+    };
+    let mut seen = take(first);
+    let capped = loop {
+        if seen > FLOOD {
+            pace = FLOODED;
+        }
+        let left = pace.most.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break true;
+        }
+        let wait = pace.quiet.min(left);
+        match receiver.recv_timeout(wait) {
+            Ok(event) => seen = take(&event),
+            Err(RecvTimeoutError::Timeout) => break wait < pace.quiet,
             Err(RecvTimeoutError::Disconnected) => return None,
         }
-    }
-    Some((worth_it, hits))
+    };
+    Some(Burst {
+        worth_it,
+        hits,
+        flooded: capped,
+    })
 }
 
 /// Asks git whether a path is ignored, so a build writing into `target/` does
@@ -409,38 +873,61 @@ fn gather(
 /// once per watch rather than per event, because the answer for a path does
 /// not change often and the events come in bursts.
 ///
-/// The ignored folders found so far are kept, so the thousands of events a
-/// build writes into one are dismissed by their path without asking git
-/// again. A change to a `.gitignore` forgets them.
+/// Each folder asked about is remembered as covered or not, so the
+/// thousands of events a build writes into one are dismissed by their path
+/// without asking git again. A change to a `.gitignore`, to the
+/// repository's `info/exclude` or to the global excludes file forgets them,
+/// as does a repository made or removed in the tree.
 struct Ignored {
     root: PathBuf,
     repo: Option<Repository>,
-    folders: std::cell::RefCell<HashSet<PathBuf>>,
+    /// The global excludes file, when there is one.
+    global: Option<PathBuf>,
+    /// Folders by their place under the root, and whether they are covered.
+    folders: RefCell<HashMap<PathBuf, bool>>,
+    /// Set when what is covered may have changed since it was last taken.
+    moved: Cell<bool>,
 }
 
 impl Ignored {
-    fn for_root(root: &Path) -> Self {
-        Self::with(root, Repository::open(root).ok())
+    fn for_root(root: &Path, global: Option<PathBuf>) -> Self {
+        let mut ignored = Self::with(root, Repository::open(root).ok());
+        ignored.global = global;
+        ignored
     }
 
     fn with(root: &Path, repo: Option<Repository>) -> Self {
         Self {
             root: root.to_path_buf(),
             repo,
-            folders: std::cell::RefCell::new(HashSet::new()),
+            global: None,
+            folders: RefCell::new(HashMap::new()),
+            moved: Cell::new(false),
         }
     }
 
-    /// Forgets the ignored folders when the event touches a `.gitignore`,
-    /// which can change which folders are.
+    /// Forgets the folders when the event touches a file of ignore rules,
+    /// or a repository's directory, either of which can change which
+    /// folders are covered.
     fn heed(&self, event: &notify::Result<Event>) {
         let Ok(event) = event else { return };
-        if event
-            .paths
-            .iter()
-            .any(|path| path.file_name().is_some_and(|name| name == ".gitignore"))
-        {
+        if event.paths.iter().any(|path| self.rules(path)) {
             self.folders.borrow_mut().clear();
+            self.moved.set(true);
+        }
+    }
+
+    fn rules(&self, path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name == ".gitignore" || name == ".git")
+            || (path.ends_with("info/exclude") && inside_git(path))
+            || self.global.as_deref() == Some(path)
+    }
+
+    /// Forgets what is known of a folder that is gone.
+    fn forget(&self, path: &Path) {
+        if let Ok(relative) = path.strip_prefix(&self.root) {
+            self.folders.borrow_mut().remove(relative);
         }
     }
 
@@ -459,68 +946,94 @@ impl Ignored {
             })
     }
 
+    /// Whether an event may change what status shows, judged by the folders
+    /// its paths are in alone, which are remembered as it goes. It is asked
+    /// of every event of a burst, so it never asks git about a single file.
+    fn news(&self, event: &notify::Result<Event>) -> bool {
+        if !interesting(event) {
+            return false;
+        }
+        let Ok(event) = event else { return false };
+        let Some(repo) = self.repo.as_ref() else {
+            return true;
+        };
+        event.need_rescan()
+            || event.paths.iter().any(|path| {
+                let Ok(relative) = path.strip_prefix(&self.root) else {
+                    return true;
+                };
+                inside_git(relative)
+                    || relative
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .is_none_or(|parent| !self.folder_covered(repo, parent))
+            })
+    }
+
     /// Git counts everything under `.git` as ignored, but `is_interesting`
     /// has already chosen which of those matter. Of those, only the index
     /// and HEAD of another worktree are covered: they are that worktree's
     /// status, not this one's.
+    fn covers_path(&self, repo: &Repository, relative: &Path) -> bool {
+        if inside_git(relative) {
+            return relative.starts_with(".git/worktrees");
+        }
+        if relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .is_some_and(|parent| self.folder_covered(repo, parent))
+        {
+            return true;
+        }
+        repo.status_should_ignore(relative).unwrap_or(false)
+    }
+
+    /// Whether the folder at `path`, anywhere, is covered.
+    fn dir_covered(&self, path: &Path) -> bool {
+        let Some(repo) = self.repo.as_ref() else {
+            return false;
+        };
+        path.strip_prefix(&self.root).is_ok_and(|relative| {
+            !relative.as_os_str().is_empty() && self.folder_covered(repo, relative)
+        })
+    }
+
+    /// Whether nothing in the folder `relative` can change what status
+    /// shows: it is ignored, inside an ignored folder, or a repository of
+    /// its own.
     ///
     /// A repository nested in the tree, a linked worktree or a clone that
     /// is not a submodule, shows in status as one untracked folder whatever
     /// happens inside it, so nothing inside it is a change here. A folder
     /// the project tracks files in is the exception: git still reports
     /// those, whatever repository has landed in it since.
-    fn covers_path(&self, repo: &Repository, relative: &Path) -> bool {
-        if inside_git(relative) {
-            return relative.starts_with(".git/worktrees");
+    ///
+    /// A folder that is not on disk is answered without being remembered,
+    /// since what git makes of it depends on whether it is a folder.
+    fn folder_covered(&self, repo: &Repository, relative: &Path) -> bool {
+        if let Some(&known) = self.folders.borrow().get(relative) {
+            return known;
         }
-        if self.in_ignored_folder(relative) {
-            return true;
+        let covered = relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .is_some_and(|parent| self.folder_covered(repo, parent))
+            || repo.status_should_ignore(relative).unwrap_or(false)
+            || self.nested_repository(repo, relative);
+        if self.root.join(relative).is_dir() {
+            let mut folders = self.folders.borrow_mut();
+            if folders.len() >= KNOWN_FOLDERS {
+                folders.clear();
+            }
+            folders.insert(relative.to_path_buf(), covered);
         }
-        if self.nested_repository(repo, relative) {
-            return true;
-        }
-        if !repo.status_should_ignore(relative).unwrap_or(false) {
-            return false;
-        }
-        self.keep_ignored_folder(repo, relative);
-        true
-    }
-
-    fn in_ignored_folder(&self, relative: &Path) -> bool {
-        let folders = self.folders.borrow();
-        !folders.is_empty()
-            && relative
-                .ancestors()
-                .skip(1)
-                .any(|dir| folders.contains(dir))
-    }
-
-    /// Keeps the outermost ignored folder an ignored path is in, if any.
-    fn keep_ignored_folder(&self, repo: &Repository, relative: &Path) {
-        let mut outer: Vec<&Path> = relative
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| !dir.as_os_str().is_empty())
-            .collect();
-        outer.reverse();
-        if let Some(folder) = outer
-            .into_iter()
-            .find(|dir| repo.status_should_ignore(dir).unwrap_or(false))
-        {
-            self.folders.borrow_mut().insert(folder.to_path_buf());
-        }
+        covered
     }
 
     fn nested_repository(&self, repo: &Repository, relative: &Path) -> bool {
-        relative
-            .ancestors()
-            .skip(1)
-            .take_while(|dir| !dir.as_os_str().is_empty())
-            .find(|dir| self.root.join(dir).join(".git").exists())
-            .is_some_and(|dir| {
-                dir.to_str().is_some_and(|name| {
-                    !tracked_under(repo, name) && repo.find_submodule(name).is_err()
-                })
+        self.root.join(relative).join(".git").exists()
+            && relative.to_str().is_some_and(|name| {
+                !tracked_under(repo, name) && repo.find_submodule(name).is_err()
             })
     }
 }
@@ -538,9 +1051,14 @@ fn tracked_under(repo: &Repository, name: &str) -> bool {
     index.find_prefix(prefix.as_str()).is_ok()
 }
 
+/// Whether an event may be worth a refresh by its paths alone. Events the
+/// system lost are: what they were is not known.
 fn interesting(event: &notify::Result<Event>) -> bool {
     match event {
-        Ok(event) => !accessed(event) && event.paths.iter().any(|path| is_interesting(path)),
+        Ok(event) => {
+            !accessed(event)
+                && (event.need_rescan() || event.paths.iter().any(|path| is_interesting(path)))
+        }
         Err(_) => false,
     }
 }
@@ -577,6 +1095,7 @@ mod tests {
         assert!(is_interesting(Path::new("/repo/.git/index")));
         assert!(is_interesting(Path::new("/repo/.git/HEAD")));
         assert!(is_interesting(Path::new("/repo/.git/MERGE_HEAD")));
+        assert!(is_interesting(Path::new("/repo/.git/info/exclude")));
     }
 
     #[test]
@@ -639,7 +1158,7 @@ mod tests {
     #[test]
     fn a_burst_entirely_inside_ignored_paths_is_covered() {
         let dir = repo_with_ignore("ignored");
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         assert!(ignored.covers(&event(&[dir.join("target/debug/app")])));
         assert!(!ignored.covers(&event(&[dir.join("src/main.rs")])));
         assert!(!ignored.covers(&event(&[dir.join("target/x"), dir.join("src/main.rs")])));
@@ -652,11 +1171,14 @@ mod tests {
     fn an_ignored_folder_is_known_by_its_path_until_a_gitignore_changes() {
         let dir = repo_with_ignore("ignored-folder");
         std::fs::create_dir_all(dir.join("target/debug/deps")).unwrap();
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         assert!(ignored.covers(&event(&[dir.join("target/debug/deps/one.o")])));
-        assert!(ignored.folders.borrow().contains(Path::new("target")));
-        assert!(ignored.in_ignored_folder(Path::new("target/release/two.o")));
-        assert!(!ignored.in_ignored_folder(Path::new("src/main.rs")));
+        assert_eq!(
+            ignored.folders.borrow().get(Path::new("target")),
+            Some(&true)
+        );
+        assert!(ignored.dir_covered(&dir.join("target/release")));
+        assert!(!ignored.dir_covered(&dir.join("src")));
 
         // The folder is no longer ignored once the rule goes, and is seen.
         std::fs::write(dir.join(".gitignore"), "").unwrap();
@@ -670,7 +1192,7 @@ mod tests {
     #[test]
     fn a_commit_is_never_covered() {
         let dir = repo_with_ignore("commit");
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         assert!(!ignored.covers(&event(&[dir.join(".git/index")])));
         assert!(!ignored.covers(&event(&[dir.join(".git/HEAD"), dir.join("target/x")])));
     }
@@ -736,7 +1258,7 @@ mod tests {
     #[test]
     fn work_inside_a_nested_repository_is_covered() {
         let (dir, tree) = repo_with_worktree("nested");
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         assert!(ignored.covers(&event(&[tree.join("a.txt")])));
         assert!(ignored.covers(&event(&[tree.join("src/deep/new.png")])));
         assert!(ignored.covers(&event(&[dir.join(".git/worktrees/feature/index")])));
@@ -752,7 +1274,7 @@ mod tests {
     #[test]
     fn a_deleted_nested_repository_is_not_covered() {
         let (dir, tree) = repo_with_worktree("nested-gone");
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         std::fs::remove_dir_all(&tree).unwrap();
         assert!(!ignored.covers(&event(&[tree.join("a.txt")])));
         assert!(!ignored.covers(&event(std::slice::from_ref(&tree))));
@@ -763,7 +1285,7 @@ mod tests {
     #[test]
     fn a_tracked_folder_holding_a_repository_is_not_covered() {
         let (dir, _) = repo_with_worktree("nested-tracked");
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         let vendored = dir.join("v");
         std::fs::create_dir_all(&vendored).unwrap();
         std::fs::write(vendored.join("a.txt"), "one\n").unwrap();
@@ -793,17 +1315,19 @@ mod tests {
             asked.set(asked.get() + 1);
             true
         };
-        let (worth_it, hits) = gather(
+        let burst = gather(
             &event(&[PathBuf::from("/repo/first")]),
             &receiver,
+            false,
             tree,
-            |_| {},
+            |_| true,
             &shown,
         )
         .expect("the watcher is still there");
-        assert!(worth_it);
+        assert!(burst.worth_it);
         assert_eq!(asked.get(), 1);
-        assert_eq!(hits, vec![PathBuf::from("/repo/4")]);
+        assert_eq!(burst.hits, vec![PathBuf::from("/repo/4")]);
+        assert!(!burst.flooded);
         drop(sender);
     }
 
@@ -819,7 +1343,7 @@ mod tests {
             .open()
             .unwrap();
         assert!(dir.join("m/.git").is_file());
-        let ignored = Ignored::for_root(&dir);
+        let ignored = Ignored::for_root(&dir, None);
         assert!(!ignored.covers(&event(&[dir.join("m/a.txt")])));
     }
 
@@ -830,22 +1354,54 @@ mod tests {
         assert_eq!(admin_dir(&dir), None);
     }
 
-    // A shown file under the tree is already seen by the watcher on it; one
-    // outside is watched through its directory, when the directory exists.
+    /// A registry on `root` in `mode`, its watcher's events dropped.
+    fn registry(root: &Path, mode: Mode, budget: usize) -> Registry {
+        let (sender, _) = channel();
+        let watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let tuning = Tuning {
+            mode,
+            budget,
+            poll_every: Duration::from_millis(100),
+        };
+        let mut registry = Registry::new(root.to_path_buf(), watcher, sender, tuning);
+        if mode == Mode::PerFolder {
+            registry.folders.insert(root.to_path_buf());
+        }
+        registry
+    }
+
+    // A shown file the tree's watches see needs nothing more; any other is
+    // watched through its directory, when the directory exists. Watched
+    // whole, that is every file under the tree; folder by folder, not one
+    // in an ignored folder.
     #[test]
-    fn shown_files_are_watched_by_directory_outside_the_tree_only() {
+    fn shown_files_are_watched_by_directory_where_the_tree_watch_misses_them() {
         let dir = repo_with_ignore("shown-dirs");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
         let elsewhere = Scratch::new("watch-shown-elsewhere");
-        let dirs = shown_dirs(
-            &dir,
-            &[
-                dir.join("docs/a.md"),
-                dir.join("target/b.md"),
-                elsewhere.join("c.md"),
-                PathBuf::from("/nowhere/at/all/d.md"),
-            ],
+        let files = [
+            dir.join("docs/a.md"),
+            dir.join("target/b.md"),
+            elsewhere.join("c.md"),
+            PathBuf::from("/nowhere/at/all/d.md"),
+        ];
+        let shown = Shown::default();
+        let mut whole = registry(&dir, Mode::Whole, usize::MAX);
+        whole.attach_shown(&shown, &files);
+        assert_eq!(whole.dirs, HashSet::from([elsewhere.to_path_buf()]));
+
+        let mut each = registry(&dir, Mode::PerFolder, usize::MAX);
+        each.sync(&Ignored::for_root(&dir, None));
+        each.attach_shown(&shown, &files);
+        assert_eq!(
+            each.dirs,
+            HashSet::from([elsewhere.to_path_buf(), dir.join("target")])
         );
-        assert_eq!(dirs, HashSet::from([elsewhere.to_path_buf()]));
+        // Only the directory outside the tree is not the tree moving.
+        assert!(shown.only_outside(&event(&[elsewhere.join("c.md")])));
+        assert!(!shown.only_outside(&event(&[dir.join("target/b.md")])));
     }
 
     use crate::events::testing::Recorder;
@@ -974,7 +1530,14 @@ mod tests {
         // A viewer showing nothing has nothing outside the tree watched.
         watch_shown(&watchers, &[]);
         let current = watchers.current.lock().unwrap();
-        assert!(current.as_ref().unwrap().dirs.is_empty());
+        assert!(current
+            .as_ref()
+            .unwrap()
+            .registry
+            .lock()
+            .unwrap()
+            .dirs
+            .is_empty());
         drop(current);
 
         // And the system agrees, where a watch ends at once: with only
@@ -997,6 +1560,297 @@ mod tests {
             );
         }
         unwatch(&watchers);
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(Instant::now() < deadline, "never {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn per_folder(budget: usize) -> Tuning {
+        Tuning {
+            mode: Mode::PerFolder,
+            budget,
+            poll_every: Duration::from_millis(100),
+        }
+    }
+
+    fn folders_of(watchers: &Watchers) -> HashSet<PathBuf> {
+        let current = watchers.current.lock().unwrap();
+        let registry = current.as_ref().unwrap().registry.lock().unwrap();
+        registry.folders.clone()
+    }
+
+    fn refreshed(recorder: &Recorder) -> bool {
+        recorder
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == GIT_CHANGED)
+    }
+
+    // Folder by folder, an ignored folder, a nested repository and the
+    // repository's objects take no watch at all, so node_modules or target
+    // cost nothing against the system's limit.
+    #[test]
+    fn a_tree_watched_per_folder_skips_what_cannot_show() {
+        let (dir, tree) = repo_with_worktree("per-folder-skips");
+        let dir = real(&dir);
+        std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+        for folder in ["src/deep", "target/debug/deps", "empty"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        std::fs::create_dir_all(tree.join("inside")).unwrap();
+        let mut registry = registry(&dir, Mode::PerFolder, usize::MAX);
+        registry.sync(&Ignored::for_root(&dir, None));
+        let watched: HashSet<PathBuf> = registry
+            .folders
+            .iter()
+            .map(|path| path.strip_prefix(&dir).unwrap().to_path_buf())
+            .collect();
+        let expected: HashSet<PathBuf> = [
+            "",
+            ".git",
+            ".git/info",
+            ".claude",
+            ".claude/worktrees",
+            "src",
+            "src/deep",
+            "empty",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(watched, expected);
+        assert!(registry.polled.is_empty());
+    }
+
+    // A folder made in the tree is watched as it appears, deep ones with
+    // it, and one made in an ignored folder is not; a folder removed is
+    // let go.
+    #[test]
+    fn a_tree_watched_per_folder_follows_its_folders() {
+        let dir = repo_with_ignore("per-folder-follows");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
+        let watchers = Watchers::default();
+        watch_with(sink, &watchers, dir.clone(), None, per_folder(usize::MAX)).unwrap();
+        until("watched src", || {
+            folders_of(&watchers).contains(&dir.join("src"))
+        });
+
+        std::fs::create_dir_all(dir.join("target/release")).unwrap();
+        std::fs::create_dir_all(dir.join("src/new/deep")).unwrap();
+        until("watched the new folders", || {
+            folders_of(&watchers).contains(&dir.join("src/new/deep"))
+        });
+        let watched = folders_of(&watchers);
+        assert!(!watched.contains(&dir.join("target")));
+        assert!(!watched.contains(&dir.join("target/release")));
+
+        recorder.events.lock().unwrap().clear();
+        std::fs::write(dir.join("src/new/deep/a.txt"), "a").unwrap();
+        until("refreshed for a file in a new folder", || {
+            refreshed(&recorder)
+        });
+
+        std::fs::remove_dir_all(dir.join("src/new")).unwrap();
+        until("let go of the removed folders", || {
+            let watched = folders_of(&watchers);
+            !watched.contains(&dir.join("src/new")) && !watched.contains(&dir.join("src/new/deep"))
+        });
+        unwatch(&watchers);
+    }
+
+    // Past the budget, the deepest folders are polled instead, and a write
+    // in one still refreshes the pane.
+    #[test]
+    fn folders_past_the_budget_are_polled() {
+        let dir = repo_with_ignore("per-folder-budget");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn Sink> = Arc::clone(&recorder) as Arc<dyn Sink>;
+        let watchers = Watchers::default();
+        watch_with(sink, &watchers, dir.clone(), None, per_folder(3)).unwrap();
+        let polled = || {
+            let current = watchers.current.lock().unwrap();
+            let registry = current.as_ref().unwrap().registry.lock().unwrap();
+            registry.polled.clone()
+        };
+        until("polled the deepest folder", || {
+            polled().contains(&dir.join("a/b"))
+        });
+        let watched = folders_of(&watchers);
+        assert_eq!(watched.len(), 3, "{watched:?}");
+        assert!(watched.contains(&dir) && watched.contains(&dir.join(".git")));
+        assert!(!watched.contains(&dir.join("a/b")));
+
+        recorder.events.lock().unwrap().clear();
+        std::fs::write(dir.join("a/b/new.txt"), "new").unwrap();
+        until("refreshed for a file in a polled folder", || {
+            refreshed(&recorder)
+        });
+        unwatch(&watchers);
+    }
+
+    // The repository's own exclude list and the global one change what is
+    // ignored as a .gitignore does: the folders known are forgotten, and
+    // a folder ignored no more is watched again.
+    #[test]
+    fn every_list_of_ignored_paths_forgets_the_folders() {
+        let dir = repo_with_ignore("rules");
+        let dir = real(&dir);
+        std::fs::write(dir.join(".gitignore"), "").unwrap();
+        std::fs::write(dir.join(".git/info/exclude"), "build/\n").unwrap();
+        std::fs::create_dir_all(dir.join("build/out")).unwrap();
+        let global = dir.join("global-ignore");
+        let ignored = Ignored::for_root(&dir, Some(global.clone()));
+        let mut registry = registry(&dir, Mode::PerFolder, usize::MAX);
+        registry.sync(&ignored);
+        assert!(!registry.folders.contains(&dir.join("build")));
+        assert_eq!(
+            ignored.folders.borrow().get(Path::new("build")),
+            Some(&true)
+        );
+
+        std::fs::write(dir.join(".git/info/exclude"), "").unwrap();
+        ignored.heed(&event(&[dir.join(".git/info/exclude")]));
+        assert!(ignored.moved.take());
+        assert!(ignored.folders.borrow().is_empty());
+        registry.sync(&ignored);
+        assert!(registry.folders.contains(&dir.join("build/out")));
+
+        ignored.folder_covered(ignored.repo.as_ref().unwrap(), Path::new("build"));
+        ignored.heed(&event(std::slice::from_ref(&global)));
+        assert!(ignored.moved.take());
+        assert!(ignored.folders.borrow().is_empty());
+
+        // A change to the exclude list is itself worth a refresh.
+        assert!(interesting(&event(&[dir.join(".git/info/exclude")])));
+    }
+
+    // The folders of every event in a burst are learned, not only those
+    // before the first worth a refresh, so the next burst into them is
+    // dismissed by path.
+    #[test]
+    fn a_burst_learns_the_ignored_folders_of_every_event() {
+        let dir = repo_with_ignore("learns");
+        let dir = real(&dir);
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let ignored = Ignored::for_root(&dir, None);
+        let (sender, receiver) = channel::<notify::Result<Event>>();
+        sender.send(event(&[dir.join("target/debug/app")])).unwrap();
+        let burst = gather(
+            &event(&[dir.join("src/main.rs")]),
+            &receiver,
+            false,
+            |event| !ignored.covers(event),
+            |event| ignored.news(event),
+            &Shown::default(),
+        )
+        .unwrap();
+        assert!(burst.worth_it);
+        assert_eq!(
+            ignored.folders.borrow().get(Path::new("target/debug")),
+            Some(&true)
+        );
+        assert!(!ignored.news(&event(&[dir.join("target/debug/other")])));
+        assert!(ignored.news(&event(&[dir.join("src/lib.rs")])));
+        drop(sender);
+    }
+
+    fn noise(n: usize) -> notify::Result<Event> {
+        event(&[PathBuf::from(format!("/repo/flood/{n}"))])
+    }
+
+    // A burst of more changes than a flood waits longer to settle, and
+    // gives one refresh once it does.
+    #[test]
+    fn a_flooded_burst_waits_longer_to_settle() {
+        let (sender, receiver) = channel::<notify::Result<Event>>();
+        for n in 0..=FLOOD {
+            sender.send(noise(n)).unwrap();
+        }
+        let started = Instant::now();
+        let burst = gather(
+            &noise(0),
+            &receiver,
+            false,
+            |_| true,
+            |_| true,
+            &Shown::default(),
+        )
+        .unwrap();
+        assert!(started.elapsed() >= FLOODED.quiet);
+        assert!(burst.worth_it);
+        // It settled, so the next burst starts calm.
+        assert!(!burst.flooded);
+        drop(sender);
+    }
+
+    // A stream that never settles still refreshes now and then; the burst
+    // after one cut off waits at the flooded pace, and is cut off in turn.
+    #[test]
+    fn a_stream_that_never_settles_is_cut_off() {
+        let (sender, receiver) = channel::<notify::Result<Event>>();
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let done = Arc::clone(&done);
+            move || {
+                let mut n = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    if sender.send(noise(n)).is_err() {
+                        return;
+                    }
+                    n += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        let calm = gather(
+            &noise(0),
+            &receiver,
+            false,
+            |_| true,
+            |_| true,
+            &Shown::default(),
+        )
+        .unwrap();
+        assert!(calm.flooded);
+        let started = Instant::now();
+        let flooded = gather(
+            &noise(0),
+            &receiver,
+            true,
+            |_| true,
+            |_| true,
+            &Shown::default(),
+        )
+        .unwrap();
+        let took = started.elapsed();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(took >= FLOODED.most, "{took:?}");
+        assert!(flooded.flooded && flooded.worth_it);
+    }
+
+    // Events the system lost are worth a refresh: what they were is not
+    // known.
+    #[test]
+    fn lost_events_are_worth_a_refresh() {
+        let lost = Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan));
+        assert!(interesting(&lost));
+        let ignored = Ignored::with(Path::new("/repo"), None);
+        assert!(!ignored.covers(&lost));
     }
 
     #[test]
