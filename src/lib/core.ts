@@ -1525,6 +1525,10 @@ export interface ShowRequest {
   /** The token of the session the agent runs as, when its environment
       named one; from a plugin, the agent's own id for the session. */
   session: string | null;
+  /** The checkout or worktree the file is in, which the viewer reads it
+      from: another session's worktree as well as the agent's own. Absent
+      from a plugin, and for a file in no repository. */
+  root?: string | null;
 }
 
 /** A file whose diff the agent asked to open, absolute, with a note. */
@@ -1533,6 +1537,11 @@ export interface DiffRequest {
   note: string | null;
   cwd: string;
   session: string | null;
+  /** The checkout or worktree the file is in, as for a show request. */
+  root?: string | null;
+  /** The commit or range `from..to` whose change to the file to show, in
+      place of its uncommitted changes. */
+  commit?: string | null;
 }
 
 /** A command the agent asked to have typed into a new terminal. */
@@ -2190,7 +2199,10 @@ export interface ReviewTargets {
     branch's merge base with the head against the working tree and index,
     as `git diff <merge base>` reads them, or one commit's own, against its
     first parent. */
-export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
+export type GitRange =
+  | { type: "base"; branch: string }
+  | { type: "commit"; sha: string }
+  | { type: "between"; from: string; to: string };
 
 export interface ChangedFile {
   path: string;
