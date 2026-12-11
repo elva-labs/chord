@@ -1,0 +1,10 @@
+# Run with `cargo nextest run --workspace --profile ci`.
+[profile.ci]
+# A failure does not hide the others, and a test that fails is fixed, never re-run.
+fail-fast = false
+retries = 0
+
+# The slowest legitimate test takes about 45 s on a loaded laptop and a few
+# times that on Windows runners. A test past one period is marked SLOW in the
+# log; one past four periods is killed and named.
+slow-timeout = { period = "90s", terminate-after = 4 }

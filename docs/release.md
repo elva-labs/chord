@@ -5,7 +5,10 @@
 Every push and pull request runs the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
 screenshot of the window kept as an artifact, and the core's format, lint
-and tests on Linux, Windows and macOS. The driver tier on Windows takes far
+and tests on Linux, Windows and macOS. The core's tests run under
+cargo-nextest, each test in its own process with a time limit, so a test
+that hangs is killed and named in the log and a failure does not hide the
+others. The driver tier on Windows takes far
 longer, so it runs before every release, where a failure stops the build,
 or on request from the Actions tab. Every push to main
 also checks that the organisation's signing secrets reach this repository,
