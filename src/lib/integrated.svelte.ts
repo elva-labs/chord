@@ -1885,6 +1885,12 @@ export function updateLine(key: string, text: string) {
   links.get(key)?.conversation.lineAtEnd(text);
 }
 
+/** A quiet line in a conversation's thread under what it said before:
+    why it stopped before this run took it up again. */
+export function lineUnderEarlier(key: string, text: string) {
+  linkFor(key).conversation.lineUnderEarlier(text);
+}
+
 /** A session ended on its machine while the window was away from it. */
 export function endedAway(key: string) {
   const link = links.get(key);

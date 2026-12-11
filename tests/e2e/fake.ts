@@ -1330,6 +1330,10 @@ export async function installFakeCore(
       let continueProgress: ((progress: unknown) => void) | null = null;
       // Attempts cancelled before their run was asked for.
       const continueCancelledAhead = new Set<string>();
+      // This run of the app, which a reload of the window keeps, as the
+      // core's process goes on under it, and a new page does not.
+      const fakeRun = sessionStorage.getItem("fake.run") ?? `run-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem("fake.run", fakeRun);
       // The runs that wait on the user, kept in the session's storage so a
       // reload reads them back as the core reads its state folder.
       const continueWaiting = (): Array<Record<string, unknown> & { token: string }> => {
@@ -1553,6 +1557,7 @@ export async function installFakeCore(
           arch: "arm64",
           commit: "abcd1234",
           osVersion: "27.2",
+          run: fakeRun,
         }),
         pickProject: async () => null,
         // What the file picker hands back: what a test put in `__picked`,
@@ -3436,6 +3441,10 @@ export async function installFakeCore(
         },
         leaveHeard: async (generation: number) => {
           leave.heard = Math.max(leave.heard, generation);
+        },
+        onAppEnding: async (handler: () => void) => {
+          (window as unknown as { __appEnding?: () => void }).__appEnding = handler;
+          return () => {};
         },
         leaveConfirmed: async (kind: string) => {
           leave.allowed = true;

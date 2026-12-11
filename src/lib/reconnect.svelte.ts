@@ -15,7 +15,9 @@
  * which side needs updating, with no line under its projects. A machine the
  * user asked to restart for an update says Restarting while it is away,
  * and once it is back each conversation that ran there is taken up again
- * on the new build, and what ended says it stopped for the update.
+ * on the new build, and what ended says it stopped for the update. The
+ * conversations here that ran as Chord quit say the same of the restart
+ * once they are taken up again.
  */
 
 import { core, type IdleStopped, type RemoteState } from "$lib/core";
@@ -26,6 +28,7 @@ import {
   endedAway,
   handleOf,
   keptHandle,
+  lineUnderEarlier,
   readAgain,
   resume,
   retakeConversations,
@@ -56,8 +59,9 @@ export type Standing =
     }
   | { state: "disconnected" };
 
-/** Why a session's row ended while its machine was away from the window. */
-export type Away = { why: "away" } | { why: "idle"; limit: number } | { why: "update" };
+/** Why a session's row ended while its machine was away from the window,
+    or, for `restart`, why a row here stopped as Chord restarted. */
+export type Away = { why: "away" } | { why: "idle"; limit: number } | { why: "update" } | { why: "restart" };
 
 export const reconnect = $state({
   /** By `user@host`. */
@@ -254,6 +258,7 @@ export function awayNote(key: string): string | null {
   const away = reconnect.away[key];
   if (away === undefined) return null;
   if (away.why === "update") return "Stopped for the update";
+  if (away.why === "restart") return "Stopped for the restart";
   return away.why === "away" ? "Ended while disconnected" : `Stopped after ${hours(away.limit)} idle`;
 }
 
@@ -262,7 +267,7 @@ export function awayNote(key: string): string | null {
 export function awayFoot(key: string, path: string): string | null {
   const away = reconnect.away[key];
   const host = hostOf(path);
-  if (away === undefined || host === null) return null;
+  if (away === undefined || host === null || away.why === "restart") return null;
   const name = machineName(host);
   if (away.why === "update") return `Stopped on ${name} for the update.`;
   return away.why === "away"
@@ -646,9 +651,20 @@ function takeUpAfterRestart(host: string, restarted: { to: string; busy: string[
   }
 }
 
-/** A row that stopped for an update says so until it is opened. */
+/** A row that stopped for an update, or for a restart of Chord here, says
+    so until it is opened. */
 export function updateNote(key: string): string | null {
-  return reconnect.away[key]?.why === "update" ? "Stopped for the update" : null;
+  const why = reconnect.away[key]?.why;
+  return why === "update" ? "Stopped for the update" : why === "restart" ? "Stopped for the restart" : null;
+}
+
+/** A conversation here that ran as Chord quit, taken up again as it
+    starts: the line in its thread says why it stopped, and a row whose
+    turn was cut short says so until it is opened. `to` is the version
+    Chord came back on when it changed. */
+export function stoppedForRestart(key: string, to: string | null, cut: boolean, conversation: boolean) {
+  if (conversation) lineUnderEarlier(key, to === null ? "Stopped for the restart" : `Stopped for the update · restarted with Chord ${to}`);
+  if (cut) reconnect.away[key] = to === null ? { why: "restart" } : { why: "update" };
 }
 
 /** A shell that closed for an update says so where it was. */
@@ -737,7 +753,8 @@ export async function followReconnect(): Promise<() => void> {
       const key = shown?.key ?? null;
       if (key === shownBefore) return;
       shownBefore = key;
-      if (shown === null || reconnect.away[shown.key]?.why !== "update") return;
+      const why = shown === null ? undefined : reconnect.away[shown.key]?.why;
+      if (shown === null || (why !== "update" && why !== "restart")) return;
       if (shown.status === "running" || shown.status === "starting") delete reconnect.away[shown.key];
     });
   });

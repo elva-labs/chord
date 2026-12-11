@@ -400,6 +400,11 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onConductAsking: async () => () => {},
         controlsCentre: async () => {},
         onOpenRequested: async () => () => {},
+        onAppEnding: async () => () => {},
+        remoteDaemons: async () => [],
+        onRemoteDaemon: async () => () => {},
+        remoteRestart: async () => {},
+        remoteRetire: async () => true,
         remoteRetry: async () => {},
         remoteStopSessions: async () => {},
         // The account hears of the window's sessions and of the ones that

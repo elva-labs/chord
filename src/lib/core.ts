@@ -359,6 +359,8 @@ export interface AboutInfo {
   commit: string | null;
   /** The system's version, as `27.2`, when it can be read. */
   osVersion: string | null;
+  /** This run of the app, the same for every call until it quits. */
+  run: string;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -4684,6 +4686,8 @@ export interface Core {
   leaveHeard(generation: number): Promise<void>;
   /** The user's answer: close the window, or quit, after all. */
   leaveConfirmed(kind: "window" | "quit"): Promise<void>;
+  /** The app begins to end with sessions running, which it stops next. */
+  onAppEnding(handler: () => void): Promise<() => void>;
   /** An item of the app's own File menu was chosen, by its action. */
   onMenuAction(handler: (action: string) => void): Promise<() => void>;
   /** The chord table, for the menu items that do what an action does to
@@ -5380,6 +5384,9 @@ const tauriCore: Core = {
   },
   leaveHeard: (generation) => invoke("leave_heard", { generation }),
   leaveConfirmed: (kind) => invoke("leave_confirmed", { kind }),
+  async onAppEnding(handler) {
+    return listen("app_ending", () => handler());
+  },
   async onMenuAction(handler) {
     return listen<string>("menu_action", (event) => handler(event.payload));
   },
@@ -5456,7 +5463,7 @@ const detachedCore: Core = {
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
   },
   async pickProject() {
     return null;
@@ -6146,6 +6153,9 @@ const detachedCore: Core = {
   },
   async leaveHeard() {},
   async leaveConfirmed() {},
+  async onAppEnding() {
+    return () => {};
+  },
   async onMenuAction() {
     return () => {};
   },
