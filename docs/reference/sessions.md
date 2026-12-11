@@ -2651,18 +2651,21 @@ project's.
 
 Once a folder is known to be ignored, the writes into it, a build's
 thousands among them, are passed over by their path alone, until a
-`.gitignore`, the repository's `info/exclude` or the global excludes file
-changes. On Linux, where each watched folder takes one of a limited number
-of system watches, ignored folders and other repositories are not watched at
-all. A tree with more folders than a quarter of that limit has its deepest
-folders looked at every few seconds instead, and says so in the log. On macOS
-and Windows one watch covers the whole tree.
+`.gitignore` outside an ignored folder, the repository's `info/exclude` or
+the global excludes file changes. A folder that holds files the project
+tracks is never passed over, whatever rule ignores it. On Linux, where each
+watched folder takes one of a limited number of system watches, ignored
+folders and the inside of other repositories are not watched at all. A tree
+with more folders than a quarter of that limit has its deepest folders
+looked at every few seconds instead, less often the more of them there are,
+and the log says how many and how often. On macOS and Windows one watch
+covers the whole tree.
 
 A save is several writes, so the pane refreshes once a burst of them has
 been quiet for a moment, and at least once a second while it goes on. A
-burst of hundreds of changes, such as an agent writing a folder of thousands
-of files, waits longer to settle, and refreshes every few seconds while it
-goes on.
+burst of hundreds of writes, such as an agent writing a folder of thousands
+of files or an editor saving one file over and over, waits longer to settle,
+and refreshes every few seconds while it goes on.
 
 Each refresh reads the whole status and listing again, but sends the pane
 only what changed since the last: the entries added, changed and removed,
