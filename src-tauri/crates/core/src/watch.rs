@@ -2385,7 +2385,10 @@ mod tests {
     }
 
     // A folder renamed is watched under its new name, its folders with
-    // it, and let go of under the old.
+    // it, and let go of under the old. Windows refuses to rename a folder
+    // while a folder inside it is open, and it watches a tree whole, so the
+    // folder-by-folder watch this exercises never runs there.
+    #[cfg(not(windows))]
     #[test]
     fn a_renamed_folder_is_watched_where_it_went() {
         let dir = repo_with_ignore("per-folder-rename");
@@ -2647,13 +2650,22 @@ mod tests {
             ..per_folder(usize::MAX)
         };
         watch_with(sink, &watchers, dir.clone(), None, whole).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        // FSEvents reports what happened in the tree in the moments before
+        // the watch began, the config written above among it. That is news
+        // of the tree, not of the home directory, so let it settle and be
+        // forgotten before the writes this test is about.
+        std::thread::sleep(CALM.most + Duration::from_millis(500));
+        recorder.events.lock().unwrap().clear();
         for n in 0..5 {
             std::fs::write(home.join(".zsh_history"), format!("{n}\n")).unwrap();
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(CALM.most + Duration::from_millis(500));
-        assert!(!refreshed(&recorder));
+        assert!(
+            !refreshed(&recorder),
+            "saw {:?}",
+            recorder.events.lock().unwrap()
+        );
         std::fs::write(&global, "target/\n").unwrap();
         until("refreshed for the global excludes file", || {
             refreshed(&recorder)
