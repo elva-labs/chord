@@ -174,7 +174,12 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
-      - run: cargo test --workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # Each test runs in its own process under a time limit, so a hung test
+      # is killed and named in the log and does not run the job to its timeout.
+      - run: cargo nextest run --workspace --profile ci
         working-directory: src-tauri
 
   # The remote daemon as the release builds it for Linux: against musl,

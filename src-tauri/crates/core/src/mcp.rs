@@ -201,25 +201,37 @@ pub fn instructions_for(
 /// Whether the workbench can wake this session, from the environment it
 /// was started in.
 fn woken_here() -> bool {
-    let view = std::env::var(crate::adapter::VIEW_VAR).ok();
-    let wake = std::env::var(crate::adapter::WAKE_VAR).ok();
+    let view = ambient(crate::adapter::VIEW_VAR);
+    let wake = ambient(crate::adapter::WAKE_VAR);
     woken(view.as_deref(), wake.as_deref())
 }
 
 /// Whether the workbench draws this session as a conversation, from the
 /// environment it was started in.
 fn conversation_here() -> bool {
-    std::env::var(crate::adapter::VIEW_VAR).ok().as_deref()
-        == Some(crate::adapter::CONVERSATION_VIEW)
+    ambient(crate::adapter::VIEW_VAR).as_deref() == Some(crate::adapter::CONVERSATION_VIEW)
+}
+
+/// A variable of the environment the session was started in. The tests read
+/// the variables their own thread holds, none until a test sets them, so what
+/// the suite finds does not depend on the shell it runs from.
+#[cfg(not(test))]
+fn ambient(var: &str) -> Option<String> {
+    std::env::var(var).ok()
+}
+
+#[cfg(test)]
+fn ambient(var: &str) -> Option<String> {
+    tests::AMBIENT.with(|held| held.borrow().get(var).cloned())
 }
 
 /// Read when the agent asks rather than when the server starts, so what a
 /// session is told follows the environment it was started in and the
 /// settings as they are then.
 fn instructions(registry: &crate::adapter::Registry, home: &Path) -> String {
-    let role = std::env::var(crate::adapter::ROLE_VAR).ok();
-    let view = std::env::var(crate::adapter::VIEW_VAR).ok();
-    let wake = std::env::var(crate::adapter::WAKE_VAR).ok();
+    let role = ambient(crate::adapter::ROLE_VAR);
+    let view = ambient(crate::adapter::VIEW_VAR);
+    let wake = ambient(crate::adapter::WAKE_VAR);
     told(
         instructions_for(role.as_deref(), view.as_deref(), wake.as_deref()),
         crate::settings::notes_on(registry, home),
@@ -3478,6 +3490,24 @@ mod tests {
     use super::*;
     use crate::scratch::Scratch;
 
+    thread_local! {
+        pub(super) static AMBIENT: std::cell::RefCell<std::collections::HashMap<String, String>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+
+    /// Runs `body` as a session started with these variables, on this thread
+    /// only, and puts the thread back as it was.
+    fn started_with<T>(vars: &[(&str, &str)], body: impl FnOnce() -> T) -> T {
+        let before = AMBIENT.with(|held| held.borrow().clone());
+        AMBIENT.with(|held| {
+            held.borrow_mut()
+                .extend(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        });
+        let result = body();
+        AMBIENT.with(|held| *held.borrow_mut() = before);
+        result
+    }
+
     fn home(name: &str) -> Scratch {
         let dir = Scratch::new(&format!("mcp-{name}"));
         dir
@@ -5250,8 +5280,11 @@ mod tests {
         ] {
             assert!(!told.contains("name tool"), "{told}");
         }
-        // The tests run outside a conversation.
         assert!(!test_tools().iter().any(|tool| tool["name"] == "name"));
+        started_with(
+            &[(crate::adapter::VIEW_VAR, crate::adapter::CONVERSATION_VIEW)],
+            || assert!(test_tools().iter().any(|tool| tool["name"] == "name")),
+        );
         let tool = name_tool();
         let described = tool["description"].as_str().unwrap().to_string();
         assert!(described.contains("Call it once per conversation and never again"));
