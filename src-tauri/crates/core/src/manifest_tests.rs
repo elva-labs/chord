@@ -289,6 +289,20 @@ fn a_sign_in_terminal_is_a_list_of_arguments_never_a_shell_line() {
         "kestrel \"a,b\" \"a=b\" \"a;b\"",
         "what the command interpreter splits on is quoted"
     );
+    let folders: Vec<String> = [r"C:\my dir\", r"C:\two\\ x\\", r"C:\mid\dle x"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    let typed = crate::manifest::sign_in_line_for("kestrel", Some(&folders), true);
+    assert_eq!(
+        typed, r#"kestrel "C:\my dir\\" "C:\two\\ x\\\\" "C:\mid\dle x""#,
+        "a backslash before the closing quote is doubled"
+    );
+    assert_eq!(
+        crate::cmd_shim::tests::split(&typed)[1..],
+        folders[..],
+        "the program reads each folder back as given"
+    );
 }
 
 #[test]

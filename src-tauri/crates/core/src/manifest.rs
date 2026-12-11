@@ -499,7 +499,8 @@ pub(crate) fn sign_in_line_for(binary: &str, args: Option<&[String]>, windows: b
 /// quotes for the Windows command interpreter. It holds no quote, `%` or
 /// `!`, which the loader refuses in an argument typed into a shell, and
 /// the interpreter reads every other character inside double quotes as
-/// itself.
+/// itself. Backslashes at its end are doubled there, so that the program
+/// reads them as they are and the closing quote as the end.
 fn quoted_for_shell(arg: &str, windows: bool) -> String {
     let plain_too = if windows { "_@+:./-" } else { "_@%+=:,./-" };
     let plain = !arg.is_empty()
@@ -509,7 +510,8 @@ fn quoted_for_shell(arg: &str, windows: bool) -> String {
     if plain {
         arg.to_string()
     } else if windows {
-        format!("\"{arg}\"")
+        let trailing = arg.len() - arg.trim_end_matches('\\').len();
+        format!("\"{arg}{}\"", "\\".repeat(trailing))
     } else {
         format!("'{arg}'")
     }
