@@ -64,6 +64,7 @@ pub mod antigravity_pty;
 pub mod antigravity_records;
 pub mod api;
 pub mod browser;
+pub mod caller;
 pub mod carry;
 mod carry_files;
 pub mod chats;
@@ -138,6 +139,7 @@ pub mod pty;
 pub mod records;
 pub mod rewind;
 pub mod run;
+pub mod running;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
 pub mod selection;

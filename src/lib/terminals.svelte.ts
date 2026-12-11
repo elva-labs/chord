@@ -1,5 +1,5 @@
 import { untrack } from "svelte";
-import { core, type Process, type PtyEnd, type SessionEnded } from "$lib/core";
+import { core, type About, type Process, type PtyEnd, type SessionEnded } from "$lib/core";
 import { hostOf, machineName } from "$lib/remote.svelte";
 import { claim } from "$lib/exits";
 import { hideTerminal } from "$lib/layout.svelte";
@@ -313,6 +313,15 @@ export function takingUpShell(key: string): string | null {
   return takingUp.get(key) ?? null;
 }
 
+/** What a window on another computer needs to show a shell on another
+    machine: the conversation of the session it is opened beside. Nothing
+    for a shell here. */
+function aboutShell(shell: Shell): { about?: About } {
+  if (hostOf(shell.project) === null) return {};
+  const owner = shell.session === null ? null : (sessionByKey(shell.session)?.id ?? null);
+  return { about: { kind: "shell", owner } };
+}
+
 /** Shows again each shell on `host` that waited for it to be reached. */
 export function retakeShells(host: string) {
   for (const shell of terminals.all) {
@@ -476,7 +485,7 @@ export async function launch(
   };
   try {
     const ptyId = await core().spawnShell(
-      { project: shell.project, cols, rows },
+      { project: shell.project, cols, rows, ...aboutShell(shell) },
       output,
     );
     if (started(key, ptyId)) return true;

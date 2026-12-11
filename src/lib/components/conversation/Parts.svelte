@@ -2,6 +2,7 @@
   import Plain from "./Plain.svelte";
   import type { Part } from "$lib/conversation.svelte";
   import { segments } from "$lib/thread";
+  import { elsewhere } from "$lib/computers.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
   import WorkFold from "./WorkFold.svelte";
@@ -66,6 +67,7 @@
       </div>
     {:else if segment.kind === "question"}
       {@const part = segment.part}
+      {@const place = elsewhere(part.by)}
       <div class="asked" data-testid="asked" data-find={part.request}>
         {#each part.questions as question, at (at)}
           <p class="question"><span class="label" data-find-skip>Asked</span><Plain text={question.question} /></p>
@@ -76,12 +78,18 @@
                   >answered. The answer is not shown.</span
                 >{:else if answer.length === 0}<span class="quiet" data-find-skip>Left blank</span>{:else}<Plain
                   text={answer.join(", ")}
-                />{/if}
+                />{/if}{#if place !== null && at === part.questions.length - 1}<span
+                  class="where"
+                  data-find-skip
+                  data-testid="answered-on">Answered <b>on <Plain text={place} /></b></span
+                >{/if}
             </p>
           {/if}
         {/each}
         {#if part.outcome === "declined"}
-          <p class="answer quiet" data-find-skip>You chose not to answer.</p>
+          <p class="answer quiet" data-find-skip>
+            You chose not to answer{#if place !== null}<span data-testid="answered-on"> on <Plain text={place} /></span>{/if}.
+          </p>
         {:else if part.outcome === "inChat"}
           <p class="answer quiet" data-find-skip>You replied in a message instead.</p>
         {:else if part.outcome === "withdrawn"}
@@ -249,5 +257,19 @@
 
   .quiet {
     color: var(--ink-2);
+  }
+
+  /* The other computer a question was answered on, at the line's end. */
+  .where {
+    float: right;
+    margin-left: 12px;
+    font-family: var(--chrome);
+    font-size: var(--conv-fine);
+    color: var(--ink-2);
+  }
+
+  .where b {
+    font-weight: 500;
+    color: var(--ink);
   }
 </style>

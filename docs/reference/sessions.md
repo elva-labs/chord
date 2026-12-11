@@ -212,7 +212,24 @@ projects, in the order they had and under the names they had, with nothing
 running behind them. Their time and their dot are the ones they had: a quit and a start change neither. The session that was on screen
 starts at once, through the harness's resume command, and each of the others
 starts when it is selected, so bringing a project forward starts none. With
-no session on screen at the quit, none is put there. A session closed by hand
+no session on screen at the quit, none is put there.
+
+A session on this machine that was running when the app quit or stopped
+unexpectedly starts again by itself as the app starts, as Resume would,
+wherever it is: the one on screen first, then the others a few at a time.
+One never prompted has nothing to resume and waits to be selected. A
+conversation says in its thread, under what it said before, that it was
+stopped for the restart, or for the update when the app came back on a
+newer version, with the version. A turn the
+quit cut short ends where it stood, its last steps stopped rather than
+failed, and its row says Stopped for the restart, or for the update, until
+it is opened. A terminal session starts again in its terminal, its row
+saying the same when its turn was cut. Shells are not started again. A row
+that came back from an earlier start and was never started since stays as
+it was, starting when it is selected. Sessions on another machine run on
+there through the restart and are taken up again; see
+[remote](../remote.md). Reloading the window starts nothing again: what
+the app still runs is taken up where it is. A session closed by hand
 before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
