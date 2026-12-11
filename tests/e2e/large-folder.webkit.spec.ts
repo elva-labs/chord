@@ -47,18 +47,61 @@ async function open(page: Page) {
 const row = (page: Page, path: string) =>
   page.locator(`${TREE} [id='tree-${path}']`);
 
-/** Milliseconds from `act` to the second frame after it. */
-function timed(page: Page, act: string): Promise<number> {
+type Work = {
+  /** Milliseconds from the act to the second frame after it. Logged, never bounded: a shared runner stretches it. */
+  time: number;
+  /** Text measured on the canvas and boxes read from the page, by which names are cut. */
+  measured: number;
+  read: number;
+  /** Rows the tree put into the page while the act ran. */
+  added: number;
+};
+
+/** Runs `act` in the page and counts the layout work it caused over the
+    next two frames: text measured, boxes read and rows added. The counts
+    do not depend on how busy the machine is. */
+function counted(page: Page, act: string): Promise<Work> {
   return page.evaluate(
-    (act) =>
-      new Promise<number>((done) => {
+    ({ act, tree }) =>
+      new Promise<Work>((done) => {
+        const counts = { measured: 0, read: 0, added: 0 };
+        const measureText = CanvasRenderingContext2D.prototype.measureText;
+        const boxOf = Element.prototype.getBoundingClientRect;
+        CanvasRenderingContext2D.prototype.measureText = function (text) {
+          counts.measured++;
+          return measureText.call(this, text);
+        };
+        Element.prototype.getBoundingClientRect = function () {
+          counts.read++;
+          return boxOf.call(this);
+        };
+        const root = document.querySelector(tree)!;
+        const watch = new MutationObserver((records) => {
+          for (const record of records)
+            for (const node of record.addedNodes)
+              if (
+                node instanceof Element &&
+                (node.matches("[role='treeitem']") ||
+                  node.querySelector("[role='treeitem']"))
+              )
+                counts.added +=
+                  node.querySelectorAll("[role='treeitem']").length +
+                  (node.matches("[role='treeitem']") ? 1 : 0);
+        });
+        watch.observe(root, { childList: true, subtree: true });
         const start = performance.now();
         new Function(act)();
         requestAnimationFrame(() =>
-          requestAnimationFrame(() => done(performance.now() - start)),
+          requestAnimationFrame(() => {
+            const time = performance.now() - start;
+            watch.disconnect();
+            CanvasRenderingContext2D.prototype.measureText = measureText;
+            Element.prototype.getBoundingClientRect = boxOf;
+            done({ time, ...counts });
+          }),
         );
       }),
-    act,
+    { act, tree: TREE },
   );
 }
 
@@ -68,7 +111,7 @@ test("opening a folder of thousands shows its own entries, none of its folders o
   await open(page);
   // Thousands of changes beneath: the folder waits to be opened.
   await expect(row(page, BIG)).toHaveAttribute("aria-expanded", "false");
-  const took = await timed(
+  const took = await counted(
     page,
     `document.getElementById("tree-${BIG}").click()`,
   );
@@ -83,8 +126,13 @@ test("opening a folder of thousands shows its own entries, none of its folders o
   );
   // Its folders' files: none drawn.
   await expect(page.locator(`${TREE} [aria-level='3']`)).toHaveCount(0);
-  console.log(`open the folder: ${took.toFixed(0)} ms`);
-  expect(took).toBeLessThan(500);
+  console.log(`open the folder: ${JSON.stringify(took)}`);
+  // Only the folder's own entries are drawn, and only those are measured.
+  const shown = await page.locator(`${TREE} [role='treeitem']`).count();
+  expect(shown).toBeLessThan(250);
+  expect(took.added).toBeLessThanOrEqual(shown);
+  expect(took.measured).toBeLessThanOrEqual(shown * 12);
+  expect(took.read).toBeLessThanOrEqual(shown + 2);
 });
 
 test("closing a folder keeps what was open below it for when it opens again", async ({
@@ -144,15 +192,20 @@ test("every folder open, the tree draws what is in view and scrolls within a fra
     `reload to first rows with ${FILES.length} files open: ${painted} ms, ${drawn} rows drawn`,
   );
   expect(drawn).toBeLessThan(200);
-  expect(painted).toBeLessThan(5000);
 
   // Halfway down: the rows there are drawn where they belong.
-  const scrolled = await timed(
+  const scrolled = await counted(
     page,
     `const tree = document.querySelector("${TREE}"); tree.scrollTop = tree.scrollHeight / 2;`,
   );
-  console.log(`scroll halfway: ${scrolled.toFixed(0)} ms`);
-  expect(scrolled).toBeLessThan(200);
+  console.log(`scroll halfway: ${JSON.stringify(scrolled)}`);
+  // A scroll draws the rows now in view and lays out no more than those,
+  // never the thousands in the tree.
+  const inView = await tree.locator("[role='treeitem']").count();
+  expect(inView).toBeLessThan(200);
+  expect(scrolled.added).toBeLessThanOrEqual(inView * 2);
+  expect(scrolled.measured).toBeLessThanOrEqual(inView * 12);
+  expect(scrolled.read).toBeLessThanOrEqual(inView * 2 + 2);
   const box = (await tree.boundingBox())!;
   const middle = await page.evaluate(
     ({ x, y }) =>
