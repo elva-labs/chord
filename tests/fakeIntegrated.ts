@@ -163,7 +163,8 @@ export interface FakeIntegrated {
       one, refused as the core refuses it: one not at rest, a harness that
       cannot fork, or cannot at a message, and a message not in its
       transcript. The fork's transcript is the original's as far as the
-      message, or whole; the original is left as it was. */
+      message, or whole; the original is left as it was. With `forked` it
+      starts a fork nothing was said in again, under the id it names. */
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** A sign-in runs until the test ends it through `signedIn`, or the
@@ -1034,6 +1035,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (fake.everyStart.has(folder) && !passes.delete(folder))
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
       if (startOptions.fork !== undefined) return forkOf(startOptions);
+      if (startOptions.forked !== undefined && startOptions.session !== undefined) return forkedAgain(startOptions);
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
@@ -2095,7 +2097,38 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     fake.forked.set(id, { from: conversation, message: from.message ?? null });
     fake.calls.push({ method: "start", options: startOptions, id: started.id });
     announce(started.id);
-    return { ...started, sessionId: id };
+    // Claude Code names the entry a fork goes on from, also from the end.
+    const entry = parent.agent === "claude-code" ? { entry: `${conversation}@${at}` } : {};
+    const message = from.message === undefined ? {} : { message: from.message };
+    const fork = { from: conversation, at: Date.now(), ...message, ...entry };
+    return { ...started, sessionId: id, fork };
+  }
+
+  /** A fork nothing was said in, started again: it goes on as the fork it
+      was, under its own id, or a new one for an agent that makes its own.
+      Where the original no longer holds the message it was forked before,
+      or forks are refused, it goes on as a fresh conversation, and says
+      why. */
+  function forkedAgain(startOptions: IntegratedStartOptions): IntegratedStarted {
+    const again = startOptions.forked!;
+    const held =
+      again.message === undefined ||
+      (transcripts.get(again.from) ?? []).some(
+        (item) => item.event.type === "message" && item.event.message === again.message,
+      );
+    const why = fake.forkRefusal ?? (held ? null : `No message found with message.uuid of: ${again.message}`);
+    const mints = options.mints === true || harnessOf(startOptions.agent).caps.mintsOwnId;
+    const started = open({ ...startOptions, session: why !== null || mints ? undefined : startOptions.session });
+    fake.calls.push({ method: "start", options: startOptions, id: started.id });
+    announce(started.id);
+    if (why !== null) return { ...started, unforked: why };
+    const readied = fake.events.findLast((event) => event.id === started.id && event.type === "ready");
+    const conversation =
+      started.sessionId ??
+      sessions.get(started.id)!.heldReady?.sessionId ??
+      (readied?.type === "ready" ? readied.sessionId : null);
+    if (conversation !== null) fake.forked.set(conversation, { from: again.from, message: again.message ?? null });
+    return { ...started, sessionId: conversation, fork: again };
   }
 
   /** Where a start was given to compact, as the core answers it. */

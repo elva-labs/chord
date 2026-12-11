@@ -615,6 +615,12 @@ export interface IntegratedStartOptions {
       end. The start answers once the fork is ready, and fails with the
       harness's words where it refuses. */
   fork?: ForkFrom;
+  /** The session is a fork nothing was said in yet, started again, as
+      after a restart: where it was forked from. The core forks that again,
+      under the id `session` names where its harness takes one, or resumes
+      the fork where its harness kept it, and keeps it as a fork once
+      something is said in it. */
+  forked?: SessionFork;
 }
 
 /** What a fork goes on from: the running session, by the id its start
@@ -650,6 +656,13 @@ export interface IntegratedStarted {
       the team is no longer in use, no run of it is kept, or agents and
       teams are switched off. */
   ledNone?: LedNone;
+  /** For a fork, where it was forked from, as the core keeps it until
+      something is said in it. */
+  fork?: SessionFork;
+  /** For a fork nothing was said in, started again, why it could not be
+      made again, where it could not: the session goes on as a fresh
+      conversation instead. */
+  unforked?: string;
 }
 
 /** Why a lead started again with its team leads none. */
@@ -3580,11 +3593,15 @@ export interface SessionStoreData {
 
 /** Where a conversation was forked from: the conversation it goes on
     from, when, in milliseconds since the epoch, and the message of the
-    user's it was forked before, absent for the end. */
+    user's it was forked before, absent for the end. Until something is
+    said in the fork, the point it goes on from in the harness's own
+    terms too, where the harness names one, so it is made again from
+    there after a restart. */
 export interface SessionFork {
   from: string;
   at: number;
   message?: string;
+  entry?: string;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which

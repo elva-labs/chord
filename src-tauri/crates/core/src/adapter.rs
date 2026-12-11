@@ -17,8 +17,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::claude_harness::CLAUDE_CODE_HARNESS;
+use crate::cmd_shim;
 use crate::codex_harness::CODEX_HARNESS;
-use crate::env::{find_on_path, is_shell_script};
+use crate::env::find_on_path;
 
 /// What an agent can and cannot do. Be honest here: a pane greys itself out
 /// rather than failing when it asks for something the agent has no notion of.
@@ -1070,20 +1071,21 @@ pub fn prepare_process(
     );
 }
 
-/// A plain process for a program found on PATH. A `.cmd` or `.bat` on
-/// Windows goes through the command interpreter, as in [`program`], and no
+/// A plain process for a program found on PATH. An npm shim on Windows
+/// runs as node and the script it wraps; any other `.cmd` or `.bat` is left
+/// to the standard library, which runs it through the command interpreter
+/// with its arguments escaped for it and refuses one it cannot escape. No
 /// console window opens for it.
 pub fn process(binary: &Path, vars: &HashMap<String, String>) -> std::process::Command {
-    let command = if cfg!(windows) && is_shell_script(binary) {
-        let comspec = vars
-            .get("COMSPEC")
-            .cloned()
-            .unwrap_or_else(|| "cmd.exe".to_string());
-        let mut command = std::process::Command::new(comspec);
-        command.arg("/c").arg(binary);
-        command
-    } else {
-        std::process::Command::new(binary)
+    let command = match cmd_shim::launch(binary, vars) {
+        cmd_shim::Launch::Node { node, script } => {
+            let mut command = std::process::Command::new(node);
+            command.arg(script);
+            command
+        }
+        cmd_shim::Launch::Direct | cmd_shim::Launch::Interpreter => {
+            std::process::Command::new(binary)
+        }
     };
     #[cfg(windows)]
     let command = {
@@ -1102,6 +1104,7 @@ pub fn process(binary: &Path, vars: &HashMap<String, String>) -> std::process::C
 /// `claude` typed into that shell behaves exactly like the agent pane's own.
 pub fn prepare(command: &mut CommandBuilder, project: &Path, vars: &HashMap<String, String>) {
     command.cwd(project);
+    let line = command.get_env(cmd_shim::LINE_VAR).map(ToOwned::to_owned);
 
     // Start from nothing rather than from this process's environment. The
     // captured login-shell environment is meant to be the whole story, and
@@ -1123,32 +1126,47 @@ pub fn prepare(command: &mut CommandBuilder, project: &Path, vars: &HashMap<Stri
     // Claude Code reads this to decide how wide to draw before the first
     // SIGWINCH arrives.
     command.env("COLORTERM", "truecolor");
+    // The escaped line a script runs by through the command interpreter,
+    // which [`program`] set, outlives the environment above.
+    if let Some(line) = line {
+        command.env(cmd_shim::LINE_VAR, line);
+    }
 }
 
 /// A command for a program found on PATH, with its arguments. A `.cmd` or
-/// `.bat` on Windows cannot be started by the OS; it goes through the command
-/// interpreter, which is what a shell would do with it.
+/// `.bat` on Windows cannot be started by the OS: an npm shim runs as node
+/// and the script it wraps, and any other goes through the command
+/// interpreter with the escaped line in [`cmd_shim::LINE_VAR`], which
+/// [`prepare`] keeps. An argument the interpreter cannot be given is
+/// refused.
 pub(crate) fn program(
     binary: PathBuf,
     args: &[&str],
     vars: &HashMap<String, String>,
-) -> CommandBuilder {
-    let mut command = if cfg!(windows) && is_shell_script(&binary) {
-        let comspec = vars
-            .get("COMSPEC")
-            .cloned()
-            .unwrap_or_else(|| "cmd.exe".to_string());
-        let mut command = CommandBuilder::new(comspec);
-        command.arg("/c");
-        command.arg(binary);
-        command
-    } else {
-        CommandBuilder::new(binary)
+) -> Result<CommandBuilder, String> {
+    let mut command = match cmd_shim::launch(&binary, vars) {
+        cmd_shim::Launch::Direct => CommandBuilder::new(binary),
+        cmd_shim::Launch::Node { node, script } => {
+            let mut command = CommandBuilder::new(node);
+            command.arg(script);
+            command
+        }
+        cmd_shim::Launch::Interpreter => {
+            let line = cmd_shim::line(&binary.to_string_lossy(), args)?;
+            let comspec = vars
+                .get("COMSPEC")
+                .cloned()
+                .unwrap_or_else(|| "cmd.exe".to_string());
+            let mut command = CommandBuilder::new(comspec);
+            command.args(cmd_shim::INTERPRETER_ARGS);
+            command.env(cmd_shim::LINE_VAR, line);
+            return Ok(command);
+        }
     };
     for arg in args {
         command.arg(arg);
     }
-    command
+    Ok(command)
 }
 
 /// The configuration that names the tool server to Claude Code, which the
@@ -1530,15 +1548,13 @@ pub fn codex_developer_instructions(
 /// its entry there says, which the hooks write as the same unless the user
 /// chose others: Codex takes the command line over the project's file.
 ///
-/// A Codex the command interpreter runs, a script on Windows, is not told
-/// the server its configuration already names. Each setting of the server
-/// holds quotes, and the interpreter takes the first and the last quote off
-/// a line that has more than two, which cuts a script path with a space in
-/// it short. Codex then starts the server from its configuration alone, and
-/// the session's calls name no session. Nor is it given developer
-/// instructions, wherever the server is named: the interpreter reads the
-/// quotes inside the setting as its own, and the `<` and `>` of what the
-/// server says between them as redirections.
+/// A Codex the command interpreter runs, a script on Windows that is not
+/// npm's shim, is given neither developer instructions, which run over
+/// several lines where the interpreter's line holds none, nor the server
+/// its configuration already names, nor a folder's trust. It starts the
+/// server from its configuration alone, so the session's calls name no
+/// session, and asks about the folder itself. A Codex on Windows is
+/// refused a workflow however it runs.
 fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<String>, String> {
     if windows && ctx.instructions.is_some() {
         return Err(CODEX_WORKFLOW_ON_WINDOWS.into());
@@ -1552,8 +1568,7 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
     let mut settings = own.profile.clone();
-    // A setting that names a folder holds quotes, which the interpreter
-    // reads as its own, so Codex asks about the folder there itself.
+    // A Codex the interpreter runs asks about the folder itself.
     if let Some(trust) = own.trust.as_ref().filter(|_| !(windows && script)) {
         settings.push(trust.clone());
     }
@@ -1696,7 +1711,7 @@ impl ClaudeCode {
                 .to_string()
         })?;
 
-        let mut command = program(binary, args, ctx.env);
+        let mut command = program(binary, args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         if let Some(dir) = ctx.config_dir {
@@ -1849,7 +1864,7 @@ impl Codex {
                 .to_string()
         })?;
 
-        let mut command = program(binary, args, ctx.env);
+        let mut command = program(binary, args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         if let Some(dir) = ctx.config_dir {
@@ -1891,11 +1906,11 @@ impl Codex {
             .then_some("--no-daemon")
     }
 
-    /// Whether the Codex found is a script, which Windows runs through the
+    /// Whether the Codex found is a script Windows runs through the
     /// command interpreter.
     fn script(&self, ctx: &LaunchCtx) -> bool {
         self.detect(ctx.env)
-            .is_some_and(|binary| is_shell_script(&binary))
+            .is_some_and(|binary| cmd_shim::through_cmd(&binary, ctx.env))
     }
 }
 
