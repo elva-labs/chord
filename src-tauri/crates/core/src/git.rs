@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use git2::{AttrCheckFlags, AttrValue, DiffFormat, DiffOptions, Repository, Status, StatusOptions};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Above this a diff stops being something you read and starts being something
 /// that makes the pane crawl. The viewer says so rather than rendering it.
@@ -403,6 +403,11 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
         .diff_tree_to_workdir_with_index(head.as_ref(), Some(&mut options))
         .map_err(|e| format!("could not diff {file}: {}", e.message()))?;
 
+    Ok(patch_lines(&diff))
+}
+
+/// A diff's lines as the viewer shows them, cut at [`MAX_DIFF_LINES`].
+fn patch_lines(diff: &git2::Diff) -> FileDiff {
     let mut lines = Vec::new();
     let mut binary = false;
     let mut truncated = false;
@@ -441,11 +446,173 @@ pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
         true
     });
 
-    Ok(FileDiff {
+    FileDiff {
         lines,
         binary,
         truncated,
+    }
+}
+
+/// Changes the diff view shows in place of the working tree's: those since
+/// the head left a branch, from their merge base to the working tree and
+/// index, as `git diff <merge base>` reads them, or one commit's own,
+/// against its first parent, or against nothing for a commit with none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Range {
+    Base { branch: String },
+    Commit { sha: String },
+}
+
+/// The commit a branch's changes are counted from: its upstream where that
+/// has commits the local branch lacks, as Codex's own review picks it.
+fn base_commit<'r>(repo: &'r Repository, branch: &str) -> Result<git2::Commit<'r>, String> {
+    let commit = |spec: &str| {
+        repo.revparse_single(spec)
+            .and_then(|object| object.peel_to_commit())
+            .map_err(|_| format!("{spec} is not a commit here"))
+    };
+    let local = commit(&format!("refs/heads/{branch}")).or_else(|_| commit(branch))?;
+    let upstream = repo
+        .find_branch(branch, git2::BranchType::Local)
+        .and_then(|local| local.upstream())
+        .and_then(|upstream| upstream.get().peel_to_commit())
+        .ok();
+    Ok(match upstream {
+        Some(upstream)
+            if repo
+                .graph_ahead_behind(local.id(), upstream.id())
+                .is_ok_and(|(_, behind)| behind > 0) =>
+        {
+            upstream
+        }
+        _ => local,
     })
+}
+
+/// The trees a range's changes run between: from none where the commit
+/// has no parent, and to the working tree and index, as `git diff <sha>`
+/// reads them, where the new side is none.
+fn range_trees<'r>(
+    repo: &'r Repository,
+    range: &Range,
+) -> Result<(Option<git2::Tree<'r>>, Option<git2::Tree<'r>>), String> {
+    let tree = |commit: &git2::Commit<'r>| commit.tree().map_err(|e| e.message().to_string());
+    match range {
+        Range::Base { branch } => {
+            let head = repo
+                .head()
+                .and_then(|head| head.peel_to_commit())
+                .map_err(|_| "there are no commits yet".to_string())?;
+            let base = base_commit(repo, branch)?;
+            let fork = repo
+                .merge_base(base.id(), head.id())
+                .map_err(|_| format!("{branch} shares no history with the head"))?;
+            let fork = repo
+                .find_commit(fork)
+                .map_err(|e| e.message().to_string())?;
+            Ok((Some(tree(&fork)?), None))
+        }
+        Range::Commit { sha } => {
+            let commit = repo
+                .revparse_single(sha)
+                .and_then(|object| object.peel_to_commit())
+                .map_err(|_| format!("{sha} is not a commit here"))?;
+            let parent = match commit.parent(0) {
+                Ok(parent) => Some(tree(&parent)?),
+                Err(_) => None,
+            };
+            Ok((parent, Some(tree(&commit)?)))
+        }
+    }
+}
+
+/// The diff of a range, with renames found, of `paths` alone where any are
+/// named. Untracked files are left out, as `git diff <sha>` leaves them.
+fn range_diff_of<'r>(
+    repo: &'r Repository,
+    range: &Range,
+    paths: &[&str],
+) -> Result<git2::Diff<'r>, String> {
+    let (old, new) = range_trees(repo, range)?;
+    let mut options = DiffOptions::new();
+    options.context_lines(3);
+    for path in paths {
+        options.pathspec(inside_worktree(path)?);
+    }
+    let mut diff = match new {
+        Some(new) => repo.diff_tree_to_tree(old.as_ref(), Some(&new), Some(&mut options)),
+        None => repo.diff_tree_to_workdir_with_index(old.as_ref(), Some(&mut options)),
+    }
+    .map_err(|e| format!("could not diff: {}", e.message()))?;
+    let mut similar = git2::DiffFindOptions::new();
+    similar.renames(true).copies(false);
+    diff.find_similar(Some(&mut similar))
+        .map_err(|e| format!("could not find renames: {}", e.message()))?;
+    Ok(diff)
+}
+
+/// The files a range changes, as [`status`] lists the working tree's, by
+/// path.
+pub fn range_status(root: &Path, range: &Range) -> Result<Vec<ChangedFile>, String> {
+    let repo = open(root)?;
+    let diff = range_diff_of(&repo, range, &[])?;
+    let mut files = Vec::new();
+    for (index, delta) in diff.deltas().enumerate() {
+        let file = match delta.status() {
+            git2::Delta::Deleted => delta.old_file(),
+            _ => delta.new_file(),
+        };
+        let Some(path) = file.path().and_then(Path::to_str).map(str::to_string) else {
+            continue;
+        };
+        let status = match delta.status() {
+            git2::Delta::Added => "A",
+            git2::Delta::Deleted => "D",
+            git2::Delta::Renamed => "R",
+            git2::Delta::Copied => "C",
+            _ => "M",
+        };
+        let patch = git2::Patch::from_diff(&diff, index).ok().flatten();
+        let binary = patch.is_none() || delta.flags().is_binary();
+        let (add, del) = patch
+            .filter(|_| !binary)
+            .and_then(|patch| patch.line_stats().ok())
+            .map_or((0, 0), |(_, add, del)| (add as u32, del as u32));
+        files.push(ChangedFile {
+            path,
+            status: status.to_string(),
+            add,
+            del,
+            binary,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// How a range changes `file`, as [`diff`] shows the working tree's.
+pub fn range_diff(root: &Path, range: &Range, file: &str) -> Result<FileDiff, String> {
+    let repo = open(root)?;
+    inside_worktree(file)?;
+    // A renamed file is diffed against the path it had, which only the
+    // whole range's diff knows.
+    let renamed = range_diff_of(&repo, range, &[])?
+        .deltas()
+        .find(|delta| {
+            delta.status() == git2::Delta::Renamed
+                && delta.new_file().path().and_then(Path::to_str) == Some(file)
+        })
+        .and_then(|delta| {
+            delta
+                .old_file()
+                .path()
+                .and_then(Path::to_str)
+                .map(str::to_string)
+        });
+    let paths: Vec<&str> = std::iter::once(file).chain(renamed.as_deref()).collect();
+    let diff = range_diff_of(&repo, range, &paths)?;
+    Ok(patch_lines(&diff))
 }
 
 /// A path inside the worktree, and nothing else: the frontend only ever asks
@@ -1378,6 +1545,140 @@ fn followed_ref(repo: &Repository) -> Option<(String, git2::Reference<'_>, git2:
     })
 }
 
+/// What a review of the folder's code can look at besides its uncommitted
+/// changes: the branches to set the current one against, and the current
+/// branch's recent commits.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewTargets {
+    /// The branch checked out; none for a commit checked out alone.
+    pub branch: Option<String>,
+    /// The default branch, as the remote followed names it, else a local
+    /// `main` or `master`; none where there is no such branch here.
+    pub default_branch: Option<String>,
+    /// The local branches other than the current one, the default first,
+    /// then the most recently committed to.
+    pub branches: Vec<BaseBranch>,
+    /// The current branch's newest commits, newest first.
+    pub commits: Vec<RecentCommit>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseBranch {
+    pub name: String,
+    /// The commits the current branch has that this one has not.
+    pub ahead: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentCommit {
+    pub sha: String,
+    pub subject: String,
+    /// When it was committed, in seconds since the epoch.
+    pub time: i64,
+}
+
+/// The most branches and commits [`review_targets`] gives.
+pub const REVIEW_BRANCHES: usize = 100;
+pub const REVIEW_COMMITS: usize = 50;
+
+/// What a review of the folder's code can look at; see [`ReviewTargets`].
+pub fn review_targets(root: &Path) -> Result<ReviewTargets, String> {
+    let repo = open(root)?;
+    let head = repo.head().ok().and_then(|head| {
+        let name = head
+            .is_branch()
+            .then(|| head.shorthand().ok().map(str::to_string))
+            .flatten();
+        Some((name, head.peel_to_commit().ok()?.id()))
+    });
+    let current = head.as_ref().and_then(|(name, _)| name.clone());
+    let local = |name: &str| repo.find_branch(name, git2::BranchType::Local).is_ok();
+    let default_branch = followed_ref(&repo)
+        .and_then(|(remote, reference, _)| {
+            let name = reference
+                .name()
+                .ok()?
+                .strip_prefix(&format!("refs/remotes/{remote}/"))?;
+            local(name).then(|| name.to_string())
+        })
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|name| local(name))
+                .map(str::to_string)
+        });
+    // Branches are sorted and cut by their tips' times first, so only those
+    // kept are walked for how far ahead of them the head is.
+    let mut tips: Vec<(String, git2::Oid, i64)> = Vec::new();
+    if head.is_some() {
+        for (branch, _) in repo
+            .branches(Some(git2::BranchType::Local))
+            .map_err(|e| e.message().to_string())?
+            .flatten()
+        {
+            let Some(name) = branch.name().ok().flatten().map(str::to_string) else {
+                continue;
+            };
+            if Some(&name) == current.as_ref() {
+                continue;
+            }
+            let Ok(commit) = branch.get().peel_to_commit() else {
+                continue;
+            };
+            tips.push((name, commit.id(), commit.time().seconds()));
+        }
+    }
+    tips.sort_by(|(a, _, a_time), (b, _, b_time)| {
+        let default = |name: &String| Some(name) != default_branch.as_ref();
+        default(a)
+            .cmp(&default(b))
+            .then(b_time.cmp(a_time))
+            .then(a.cmp(b))
+    });
+    tips.truncate(REVIEW_BRANCHES);
+    let branches = match &head {
+        Some((_, tip)) => tips
+            .into_iter()
+            .map(|(name, branch, _)| BaseBranch {
+                name,
+                ahead: repo
+                    .graph_ahead_behind(*tip, branch)
+                    .map_or(0, |(ahead, _)| ahead),
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let mut commits = Vec::new();
+    if let Some((_, tip)) = &head {
+        let mut walk = repo.revwalk().map_err(|e| e.message().to_string())?;
+        walk.push(*tip).map_err(|e| e.message().to_string())?;
+        for oid in walk.flatten().take(REVIEW_COMMITS) {
+            let Ok(commit) = repo.find_commit(oid) else {
+                continue;
+            };
+            commits.push(RecentCommit {
+                sha: oid.to_string(),
+                subject: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_string(),
+                time: commit.time().seconds(),
+            });
+        }
+    }
+    Ok(ReviewTargets {
+        branch: current,
+        default_branch,
+        branches,
+        commits,
+    })
+}
+
 /// The commit [`followed_tip`] reads, where a fetch, a pull or a clone set
 /// it: the reference it is read from is one of the remote's own, and where
 /// git keeps a log of that reference, which it does unless
@@ -1772,6 +2073,15 @@ mod tests {
         }
     }
 
+    fn head_sha(dir: &Path) -> String {
+        let out = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
     #[test]
     fn the_diff_stat_names_changed_and_untracked_files() {
         let dir = repo("diff-stat");
@@ -1784,6 +2094,245 @@ mod tests {
         let stat = diff_stat(&dir).unwrap();
         assert!(stat.contains("a.txt | 1 +"), "{stat}");
         assert!(stat.ends_with("1 untracked: new.txt"), "{stat}");
+    }
+
+    #[test]
+    fn review_targets_list_the_other_branches_and_the_recent_commits() {
+        let dir = repo("review-targets");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        git(&["branch", "old"]);
+        git(&["checkout", "-qb", "feature"]);
+        for n in 0..3 {
+            write(&dir, "a.txt", &format!("{n}\n"));
+            git(&["commit", "-qam", &format!("Change {n}")]);
+        }
+        let targets = review_targets(&dir).unwrap();
+        assert_eq!(targets.branch.as_deref(), Some("feature"));
+        assert_eq!(targets.default_branch.as_deref(), Some("main"));
+        let names: Vec<_> = targets.branches.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["main", "old"],
+            "the default first, the current left out"
+        );
+        assert!(targets.branches.iter().all(|b| b.ahead == 3));
+        let subjects: Vec<_> = targets.commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["Change 2", "Change 1", "Change 0", "commit"]);
+        assert_eq!(targets.commits[0].sha.len(), 40);
+
+        git(&["checkout", "-q", "--detach"]);
+        let detached = review_targets(&dir).unwrap();
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.branches.len(), 3, "every branch, none current");
+    }
+
+    #[test]
+    fn review_targets_keep_the_default_and_the_newest_branches_up_to_the_most() {
+        let dir = repo("review-many");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        {
+            let repo = Repository::open(&dir).unwrap();
+            let tip = repo.head().unwrap().peel_to_commit().unwrap();
+            for n in 0..REVIEW_BRANCHES + 2 {
+                repo.branch(&format!("b{n:03}"), &tip, false).unwrap();
+            }
+        }
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "a.txt", "two\n");
+        git(&["commit", "-qam", "Two"]);
+        let targets = review_targets(&dir).unwrap();
+        assert_eq!(targets.branches.len(), REVIEW_BRANCHES);
+        assert_eq!(targets.branches[0].name, "main");
+        assert_eq!(targets.branches[1].name, "b000", "same time, by name");
+        assert!(targets.branches.iter().all(|b| b.ahead == 1));
+    }
+
+    #[test]
+    fn a_range_lists_and_diffs_a_branch_s_own_changes_and_a_commit_s() {
+        let dir = repo("range");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        write(&dir, "gone.txt", "bye\n");
+        commit(&dir);
+        let first = head_sha(&dir);
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "a.txt", "one\ntwo\n");
+        git(&["commit", "-qam", "Two"]);
+        let second = head_sha(&dir);
+        write(&dir, "b.txt", "new\n");
+        std::fs::remove_file(dir.join("gone.txt")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Three"]);
+        // A later commit on main is not the branch's own.
+        git(&["checkout", "-q", "main"]);
+        write(&dir, "main.txt", "main\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Main"]);
+        git(&["checkout", "-q", "feature"]);
+        // A change not committed is, staged or not, as `git diff <sha>` has
+        // it, but an untracked file is not.
+        write(&dir, "a.txt", "one\ntwo\ndirty\n");
+        write(&dir, "staged.txt", "staged\n");
+        git(&["add", "staged.txt"]);
+        write(&dir, "untracked.txt", "untracked\n");
+
+        let listed = |range: &Range| -> Vec<(String, String, u32, u32)> {
+            range_status(&dir, range)
+                .unwrap()
+                .into_iter()
+                .map(|f| (f.path, f.status, f.add, f.del))
+                .collect()
+        };
+        let base = Range::Base {
+            branch: "main".into(),
+        };
+        assert_eq!(
+            listed(&base),
+            [
+                ("a.txt".into(), "M".into(), 2, 0),
+                ("b.txt".into(), "A".into(), 1, 0),
+                ("gone.txt".into(), "D".into(), 0, 1),
+                ("staged.txt".into(), "A".into(), 1, 0),
+            ]
+        );
+        let diff = range_diff(&dir, &base, "a.txt").unwrap();
+        let added: Vec<_> = diff
+            .lines
+            .iter()
+            .filter(|l| l.kind == "add")
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(added, ["two", "dirty"]);
+
+        let commit = Range::Commit { sha: second };
+        assert_eq!(listed(&commit), [("a.txt".into(), "M".into(), 1, 0)]);
+        assert!(range_diff(&dir, &commit, "b.txt").unwrap().lines.is_empty());
+
+        let root = Range::Commit { sha: first };
+        assert_eq!(
+            listed(&root),
+            [
+                ("a.txt".into(), "A".into(), 1, 0),
+                ("gone.txt".into(), "A".into(), 1, 0),
+            ],
+            "the first commit against nothing"
+        );
+
+        assert!(range_status(&dir, &Range::Commit { sha: "f00d".into() }).is_err());
+        assert!(range_diff(&dir, &base, "../a.txt").is_err());
+    }
+
+    #[test]
+    fn a_range_shows_a_renamed_file_as_one_rename() {
+        let dir = repo("range-rename");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        let text = "one\ntwo\nthree\nfour\nfive\nsix\n";
+        write(&dir, "old.txt", text);
+        commit(&dir);
+        git(&["mv", "old.txt", "new.txt"]);
+        write(&dir, "new.txt", &format!("{text}seven\n"));
+        git(&["commit", "-qam", "Move"]);
+        let moved = Range::Commit {
+            sha: head_sha(&dir),
+        };
+
+        let listed: Vec<_> = range_status(&dir, &moved)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.path, f.status, f.add, f.del))
+            .collect();
+        assert_eq!(listed, [("new.txt".into(), "R".into(), 1, 0)]);
+        let added: Vec<_> = range_diff(&dir, &moved, "new.txt")
+            .unwrap()
+            .lines
+            .into_iter()
+            .filter(|l| l.kind == "add")
+            .map(|l| l.text)
+            .collect();
+        assert_eq!(
+            added,
+            ["seven"],
+            "the rename's own change, not the whole file"
+        );
+    }
+
+    #[test]
+    fn a_branch_s_range_counts_from_its_upstream_where_that_is_ahead() {
+        let dir = repo("range-upstream");
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+        };
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        let behind = head_sha(&dir);
+        write(&dir, "upstream.txt", "merged\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Merged upstream"]);
+        // The remote's main has the merged commit; the local main does not.
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["checkout", "-qb", "feature"]);
+        write(&dir, "feature.txt", "mine\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "Mine"]);
+        git(&["update-ref", "refs/heads/main", &behind]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ]);
+        git(&["config", "branch.main.remote", "origin"]);
+        git(&["config", "branch.main.merge", "refs/heads/main"]);
+
+        let base = Range::Base {
+            branch: "main".into(),
+        };
+        let paths: Vec<_> = range_status(&dir, &base)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(paths, ["feature.txt"]);
+    }
+
+    #[test]
+    fn review_targets_of_a_repository_with_no_commit_are_empty() {
+        let dir = repo("review-empty");
+        let targets = review_targets(&dir).unwrap();
+        assert!(targets.branches.is_empty() && targets.commits.is_empty());
+        assert!(review_targets(&std::env::temp_dir().join("nowhere-at-all-448")).is_err());
     }
 
     #[test]

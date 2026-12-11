@@ -3,7 +3,7 @@
   import type { Request } from "$lib/conversation.svelte";
   import type { IntegratedEventBody, PermissionOffer } from "$lib/core";
   import { askerOf, dockedFor, folderOf, type Docked } from "$lib/docked.svelte";
-  import { answer, questionDraft, reply } from "$lib/integrated.svelte";
+  import { answer, openPage, questionDraft, reply } from "$lib/integrated.svelte";
   import { focusPane } from "$lib/layout.svelte";
   import { showCall } from "$lib/callShown.svelte";
   import { aboutOf } from "$lib/subagents";
@@ -302,6 +302,33 @@
     onAnswered?.();
   }
 
+  /** A page's answers: open it, which lets the server go on, or skip it. */
+  function pageOffered(asked: Permission, page: string): AskChoice[] {
+    return asked.choices
+      .filter((offer) => offer.choice === "allow" || offer.choice === "deny")
+      .map((offer, at) => ({
+        id: offer.choice,
+        label: offer.choice === "allow" ? "Open page" : "Skip",
+        testid: `choice-${offer.choice}`,
+        key: at + 1,
+        primary: offer.choice === "allow",
+        title: pageMeans(offer.choice),
+        run: () => {
+          if (entry === null || request === null || request.answering || !armed) return;
+          if (offer.choice === "allow") openPage(entry.key, request.request, page);
+          else answer(entry.key, request.request, "deny");
+          onAnswered?.();
+        },
+      }));
+  }
+
+  /** What a page's answer does. */
+  function pageMeans(choice: string): string {
+    return choice === "allow"
+      ? `Opens the page in your browser. ${named} goes on once you finish there.`
+      : `Leaves the page unopened. ${named} goes on without it.`;
+  }
+
   /** The answers that stand from now on, or stop the turn: behind More,
       so the first row holds only what answers this one call. */
   const BEHIND = new Set<string>(["allowAlways", "cancel"]);
@@ -483,21 +510,36 @@
   let picked = $state<string[][]>([]);
   let own = $state<string[]>([]);
 
-  /** One question with one option to pick is answered by picking it; the
-      rest are picked first and sent together. */
+  /** One question with one option to pick, that must be answered, is
+      answered by picking it; the rest are picked first and sent together. */
   function direct(questions: Question["questions"]): boolean {
-    return questions.length === 1 && !questions[0].multiple && questions[0].options.length > 0;
+    return (
+      questions.length === 1 &&
+      !questions[0].multiple &&
+      !questions[0].optional &&
+      questions[0].options.length > 0
+    );
   }
 
-  function pick(at: number, label: string, multiple: boolean, questions: Question["questions"]) {
+  /** Picks an option, or takes it back: any of several, and the one of an
+      optional question, which may be left with none. */
+  function pick(at: number, label: string, questions: Question["questions"]) {
     if (entry === null || request === null || request.answering || !armed) return;
     if (direct(questions)) {
       reply(entry.key, request.request, [[label]]);
       onAnswered?.();
       return;
     }
+    const { multiple, optional } = questions[at];
     const now = picked[at] ?? [];
-    picked[at] = multiple ? (now.includes(label) ? now.filter((known) => known !== label) : [...now, label]) : [label];
+    const again = now.includes(label);
+    picked[at] = multiple
+      ? again
+        ? now.filter((known) => known !== label)
+        : [...now, label]
+      : again && optional
+        ? []
+        : [label];
     own[at] = "";
   }
 
@@ -507,24 +549,49 @@
     if ((e.currentTarget as HTMLInputElement).value.trim() !== "") picked[at] = [];
   }
 
+  /** Each question's answer, an optional one left blank as none, or null
+      while a question that must be answered has none. */
   function answers(questions: Question["questions"]): string[][] | null {
-    const out: string[][] = [];
-    for (let at = 0; at < questions.length; at++) {
-      const words = (own[at] ?? "").trim();
-      const chosen = picked[at] ?? [];
-      if (words !== "") out.push([words]);
-      else if (chosen.length > 0) out.push(chosen);
-      else return null;
+    return unanswered(questions).length > 0 ? null : questions.map((_, at) => given(at));
+  }
+
+  function given(at: number): string[] {
+    const words = (own[at] ?? "").trim();
+    return words !== "" ? [words] : (picked[at] ?? []);
+  }
+
+  /** The questions that must be answered and are not yet. */
+  function unanswered(questions: Question["questions"]): Question["questions"] {
+    return questions.filter((question, at) => !question.optional && given(at).length === 0);
+  }
+
+  /** What Send says while it waits on answers: the questions by their
+      chips where each has one. */
+  function waitingOn(questions: Question["questions"]): string | undefined {
+    const left = unanswered(questions);
+    if (left.length === 0) return undefined;
+    const chips = left.map((question) => question.header);
+    if (chips.some((chip) => chip === null) || left.length > 3) {
+      return questions.some((question) => question.optional)
+        ? "Answer the questions not marked optional to send"
+        : "Answer every question to send";
     }
-    return out;
+    const names = chips as string[];
+    const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+    return `Answer ${list} to send`;
+  }
+
+  /** Whether Send is offered: always, but for a question answered by its
+      one pick while no words of the user's own are typed. */
+  function offersSend(questions: Question["questions"]): boolean {
+    return !direct(questions) || (own[0] ?? "").trim() !== "";
   }
 
   /** A question's answers: sending what is picked or typed, where it is
       not answered by picking, and leaving it unanswered. */
   function replies(questions: Question["questions"]): AskChoice[] {
-    const sends = !direct(questions) || (own[0] ?? "").trim() !== "";
     return [
-      ...(sends
+      ...(offersSend(questions)
         ? [
             {
               id: "send",
@@ -532,6 +599,7 @@
               testid: "question-send",
               primary: true,
               disabled: answers(questions) === null,
+              title: waitingOn(questions),
               run: () => send(questions),
             },
           ]
@@ -644,7 +712,40 @@
   {@const asked = entry.request.asked}
   {@const conversation = entry.conversation}
   {@const asking_ = entry.request}
-  {#if asked.type === "permissionAsked"}
+  {#if asked.type === "permissionAsked" && asked.page !== undefined}
+    {@const page = asked.page}
+    {@const server = asked.tool.trim()}
+    {@const choices = pageOffered(asked, page)}
+    {#snippet pageLine()}{@render asking(asked.parent)} asks you to open a page for {#if server === ""}an MCP server{:else}the <b
+          ><Plain text={cut(server)} /></b
+        >{@render cutOff(server)} MCP server{/if}{/snippet}
+    {#snippet pageSaid()}{pageMeans(pointed ?? "allow")}{/snippet}
+    {#snippet pageWords()}<Plain text={cut(asked.description ?? "")} />{@render cutOff(asked.description ?? "")}{/snippet}
+    {#snippet pageAnswers()}
+      <AskChoices {choices} armed={takes(asking_)} bind:pointed label="Answers" describedby="means-{sessionKey}" />
+    {/snippet}
+    <AskCard
+      bind:element={dock}
+      role="group"
+      aria-label="{askerLabel(asked.parent)} is waiting for you"
+      data-testid="permission-dock"
+      data-page="true"
+      data-asker={who === null ? "own" : "started"}
+      what={pageLine}
+      aside={waiting}
+      thing={asked.description ? pageWords : undefined}
+      thingTestid="page-words"
+      actions={pageAnswers}
+      means={pageSaid}
+      meansId="means-{sessionKey}"
+      error={asking_.error}
+    >
+      <div class="page-at">
+        <p class="page-url exact" data-testid="page-url"><Plain text={page} /></p>
+        <p class="page-host">{@render leadsTo(page)}</p>
+      </div>
+    </AskCard>
+  {:else if asked.type === "permissionAsked"}
     {@const what = asks(asked, asked.call === null ? null : conversation.call(asked.call))}
     {@const command = wholeCommand(asked, what.shape)}
     {@const lines_ = change(asked)}
@@ -807,12 +908,14 @@
     >
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="questions body" onkeydown={(e) => onQuestionKey(e, questions)}>
+        <!-- Why Send is dim, for those who cannot reach it while it is. -->
+        <span class="why" id="send-why-{sessionKey}" data-testid="question-send-why">{offersSend(questions) ? (waitingOn(questions) ?? "") : ""}</span>
         {#each questions as question, at (at)}
           <div class="question" data-testid="question">
             <p class="ask">
               {#if question.header}<span class="chip"><Plain text={question.header} /></span>{/if}<Plain
                 text={question.question}
-              />
+              />{#if question.optional}<span class="optional" data-testid="question-optional">Optional</span>{/if}
             </p>
             {#if question.options.length > 0}
               <!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -820,7 +923,8 @@
               <div
                 class="options"
                 role={now ? "group" : question.multiple ? "group" : "radiogroup"}
-                aria-label={markers(question.question)}
+                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 onkeydown={onOptionsKey}
               >
                 {#each question.options as option, index (option.label)}
@@ -833,7 +937,7 @@
                       aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
                       data-option
                       data-testid="question-option"
-                      onclick={() => pick(at, option.label, false, questions)}
+                      onclick={() => pick(at, option.label, questions)}
                     >
                       <AskKey n={index + 1} />
                       <span class="label"><Plain text={option.label} /></span>
@@ -849,7 +953,7 @@
                       aria-disabled={takes(asking_) ? undefined : "true"}
                       data-option
                       data-testid="question-option"
-                      onclick={() => pick(at, option.label, question.multiple, questions)}
+                      onclick={() => pick(at, option.label, questions)}
                     >
                       <span class="box" class:round={!question.multiple}>{#if on}<Icon name="check" size={10} />{/if}</span>
                       <span class="label"><Plain text={option.label} /></span>
@@ -867,7 +971,8 @@
                 bind:value={own[at]}
                 oninput={(e) => typed(at, e)}
                 placeholder="Type the answer; it is not shown"
-                aria-label={markers(question.question)}
+                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 data-testid="question-secret"
               />
             {:else if question.other}
@@ -875,7 +980,8 @@
                 bind:value={own[at]}
                 oninput={(e) => typed(at, e)}
                 placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
-                aria-label={markers(question.question)}
+                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                aria-describedby="send-why-{sessionKey}"
                 data-testid="question-words"
               />
             {/if}
@@ -958,6 +1064,34 @@
     margin: 0 0 8px;
     max-height: 55vh;
     overflow: hidden;
+  }
+
+  /* The page's address, whole, in a block as the thing asked is, with
+     the host it goes to said under it. */
+  .page-at {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-left: var(--indent);
+    min-height: 0;
+  }
+
+  .page-url {
+    margin: 0;
+    max-height: 6lh;
+    overflow: auto;
+    padding: 7px 10px;
+    border-radius: var(--radius);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: var(--conv-meta);
+    overflow-wrap: anywhere;
+  }
+
+  .page-host {
+    margin: 0;
+    font-size: var(--conv-meta);
   }
 
   .body {
@@ -1218,6 +1352,25 @@
     margin: 0;
     color: var(--ink);
     font-size: var(--conv-size);
+  }
+
+  .why {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .optional {
+    margin-left: 7px;
+    font-family: var(--chrome);
+    font-size: var(--label-size);
+    letter-spacing: var(--label-track-fine);
+    text-transform: var(--label-case);
+    color: var(--ink-3);
+    white-space: nowrap;
   }
 
   .chip {

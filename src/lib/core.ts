@@ -50,6 +50,16 @@ export interface HarnessCaps {
   goesBack: boolean;
   /** Going back in a conversation can put its files back as they were. */
   filesBack: boolean;
+  /** A conversation at rest can be forked from its end: a new session goes
+      on from everything said so far, and the original stays as it was. */
+  forks: boolean;
+  /** A conversation can also be forked from before a message of the
+      user's, where it can go back to. */
+  forksAtMessage: boolean;
+  /** What the user types in a terminal session of the harness to fork it
+      there, where it has such a command. Chord forks only the
+      conversations it runs. */
+  forkCommand: string | null;
   /** A conversation goes back, and goes on after a limit, by starting its
       run again from its record, and is held at the point until it does. */
   restartsOnGoingBack: boolean;
@@ -80,6 +90,10 @@ export interface HarnessCaps {
       keep. One that cannot compacts on its own, or through a command of its
       own where it lists one. */
   compactsWhenAsked: boolean;
+  /** Chord can ask a conversation to review code: the changes not
+      committed, the branch against a base, a commit, or by the user's
+      words. */
+  reviews: boolean;
   /** A run compacts at the context figure Chord gives it, and keeps its
       cache for as long as Chord says. */
   compactsAtFigure: boolean;
@@ -178,6 +192,10 @@ export interface HarnessDescriptor {
       runs, with `{product}` for its name. Empty for a harness that runs no
       goals of its own. */
   goalCheck: string;
+  /** A goal it runs itself is found met by a check at the end of a turn,
+      which the thread draws as a check. False where it says only that the
+      goal is met, and for a harness that runs no goals of its own. */
+  goalMetChecked: boolean;
 }
 
 /** A permission mode of a harness, as the core describes it. */
@@ -236,6 +254,98 @@ export interface SetupCheck {
   /** The command that installs it on this platform, when there is one, and
       the page that says more. */
   install: { command: string | null; link: string };
+}
+
+/** What a harness runs, as the Setup tab's row shows it: the commands it
+    starts a session with, then the arguments a start adds, its checks and
+    sign-in commands, its hooks file and what its conversation sets in the
+    environment, where it has each. */
+export interface ManifestCommands {
+  conversation: string | null;
+  terminal: string;
+  resume: string | null;
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  prompt: string | null;
+  version: string | null;
+  signIn: string | null;
+  signInBrowser: string | null;
+  status: string | null;
+  hooksFile: string | null;
+  env: string | null;
+}
+
+/** A manifest an agent asked to save, checked by the core with the
+    settings' own loader: the file it goes to, its text whole and the hash
+    of it, which writing it gives back. */
+export interface ManifestChecked {
+  file: string;
+  /** The folder it is written in, and its whole path there. */
+  folder: string;
+  path: string;
+  text: string;
+  hash: string;
+  product: string;
+  binary: string;
+  commands: ManifestCommands;
+  /** The file a change replaces, as it is now. */
+  previous: {
+    text: string;
+    hash: string;
+    commands: ManifestCommands | null;
+    /** Whether its switch is on. */
+    on: boolean;
+  } | null;
+}
+
+/** A harness file in `~/.chord/harnesses`, as the Setup tab lists it. */
+export interface ManifestHarness {
+  /** The file's name in the folder. */
+  file: string;
+  /** The harness's id, product and program, where the file reads. */
+  id?: string | null;
+  product?: string | null;
+  binary?: string | null;
+  /** The commands it runs, as the file gives them: a conversation in
+      Chord, a new terminal session and a resumed one, where it has each. */
+  conversation?: string | null;
+  terminal?: string | null;
+  resume?: string | null;
+  /** The arguments added to a start for a model, an effort, a mode and a
+      first prompt, without the program, where it has each. */
+  model?: string | null;
+  effort?: string | null;
+  mode?: string | null;
+  prompt?: string | null;
+  /** The command lines that read its version, sign in, sign in in a
+      browser and say whether it is signed in, where it has each. */
+  version?: string | null;
+  signIn?: string | null;
+  signInBrowser?: string | null;
+  status?: string | null;
+  /** The file inside a project its hooks are written to, where it has one. */
+  hooksFile?: string | null;
+  /** What its conversation sets in the environment, as `KEY=value`
+      entries, where it sets anything. */
+  env?: string | null;
+  /** The SHA-256 of the file as listed, which turning it on approves. */
+  hash?: string | null;
+  /** Whether its conversations run in Chord, and whether Chord hears its
+      turns end. */
+  integrated: boolean;
+  heard: boolean;
+  /** Whether the switch is on for the file as it is now. */
+  on: boolean;
+  /** Whether it was turned on and the file changed since. */
+  changed: boolean;
+  /** Whether the running core offers it. A switch that differs takes
+      effect when Chord starts again. */
+  running: boolean;
+  /** Where its program is on the PATH, for a file that reads. */
+  found?: string | null;
+  /** Why it adds no harness: it does not read, or its id is taken. */
+  error?: string | null;
 }
 
 /** What About shows and copies. */
@@ -491,6 +601,19 @@ export interface IntegratedStartOptions {
       starter is in a team's run, the session joins it, and an agent the
       team lacks is not started. */
   joining?: Joining;
+  /** The new session forks the conversation of a running session at rest:
+      from before the message of the user's `message` names, or from its
+      end. The start answers once the fork is ready, and fails with the
+      harness's words where it refuses. */
+  fork?: ForkFrom;
+}
+
+/** What a fork goes on from: the running session, by the id its start
+    answered, and the message of the user's it forks before, or none for
+    the end of its conversation. */
+export interface ForkFrom {
+  run: string;
+  message?: string;
 }
 
 /** What a session started as an agent tells the core of who asked for it. */
@@ -673,7 +796,9 @@ export interface IntegratedPlanStep {
 /** One thing the agent asks. `multiple` when more than one option may be
     picked; `secret` when the answer is one not to show, such as a
     password, which no window is told; `other` when the user may answer in
-    words of their own rather than with an option. */
+    words of their own rather than with an option; `optional` when it may
+    be sent with no answer, as an empty list. A core that does not say
+    asks for every answer. */
 export interface IntegratedQuestion {
   header: string | null;
   question: string;
@@ -681,6 +806,7 @@ export interface IntegratedQuestion {
   multiple: boolean;
   secret: boolean;
   other: boolean;
+  optional?: boolean;
 }
 
 /** One window of an account's usage limits. `session` is the five hours
@@ -903,6 +1029,9 @@ export type IntegratedEventBody =
           session change files. */
       readsOnly: boolean;
       choices: PermissionOffer[];
+      /** A web page an MCP server asks the user to open, the server being
+          `tool`: allowing it opens the page in the browser. */
+      page?: string;
     }
   /** Answered with `integratedReply`. */
   | {
@@ -991,6 +1120,13 @@ export type IntegratedEventBody =
   /** Compacting failed and the conversation is as it was, with why where
       the agent says. */
   | { type: "compactFailed"; error: string | null }
+  /** A review began, in the turn that just started: what is reviewed, in
+      the agent's words, such as "uncommitted changes" or the instructions
+      it was given. */
+  | { type: "reviewStarted"; target: string }
+  /** The review the agent wrote, just before its turn ends done. A review
+      that was stopped or failed has none. */
+  | { type: "reviewed"; review: string }
   /** How much of the context window the conversation takes, and how big
       the window is, in tokens, where the agent reports either. */
   | { type: "context"; used: number | null; size: number | null }
@@ -1024,6 +1160,18 @@ export type IntegratedEventBody =
   /** Something the agent says that is neither an error nor part of a
       turn. */
   | { type: "notice"; level: "info" | "warning"; message: string }
+  /** Where signing in again to an MCP server the agent uses stands:
+      `needed` until the user signs in with `integratedSignIn`, then
+      `signingIn` while the page is out in the browser, and `done` or
+      `failed`, with the agent's words why. `login` is the command that
+      signs in from a terminal on the machine the agent runs on. */
+  | {
+      type: "mcpSignIn";
+      server: string;
+      state: "needed" | "signingIn" | "done" | "failed";
+      error?: string;
+      login?: string;
+    }
   /** Streamed pieces left out because the window or its connection fell
       behind; the whole that follows each holds all of it. */
   | { type: "skipped"; pieces: number }
@@ -1391,7 +1539,7 @@ export interface BrowserRequest {
 export interface SettingsRequest {
   /** What the answer is named after, unique to this call. */
   id: string;
-  tool: "settings" | "settings_change" | "theme_save" | "styles_write";
+  tool: "settings" | "settings_change" | "theme_save" | "styles_write" | "harness_save";
   arguments: Record<string, unknown>;
   /** Where the calling agent runs, which says which machine waits. */
   cwd: string;
@@ -1848,6 +1996,38 @@ export interface ProjectInfo {
   identityWhy?: ProjectIdentityWhy | null;
 }
 
+/** What a review looks at: the changes not committed, the branch against a
+    base branch, one commit, with its subject as the title the agent shows,
+    or whatever the user's words say. */
+export type ReviewTarget =
+  | { type: "uncommittedChanges" }
+  | { type: "baseBranch"; branch: string }
+  | { type: "commit"; sha: string; title?: string | null }
+  | { type: "custom"; instructions: string };
+
+/** What a repository offers to review against. */
+export interface ReviewTargets {
+  /** The branch checked out, null for a detached head or no repository. */
+  branch: string | null;
+  /** The default branch: the one the remote's HEAD names, else local main
+      or master; null where none. */
+  defaultBranch: string | null;
+  /** Local branches other than the current one, the default first, then by
+      newest commit; `ahead` is how many commits the current branch has that
+      the branch has not. */
+  branches: { name: string; ahead: number }[];
+  /** The current branch's recent commits, newest first, at most 50: the
+      full sha, the subject, and the commit time in seconds since the
+      epoch. */
+  commits: { sha: string; subject: string; time: number }[];
+}
+
+/** Changes the diff view shows in place of the working tree's: a
+    branch's merge base with the head against the working tree and index,
+    as `git diff <merge base>` reads them, or one commit's own, against its
+    first parent. */
+export type GitRange = { type: "base"; branch: string } | { type: "commit"; sha: string };
+
 export interface ChangedFile {
   path: string;
   status: string;
@@ -2127,6 +2307,8 @@ export interface Run {
 export interface RunMember {
   token: string;
   agent: string;
+  /** The harness's id for the session, once known. */
+  session?: string | null;
 }
 
 /** A gate of a run: one of the team's, or one the lead added. */
@@ -2182,6 +2364,14 @@ export interface RunVerdict {
 export interface RunWaiver {
   gate: number;
   reason: string;
+  at: number;
+}
+
+/** The user's allowance of another round of a gate that waited for them,
+    on the plan, or in one folder of the change. */
+export interface RunAllowance {
+  gate: number;
+  folder: string | null;
   at: number;
 }
 
@@ -2253,10 +2443,20 @@ export interface RunGateState {
   /** How many times it asked for changes: to the plan, or to the change
       in the folder it asked most in, which is what its rounds count. */
   asks: number;
-  /** Whether it holds only where it asked as many times as its rounds,
-      on the plan or in every folder it holds in, so it waits for the
-      user, who waives it or sends the lead on. */
+  /** Whether it holds only where it asked as many times as its rounds
+      and the rounds the user allowed past them, on the plan or in every
+      folder it holds in, so it waits for the user, who allows another
+      round or waives it. */
   atLimit: boolean;
+  /** How many rounds the user allowed past its rounds: on the plan, or in
+      the folder it allowed most in. A core from before allowances sends
+      none. */
+  allowed?: number;
+  /** When the latest of the allowances that count in `allowed` was
+      given, null while none counts. A core from before sends none. */
+  allowedAt?: number | null;
+  /** The user's allowances of another round, the earliest first. */
+  allowances?: RunAllowance[];
   /** The line that says why it stands as it does. */
   reason: string;
   verdict: RunVerdict | null;
@@ -2269,7 +2469,7 @@ export interface RunGateState {
   /** How a gate on the change stands in each place it is judged in, how
       many times it asked for changes there, and whether it waits for the
       user there. */
-  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean }[];
+  folders: { folder: string; standing: GateStanding; reason: string; asks: number; atLimit: boolean; allowed?: number }[];
 }
 
 /** A team's run as the window reads it. */
@@ -2709,10 +2909,13 @@ export type ContinueCheck =
   | { kind: "noProject" }
   | { kind: "noHarness"; harness: string | null }
   | { kind: "cannotCarry"; harness: string }
+  | { kind: "notReadyHere"; harness: string }
   | { kind: "noAccount"; account: string }
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }
   | { kind: "acrossSystems"; from: CarryPlatform; to: CarryPlatform }
+  /** The agent's word on placing the conversation here, read once it came. */
+  | { kind: "placing"; harness: string }
   | {
       kind: "workGoes";
       into: ContinueDestination;
@@ -3233,6 +3436,21 @@ export interface SessionStoreData {
   /** Each conversation's goal, by conversation id. The core alone writes
       them, through the goal requests. */
   goals?: Record<string, SessionGoal>;
+  /** The checks of each conversation's goals, by conversation. Absent from
+      a core that keeps none. */
+  goalChecks?: Record<string, SessionGoalCheck[]>;
+  /** Where each conversation forked in Chord was forked from, by its id.
+      The core alone writes them, as a fork starts. */
+  forks?: Record<string, SessionFork>;
+}
+
+/** Where a conversation was forked from: the conversation it goes on
+    from, when, in milliseconds since the epoch, and the message of the
+    user's it was forked before, absent for the end. */
+export interface SessionFork {
+  from: string;
+  at: number;
+  message?: string;
 }
 
 /** Who runs a session's goal: the harness's own goals, or Chord, which
@@ -3267,11 +3485,35 @@ export interface SessionGoal {
   /** The tries in a row since the user last wrote, each a time it was
       found not met and work went on. It stops after five. */
   tries: number;
+  /** What ran Chord's judge for its latest check, where it ran one: the
+      model, as its harness names it, and the harness. */
+  judge?: { model: string; harness: string };
   /** Paused by the user: the running turn finishes and no more goal turns
       start until Resume. */
   paused: boolean;
   setAt: number;
   updatedAt: number;
+}
+
+/** A check of a goal as the core keeps it: the setting it checked and
+    which check of it it was; when, in seconds and, where known,
+    milliseconds since the epoch; whether it found the goal met, or why
+    not; who ran the goal then; its tries in a row once work went on after
+    it; the text the turn it judged ended with, or the agent's message
+    holding it; and the line Chord sent after it, by its id, with the line
+    itself kept for the latest checks. */
+export interface SessionGoalCheck {
+  generation: string;
+  n?: number;
+  at: number;
+  ms?: number;
+  met: boolean;
+  reason?: string;
+  engine: GoalEngine;
+  tries: number;
+  after?: string;
+  line?: string;
+  sent?: string;
 }
 
 /** The conversation a goal request is about: the project it runs in, which
@@ -3405,6 +3647,28 @@ export interface Core {
       sent anywhere and no agent is asked anything. Fresh reads the login
       shell again first, so a program installed since launch is found. */
   setupChecks(fresh?: boolean): Promise<Setup>;
+  /** The harness files in `~/.chord/harnesses` on this machine. */
+  manifestHarnesses(): Promise<ManifestHarness[]>;
+  /** Turns the harness in `file` on or off from the next start. Turning it
+      on approves the file with the `hash` it was listed with, and fails
+      when the file no longer has it. */
+  manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
+  /** The harnesses folder's path, made first where it is missing. */
+  manifestFolder(): Promise<string>;
+  /** Checks a manifest an agent asked to save, as its keys: a new file,
+      or a change to the file `replaces` names. Fails with the reason it
+      will not do. */
+  manifestCheck(
+    fields: Record<string, unknown>,
+    replaces: string | null,
+    today: string,
+  ): Promise<ManifestChecked>;
+  /** Writes a checked manifest, off: a new file, or a change over the file
+      whose hash is `previous`. */
+  manifestWrite(file: string, text: string, hash: string, previous: string | null): Promise<void>;
+  /** Takes back a manifest written as `hash`: removes it, or puts back
+      `previous`, the text it had. */
+  manifestUndo(file: string, hash: string, previous: string | null): Promise<void>;
   /** The welcome is gone through: the main window takes its place, with a
       cross-fade when motion is true. With `answered`, the account's ask in
       it is noted as answered and is not asked again. */
@@ -3516,6 +3780,15 @@ export interface Core {
       summary should keep where the agent takes that. Resolves once asked;
       `compacting` and `compacted` follow. */
   integratedCompact(id: string, instructions?: string): Promise<void>;
+  /** Asks the agent to review code. Resolves once sent, and rejects with
+      the core's words when it is refused, as while a turn runs; the review
+      then comes as a turn of its own, with `reviewStarted` and, once done,
+      `reviewed`. */
+  integratedReview(id: string, target: ReviewTarget): Promise<void>;
+  /** Starts signing in again to the MCP server named, for an agent that
+      signs in to its servers itself: resolves with the page the user signs
+      in on, for the window to open; `mcpSignIn` tells how it ends. */
+  integratedSignIn(id: string, server: string): Promise<string>;
   /** Answers a permission request with a choice it offered; `message`
       goes with a choice that takes one. */
   integratedAnswer(
@@ -3746,6 +4019,10 @@ export interface Core {
       is what the window showed of the run; the waiver is refused when the
       plan or a change the gate judges moved on from it. */
   runWaive(project: string, token: string, gate: number, reason: string, seen: RunSeen): Promise<RunWaiver>;
+  /** Allows another round of a gate of the run the session `token` is
+      in, in every place it waits for the user in, for `seen`, what the
+      window showed of the run. */
+  runAllowRound(project: string, token: string, gate: number, seen: RunSeen): Promise<RunAllowance[]>;
   /** Something was written to a team's run that can change how its gates
       stand, named by its lead's token: read it again with `runState`. A
       change to the files is not told; it shows on the next read. */
@@ -4216,6 +4493,8 @@ export interface Core {
   hookUninstall(project: string, accounts: AccountDirs[]): Promise<HookStatus>;
 
   gitStatus(root: string): Promise<ChangedFile[]>;
+  /** The branches and recent commits a review can look at. */
+  gitReviewTargets(root: string): Promise<ReviewTargets>;
   gitFiles(root: string): Promise<string[]>;
   /** The file tree's read: the status, and the listing when `all` is set,
       as what changed since the versions given. A core without it is read
@@ -4233,6 +4512,10 @@ export interface Core {
     scope: "changed" | "all",
   ): Promise<GrepResult>;
   gitDiff(root: string, file: string): Promise<FileDiff>;
+  /** The files a range of commits changed, counted as `gitStatus` counts. */
+  gitRangeStatus(root: string, range: GitRange): Promise<ChangedFile[]>;
+  /** One file's changes across a range of commits. */
+  gitRangeDiff(root: string, range: GitRange, file: string): Promise<FileDiff>;
   gitContent(root: string, file: string): Promise<FileContent>;
   /** Starts watching a worktree, replacing whatever was watched before. */
   gitWatch(root: string): Promise<void>;
@@ -4353,6 +4636,14 @@ const tauriCore: Core = {
   harnesses: (path) => invoke<HarnessDescriptor[]>("agent_harnesses", { path: path ?? null }),
   detect: (agent) => invoke<DetectReport>("agent_detect", { id: agent }),
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
+  manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
+  manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
+  manifestFolder: () => invoke<string>("manifest_folder"),
+  manifestCheck: (fields, replaces, today) =>
+    invoke<ManifestChecked>("manifest_check", { fields, replaces, today }),
+  manifestWrite: (file, text, hash, previous) =>
+    invoke<void>("manifest_write", { file, text, hash, previous }),
+  manifestUndo: (file, hash, previous) => invoke<void>("manifest_undo", { file, hash, previous }),
   welcomeContinue: (motion, answered) =>
     invoke("welcome_continue", { motion: motion ?? false, answered: answered ?? false }),
   welcomeShow: () => invoke("welcome_show"),
@@ -4457,6 +4748,8 @@ const tauriCore: Core = {
   integratedStopCommand: (id, command) => invoke<void>("integrated_stop_command", { id, command }),
   integratedCompact: (id, instructions) =>
     invoke<void>("integrated_compact", { id, instructions: instructions ?? null }),
+  integratedReview: (id, target) => invoke<void>("integrated_review", { id, target }),
+  integratedSignIn: (id, server) => invoke<string>("integrated_sign_in", { id, server }),
   integratedAnswer: (id, request, choice, message) =>
     invoke<void>("integrated_answer", {
       id,
@@ -4626,6 +4919,8 @@ const tauriCore: Core = {
   runState: (project, token) => invoke<RunState | null>("run_state", { project, token }),
   runWaive: (project, token, gate, reason, seen) =>
     invoke<RunWaiver>("run_waive", { project, token, gate, reason, seen }),
+  runAllowRound: (project, token, gate, seen) =>
+    invoke<RunAllowance[]>("run_allow_round", { project, token, gate, seen }),
   async onRunChanged(handler) {
     return listen<{ lead: string }>("run_changed", (event) => handler(event.payload));
   },
@@ -4903,12 +5198,15 @@ const tauriCore: Core = {
     invoke<HookStatus>("hook_uninstall", { project, accounts }),
 
   gitStatus: (root) => invoke<ChangedFile[]>("git_status", { root }),
+  gitReviewTargets: (root) => invoke<ReviewTargets>("git_review_targets", { root }),
   gitFiles: (root) => invoke<string[]>("git_files", { root }),
   gitTree: (root, statusSince, filesSince, all) =>
     invoke<TreeRead>("git_tree", { root, statusSince, filesSince, all }),
   gitGrep: (root, query, scope) =>
     invoke<GrepResult>("git_grep", { root, query, scope }),
   gitDiff: (root, file) => invoke<FileDiff>("git_diff", { root, file }),
+  gitRangeStatus: (root, range) => invoke<ChangedFile[]>("git_range_status", { root, range }),
+  gitRangeDiff: (root, range, file) => invoke<FileDiff>("git_range_diff", { root, range, file }),
   gitContent: (root, file) =>
     invoke<FileContent>("git_content", { root, file }),
   gitWatch: (root) => invoke("git_watch", { root }),
@@ -4980,6 +5278,24 @@ const detachedCore: Core = {
   },
   async setupChecks() {
     return { checks: [], fromLoginShell: false };
+  },
+  async manifestHarnesses() {
+    return [];
+  },
+  async manifestHarnessSet() {
+    throw new Error("no core to turn the harness on with");
+  },
+  async manifestFolder() {
+    throw new Error("no core to show the folder with");
+  },
+  async manifestCheck() {
+    throw new Error("no core to check the manifest with");
+  },
+  async manifestWrite() {
+    throw new Error("no core to write the manifest with");
+  },
+  async manifestUndo() {
+    throw new Error("no core to take the manifest back with");
   },
   async welcomeContinue() {},
   async welcomeShow() {},
@@ -5059,6 +5375,12 @@ const detachedCore: Core = {
   },
   async integratedStopCommand() {},
   async integratedCompact() {},
+  async integratedReview() {
+    throw new Error("not connected to Chord's core");
+  },
+  async integratedSignIn() {
+    throw new Error("not connected to Chord's core");
+  },
   async integratedAnswer() {},
   async integratedReply() {},
   async integratedConfigure() {
@@ -5216,6 +5538,9 @@ const detachedCore: Core = {
     return null;
   },
   async runWaive() {
+    throw new Error("not connected to Chord's core");
+  },
+  async runAllowRound() {
     throw new Error("not connected to Chord's core");
   },
   async onRunChanged() {
@@ -5606,6 +5931,9 @@ const detachedCore: Core = {
   async gitStatus() {
     return [];
   },
+  async gitReviewTargets() {
+    return { branch: null, defaultBranch: null, branches: [], commits: [] };
+  },
   async gitFiles() {
     return [];
   },
@@ -5613,6 +5941,12 @@ const detachedCore: Core = {
     return { hits: [], truncated: false };
   },
   async gitDiff() {
+    return { lines: [], binary: false, truncated: false };
+  },
+  async gitRangeStatus() {
+    return [];
+  },
+  async gitRangeDiff() {
     return { lines: [], binary: false, truncated: false };
   },
   async gitContent() {

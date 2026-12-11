@@ -807,6 +807,18 @@ A found program shows its version, and a found agent Signed in or Not signed in.
 
 The tab reads the machine each time it is opened, and Check again reads it once more, asking the login shell for its PATH afresh, so a program installed since Chord started is found and sessions started after that find it too. Show welcome opens the welcome over the window. The palette has Check setup, which opens this tab, and Show welcome.
 
+### Added harnesses
+
+Under Agents and Source control, Added harnesses lists each manifest file in `~/.chord/harnesses`, a harness described in plain data rather than built in; [adding a harness by manifest](../manifests.md) says what a file holds. The group reads the folder each time the tab is opened and on Check again. With no file there it says how to add one and offers Show folder, which opens the folder in the file manager, made first where it is missing. A harness the running core offers from a file is listed here, not under Agents.
+
+A file that reads shows the harness's name and program, the file's name, and a switch, off until you turn it on. Under them are the commands the switch approves: the commands a conversation, a new terminal session and a resume run, the arguments a start adds for a model, an effort, a mode and a first prompt, the version check, the sign-in commands, the hooks file it writes in each project, and what its conversation sets in the environment, each shown only where the file gives it. A last line says whether it runs in Chord or in a terminal only, and whether Chord hears its turns end, so that workflows can use it. A harness that is on shows its version, Found where it gives none, or that its program is not on the PATH, with a line to install it or turn it off.
+
+The switch approves the file as it was listed: one that changed since is refused, saying the file changed, and the list is read again to show what it holds now. A switch takes effect when Chord next starts, and until then the row says On or Off when Chord starts again. Any change to a file that is on turns it off: the row says it changed since you turned it on, and to check the commands before turning it on again; where the running core still offers it, the row says Chord keeps running the version you turned on until it starts again.
+
+A file that does not read, or whose id a built-in harness or another file has, shows why in place of the commands, with the key the reason is about in code, and has no switch. One the running core still offers says On until Chord starts again, and that it is not loaded after that.
+
+The switches are kept in `~/.chord/harness-switches.json`, by the harness's id with a hash of the file's bytes, on each machine. The tab lists and switches only this machine's files; a remote machine's are turned on by editing that machine's file, as [on another machine](../manifests.md#on-another-machine) says.
+
 ### The welcome
 
 The welcome is a small window of its own, fixed in size and centred, that stands in for the main window at the first launch on a machine. After a short pause the mark draws itself in the middle, moves up to its place, and the checks come in under it, the same rows as the Setup tab. The machine is read while the mark plays. With an agent found, Continue goes on to the main window, and the welcome is not shown at a launch after that. On macOS the welcome fades out as the main window fades in; elsewhere, and under reduced motion, one replaces the other at once. With no agent found, Continue is not there: the welcome says to install Claude Code, Codex or Antigravity CLI, and Check again reads the machine once more. When the checks could not tell, because the login shell could not be read or the checks failed, the welcome says so in a line and offers its way on all the same. Closing the welcome before it is gone through quits the app as Quit does, asking first when work would be lost. A machine that ran Chord before it had a welcome does not see it, but for the account's ask below.
@@ -847,7 +859,7 @@ The Chord account tab stands apart at the foot of the Settings sidebar, under a 
 
 The machines end with Sign out everywhere, which asks first in its row. Every machine on the account stops syncing until it is signed in again with GitHub; each keeps what it holds and its account key, so signing in again needs no approval. Once done, the tab and the mark say Sign in again, and the tab says whether the account was signed out everywhere from this machine or another, and when this machine's sign-in could not be removed from its keychain. A machine that another has removed signs nobody out: it says so, and that it must sign in again first. When no answer comes, the machine reads the account to tell whether it went through. When that gets no answer either, nothing changes on the machine, syncing goes on, and the question says so with Try again, which is safe to ask twice.
 
-Your data, the tab's last group, exports and deletes the account. Export my data shows where the account's keys are held. It fetches every record the account stores, opens each on the machine, and writes one zip into the Downloads folder named for the day: the settings by field, opened with the account key, and what the server knows of the account in clear: the account and its machines, and the listings of the records, versions, transcripts and assets it keeps, with a README saying what each file holds. The row says how far it is, with Cancel, which leaves no file, and once done where the file went, with Show in Finder, Explorer or Files. Delete account opens a dialog over everything that says what goes and what stays and offers Export my data first; Delete account stays off until the GitHub login is typed. Deleting signs in through GitHub again in the browser, for this account, and then deletes at once, with no grace period: everything stored on the account is erased and every machine is signed out. This machine is signed out with the account key and every account record taken from its keychain, and its settings, sessions and notes stay as they are; the tab then says the account is deleted, and says so too when the keychain could not be cleared. A sign-in with a different GitHub account deletes nothing and says so, and Cancel or Escape while the browser waits ends the sign-in. Once past the sign-in the dialog says it is deleting and stays until the answer comes. A lost answer is settled as for signing out everywhere, and the dialog says when nothing changed here. Under the last group are links to the account's Terms and Privacy pages.
+Your data, the tab's last group, exports and deletes the account. Export my data shows where the account's keys are held. It fetches every record the account stores, opens each on the machine, and writes one zip into the Downloads folder named for the day: the settings by field, opened with the account key, and what the server knows of the account in clear: the account and its machines, and the listings of the records, versions, transcripts and assets it keeps, with a README saying what each file holds. The row says how far it is, with Cancel, which leaves no file, and once done where the file went, with Show in Finder, Explorer or Files. Delete account opens a dialog over everything that says what goes and what stays and offers Export my data first; Delete account stays off until the GitHub login is typed. Deleting signs in through GitHub again in the browser, for this account, and then deletes at once, with no grace period: everything stored on the account is erased and every machine is signed out. This machine is signed out with the account key and every account record taken from its keychain, and its settings, sessions and notes stay as they are; the tab then says the account is deleted, and says so too when the keychain could not be cleared. A sign-in with a different GitHub account deletes nothing and says so, and makes no Chord account for a GitHub account that has none. Cancel or Escape while the browser waits ends the sign-in. Once past the sign-in the dialog says it is deleting and stays until the answer comes. A lost answer is settled as for signing out everywhere, and the dialog says when nothing changed here. Under the last group are links to the account's Terms and Privacy pages.
 
 A change made on another machine to an agent, a team, a workflow, the hooks or the plugins waits for a yes before it is used here. Each waits as a row that Look opens to the change itself, with the answer to use it here and the answer to keep this machine's. An answered row says what was kept and offers Undo, which puts the change back to wait, until Settings closes. Once per new change, an offer over the session says what waits and from which machine. A theme, style sheet, agent, team or workflow that is gone from the account without a deletion this machine can check stays here and joins the same list, with Remove here too and Write it back. Remove here too asks in the row before removing the copy from this machine.
 
@@ -1023,7 +1035,7 @@ the settings.
 
 ## An agent changing them
 
-An agent can read the settings and ask to change them, with two tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
+An agent can read the settings and ask to change them, with tools Chord offers it alongside the others in [hooks](../hooks.md). They are for
 when the user asks the agent for a change to Chord itself, a darker
 appearance or a shortcut of their own, and the agent is told so.
 
@@ -1103,6 +1115,32 @@ before the user is troubled, and is shown to the user as the sheet itself;
 allowing it writes it and turns custom styles on. Undo puts back the sheet
 it replaced. The agent reads the sheet there with the other settings, and
 is told to aim at the stable parts named in the section above.
+
+An agent can add a harness manifest, or change one, when the user asks for
+that harness. It gives the manifest's keys, and Chord writes them as the
+TOML file, under a first line saying an agent added or changed it on that
+day and the user allowed it, and reads that text with the same loader the
+Setup tab reads the folder with. A file the loader refuses, an id a
+built-in harness has, a manifest larger than a manifest needs, or a call
+that asks for the harness turned on is refused before the user is
+troubled. A new file is only written where no file has its name; a file
+already there is changed only when the call names it and it is a plain
+file in the folder, not a link, and a change that leaves it as it is is
+refused. The user is shown the product, the program
+and where the file goes, then the commands a session runs, in Chord, in a
+terminal and resumed, first and largest, and then the whole file. A change
+shows each command it moves as it was, struck, over what it will be,
+below them any other line the Setup tab lists for the harness that the
+change moves, such as its mode, sign-in or environment, and the file with
+the lines it takes out and puts in marked where they stand.
+Allowing it writes the file as it was shown, and only over the file as it
+was when it was shown. A new file is off, and a changed one goes off as any
+change to a file does; turning it on is the user's own step in the Setup
+tab, and takes effect when Chord next starts. Undoing removes a file added,
+with any switch the user gave it meanwhile, or puts back the one a change
+replaced, while the file is still as it was written. A file put back is on
+again if it was on before the change, since its switch still holds those
+bytes.
 
 The settings an agent changes are those of the machine the window runs
 on, whichever machine the agent runs on.

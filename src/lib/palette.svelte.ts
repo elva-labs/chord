@@ -56,6 +56,7 @@ import {
   lastActive,
   lastChanged,
   activeShown,
+  byKey,
   turnAt,
   otherWay,
   create,
@@ -85,6 +86,7 @@ import { unfoldSessions } from "$lib/viewers.svelte";
 import { reduced } from "$lib/motion";
 import { chatRows, chats, isChat, isChatsFolder, pastChats } from "$lib/chats.svelte";
 import { canGoBack, openBack } from "$lib/rewind.svelte";
+import { canFork, fork } from "$lib/forks.svelte";
 import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
@@ -147,6 +149,7 @@ export type CommandId =
   | "open"
   | "remote"
   | "goBack"
+  | "fork"
   | "preview"
   | "source"
   | "wrap"
@@ -215,6 +218,9 @@ export type PaletteItem =
       group: null;
       command: CommandId;
       chord: string;
+      /** A line beside the label, such as the harness a session's command
+          acts through. */
+      detail?: string;
     }
   | {
       kind: "choice";
@@ -452,6 +458,7 @@ function standing(path: string): string {
 const COMMAND_LABELS = {
   new: "New session",
   goBack: "Go back to an earlier message",
+  fork: "Fork this conversation",
   preview: "Preview file",
   source: "Show source",
   wrapOn: "Turn word wrap on",
@@ -462,6 +469,13 @@ const COMMAND_LABELS = {
   setup: "Check setup",
   welcome: "Show welcome",
 };
+
+/** The product of the harness a row runs, which the palette names beside
+    forking it. */
+function forkHarness(key: string): string | undefined {
+  const session = byKey(key);
+  return session === null ? undefined : harnessLabel(session.agent);
+}
 
 /** The command that shows the file open in the viewer the other way, when
     it is one the app renders: Preview file while its source is shown, Show
@@ -659,13 +673,14 @@ export function commandItems(query: string): PaletteItem[] {
       .length,
     chord: describe(chordFor("session.attention")),
   };
-  const command = (id: CommandId, label: string, chord = ""): PaletteItem => ({
+  const command = (id: CommandId, label: string, chord = "", detail?: string): PaletteItem => ({
     kind: "command",
     id: `command:${id}`,
     label,
     group: null,
     command: id,
     chord,
+    ...(detail === undefined ? {} : { detail }),
   });
   // Nothing new starts in the orchestrator folder, so with it on screen
   // only New session is offered, which asks for the project.
@@ -694,6 +709,10 @@ export function commandItems(query: string): PaletteItem[] {
     // Going back is the session on screen's, while it is at rest.
     ...(sessions.active !== null && canGoBack(sessions.active)
       ? [command("goBack", COMMAND_LABELS.goBack)]
+      : []),
+    // So is forking it, from its end.
+    ...(sessions.active !== null && canFork(sessions.active)
+      ? [command("fork", COMMAND_LABELS.fork, "", forkHarness(sessions.active))]
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
@@ -1601,6 +1620,16 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: openSetup };
         case "welcome":
           return { type: "close", then: () => void core().welcomeShow() };
+        case "fork": {
+          const key = sessions.active;
+          if (key === null || !canFork(key)) return { type: "stay" };
+          return {
+            type: "close",
+            then: () => {
+              if (fork(key) !== null) focusPane("agent");
+            },
+          };
+        }
         case "goBack": {
           const key = sessions.active;
           if (key === null) return { type: "stay" };

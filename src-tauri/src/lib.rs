@@ -108,6 +108,75 @@ async fn setup_checks(core: State<'_, Arc<Core>>, fresh: Option<bool>) -> Result
     blocking(move || core.setup_checks(fresh).and_then(value)).await
 }
 
+/// The manifest files on this machine, as the Setup tab lists them.
+#[tauri::command]
+async fn manifest_harnesses(core: State<'_, Arc<Core>>) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_harnesses().and_then(value)).await
+}
+
+/// Turns the manifest in `file` on or off for the next start. Turning it
+/// on takes `hash`, the hash its listing gave.
+#[tauri::command]
+async fn manifest_harness_set(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    on: bool,
+    hash: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
+}
+
+/// Checks a manifest an agent asked to save: the file it would be written
+/// to and its text, or why it will not do.
+#[tauri::command]
+async fn manifest_check(
+    core: State<'_, Arc<Core>>,
+    fields: Value,
+    replaces: Option<String>,
+    today: String,
+) -> Result<Value, String> {
+    let core = Arc::clone(&core);
+    blocking(move || {
+        core.manifest_check(&fields, replaces.as_deref(), &today)
+            .and_then(value)
+    })
+    .await
+}
+
+/// Writes a manifest as it was checked, off.
+#[tauri::command]
+async fn manifest_write(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    text: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_write(&file, &text, &hash, previous.as_deref())).await
+}
+
+/// Takes back a manifest written as `hash`, while it is still so.
+#[tauri::command]
+async fn manifest_undo(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    hash: String,
+    previous: Option<String>,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_undo(&file, &hash, previous.as_deref())).await
+}
+
+/// The folder the manifest files are kept in, made where it is missing.
+#[tauri::command]
+async fn manifest_folder(core: State<'_, Arc<Core>>) -> Result<String, String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_folder()).await
+}
+
 /// The harnesses the core on the machine `path` is on drives, described:
 /// this machine's when no path is given.
 #[tauri::command]
@@ -252,9 +321,19 @@ async fn integrated_start(
     joining: Option<chord_core::run::Joining>,
     wrap_up_at: Option<u64>,
     account: Option<chord_core::account::Dirs>,
+    fork: Option<chord_core::api::ForkFrom>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
+    // The session forked runs on the same machine as the fork, which knows
+    // it without the host on its id.
+    let fork = fork.map(|fork| chord_core::api::ForkFrom {
+        run: match route(&fork.run) {
+            Route::Remote { rest, .. } => rest,
+            Route::Local(run) => run,
+        },
+        ..fork
+    });
     let cwd = cwd.map(|cwd| match route(&cwd) {
         Route::Remote { rest, .. } => rest,
         Route::Local(cwd) => cwd,
@@ -287,11 +366,12 @@ async fn integrated_start(
             joining,
             wrap_up_at,
             account.clone(),
+            fork.clone(),
         )?),
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -495,6 +575,44 @@ async fn integrated_compact(
         "integrated_compact",
         move |rest| json!({ "id": rest, "instructions": told }),
         move |core, id| core.integrated_compact(id, instructions.as_deref()),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn integrated_review(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    target: chord_core::integrated::ReviewTarget,
+) -> Result<Value, String> {
+    let told = target.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_review",
+        move |rest| json!({ "id": rest, "target": told }),
+        move |core, id| core.integrated_review(id, target.clone()),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn integrated_sign_in(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    server: String,
+) -> Result<Value, String> {
+    let named = server.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&id),
+        "integrated_sign_in",
+        move |rest| json!({ "id": rest, "server": named }),
+        move |core, id| core.integrated_sign_in(id, &server),
     )
     .await
 }
@@ -1388,6 +1506,23 @@ async fn session_title(
 }
 
 #[tauri::command]
+async fn git_review_targets(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_review_targets",
+        |rest| json!({ "root": rest }),
+        |core, root| core.git_review_targets(Path::new(root)),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn git_status(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1489,6 +1624,45 @@ async fn git_diff(
         "git_diff",
         move |rest| json!({ "root": rest, "file": file }),
         move |core, root| core.git_diff(Path::new(root), &f),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_status(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+) -> Result<Value, String> {
+    let r = range.clone();
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_status",
+        move |rest| json!({ "root": rest, "range": range }),
+        move |core, root| core.git_range_status(Path::new(root), &r),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn git_range_diff(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    root: String,
+    range: chord_core::git::Range,
+    file: String,
+) -> Result<Value, String> {
+    let (r, f) = (range.clone(), file.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&root),
+        "git_range_diff",
+        move |rest| json!({ "root": rest, "range": range, "file": file }),
+        move |core, root| core.git_range_diff(Path::new(root), &r, &f),
     )
     .await
 }
@@ -1835,6 +2009,29 @@ async fn run_waive(
         "run_waive",
         move |_| json!({ "token": sent, "gate": gate, "reason": said, "seen": shown }),
         move |core, _| core.run_waive(&token, gate, &reason, &seen),
+    )
+    .await
+}
+
+/// The user's allowance of another round of a gate of the run a session
+/// of a project is in, where it is.
+#[tauri::command]
+async fn run_allow_round(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    token: String,
+    gate: i64,
+    seen: chord_core::run::Seen,
+) -> Result<Value, String> {
+    let (sent, shown) = (token.clone(), seen.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "run_allow_round",
+        move |_| json!({ "token": sent, "gate": gate, "seen": shown }),
+        move |core, _| core.run_allow_round(&token, gate, &seen),
     )
     .await
 }
@@ -3865,7 +4062,8 @@ fn tell_move_failed(app: &tauri::AppHandle, error: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let registry = chord_core::adapter::Registry::default();
+    let registry =
+        chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let moved = migrate(&registry);
     let builder = tauri::Builder::default();
     // The single instance plugin has to be the first one registered. A
@@ -3979,6 +4177,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             setup_checks,
+            manifest_harnesses,
+            manifest_harness_set,
+            manifest_folder,
+            manifest_check,
+            manifest_write,
+            manifest_undo,
             welcome::welcome_continue,
             welcome::welcome_show,
             welcome::about_open,
@@ -3999,6 +4203,7 @@ pub fn run() {
             teams_in_use,
             team_check,
             run_waive,
+            run_allow_round,
             notes_forget,
             session_store_get,
             session_store_hand_over,
@@ -4029,10 +4234,13 @@ pub fn run() {
             hook_install,
             hook_uninstall,
             git_status,
+            git_review_targets,
             git_files,
             git_tree,
             git_grep,
             git_diff,
+            git_range_status,
+            git_range_diff,
             git_content,
             file_read,
             file_write,
@@ -4060,6 +4268,8 @@ pub fn run() {
             integrated_run,
             integrated_stop_command,
             integrated_compact,
+            integrated_review,
+            integrated_sign_in,
             integrated_answer,
             integrated_reply,
             integrated_configure,

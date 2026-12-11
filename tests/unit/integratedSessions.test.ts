@@ -159,6 +159,8 @@ async function install(options: FakeIntegratedOptions = {}) {
       fake.run(id, command, text, offered),
     integratedStopCommand: async (id: string, command: string) => fake.stopCommand(id, command),
     integratedCompact: async (id: string, instructions?: string) => fake.compact(id, instructions),
+    integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => fake.review(id, target),
+    integratedSignIn: async (id: string, server: string) => fake.serverSignIn(id, server),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
     integratedReply: async (id: string, request: string, answers: string[][] | null) =>
@@ -594,7 +596,7 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")).toEqual({});
   });
 
-  it("puts the briefing ahead of a slash-led message to a Codex run, which takes no commands", async () => {
+  it("sends a command Codex lists to its run alone, ahead of the briefing", async () => {
     const judged = judging();
     const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(row.key);
@@ -605,8 +607,8 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(await going).toBe(true);
     send(row.key, "/rename ARM64 Containers");
     const sent = fake.calls.filter((call) => call.method === "send").at(-1) as { text: string };
-    expect(sent.text).toBe("BRIEFING\n\n/rename ARM64 Containers");
-    expect(wentOn(row.key)).toMatchObject({ briefing: null, spoken: true });
+    expect(sent.text).toBe("/rename ARM64 Containers");
+    expect(wentOn(row.key)).toMatchObject({ briefing: "BRIEFING", spoken: false });
   });
 
   it("starts a lead that goes on from its notes again as its team's lead", async () => {

@@ -401,16 +401,19 @@ describe("going back from the window", () => {
     );
     await settled();
     expect(toChoices(key)).toBe(true);
-    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation", "both", "files"]);
-    expect(choicesOf(key)[1].detail).toBe(
+    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation", "fork", "both", "files"]);
+    expect(choicesOf(key)[2].detail).toBe(
       "Also puts a.ts and b.ts back as they were, +3\u00a0−1. What commands changed stays. It cannot be undone.",
     );
-    expect(backCostOf(key)).toBe("Claude Code starts again for this.");
+    // With a fork among the choices, the line says what each costs.
+    expect(backCostOf(key)).toBe("Claude Code starts again for 1. 2 starts a second Claude Code session.");
     // Only the files: nothing starts again, so no cost is said.
-    moveBack(key, 2);
+    moveBack(key, 3);
     expect(backCostOf(key)).toBe("");
-    moveBack(key, -2);
+    moveBack(key, -1);
     expect(backCostOf(key)).toBe("Claude Code starts again for this.");
+    moveBack(key, -2);
+    expect(backCostOf(key)).toBe("Claude Code starts again for 1. 2 starts a second Claude Code session.");
     closeBack(key);
     expect(markedOf(key)).toBeNull();
     expect(first).not.toBe(second);
@@ -513,7 +516,7 @@ describe("going back from the window", () => {
       "Codex cannot put files back: they stay as they are now. Going back cannot be undone.",
     );
     expect(await openBack(key, second)).toBe(true);
-    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation"]);
+    expect(choicesOf(key).map((choice) => choice.way)).toEqual(["conversation", "fork"]);
     expect(await pickBack(key, 0)).toBeNull();
     expect(handleOf(key)).toBe(handle);
     expect(conversationOf(key).entries.map((entry) => entry.kind)).toEqual(["user", "agent", "rewound"]);

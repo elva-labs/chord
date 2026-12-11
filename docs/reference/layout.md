@@ -174,8 +174,8 @@ session and an in-Chord one on the same account show the same figures,
 and the newest wins whoever read them. A share is rounded, and reads 100%
 only when the window is used up.
 
-A window near its end, as the harness reads it, or from 80% used where the
-harness gives no reading, takes the theme's warning tone in a heavier weight.
+A window from 80% used, whatever the harness reads, or near its end below
+that where the harness says warning, takes the theme's warning tone in a heavier weight.
 One used up takes the error tone and says when it resets. A window whose
 reset time has passed reads as reset until new figures come. The bar
 shows the figures alone; how old they are is said in the popover and in
@@ -589,6 +589,19 @@ shortcut beside it. <kbd>Cmd</kbd><kbd>F</kbd> puts the keyboard in the field
 in files mode when the changes pane has focus, and
 <kbd>Shift</kbd><kbd>Cmd</kbd><kbd>F</kbd> in lines mode from anywhere,
 opening the pane if it was closed.
+
+Show changes under a code review can list what the review looked at in
+place of the working tree's changes: everything since the head left the
+base branch it was reviewed against, uncommitted changes to tracked files
+included, as `git diff <merge base>` shows it, or one commit's changes
+against its parent. Where the base branch's upstream has commits the local
+branch lacks, the merge base is taken with the upstream, as Codex takes it.
+A line under the field names it, "Changes against main" or "Commit 4e1a9c2",
+with Back to working tree beside it. While it shows, the tree lists the
+files the range changed, a renamed file as one rename, and the viewer shows
+each as its diff in the range. Going back, picking a scope in the menu,
+switching the field to lines, entering editor mode, or opening a file from
+elsewhere lists the working tree's changes again.
 
 ## Inside the tree
 

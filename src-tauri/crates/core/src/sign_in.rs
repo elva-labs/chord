@@ -509,6 +509,7 @@ mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
 
     /// The same, with no sign-in command.
@@ -720,8 +721,10 @@ mod tests {
             })
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+        // A limit reached before the command wrote its pid ended it before
+        // it started anything to wait with.
         until("what the command started is still running", || {
-            gone(&dir.join("pid"))
+            !wrote_pid(&dir) || gone(&dir.join("pid"))
         });
     }
 
@@ -923,6 +926,7 @@ mod windows_tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
 
     /// `fake-cli.cmd`, whose sign-in waits half a minute and whose status

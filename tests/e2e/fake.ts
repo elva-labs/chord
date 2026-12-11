@@ -668,6 +668,29 @@ export async function installFakeCore(
       // makes as a session, by its id, reaches the window as that
       // session's tools make it, by its token.
       const tokens: Record<string, string> = {};
+
+      // Forks that have said nothing yet, by their run, with where they came
+      // from: the core keeps one in the session store with its first
+      // message, command or review.
+      const unsaidForks = new Map<
+        string,
+        { project: string; id: string; from: string; message: string | null; at: number }
+      >();
+      const forkSaid = (run: string) => {
+        const fork = unsaidForks.get(run);
+        if (fork === undefined) return;
+        unsaidForks.delete(run);
+        const res = readSessionStore(fork.project);
+        if (!res.found || res.unreadable) return;
+        const data = res.data as ReturnType<typeof emptySessions> & { forks?: Record<string, unknown> };
+        data.forks = {
+          ...data.forks,
+          [fork.id]: { from: fork.from, at: fork.at, ...(fork.message === null ? {} : { message: fork.message }) },
+        };
+        data.revision = (data.revision ?? 0) + 1;
+        localStorage.setItem(sessionKeyFor(fork.project), JSON.stringify(data));
+        emitSessionStore(fork.project, data);
+      };
       const named = <T extends { session?: string | null }>(request: T): T =>
         typeof request.session === "string" && tokens[request.session] !== undefined
           ? { ...request, session: tokens[request.session] }
@@ -907,6 +930,7 @@ export async function installFakeCore(
         tokenVersions: {} as Record<string, number>,
         quarantined: [] as string[],
         tombstones: {} as Record<string, Record<string, number>>,
+        goalChecks: {} as Record<string, Record<string, unknown>[]>,
       });
       const versionOf = (data: ReturnType<typeof emptySessions>, id: string) =>
         data.versions[id] ?? 0;
@@ -1043,7 +1067,9 @@ export async function installFakeCore(
       };
       // What an engine does to a goal as it works, which no engine of the
       // fake does by itself: a test changes the kept goal of a conversation
-      // with `patch`, and the window is told as the core tells it.
+      // with `patch`, and the window is told as the core tells it. Each
+      // check the change makes is kept in the store as the core keeps it,
+      // where `patch` names no `goalChecks` of its own.
       (window as unknown as Record<string, unknown>).__goalEngine = (
         project: string,
         conversation: string,
@@ -1053,7 +1079,23 @@ export async function installFakeCore(
         const data = res.data as ReturnType<typeof emptySessions> & { goals?: Record<string, FakeGoal> };
         const kept = data.goals?.[conversation];
         if (kept === undefined) throw new Error("this session has no goal");
-        const next = { ...kept, ...patch, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        const { goalChecks, ...change } = patch;
+        const next = { ...kept, ...change, updatedAt: Math.floor(Date.now() / 1000) } as FakeGoal;
+        type Check = { generation: unknown; at: number; ms: number; met: boolean; reason?: string; engine: unknown; tries: number };
+        const logs = (data.goalChecks ?? {}) as Record<string, Check[]>;
+        const checks = (goalChecks as Check[] | undefined) ?? [...(logs[conversation] ?? [])];
+        if (goalChecks === undefined) {
+          const ms = Date.now();
+          const base = { generation: next.generation, ms, engine: next.engine, tries: 0 };
+          const check = next.lastCheck as { reason: string; at: number } | undefined;
+          if (check !== undefined && JSON.stringify(check) !== JSON.stringify(kept.lastCheck))
+            checks.push({ ...base, at: check.at, met: false, reason: check.reason });
+          const met = next.metCheck as { at: number } | undefined;
+          if (met !== undefined && next.status === "met" && kept.status !== "met") checks.push({ ...base, at: met.at, met: true });
+          const last = checks[checks.length - 1];
+          if (last !== undefined && !last.met && next.tries > kept.tries) checks[checks.length - 1] = { ...last, tries: next.tries };
+        }
+        data.goalChecks = { ...logs, [conversation]: checks };
         data.goals = { ...data.goals, [conversation]: next };
         data.revision = (data.revision ?? 0) + 1;
         localStorage.setItem(sessionKeyFor(project), JSON.stringify(data));
@@ -1374,6 +1416,142 @@ export async function installFakeCore(
             }
           );
         },
+        // The harness files in `~/.chord/harnesses`: what a test put in
+        // `__manifests`, or none. Each switch turned is kept in
+        // `__manifestSets` and changes the file's row as the core would;
+        // one turned on with a hash the file no longer has is refused, as
+        // the core refuses it. Each ask for the folder is counted in
+        // `__manifestFolders`.
+        manifestHarnesses: async () => {
+          const w = window as unknown as { __manifests?: unknown[] };
+          return structuredClone(w.__manifests ?? []);
+        },
+        manifestHarnessSet: async (file: string, on: boolean, hash: string | null) => {
+          const w = window as unknown as {
+            __manifests?: {
+              file: string;
+              on: boolean;
+              changed: boolean;
+              hash?: string | null;
+              error?: string | null;
+            }[];
+            __manifestSets?: { file: string; on: boolean; hash: string | null }[];
+          };
+          (w.__manifestSets ??= []).push({ file, on, hash });
+          const row = (w.__manifests ?? []).find((candidate) => candidate.file === file);
+          if (!row) throw new Error(`${file} is not in the folder`);
+          if (on && row.error) throw new Error(`${file} cannot be turned on: ${row.error}`);
+          if (on && (row.hash ?? null) !== hash) throw new Error("the file changed; check it again");
+          row.on = on;
+          row.changed = false;
+        },
+        manifestFolder: async () => {
+          const w = window as unknown as { __manifestFolders?: number };
+          w.__manifestFolders = (w.__manifestFolders ?? 0) + 1;
+          return "/Users/me/.chord/harnesses";
+        },
+        // A manifest an agent saves. The check writes the keys out as lines
+        // of TOML, gives the commands from the terminal and conversation
+        // keys, and refuses as the core does: a file already in
+        // `__manifests` that the call does not name, a named one that is
+        // not there, and whatever a test put in `__manifestRefusal`. A
+        // file's text before a change is in `__manifestTexts`. Writes and
+        // undos are kept in `__manifestWrites` and `__manifestUndos`, and
+        // a write adds the file's row, off.
+        manifestCheck: async (fields: Record<string, unknown>, replaces: string | null, today: string) => {
+          const w = window as unknown as {
+            __manifests?: { file: string; on: boolean }[];
+            __manifestTexts?: Record<string, string>;
+            __manifestFields?: Record<string, Record<string, unknown>>;
+            __manifestRefusal?: string;
+          };
+          if (w.__manifestRefusal) throw new Error(w.__manifestRefusal);
+          const id = String(fields.id ?? "");
+          const file = `${id}.toml`;
+          const there = (w.__manifests ?? []).find((row) => row.file === file);
+          if (replaces === null && there) {
+            throw new Error(`${file} is already in /Users/me/.chord/harnesses. Name it in replaces to change it, only when the user asked to change that harness.`);
+          }
+          if (replaces !== null && !there) {
+            throw new Error(`${file} is not in /Users/me/.chord/harnesses, so there is nothing to change; leave out replaces to add it`);
+          }
+          const binary = String(fields.binary ?? "");
+          // What a manifest's keys run, as the core's check shows them.
+          const commandsOf = (keys: Record<string, unknown>) => {
+            const shown = (args: unknown) =>
+              [binary, ...((args as string[] | undefined) ?? [])].join(" ");
+            const added = (args: unknown) => (args ? (args as string[]).join(" ") : null);
+            const terminal = (keys.terminal ?? {}) as Record<string, unknown>;
+            const conversation = keys.conversation as Record<string, unknown> | undefined;
+            return {
+              conversation: conversation ? shown(conversation.args) : null,
+              terminal: shown(terminal.new),
+              resume: terminal.resume ? shown(terminal.resume) : null,
+              model: added(terminal.model),
+              effort: added(terminal.effort),
+              mode: added(terminal.mode),
+              prompt: added(terminal.prompt),
+              version: `${binary} --version`,
+              signIn: binary,
+              signInBrowser: null,
+              status: null,
+              hooksFile: null,
+              env: null,
+            };
+          };
+          const commands = commandsOf(fields);
+          const lines = (object: Record<string, unknown>) =>
+            Object.entries(object)
+              .filter(([, value]) => typeof value !== "object" || Array.isArray(value))
+              .map(([key, value]) => `${key} = ${JSON.stringify(value)}`);
+          const tables = Object.entries(fields)
+            .filter(([, value]) => typeof value === "object" && value !== null && !Array.isArray(value))
+            .map(([key, value]) => `\n[${key}]\n${lines(value as Record<string, unknown>).join("\n")}`);
+          const verb = replaces === null ? "Added" : "Changed";
+          const text = [`# ${verb} by an agent in Chord on ${today}, allowed by you.`, ...lines(fields), ...tables].join("\n") + "\n";
+          const old = w.__manifestTexts?.[file];
+          const oldFields = w.__manifestFields?.[file];
+          return {
+            file,
+            folder: "/Users/me/.chord/harnesses",
+            path: `/Users/me/.chord/harnesses/${file}`,
+            text,
+            hash: `h-${text.length}`,
+            product: String(fields.product ?? ""),
+            binary,
+            commands,
+            previous:
+              replaces === null
+                ? null
+                : {
+                    text: old ?? "",
+                    hash: "h-old",
+                    commands: oldFields
+                      ? commandsOf(oldFields)
+                      : { ...commands, resume: `${binary} --resume {session}` },
+                    on: there?.on ?? false,
+                  },
+          };
+        },
+        manifestWrite: async (file: string, text: string, hash: string, previous: string | null) => {
+          const w = window as unknown as {
+            __manifests?: Record<string, unknown>[];
+            __manifestWrites?: unknown[];
+          };
+          (w.__manifestWrites ??= []).push({ file, text, hash, previous });
+          const rows = (w.__manifests ??= []);
+          const row = rows.find((candidate) => candidate.file === file);
+          if (row) Object.assign(row, { on: false, changed: true, hash });
+          else rows.push({ file, id: file.replace(/\.toml$/, ""), on: false, changed: false, running: false, hash, integrated: false, heard: false, error: null });
+        },
+        manifestUndo: async (file: string, hash: string, previous: string | null) => {
+          const w = window as unknown as {
+            __manifests?: { file: string }[];
+            __manifestUndos?: unknown[];
+          };
+          (w.__manifestUndos ??= []).push({ file, hash, previous });
+          if (previous === null) w.__manifests = (w.__manifests ?? []).filter((row) => row.file !== file);
+        },
         // The window commands, in `__windowCommands` for a test to read.
         welcomeContinue: async (motion?: boolean, answered?: boolean) => {
           const w = window as unknown as { __windowCommands?: string[] };
@@ -1500,6 +1678,11 @@ export async function installFakeCore(
           );
           const id = started.sessionId ?? (ready?.type === "ready" ? ready.sessionId : null);
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
+          // The core keeps where a fork came from in the session store once
+          // something is said in it.
+          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          if (id !== null && forked !== undefined)
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
@@ -1512,15 +1695,28 @@ export async function installFakeCore(
           text: string,
           images?: Parameters<FakeIntegrated["send"]>[3],
           answering?: string[],
-        ) => integrated().send(id, message, text, images, answering),
+        ) => {
+          const sent = integrated().send(id, message, text, images, answering);
+          forkSaid(id);
+          return sent;
+        },
         integratedInterrupt: async (id: string) => integrated().interrupt(id),
         integratedSendNow: async (id: string) => integrated().sendNow(id),
         integratedWithdraw: async (id: string, message: string) => integrated().withdraw(id, message),
-        integratedRun: async (id: string, command: string, text: string, offered?: boolean) =>
-          integrated().run(id, command, text, offered),
+        integratedRun: async (id: string, command: string, text: string, offered?: boolean) => {
+          const ran = integrated().run(id, command, text, offered);
+          forkSaid(id);
+          return ran;
+        },
         integratedStopCommand: async (id: string, command: string) =>
           integrated().stopCommand(id, command),
         integratedCompact: async (id: string, instructions?: string) => integrated().compact(id, instructions),
+        integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => {
+          const asked = integrated().review(id, target);
+          forkSaid(id);
+          return asked;
+        },
+        integratedSignIn: async (id: string, server: string) => integrated().serverSignIn(id, server),
         integratedAnswer: async (
           id: string,
           request: string,
@@ -2368,6 +2564,61 @@ export async function installFakeCore(
           run.line = open.length === 0 ? count : `${count} · ${open[0].reason}`;
           return waiver;
         },
+        runAllowRound: async (_project: string, token: string, gate: number, seen: unknown) => {
+          const w = window as unknown as {
+            __runs?: Record<string, unknown>;
+            __allowed?: { token: string; gate: number }[];
+            __allowRoundFails?: string;
+            __allowRoundTakes?: number;
+          };
+          if (w.__allowRoundTakes !== undefined) await new Promise((done) => setTimeout(done, w.__allowRoundTakes));
+          if (w.__runs?.[token] === undefined) throw new Error("That session is in no run.");
+          if (w.__allowRoundFails !== undefined) throw new Error(w.__allowRoundFails);
+          type Shown = {
+            plan: { hash: string } | null;
+            places: { folder: string; base: string | null; change: { ok: string } | { error: string } }[];
+          };
+          const now = w.__runs[token] as Shown;
+          const showing = {
+            plan: now.plan?.hash ?? null,
+            changes: now.places.map((place) => ({
+              folder: place.folder,
+              change: "ok" in place.change ? place.change.ok : null,
+              base: place.base,
+            })),
+          };
+          if (JSON.stringify(showing) !== JSON.stringify(seen))
+            throw new Error(
+              "The work changed since the gates were read, so no round is allowed. Look at the gate again, and allow the round again if it still should go ahead.",
+            );
+          // The gate stands as the core would have it: its limit raised by
+          // one, so it takes a verdict again.
+          type Held = {
+            gate: { id: number; who: string; when: string; rounds: number };
+            atLimit: boolean;
+            asks: number;
+            allowed?: number;
+            allowances?: { gate: number; folder: string | null; at: number }[];
+            reason: string;
+          };
+          const run = w.__runs[token] as { gates: Held[]; waitsForTheUser: boolean };
+          const held = run.gates.find((one) => one.gate.id === gate);
+          if (held === undefined) throw new Error(`The run has no gate ${gate}.`);
+          if (!held.atLimit) throw new Error(`${held.gate.who}'s gate does not wait for the user, so it needs no other round: ${held.reason}.`);
+          (w.__allowed ??= []).push({ token, gate });
+          const allowance = { gate, folder: held.gate.when === "plan" ? null : now.places[0]?.folder ?? null, at: Math.floor(Date.now() / 1000) };
+          const next = held.asks + 1;
+          const nth = `${next}${next % 10 === 1 && next % 100 !== 11 ? "st" : next % 10 === 2 && next % 100 !== 12 ? "nd" : next % 10 === 3 && next % 100 !== 13 ? "rd" : "th"}`;
+          Object.assign(held, {
+            atLimit: false,
+            allowed: (held.allowed ?? 0) + 1,
+            allowedAt: allowance.at,
+            allowances: [...(held.allowances ?? []), allowance],
+            reason: `the user allowed ${held.gate.who} a ${nth} round on the ${held.gate.when}`,
+          });
+          run.waitsForTheUser = false;
+          return [allowance];
+        },
         onRunChanged: async (handler: (changed: { lead: string }) => void) => {
           (window as unknown as Record<string, unknown>).__runChanged = handler;
           return () => {};
@@ -2886,6 +3137,28 @@ export async function installFakeCore(
           return { installed: false, settings: "", events: "" };
         },
         gitStatus: async () => state.fixture.status,
+        // The branches and commits a review can look at: a feature branch
+        // three commits on top of main, unless a test sets its own in
+        // `__reviewTargets`.
+        gitReviewTargets: async () => {
+          const set = (window as unknown as { __reviewTargets?: unknown }).__reviewTargets;
+          if (set !== undefined) return set;
+          const now = Math.floor(Date.now() / 1000);
+          return {
+            branch: "invoice-csv",
+            defaultBranch: "main",
+            branches: [
+              { name: "main", ahead: 3 },
+              { name: "release/2.4", ahead: 11 },
+              { name: "date-picker-tz", ahead: 5 },
+            ],
+            commits: [
+              { sha: "4e1a9c2b7d0f3e5a6c8b9d1e2f3a4b5c6d7e8f90", subject: "Write filtered invoice rows as CSV", time: now - 22 * 60 },
+              { sha: "b07d3f1a2c4e6b8d0f1a3c5e7b9d1f3a5c7e9b1d", subject: "Add the export button to the invoices toolbar", time: now - 3600 },
+              { sha: "9c52e80d1f3b5d7f9a1c3e5b7d9f1b3d5f7a9c1e", subject: "Share the invoice filter with the export", time: now - 3 * 3600 },
+            ],
+          };
+        },
         // As the core does: the index and what is untracked, so a file
         // deleted from the tree but not from the index is still listed.
         gitFiles: async () =>
@@ -2987,6 +3260,32 @@ export async function installFakeCore(
             { kind: "del", text: "pub struct TokenCache {", old: 4, new: null },
             { kind: "add", text: "pub struct Cache {", old: null, new: 5 },
             { kind: "add", text: `// ${file}`, old: null, new: 6 },
+          ],
+          binary: false,
+          truncated: false,
+        }),
+        // A range of commits: a branch's own changes touch the export and
+        // its download, a commit only the export. Each diff names the file
+        // and the range it is of.
+        gitRangeStatus: async (_root: string, range: { type: string; branch?: string; sha?: string }) =>
+          range.type === "base"
+            ? [
+                { path: "src/export/csv.ts", status: "M", add: 42, del: 3, binary: false },
+                { path: "src/export/download.ts", status: "A", add: 18, del: 0, binary: false },
+              ]
+            : [{ path: "src/export/csv.ts", status: "M", add: 12, del: 2, binary: false }],
+        gitRangeDiff: async (_root: string, range: { type: string; branch?: string; sha?: string }, file: string) => ({
+          lines: [
+            { kind: "hunk", text: "@@ -40,3 +40,4 @@", old: null, new: null },
+            { kind: "ctx", text: "export function toCsv(rows) {", old: 40, new: 40 },
+            { kind: "del", text: "  return rows.join(',');", old: 41, new: null },
+            { kind: "add", text: "  return rows.map(quote).join(',');", old: null, new: 41 },
+            {
+              kind: "add",
+              text: `// ${file} in ${range.type === "base" ? `${range.branch}...HEAD` : range.sha?.slice(0, 7)}`,
+              old: null,
+              new: 42,
+            },
           ],
           binary: false,
           truncated: false,

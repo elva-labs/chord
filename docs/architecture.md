@@ -72,7 +72,7 @@ like. The window decides how it treats a session by these flags and never by
 the harness's id, and takes a harness it has no description of at the safe
 side of each, as [what a harness can do](adapters.md#what-a-harness-can-do)
 says.
-[Harnesses](adapters.md) lists them. A harness with a structured protocol
+[Harnesses](adapters.md) lists them, and a harness can also be [added by a manifest](manifests.md) without a build. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
 

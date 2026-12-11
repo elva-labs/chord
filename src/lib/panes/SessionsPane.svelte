@@ -29,6 +29,7 @@
     ownerSettled,
   } from "$lib/editor.svelte";
   import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
+  import { fork, forkGlyphTitle, forkOffer, isFork } from "$lib/forks.svelte";
   import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
@@ -151,7 +152,7 @@
   import { tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
-  import { linkOf } from "$lib/integrated.svelte";
+  import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
@@ -174,6 +175,7 @@
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
+  import { reviewingSaid } from "$lib/review";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -702,6 +704,20 @@
                   : "Stop it, and go on with the same conversation in the agent's own terminal",
               disabled: false,
               run: () => void reopenAsking(session, other),
+            },
+          ]),
+      ...(forkOffer(session.key) === null
+        ? []
+        : [
+            {
+              id: "session-menu-fork",
+              label: "Fork",
+              title: forkOffer(session.key)!.title,
+              ...(forkOffer(session.key)!.why === null ? {} : { detail: forkOffer(session.key)!.why! }),
+              disabled: !forkOffer(session.key)!.can,
+              run: () => {
+                if (fork(session.key) !== null) focusPane("agent");
+              },
             },
           ]),
       ...(wentOnNow === null
@@ -2153,6 +2169,9 @@
        window was away says how. -->
   {@const off = offFor(session.project)}
   {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
+  <!-- A review running, and what it reviews. -->
+  {@const reviewNow = reviewingOf(session.key)}
+  {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2171,7 +2190,8 @@
         step !== null ||
         line !== null ||
         marks.length > 0 ||
-        goalSaid !== null}
+        goalSaid !== null ||
+        reviewSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2192,6 +2212,9 @@
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first">
+        {#if isFork(session)}
+          <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
+        {/if}
         <span
           class="label"
           class:strong={session.status !== "dormant"}
@@ -2221,10 +2244,12 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
-      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null}
+      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
           {#if goalSaid !== null}
             <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
+          {:else if reviewSaid !== null}
+            <span class="note" title={reviewSaid} data-testid="session-review">{reviewSaid}</span>
           {:else if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
@@ -2387,10 +2412,12 @@
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
           disabled={item.disabled}
+          class:told={item.detail !== undefined}
           title={item.title}
           data-testid={item.id}
         >
           <span>{item.label}</span>
+          {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
       {/each}
     </div>
@@ -3991,12 +4018,20 @@
     cursor: default;
   }
 
-  .project-menu button.told {
+  .project-menu button.told,
+  .session-menu button.told {
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
   }
 
+  .session-menu button.told {
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .session-menu .detail,
   .project-menu .detail {
     max-width: 260px;
     font-size: var(--label-size);
@@ -4112,6 +4147,16 @@
   .first .label,
   .second .note {
     flex: 1;
+  }
+
+  /* A fork's glyph, one icon's width before its name. */
+  .fork-glyph {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    margin-right: 4px;
+    color: var(--ink-3);
   }
 
   /* The chat a session drawn in its project was started by: a small

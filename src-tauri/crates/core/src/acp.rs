@@ -132,6 +132,9 @@ pub struct Uses {
     pub load: bool,
     /// `session/close`, sent before the agent's stdin closes.
     pub close: bool,
+    /// `session/fork`: a new conversation that goes on from the end of
+    /// another, which stays as it was.
+    pub fork: bool,
 }
 
 /// The `_meta` fields beyond the protocol that an agent understands.
@@ -158,7 +161,8 @@ pub enum ReadsOnly {
     Mode(&'static str),
     /// By refusing every edit the agent asks about. It holds only in a
     /// mode in which the agent asks before each edit, and nothing checks
-    /// that the agent is in one; no profile is held this way.
+    /// that the agent is in one. A manifest harness with no
+    /// `reads_only_mode` is held this way.
     RefusingEdits,
 }
 
@@ -188,6 +192,10 @@ pub struct Profile {
     /// The harness's mode table: the agent's modes Chord knows, which of
     /// them it starts and switches to, and in what words.
     pub modes: &'static [PermissionMode],
+    /// The agent offers no mode, and the arguments it is started with hold
+    /// it in the table's asks-first mode, so that is the mode it is taken
+    /// to be in.
+    pub modeless: bool,
     /// The mode the agent's own terminal starts a conversation in when
     /// none is named, as the user's settings under the home give it, where
     /// the agent's ACP server opens in another whatever those settings
@@ -447,6 +455,7 @@ enum Opening {
     New,
     Resume,
     Load,
+    Fork,
 }
 
 impl Opening {
@@ -455,6 +464,7 @@ impl Opening {
             Opening::New => "session/new",
             Opening::Resume => "session/resume",
             Opening::Load => "session/load",
+            Opening::Fork => "session/fork",
         }
     }
 
@@ -462,6 +472,7 @@ impl Opening {
         match self {
             Opening::New => "start a conversation",
             Opening::Resume | Opening::Load => "go on with the conversation",
+            Opening::Fork => "fork the conversation",
         }
     }
 }
@@ -472,6 +483,7 @@ struct Caps {
     load: bool,
     resume: bool,
     close: bool,
+    fork: bool,
     image: bool,
 }
 
@@ -561,6 +573,8 @@ struct AcpDriver {
     toolless: bool,
     /// The conversation to go on with, where the start resumes one.
     resume: Option<String>,
+    /// The conversation a fresh one forks from, where the start forks one.
+    fork: Option<String>,
     /// Whether the conversation has a turn behind it to compact: it is one
     /// gone on with, or a turn of it ended done in this run.
     spoken: bool,
@@ -677,7 +691,8 @@ impl AcpDriver {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
-            spoken: launch.resume && launch.session.is_some(),
+            fork: launch.fork.map(str::to_string),
+            spoken: (launch.resume && launch.session.is_some()) || launch.fork.is_some(),
             rpc: Rpc::default(),
             caps: Caps::default(),
             version: None,
@@ -748,6 +763,7 @@ impl AcpDriver {
             load: uses.load && agent["loadSession"] == true,
             resume: uses.resume && offered(&session["resume"]),
             close: uses.close && offered(&session["close"]),
+            fork: uses.fork && offered(&session["fork"]),
             image: agent["promptCapabilities"]["image"] == true,
         };
         self.version = text(&result["agentInfo"]["version"]);
@@ -769,6 +785,17 @@ impl AcpDriver {
             }
         }
         let opening = match &self.resume {
+            None if self.fork.is_some() && self.caps.fork => Opening::Fork,
+            None if self.fork.is_some() => {
+                out.fatal = Some((
+                    ErrorKind::Agent,
+                    format!(
+                        "{} cannot fork a conversation through Chord",
+                        self.profile.label
+                    ),
+                ));
+                return;
+            }
             None => Opening::New,
             Some(_) if self.caps.resume => Opening::Resume,
             Some(_) if self.caps.load => Opening::Load,
@@ -787,7 +814,7 @@ impl AcpDriver {
             "cwd": self.project.to_string_lossy(),
             "mcpServers": [],
         });
-        if let Some(session) = &self.resume {
+        if let Some(session) = self.resume.as_ref().or(self.fork.as_ref()) {
             params["sessionId"] = json!(session);
         }
         if let Some(path) = self.profile.meta.system_prompt_append {
@@ -896,7 +923,7 @@ impl AcpDriver {
         let Some(wanted) = self.mode_for_agent() else {
             return true;
         };
-        let current = self.config.current(Setting::Mode);
+        let current = self.current_mode();
         let from_settings = std::mem::take(&mut self.mode_from_settings);
         if current.as_deref() == Some(wanted.as_str()) {
             return true;
@@ -945,6 +972,19 @@ impl AcpDriver {
                 false
             }
         }
+    }
+
+    /// The mode the agent is on: the one it says, else, for a profile whose
+    /// agent offers none, the table's asks-first mode.
+    fn current_mode(&self) -> Option<String> {
+        self.config.current(Setting::Mode).or_else(|| {
+            self.profile
+                .modes
+                .iter()
+                .find(|mode| mode.asks_first)
+                .filter(|_| self.profile.modeless && self.config.mode.is_none())
+                .map(|mode| mode.id.to_string())
+        })
     }
 
     /// The mode the agent is to be on: the one that holds reading only
@@ -1089,7 +1129,7 @@ impl AcpDriver {
     /// or is put back in; else the agent's own, where it is one of the
     /// table's; unknown otherwise.
     fn told_mode(&self) -> Option<String> {
-        let current = self.config.current(Setting::Mode)?;
+        let current = self.current_mode()?;
         if self.held_by_mode().is_some() {
             return self.wanted_mode.clone();
         }
@@ -1382,7 +1422,7 @@ impl AcpDriver {
                     error.said()
                 ),
             ),
-            NOT_FOUND if self.resume.is_some() => (
+            NOT_FOUND if self.resume.is_some() || self.fork.is_some() => (
                 ErrorKind::Agent,
                 format!("{label} does not have this conversation: {}", error.said()),
             ),
@@ -2189,6 +2229,7 @@ impl AcpDriver {
             path: paths.into_iter().next(),
             reads_only: self.reads_only,
             choices: options.offers.clone(),
+            page: None,
         });
         self.asked.insert(
             key,
@@ -2877,7 +2918,7 @@ impl Driver for AcpDriver {
             return Err("the agent is not waiting on that question".into());
         };
         let answer = match answers {
-            Some(answers) => form.content(questions, answers),
+            Some(answers) => form.content(questions, answers)?,
             None => asks::declined(),
         };
         let line = acp_rpc::answer(id, answer);
@@ -2909,6 +2950,8 @@ impl Driver for AcpDriver {
                 Err(format!("{label} cannot go back through Chord"))
             }
             Control::Goal { .. } => Err(format!("{label} runs no goal of its own here")),
+            Control::Review { .. } => Err(format!("Chord does not ask {label} to review")),
+            Control::SignIn { .. } => Err(format!("{label} signs in to no MCP server here")),
         }
     }
 

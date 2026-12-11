@@ -324,6 +324,10 @@ struct IntegratedStartParams {
     /// directory.
     #[serde(default)]
     account: Option<crate::account::Dirs>,
+    /// The running session whose conversation the new one forks, and the
+    /// message it forks before.
+    #[serde(default)]
+    fork: Option<crate::api::ForkFrom>,
 }
 
 #[derive(Deserialize)]
@@ -507,10 +511,22 @@ struct IntegratedRewindParams {
 }
 
 #[derive(Deserialize)]
+struct IntegratedReviewParams {
+    id: String,
+    target: crate::integrated::ReviewTarget,
+}
+
+#[derive(Deserialize)]
 struct IntegratedCompactParams {
     id: String,
     #[serde(default)]
     instructions: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IntegratedSignInParams {
+    id: String,
+    server: String,
 }
 
 #[derive(Deserialize)]
@@ -570,6 +586,16 @@ struct TeamCheckParams {
     editing: Option<String>,
     #[serde(default)]
     folders: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct RunAllowRoundParams {
+    token: String,
+    gate: i64,
+    /// What the window showed of the run when the user allowed the round,
+    /// checked as a waiver's is; see [`crate::run::allow_round`].
+    #[serde(default)]
+    seen: crate::run::Seen,
 }
 
 #[derive(Deserialize)]
@@ -868,6 +894,19 @@ struct FileParams {
 }
 
 #[derive(Deserialize)]
+struct RangeParams {
+    root: PathBuf,
+    range: crate::git::Range,
+}
+
+#[derive(Deserialize)]
+struct RangeFileParams {
+    root: PathBuf,
+    range: crate::git::Range,
+    file: String,
+}
+
+#[derive(Deserialize)]
 struct FileWriteParams {
     root: PathBuf,
     file: String,
@@ -924,6 +963,47 @@ fn value<T: Serialize>(result: T) -> Result<Value, String> {
     serde_json::to_value(result).map_err(|e| format!("could not encode the result: {e}"))
 }
 
+/// A manifest's file, whether to turn it on, and the hash its listing
+/// gave, which turning it on needs.
+#[derive(Debug, Deserialize)]
+pub struct ManifestSwitchParams {
+    pub file: String,
+    pub on: bool,
+    #[serde(default)]
+    pub hash: Option<String>,
+}
+
+/// A manifest an agent asked to save, as its keys, the file a change
+/// replaces, and the day it is written on.
+#[derive(Debug, Deserialize)]
+pub struct ManifestCheckParams {
+    pub fields: Value,
+    #[serde(default)]
+    pub replaces: Option<String>,
+    pub today: String,
+}
+
+/// A checked manifest to write: its file, its text and the hash of it, and
+/// for a change the hash of the file it replaces.
+#[derive(Debug, Deserialize)]
+pub struct ManifestWriteParams {
+    pub file: String,
+    pub text: String,
+    pub hash: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
+/// A written manifest to take back: its file, the hash of what was
+/// written, and the text it had before, for a change.
+#[derive(Debug, Deserialize)]
+pub struct ManifestUndoParams {
+    pub file: String,
+    pub hash: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
 /// Runs one request against the core. A pty started here gets its output
 /// from `make_output`, given the new pty's id.
 pub fn dispatch(
@@ -942,6 +1022,24 @@ pub fn dispatch(
         "agent_detect" => {
             let p: AgentParams = parse(params)?;
             value(core.detect(&p.id)?)
+        }
+        "manifest_harnesses" => value(core.manifest_harnesses()?),
+        "manifest_folder" => value(core.manifest_folder()?),
+        "manifest_harness_set" => {
+            let p: ManifestSwitchParams = parse(params)?;
+            value(core.manifest_harness_set(&p.file, p.on, p.hash.as_deref())?)
+        }
+        "manifest_check" => {
+            let p: ManifestCheckParams = parse(params)?;
+            value(core.manifest_check(&p.fields, p.replaces.as_deref(), &p.today)?)
+        }
+        "manifest_write" => {
+            let p: ManifestWriteParams = parse(params)?;
+            value(core.manifest_write(&p.file, &p.text, &p.hash, p.previous.as_deref())?)
+        }
+        "manifest_undo" => {
+            let p: ManifestUndoParams = parse(params)?;
+            value(core.manifest_undo(&p.file, &p.hash, p.previous.as_deref())?)
         }
         "setup_checks" => {
             let fresh = params
@@ -1007,6 +1105,7 @@ pub fn dispatch(
                 p.joining,
                 p.wrap_up_at,
                 p.account,
+                p.fork,
             )?)
         }
         "integrated_trust" => {
@@ -1062,6 +1161,15 @@ pub fn dispatch(
             let p: IntegratedCompactParams = parse(params)?;
             core.integrated_compact(&p.id, p.instructions.as_deref())?;
             Ok(Value::Null)
+        }
+        "integrated_review" => {
+            let p: IntegratedReviewParams = parse(params)?;
+            core.integrated_review(&p.id, p.target)?;
+            Ok(Value::Null)
+        }
+        "integrated_sign_in" => {
+            let p: IntegratedSignInParams = parse(params)?;
+            Ok(Value::String(core.integrated_sign_in(&p.id, &p.server)?))
         }
         "integrated_answer" => {
             let p: IntegratedAnswerParams = parse(params)?;
@@ -1233,6 +1341,10 @@ pub fn dispatch(
             let p: RootParams = parse(params)?;
             value(core.git_status(&p.root)?)
         }
+        "git_review_targets" => {
+            let p: RootParams = parse(params)?;
+            value(core.git_review_targets(&p.root)?)
+        }
         "git_files" => {
             let p: RootParams = parse(params)?;
             value(core.git_files(&p.root)?)
@@ -1248,6 +1360,14 @@ pub fn dispatch(
         "git_diff" => {
             let p: FileParams = parse(params)?;
             value(core.git_diff(&p.root, &p.file)?)
+        }
+        "git_range_status" => {
+            let p: RangeParams = parse(params)?;
+            value(core.git_range_status(&p.root, &p.range)?)
+        }
+        "git_range_diff" => {
+            let p: RangeFileParams = parse(params)?;
+            value(core.git_range_diff(&p.root, &p.range, &p.file)?)
         }
         "git_content" => {
             let p: FileParams = parse(params)?;
@@ -1470,6 +1590,10 @@ pub fn dispatch(
             let p: RunParams = parse(params)?;
             value(core.run_state(&p.token)?)
         }
+        "run_allow_round" => {
+            let p: RunAllowRoundParams = parse(params)?;
+            value(core.run_allow_round(&p.token, p.gate, &p.seen)?)
+        }
         "run_waive" => {
             let p: RunWaiveParams = parse(params)?;
             value(core.run_waive(&p.token, p.gate, &p.reason, &p.seen)?)
@@ -1580,6 +1704,128 @@ mod tests {
 
     fn no_output(_: &str) -> Output {
         Box::new(|_| true)
+    }
+
+    #[test]
+    fn a_manifest_an_agent_saves_is_checked_written_off_and_taken_back() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifest-save");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let fields = json!({
+            "id": "wren",
+            "product": "Wren CLI",
+            "binary": "wren",
+            "docs": "https://example.test/wren",
+            "terminal": { "new": ["--session", "{session}"] }
+        });
+        let checked = dispatch(
+            &core,
+            "manifest_check",
+            json!({ "fields": fields, "today": "2026-12-10" }),
+            no_output,
+        )
+        .unwrap();
+        assert_eq!(checked["file"], "wren.toml");
+        assert_eq!(checked["commands"]["terminal"], "wren --session {session}");
+        assert_eq!(checked["previous"], Value::Null);
+        dispatch(
+            &core,
+            "manifest_write",
+            json!({ "file": "wren.toml", "text": checked["text"], "hash": checked["hash"] }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["file"], "wren.toml");
+        assert_eq!(listed[0]["on"], false);
+        dispatch(
+            &core,
+            "manifest_undo",
+            json!({ "file": "wren.toml", "hash": checked["hash"] }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed, json!([]));
+    }
+
+    #[test]
+    fn manifests_are_listed_and_switched_on_for_the_next_start() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifests");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let folder = crate::manifest::folder(&home);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("wren.toml"),
+            crate::manifest::tests::TERMINAL_ONLY,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["file"], "wren.toml");
+        assert_eq!(listed[0]["on"], false);
+        assert_eq!(listed[0]["terminal"], "wren --session {session}");
+        assert_eq!(listed[0]["signIn"], "wren");
+        let hash = listed[0]["hash"].clone();
+        assert!(hash.is_string());
+        assert_eq!(
+            dispatch(
+                &core,
+                "manifest_harness_set",
+                json!({ "file": "wren.toml", "on": true }),
+                no_output,
+            ),
+            Err(crate::manifest::CHANGED.into()),
+            "turning a file on takes the hash it was listed with"
+        );
+        dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "wren.toml", "on": true, "hash": hash }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed[0]["on"], true);
+        assert_eq!(listed[0]["running"], false, "it runs from the next start");
+        assert!(dispatch(
+            &core,
+            "manifest_harness_set",
+            json!({ "file": "gone.toml", "on": true }),
+            no_output,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_manifests_folder_is_made_when_it_is_asked_for() {
+        crate::scratch::isolate();
+        let home = crate::scratch::Scratch::new("protocol-manifest-folder");
+        let core = Core::at_home_with_registry(
+            Arc::new(Recorder::default()),
+            Some(home.to_path_buf()),
+            crate::adapter::Registry::default(),
+        );
+        let folder = crate::manifest::folder(&home);
+        assert!(!folder.exists());
+        let answered = dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(answered, json!(folder.to_string_lossy()));
+        assert!(folder.is_dir());
+        std::fs::write(folder.join("wren.toml"), "kept").unwrap();
+        dispatch(&core, "manifest_folder", Value::Null, no_output).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(folder.join("wren.toml")).unwrap(),
+            "kept",
+            "a folder already there is left as it is"
+        );
     }
 
     #[test]
@@ -2505,6 +2751,22 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("bad parameters"), "{missing}");
+        let allowed = dispatch(
+            &core,
+            "run_allow_round",
+            json!({ "token": "lead", "gate": 1, "seen": { "changes": [] } }),
+            no_output,
+        )
+        .unwrap_err();
+        assert!(allowed.contains("no run"), "{allowed}");
+        let missing = dispatch(
+            &core,
+            "run_allow_round",
+            json!({ "token": "lead" }),
+            no_output,
+        )
+        .unwrap_err();
+        assert!(missing.contains("bad parameters"), "{missing}");
     }
 
     #[test]
@@ -2590,6 +2852,10 @@ mod tests {
                 json!({ "id": "int-none", "command": "11111111-1111-4111-8111-111111111111" }),
             ),
             ("integrated_compact", json!({ "id": "int-none" })),
+            (
+                "integrated_sign_in",
+                json!({ "id": "int-none", "server": "linear" }),
+            ),
             (
                 "integrated_answer",
                 json!({ "id": "int-none", "request": "r", "choice": "allow" }),

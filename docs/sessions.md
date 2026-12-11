@@ -60,6 +60,8 @@ A session runs either in a terminal, with the harness's own interface, or in Cho
 
 In Chord, the agent's questions dock over the composer. A permission offers Allow once, Allow for this session and Don't allow, each answered by its number key, with more behind More. A message you send while Claude Code or Codex waits on a question of its own is your reply to it, and the question closes. With Antigravity the question stays open and the message waits for the turn to end. Its slash commands work, and images and files can go with a message. A turn stopped at the usage limit says when the limit resets, and a Claude Code conversation can Continue when it resets. When it goes on, by itself or because you wrote to it, the agent is given the message the limit cut short and the messages you sent after it that went unanswered, word for word and in order, with their images, also once the app was quit and opened again. Codex conversations are not carried for, since Codex does not say a limit ended its turn. The [reference](reference/sessions.md#sessions-in-chord) has the detail, and [sessions in Chord](integrated.md) how the harnesses are driven. The + on the composer picks an [agent](settings.md#agents) for the session to work as.
 
+A conversation at rest can be forked into a new session that goes on from it while the original stays as it was: from its end with Fork in the row's menu or the palette, and for Claude Code and Codex from before one of your messages with Fork from here. The fork opens at the top of the project under the same name with a fork glyph, and each thread says where the other goes on. See [the reference](reference/sessions.md#sessions-in-chord) and [forking](integrated.md#forking).
+
 ### When the setting is switched
 
 Sessions already open move to the new way once they are at rest, with their conversation. A single session can be reopened the other way from its row's menu, with Reopen as a conversation or Reopen in a terminal. See [when the setting is switched](reference/sessions.md#when-the-setting-is-switched).
@@ -95,14 +97,17 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).
 
 For projects switched on for sync, the machine's Sessions switch also
-uploads Claude Code conversations, encrypted, alongside work snapshots.
+uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
+alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code session from another machine shows in its project under On
-other machines, and its card continues it here: the conversation and its
-work are placed in this checkout or a new worktree, and it opens in Chord
-with one line told to the agent ahead of your first message. A run of
-continuing that waits on you and has no project in use to show under sits
-in a fold named Waits on you at the foot of the sessions pane, above the
-chats. See
+A Claude Code, Codex or Antigravity CLI session from another machine
+shows in its project under On other machines, and its card continues it
+here, an Antigravity CLI one only where the project is in the same
+folder on both machines: the conversation and its work are placed in
+this checkout or a new worktree, and it opens in Chord with one line
+told to the agent ahead of your first message. A run of continuing that
+waits on you and has no project in use to show under sits in a fold
+named Waits on you at the foot of the sessions pane, above the chats.
+See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

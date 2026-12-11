@@ -69,7 +69,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::events::Sink;
-use crate::goals::{Goal, GoalCheck, GoalEngine, GoalStatus, Verdict as Next};
+use crate::goals::{Anchor, Goal, GoalEngine, GoalStatus, Verdict as Next};
 use crate::integrated::INTEGRATED_EVENT;
 use crate::judge::{Answer, Check, Turn, Verdict};
 
@@ -207,6 +207,8 @@ struct Ended {
     limited: bool,
     waits: bool,
     text: String,
+    /// The block of text the turn ended with, where it had one.
+    block: Option<String>,
     check: Option<Check>,
     tokens: u64,
     seconds: u64,
@@ -254,6 +256,8 @@ enum Work {
 struct Heard {
     conversation: Option<String>,
     text: Option<String>,
+    /// The block of [`Heard::text`].
+    block: Option<String>,
     check: Option<Check>,
     /// The shell commands of the turn's tool calls, by call.
     commands: HashMap<String, Option<String>>,
@@ -358,14 +362,22 @@ impl GoalLoop {
                 heard.revision += 1;
                 heard.held = None;
                 heard.text = None;
+                heard.block = None;
                 heard.check = None;
                 heard.commands.clear();
                 heard.limited = false;
                 heard.open.clear();
                 heard.counted.clear();
+                // A message the turn starts with waits no more.
+                for message in payload["messages"].as_array().into_iter().flatten() {
+                    if let Some(message) = message.as_str() {
+                        heard.queued.remove(message);
+                    }
+                }
             }
             "text" if payload["parent"].is_null() && payload["done"] == true => {
                 heard.text = payload["text"].as_str().map(str::to_string);
+                heard.block = payload["block"].as_str().map(str::to_string);
             }
             "toolStarted" if payload["parent"].is_null() && payload["kind"] == "command" => {
                 heard.commands.insert(call()?, None);
@@ -468,6 +480,7 @@ impl GoalLoop {
                 let limited = heard.limited;
                 let waits = !heard.open.is_empty() || !heard.queued.is_empty();
                 let text = heard.text.take().unwrap_or_default();
+                let block = heard.block.take();
                 let check = heard.check.take();
                 drop(all);
                 let generation = self.chord_goal(&conversation)?;
@@ -485,6 +498,7 @@ impl GoalLoop {
                         limited,
                         waits,
                         text,
+                        block,
                         check,
                         tokens: fresh.saturating_add(usage["outputTokens"].as_u64().unwrap_or(0)),
                         seconds: payload["durationMs"].as_u64().unwrap_or(0) / 1000,
@@ -701,7 +715,7 @@ impl GoalLoop {
         }
     }
 
-    /// Sends `text` to `session` under an id of Chord's own, through
+    /// Sends `text` to `session` under `message`, an id of Chord's own, through
     /// [`Seat::deliver`]. A line that `counts` a try is kept with the
     /// tries it left the goal at, for the session dropping it to give the
     /// try back.
@@ -712,11 +726,11 @@ impl GoalLoop {
         conversation: &str,
         generation: &str,
         activity: u64,
+        message: String,
         text: &str,
         counts: bool,
         admit: &mut dyn FnMut(&Goal) -> Result<Goal, String>,
     ) -> Result<Goal, Refused> {
-        let message = uuid::Uuid::new_v4().to_string();
         self.heard()
             .entry(session.to_string())
             .or_default()
@@ -763,6 +777,7 @@ impl GoalLoop {
             conversation,
             &goal.generation,
             activity,
+            uuid::Uuid::new_v4().to_string(),
             &start_line(&goal.objective),
             false,
             &mut |kept| {
@@ -868,6 +883,7 @@ impl GoalLoop {
         };
         let answer = seat.judge(session, &turn);
         let now = seat.now();
+        let anchor = Anchor::now(ended.block.clone());
         let fresh = || self.current(session, &ended);
         let report = |change: &mut dyn FnMut(&mut Goal)| {
             seat.report(conversation, &ended.generation, change)
@@ -879,25 +895,31 @@ impl GoalLoop {
             Err(error) => {
                 let reason = format!("The goal could not be checked: {error}");
                 report(&mut |goal| {
-                    goal.last_check = Some(GoalCheck::new(&reason, now));
+                    goal.checked_now(&reason, now, &anchor);
                     goal.updated_at = now;
                 });
                 return;
+            }
+        };
+        let judged = |goal: &mut Goal| {
+            if answer.judge.is_some() {
+                goal.judge.clone_from(&answer.judge);
             }
         };
         match answer.verdict {
             Verdict::Met => {
                 report(&mut |goal| {
                     if fresh() && goal.goes_on() {
-                        goal.status = GoalStatus::Met;
-                        goal.updated_at = now;
+                        judged(goal);
+                        goal.found_met(now, &anchor);
                     }
                 });
             }
             Verdict::Impossible => {
                 report(&mut |goal| {
                     if fresh() && goal.goes_on() {
-                        goal.last_check = Some(GoalCheck::new(&answer.reason, now));
+                        judged(goal);
+                        goal.checked_now(&answer.reason, now, &anchor);
                         goal.status = GoalStatus::Stuck;
                         goal.updated_at = now;
                     }
@@ -907,7 +929,8 @@ impl GoalLoop {
                 let mut next = Next::Holds;
                 report(&mut |goal| {
                     if fresh() {
-                        goal.not_met(&answer.reason, now);
+                        judged(goal);
+                        goal.not_met(&answer.reason, now, &anchor);
                         next = goal.next_try(now);
                     }
                 });
@@ -948,15 +971,19 @@ impl GoalLoop {
             format!("{what}. The goal goes on with your next message.")
         };
         let now = self.seat.now();
-        let _ = self.seat.report(conversation, generation, &mut |goal| {
-            if let Some((streak, after)) = &line {
+        if let Some((streak, after)) = &line {
+            // Apart from the check below, so the check that sent the line
+            // is kept without it.
+            let _ = self.seat.report(conversation, generation, &mut |goal| {
                 if goal.streak == *streak && goal.tries == *after {
-                    goal.tries = after.saturating_sub(1);
+                    goal.line_dropped(*after);
                     goal.updated_at = now;
                 }
-            }
+            });
+        }
+        let _ = self.seat.report(conversation, generation, &mut |goal| {
             if latest && goal.goes_on() {
-                goal.last_check = Some(GoalCheck::new(&reason, now));
+                goal.checked_now(&reason, now, &Anchor::now(None));
                 if spent {
                     goal.status = GoalStatus::WaitsForLimit;
                 }
@@ -973,11 +1000,13 @@ impl GoalLoop {
             return;
         };
         let line = continue_line(&goal.objective, reason);
+        let message = uuid::Uuid::new_v4().to_string();
         let went = self.deliver(
             session,
             &ended.conversation,
             &ended.generation,
             activity,
+            message.clone(),
             &line,
             true,
             &mut |kept| {
@@ -989,6 +1018,7 @@ impl GoalLoop {
                 match after.next_try(now) {
                     Next::GoesOn => {
                         after.went_on(now);
+                        after.sent_on(&message, &line);
                         Ok(after)
                     }
                     _ => Err("the goal has no try to go on with".into()),

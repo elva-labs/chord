@@ -1,6 +1,31 @@
 [
   {
-    "commands": [],
+    "commands": [
+      {
+        "builtin": true,
+        "description": "Summarize the conversation to free context",
+        "hint": null,
+        "name": "compact",
+        "skill": false,
+        "source": null
+      },
+      {
+        "builtin": true,
+        "description": "Name the conversation",
+        "hint": "<name>",
+        "name": "rename",
+        "skill": false,
+        "source": null
+      },
+      {
+        "builtin": true,
+        "description": "Review code changes with Codex",
+        "hint": "[instructions]",
+        "name": "review",
+        "skill": false,
+        "source": null
+      }
+    ],
     "effort": "medium",
     "efforts": [
       "low",
@@ -148,6 +173,7 @@
       {
         "header": "Go",
         "multiple": false,
+        "optional": false,
         "options": [
           {
             "description": null,
@@ -219,6 +245,35 @@
     "state": "dropped",
     "text": null,
     "type": "message"
+  },
+  {
+    "state": "idle",
+    "type": "state"
+  },
+  {
+    "messages": [],
+    "type": "turnStarted"
+  },
+  {
+    "state": "working",
+    "type": "state"
+  },
+  {
+    "target": "current changes",
+    "type": "reviewStarted"
+  },
+  {
+    "review": "The change drops a row's last field when it ends in a comma.\n\nReview comment:\n\n- [P1] Names with commas break the row — /w/src/rows.ts:42-44\n  A name with a comma is split in two.",
+    "type": "reviewed"
+  },
+  {
+    "activity": 4,
+    "durationMs": 5,
+    "error": null,
+    "outcome": "done",
+    "totalCostUsd": null,
+    "type": "turnEnded",
+    "usage": null
   },
   {
     "state": "idle",

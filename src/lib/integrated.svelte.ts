@@ -42,6 +42,7 @@ import { hostOf, pathOn } from "$lib/remote.svelte";
 import {
   core,
   isUntrusted,
+  type ForkFrom,
   type GoingOn,
   type IntegratedEvent,
   type IntegratedEventBody,
@@ -50,6 +51,7 @@ import {
   type Joining,
   type LedNone,
   type PermissionChoice,
+  type ReviewTarget,
   type SignInOutcome,
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
@@ -92,6 +94,7 @@ import {
   wholeOf,
 } from "$lib/goingOn.svelte";
 import { clock as timeOfDay } from "$lib/thread";
+import { fixMessage, REVIEW_DONE } from "$lib/review";
 import {
   nameTaken,
   adopt,
@@ -216,6 +219,8 @@ export class Link {
   configureError = $state<string | null>(null);
   /** Why the conversation could not be compacted, until it next is. */
   compactError = $state<string | null>(null);
+  /** Why a review could not be started, until one next is asked for. */
+  reviewError = $state<string | null>(null);
   /** The waiting messages were asked to go now, and the core has not
       answered yet. */
   sendingNow = $state(false);
@@ -344,6 +349,15 @@ export class Link {
 }
 
 const links = new Map<string, Link>();
+/** What each session's running review looks at, in the agent's words,
+    while one runs: kept apart from the links so a row or a pane bar drawn
+    before its session's link was made still hears of it. */
+const reviewingNow = new SvelteMap<string, string>();
+
+/** What the session's running review looks at, or null while none runs. */
+export function reviewingOf(key: string): string | null {
+  return reviewingNow.get(key) ?? null;
+}
 /** The row each running session belongs to, by the core's id. */
 const byHandle = new Map<string, string>();
 /** Events of ids no row has claimed yet, by the core's id, with when the
@@ -477,6 +491,7 @@ function isWork(body: IntegratedEventBody): boolean {
     case "limitReached":
     case "context":
     case "notice":
+    case "mcpSignIn":
     case "retrying":
     case "skipped":
     case "turnEnded":
@@ -508,6 +523,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
+  const reviewing = link.conversation.reviewing;
+  if (reviewing === null) reviewingNow.delete(key);
+  else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
   // What the user gave a question goes with it once it is settled.
   if (link.questionDrafts.size > 0 && (body.type === "answered" || body.type === "withdrawn" || body.type === "ended"))
     for (const request of [...link.questionDrafts.keys()])
@@ -737,8 +755,15 @@ function settle(
 
 /** The first line of the last thing the agent said in the main thread in
     its latest turn: its last words, or the thinking drawn in sight after
-    them. A turn that said nothing leaves no line. */
+    them. A turn that said nothing leaves no line, and a turn that made a
+    review says the review is done. */
 export function lastWords(entries: Conversation["entries"]): string | null {
+  const latest = entries.findLast((entry): entry is Extract<typeof entry, { kind: "agent" }> => entry.kind === "agent");
+  if (
+    latest !== undefined &&
+    entries.some((entry) => entry.kind === "review" && entry.turn === latest.turn && entry.review !== null)
+  )
+    return REVIEW_DONE;
   let turn: number | null = null;
   for (let at = entries.length - 1; at >= 0; at--) {
     const entry = entries[at];
@@ -913,6 +938,8 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
+  // A fork's start forks the conversation of the session it is a fork of.
+  const fork = forks.start(key);
   const started = await core().integratedStart({
     agent: starting.agent,
     project: starting.project,
@@ -935,6 +962,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...originOf(starting),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
+    ...(fork === null ? {} : { fork }),
   });
   link.busy = false;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -971,6 +999,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   row.exitCode = null;
   for (const body of claim(started.id)) deliver(key, link, body);
   if (started.sessionId !== null) identify(row, started.sessionId);
+  if (fork !== null) forks.started(key, started.sessionId);
   // Every start and resume keeps the copy of the workflow this run was
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
@@ -1006,9 +1035,25 @@ function ledNone(row: Session, link: Link, why: LedNone) {
   keepToken(row);
 }
 
+/** What a row's start does where the row is a fork: what it tells the
+    core to fork, and what follows the core's answer. */
+interface ForkHooks {
+  start: (key: string) => ForkFrom | null;
+  started: (key: string, conversation: string | null) => void;
+  /** True where the row was a fork, which its failure is then said for. */
+  failed: (key: string, why: string) => boolean;
+}
+
+let forks: ForkHooks = { start: () => null, started: () => {}, failed: () => false };
+
+/** Sets what a fork's start does. */
+export function onForks(hooks: ForkHooks) {
+  forks = hooks;
+}
+
 function startFailed(key: string, link: Link, error: unknown) {
   link.busy = false;
-  if (byKey(key) === null) return;
+  if (byKey(key) === null || forks.failed(key, message(error))) return;
   if (isUntrusted(error)) {
     link.untrusted = true;
     failed(key, "The folder is not trusted yet.");
@@ -2769,6 +2814,42 @@ export async function compact(key: string, instructions = ""): Promise<boolean> 
   }
 }
 
+/** Asks the agent to review `target`, in a turn of its own. Resolves true
+    once the core has sent it, and false when it could not, saying why. */
+export async function review(key: string, target: ReviewTarget): Promise<boolean> {
+  const link = links.get(key);
+  const session = byKey(key);
+  if (link === undefined || link.handle === null || session === null) return false;
+  link.reviewError = null;
+  link.conversation.reviewAsked(target);
+  try {
+    await core().integratedReview(link.handle, target);
+    return true;
+  } catch (error) {
+    link.conversation.reviewAsked(null);
+    link.reviewError = message(error);
+    return false;
+  }
+}
+
+/** Writes a message asking the agent to fix what a review found into the
+    composer, after anything written there, for the user to send. `target`
+    is what the review looked at, in the agent's words. */
+export function fixReview(key: string, target = "") {
+  const link = links.get(key);
+  if (link === undefined) return;
+  const said = fixMessage(target);
+  link.upChain = null;
+  link.draft = link.draft.trim() === "" ? said : `${link.draft}\n\n${said}`;
+  void tick().then(() => {
+    const field = document.querySelector<HTMLTextAreaElement>(
+      `[data-session="${key}"] [data-testid="composer-input"]`,
+    );
+    field?.focus();
+    field?.setSelectionRange(field.value.length, field.value.length);
+  });
+}
+
 /** Stops the running turn. Messages that wait go on waiting. */
 export function interrupt(key: string) {
   const link = links.get(key);
@@ -3246,15 +3327,57 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
     .catch((error) => link.conversation.answering(request, false, message(error)));
 }
 
+/** Opens the page an MCP server asked the user to open, in the browser,
+    and once it is open lets the server go on. A page that does not open
+    leaves the request waiting, with why. */
+export function openPage(key: string, request: string, page: string) {
+  const link = links.get(key);
+  if (link === undefined || link.handle === null) return;
+  link.conversation.answering(request, true);
+  core()
+    .openUrl(page)
+    .then(
+      () => answer(key, request, "allow"),
+      (error) => link.conversation.answering(request, false, `The page did not open: ${message(error)}`),
+    );
+}
+
+/** The sign-ins asked for and not yet answered, by session and server. */
+const signingIn = new Set<string>();
+
+/** Signs in again to the MCP server named, in the browser: the agent gives
+    the page, which opens here, and its note tells how it ends. One that
+    cannot begin says why on the same note. */
+export function signInToServer(key: string, server: string) {
+  const link = links.get(key);
+  const handle = link?.handle ?? null;
+  const asked = `${key}\n${server}`;
+  if (link === undefined || handle === null || signingIn.has(asked)) return;
+  signingIn.add(asked);
+  const failed = (error: unknown) =>
+    link.conversation.apply({ type: "mcpSignIn", server, state: "failed", error: message(error) });
+  core()
+    .integratedSignIn(handle, server)
+    .then((page) => core().openUrl(page).catch(failed), failed)
+    .finally(() => signingIn.delete(asked));
+}
+
 /** The questions the user's own message would answer, by request: those
-    the agent waits on in its own thread with no answer on its way. Where
-    the agent takes one so, each is settled with no answer and the agent
-    reads the message in that turn. The message goes to the main thread, so
-    a subagent's question stays open, as a permission request does, and the
-    message waits behind it. */
+    the agent waits on in its own thread with no answer on its way, and the
+    pages an MCP server offers to open there, which the message leaves
+    unopened. Where the agent takes one so, each is settled with no answer
+    and the agent reads the message in that turn. The message goes to the
+    main thread, so a subagent's question stays open, as any other
+    permission request does, and the message waits behind it. */
 export function questionsAMessageAnswers(link: Link): string[] {
   return link.conversation.open
-    .filter((request) => request.asked.type === "questionAsked" && request.asked.parent === null && !request.answering)
+    .filter(
+      (request) =>
+        (request.asked.type === "questionAsked" ||
+          (request.asked.type === "permissionAsked" && request.asked.page !== undefined)) &&
+        request.asked.parent === null &&
+        !request.answering,
+    )
     .map((request) => request.request);
 }
 
@@ -3445,6 +3568,7 @@ async function stop(session: Session): Promise<void> {
   const link = links.get(session.key);
   cancelSignIn(session.key);
   links.delete(session.key);
+  reviewingNow.delete(session.key);
   reached.delete(session.key);
   compactedAtFigure.delete(session.key);
   forgetAgentRow(session.key);

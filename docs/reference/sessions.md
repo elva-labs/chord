@@ -1067,7 +1067,34 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question is
+where it takes them; a secret answer is typed hidden. A question that may
+be left blank says Optional after its words, and Send is offered once every
+question not so marked is answered; until then Send says which are left.
+A question left blank shows as Left blank in the conversation. A lone
+question that may be left blank is answered with Send rather than by its
+pick, and its one pick is taken back by picking it again. A form an MCP
+server asks a Codex session to fill in docks as a question with one part
+per field, each saying which server asks, and the first what for: text and
+numbers are typed, yes or no and a list of values are picked. A part says
+what its field takes where the form sets it: a number's range, how long
+text may be, how many picks, or a format such as a date or an email
+address. A field's chip shows its title cut to 28 characters, and the
+question reads it whole. An answer the form does not take, such as a word
+where it wants a number, or text that is plainly not the date asked for,
+shows why under the question, which stays open. Skip declines the form. A form
+of a kind the dock cannot show is declined with a note in the conversation
+that says so. An MCP server that asks a Codex session's user to open a page
+docks with its words, the address whole and the host it goes to: Open page
+opens it in the browser and lets the server go on, and Skip turns it down.
+A message the user sends meanwhile leaves the page unopened and goes into
+the turn.
+A Codex MCP server that needs signing in again says so in a note with a
+Sign in button, which opens the server's sign-in page in the browser; the
+note then says it is signing in, and once that ends, that it is done or
+why it failed, with Try again. A session on another machine has no button,
+since the sign-in page would answer there: the note gives the command to
+run in a terminal on that machine, such as `codex mcp login linear`, the
+name quoted where a shell needs it. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the
@@ -1445,6 +1472,43 @@ started that reached it in a message gone back on counts as not told, so
 it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
+
+A session at rest can also be forked, as [sessions in
+Chord](../integrated.md#forking) describes, where its harness forks: Fork
+in the row's menu, after Reopen in a terminal, and Fork this conversation
+in the palette for the session on screen, with its harness named beside
+it, fork from the end; Fork from
+here, shown before Go back to here on each of the user's messages but the
+first, and A new session from here, the second of the choices for a
+marked message, keyed 2, fork from before the message. Antigravity CLI
+forks only from the end, so it offers neither of the last two. While a
+turn runs or anything else keeps the session from being at rest, Fork in
+the menu is greyed and says why under it, such as Once the turn ends, and
+the palette and the messages offer none. In a conversation that holds no
+message of the user's yet, Fork is greyed the same way, with Once
+something is said. A session in a terminal shows Fork greyed with its
+harness's own command under it, as Type /fork in its terminal, since
+Chord forks only the sessions it runs.
+
+The fork opens at once as a new row at the top of the project, selected,
+under the original's name with a small fork glyph before it, whose tooltip
+says what it was forked from. Its thread shows the conversation it goes on
+from, as far as the point forked, with a line there: `Forking from the end
+of` the original's name, or `Forking from before` the message, while the
+composer is dimmed and says Forking…. Once it is ready the line reads
+`Forked from` the original's name, or `Forked before` the message, with
+the time and Go to the original, and the composer takes messages. A fork
+from before a message has that message in its composer to edit, as going
+back leaves it, and the files are left as they are. The original's thread
+gains `Forked here` and the time at the point forked, with Go to the fork.
+The harness keeps nothing of the fork until something is said in it, so
+until then the messages it goes on from offer neither Go back to here nor
+Fork from here, and the fork offers no Fork of its own; from then they are
+the fork's own. Both lines come back after a restart once something was
+said in the fork; a fork closed before that leaves no line in the
+original. Where the fork fails, no row is left: the original comes back on
+screen with a notice above its composer saying Could not fork, why, and
+that the conversation is as it was, with Try again and Dismiss.
 
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
@@ -1905,9 +1969,11 @@ whether the user set it or the harness did in its own terminal, who runs
 it, a budget of tokens where the harness keeps one, which is the most it
 may spend in all, the tokens and time spent on it, the last check that
 found it not met with why and when, the tries in a row it has had, and
-whether it is paused. Each time a goal is set it is a new setting of it,
-with nothing spent, no tries and no check, even with the same objective.
-Its budget can be changed without setting it again: what was spent, the
+whether it is paused; and for a goal Chord's judge runs, the model and
+harness that ran its latest check. Each time a goal is set it is a new
+setting of it, with nothing spent, no tries and no check, even with the
+same objective. Its budget can be changed without setting it again: what
+was spent, the
 tries and the last check are kept, a budget at or below what was spent is
 refused, and a goal whose budget was spent is active again under the
 larger one.
@@ -2283,7 +2349,9 @@ goal is not simply at work, a word for where it stands:
 Stuck, stopped and a spent budget draw the line's box in the warm colour.
 A click on the line opens it upward, the composer staying where it is: the
 objective whole; who checks it, Chord after each turn where its judge runs
-the goal and otherwise the harness in the words its description gives;
+the goal, with the model and harness its latest check ran on, as "with
+Haiku through Claude Code", and otherwise the harness in the words its
+description gives;
 what was spent, or for a goal with a budget a meter of it and the time
 spent; the last check that found it not met, with why and when,
 until the goal is met; the tries in a row of five since the user's last
@@ -2301,13 +2369,32 @@ Goal resumed, Goal met and Budget spent with what was spent, Budget raised
 or Budget lowered with what was spent of the new budget, or "no limit",
 Stuck, Goal
 stopped after 5 tries, and Goal cleared, each where the conversation
-stood then. The checks made in one turn fold into one quiet line at that
-turn's end, such as "3 goal checks · not yet", which opens on each check's
-time and reason; a met check ends it with "met" in green. Where Chord's
-judge runs the goal the line says "Goal check" and how many of the five
-tries in a row it has asked the agent to go on. These lines are the
-window's own: a window that opens later shows the goal as it stands, not
-how it got there.
+stood then. These lines are the window's own: a window that opens later
+shows the goal as it stands, not how it got there.
+
+The checks made after one turn fold into one quiet line at that turn's
+end, such as "3 goal checks · not yet", which opens on each check's time
+and reason; a met check ends it with "met" in green. Where Chord's judge
+runs the goal the line says "Goal check" and how many of the five tries
+in a row it has asked the agent to go on, and opened, after each check,
+what the line Chord sent asked, such as "Chord sent: Keep working towards
+the goal: …", with More showing the whole line as the thread draws a
+message. A goal Codex runs itself has no check line: its Goal met line
+says it.
+
+The store keeps the checks of each conversation's goals, those of a goal
+since set again or cleared too: when each was made, whether it found the
+goal met or why not, who ran the goal then, the tries in a row once work
+went on after it, the text the turn it judged ended with, and the line
+Chord sent after it, whose words are kept for the latest five. It keeps
+the latest forty, fewer where their words come to more than 16 KB, and
+lets them go two weeks after the latest of them once the goal is no
+longer at work. So the check lines come back after a restart and show in
+every window. Each is drawn in the turn it judged: the one before the
+turn Chord's line started, else the one that ended with the text it
+judged, and only where neither is in the thread, the last turn to end
+before it, by time. A core that keeps no checks has those made while the
+window runs drawn where the thread stood as they were made.
 
 A row whose goal is met says Goal met, in green, on its second line in
 place of the agent's note until the session is read. One whose goal
@@ -2587,9 +2674,14 @@ added. A worktree Chord makes for a session gets them too, as
 
 While the machine's Sessions switch is on, a session in a project switched
 on for sync uploads its conversation when its harness provides an export.
-Claude Code provides one. The upload follows each turn and checks again
-every three minutes during a running turn. A partial final JSONL line waits
-for a later check. Exporting runs in the core without asking the agent.
+Claude Code, Codex and Antigravity CLI provide one. An Antigravity CLI
+conversation is its database, sent as a closed copy made from one read of
+it, and the files the CLI keeps beside it, which leave out links and names
+another system cannot hold. Its saved settings, its notes and the
+conversations of any subagent it started are not sent. The upload follows
+each turn and checks again every three minutes during a running turn. A
+partial final JSONL line waits for a later check. Exporting runs in the
+core without asking the agent.
 
 Only the conversation's own files are read. Reads stop at recorded file
 bounds, and symbolic links below the account root are refused. Appends
@@ -2619,15 +2711,32 @@ bound.
 A session that ran on another machine, in a project switched on for sync,
 shows in its project under On other machines. Selecting it shows its card:
 the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Claude Code is the agent whose sessions can be
-continued today. For any other the card says it cannot carry the
+its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
+can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead.
+
+Antigravity CLI keeps a conversation bound to the folder it was started
+in, and runs its commands there wherever it is resumed. So its session is
+continued here only when the folder it would go on in here is that same
+folder, by its absolute path, links resolved: the same project folder on
+both machines. Otherwise the card says the same as for an agent that
+cannot carry a conversation, names the two folders in its tip, and offers
+to go on from its notes.
+
+The card also stops Continue here while Antigravity CLI runs on this
+machine, its sessions in Chord included, and while this machine has a copy
+of the conversation that Antigravity CLI did not close or that has gone
+its own way. Once the conversation is fetched, and before the work is
+taken in, continuing stops when this machine has a copy as new as the
+carried one or newer. Placing checks all of this again, and when it
+refuses, continuing stops there and the work laid is undone. Antigravity
+CLI takes the placed conversation into its own list the next time it
+starts here.
 
 The card checks, before anything moves, and shows each check as a line:
 
-- whether the agent is installed here and its account is here. These are
-  the only checks that stop Continue here, and each offers its way out:
-  installing the agent or adding the account;
+- whether the agent is installed here and its account is here. Each
+  offers its way out: installing the agent or adding the account;
 - whether the session is running on the other machine now, was cut off
   mid-turn, or has work there newer than what reached the account. Each is
   a warning above the button, which then reads Continue anyway, with Tell
@@ -2639,7 +2748,31 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
+
+A check that fails stops Continue here when the agent is not installed
+here, cannot carry the conversation here, or its account is not here; when
+the agent says a conversation of that version cannot be placed here, or
+that something on this machine stops it taking the conversation or what
+placing it here costs; when the conversation has not reached the account
+or the project is not open here; when the checkout is busy, with a session
+here in a turn in it or git in the middle of something; when there is no
+commit to go on from; and when what Chord keeps of runs left waiting
+cannot be read. Every other check is a warning or a line for your
+information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

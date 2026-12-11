@@ -1248,8 +1248,17 @@ impl Gate {
         Gate { reached, release }
     }
 
+    /// Waits for a request to reach the gate, failing the test when none
+    /// has within a minute, so a request that is never sent fails it
+    /// rather than hanging the run.
     pub(crate) fn reached(&self) {
-        self.reached.recv().unwrap();
+        if self
+            .reached
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .is_err()
+        {
+            panic!("no request reached the gate within a minute");
+        }
     }
 
     pub(crate) fn release(&self) {

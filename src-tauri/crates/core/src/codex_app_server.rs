@@ -39,6 +39,7 @@ use crate::adapter::{
     CODEX_HOME_VAR, CODEX_NO_SUBAGENTS, CODEX_TOOLS, CODEX_TOOL_APPROVAL, CONVERSATION_VIEW,
     ORCHESTRATOR_ROLE, ROLE_VAR, SESSION_VAR, VIEW_VAR,
 };
+use crate::codex_commands::{builtin_commands, renamed, review_target, Skills};
 use crate::codex_harness::CODEX_HARNESS;
 use crate::env::find_on_path;
 use crate::goals::{Ask, Goal, GoalEngine, GoalStatus, Heard, Refusal};
@@ -46,8 +47,8 @@ use crate::integrated::{
     kept_windows, limits_due, now_seconds, percent, ChangeKind, Choice, CommandState,
     CompactReason, Control, Driver, ErrorKind, Event, FileChange, Hunk, Image, Launch, LimitKind,
     LimitWindow, MessageState, ModeInfo, ModelInfo, NoticeLevel, Offer, Outcome, PlanStep,
-    Prepared, Protocol, Question, QuestionOption, Reading, Sending, StepStatus, TaskKind,
-    TaskStatus, ToolKind, Usage,
+    Prepared, Protocol, Question, QuestionOption, Reading, Sending, SignInState, StepStatus,
+    TaskKind, TaskStatus, ToolKind, Usage,
 };
 use crate::version::numbers;
 
@@ -473,6 +474,31 @@ pub(crate) fn unrevertable(thread: &Value) -> Option<&'static str> {
     }
 }
 
+/// The agent message that follows the end of a review in its turn.
+#[derive(Debug, PartialEq)]
+enum Echo {
+    None,
+    /// The review ended and the message has not begun.
+    Awaited,
+    /// The message, by its item's id.
+    Item(String),
+}
+
+impl Echo {
+    /// Whether the agent message `item` is the review's echo, taking it as
+    /// the echo where the review ended and none has begun.
+    fn takes(&mut self, item: &str) -> bool {
+        match self {
+            Echo::None => false,
+            Echo::Awaited => {
+                *self = Echo::Item(item.to_string());
+                true
+            }
+            Echo::Item(echo) => echo == item,
+        }
+    }
+}
+
 /// A request this side sent, by what its answer means.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Sent {
@@ -493,10 +519,14 @@ enum Sent {
     /// An interrupt asked for before the turn had an id, sent once it did.
     LateInterrupt,
     Compact,
+    /// The review the user asked for, whose turn the window was told of.
+    Review,
     /// A read of the account's limits, which nothing waits on.
     RateLimits,
     /// The conversation taken back to before a turn.
     Revert,
+    /// Signing in to the MCP server named.
+    SignIn(String),
     /// A command of the user's, by the window's id.
     Shell(String),
     /// The interrupt of the turn a command of the user's runs in.
@@ -519,6 +549,11 @@ enum Sent {
     },
     /// A read of the thread's goal on a resume, which nothing waits on.
     GoalRead,
+    /// A read of the project's skills, which nothing waits on.
+    Skills,
+    /// A message of the user's that names the thread, by the window's id,
+    /// with the name.
+    Rename(String, String),
 }
 
 /// Who Chord says a change to a thread's goal comes from.
@@ -735,6 +770,11 @@ enum Asking {
         tool: String,
         persist: Vec<String>,
     },
+    /// A form an MCP server asks the user to fill in, drawn as questions.
+    Form(crate::codex_elicitation::Form),
+    /// A page an MCP server asks the user to open: allowed once it is
+    /// open, or turned down.
+    Page,
 }
 
 /// Changes of settings settled here that go with the next turn.
@@ -776,7 +816,9 @@ impl Asked {
     /// is offered.
     fn remembers(&self, choice: Choice) -> Option<Option<String>> {
         match (&self.asking, choice) {
-            (Asking::Question { .. }, _) => None,
+            (Asking::Question { .. } | Asking::Form(_), _) => None,
+            (Asking::Page, Choice::Allow | Choice::Deny) => Some(None),
+            (Asking::Page, _) => None,
             (_, Choice::Deny) => Some(None),
             (Asking::Permissions { .. }, Choice::Cancel) => None,
             (_, Choice::Cancel) => Some(None),
@@ -905,13 +947,21 @@ impl Asked {
                 Choice::Deny => json!({ "action": "decline", "content": null }),
                 Choice::Cancel => json!({ "action": "cancel", "content": null }),
             },
-            Asking::Question { .. } => return Err("a question is answered with a reply".into()),
+            Asking::Page => json!({ "action": match choice {
+                Choice::Allow => "accept",
+                _ => "decline",
+            }, "content": null }),
+            Asking::Question { .. } | Asking::Form(_) => {
+                return Err("a question is answered with a reply".into())
+            }
         })
     }
 
-    /// The answer that lets the server go on when nobody will answer: no.
+    /// The answer that lets the server go on when nobody will answer: no,
+    /// or for a form, that it was put away unanswered.
     fn refusal(&self) -> Value {
         let method = match &self.asking {
+            Asking::Form(_) | Asking::Page => return json!({ "action": "cancel", "content": null }),
             Asking::Command { .. } => "item/commandExecution/requestApproval",
             Asking::File { .. } => "item/fileChange/requestApproval",
             Asking::Permissions { .. } => "item/permissions/requestApproval",
@@ -1208,6 +1258,9 @@ struct AppServer {
     project: PathBuf,
     /// The thread to resume, or None for a fresh one.
     resume: Option<String>,
+    /// The thread a fresh one forks from, and the last of its turns the
+    /// fork keeps; all of them when None.
+    fork: Option<(String, Option<String>)>,
     start_model: Option<String>,
     start_mode: Option<String>,
     start_effort: Option<String>,
@@ -1247,6 +1300,11 @@ struct AppServer {
     started: Option<Value>,
     ready: bool,
     thread: Option<String>,
+    /// The MCP servers the user is signing in to from the window, each
+    /// with the id of its latest login when Codex gave one. Codex tells
+    /// the end of every login, and only the latest one's end is the
+    /// window's to hear.
+    signing_in: HashMap<String, Option<String>>,
     /// Why the thread cannot be taken back, as its start or resume said:
     /// kept in the older format, or not kept at all.
     unrevertable: Option<&'static str>,
@@ -1295,6 +1353,19 @@ struct AppServer {
     ended: Option<String>,
     interrupt_wanted: bool,
     compact_asked: bool,
+    /// The window was told the turn of a review the user asked for began,
+    /// and Codex has not started it yet.
+    review_told: bool,
+    /// The item that says the running turn reviews, once told.
+    review_item: Option<String>,
+    /// The review the running turn made, told just before its end where
+    /// the turn was done.
+    reviewed: Option<String>,
+    /// Codex follows the item that ends a review with an agent message
+    /// that says the review again, or says it was interrupted. This is set
+    /// from that item until the message comes, and the message's id is kept
+    /// while it streams, so it is never told: the review has its own card.
+    review_echo: Echo,
     /// Whether the running turn answers a message, so its end is a stop
     /// the team's run may hold; one Codex began by itself, such as to
     /// compact, is not held.
@@ -1342,6 +1413,9 @@ struct AppServer {
     /// The account's limits as Codex last answered a read of them, with
     /// what it pushed since merged in.
     rate_limits: Option<Value>,
+    /// The skills Codex last listed for the project, which a message
+    /// names by a slash and its name.
+    skills: Skills,
     /// When the last read of the limits was asked, and when the last one
     /// answered was taken, in seconds since the epoch.
     rate_limits_asked: Option<Instant>,
@@ -1669,6 +1743,21 @@ fn described(permissions: &Value) -> String {
     }
 }
 
+/// Where signing in again to the MCP server `server` stands, with the
+/// command that signs in to it from a terminal.
+fn sign_in(server: String, state: SignInState, error: Option<String>) -> Event {
+    let login = format!(
+        "codex mcp login {}",
+        crate::codex_elicitation::shell_word(&server)
+    );
+    Event::McpSignIn {
+        server,
+        state,
+        error,
+        login: Some(login),
+    }
+}
+
 /// What a question tool asks, from its request.
 fn questions(params: &Value) -> (Vec<Question>, Vec<String>) {
     params["questions"]
@@ -1698,6 +1787,7 @@ fn questions(params: &Value) -> (Vec<Question>, Vec<String>) {
                     options,
                     multiple: false,
                     secret: question["isSecret"] == true,
+                    optional: false,
                 },
                 id,
             ))
@@ -1916,6 +2006,9 @@ impl AppServer {
                 .resume
                 .then(|| launch.session.map(str::to_string))
                 .flatten(),
+            fork: launch
+                .fork
+                .map(|from| (from.to_string(), launch.resume_at.map(str::to_string))),
             // Codex's own default model, the one model it names, is no
             // model to the app server, which reads it as one of that name.
             start_model: launch
@@ -1943,6 +2036,7 @@ impl AppServer {
             models_known: false,
             started: None,
             ready: false,
+            signing_in: HashMap::new(),
             thread: None,
             unrevertable: None,
             model: None,
@@ -1970,6 +2064,10 @@ impl AppServer {
             ended: None,
             interrupt_wanted: false,
             compact_asked: false,
+            review_told: false,
+            review_item: None,
+            reviewed: None,
+            review_echo: Echo::None,
             answers: false,
             held: None,
             going_on: false,
@@ -1991,7 +2089,24 @@ impl AppServer {
             rate_limits: None,
             rate_limits_asked: None,
             read_at: None,
+            skills: Skills::default(),
         }
+    }
+
+    /// A message as a turn's input: its text and images, and the skill it
+    /// starts with, where it names one Codex listed.
+    fn input(&self, text: &str, images: &[Image]) -> Result<Vec<Value>, String> {
+        let mut input = user_input(text, images)?;
+        input.extend(self.skills.item(text));
+        Ok(input)
+    }
+
+    /// Asks Codex for the project's skills, once the thread is ready and
+    /// again whenever it says they changed.
+    fn ask_skills(&mut self, out: &mut Reading) {
+        let params = json!({ "cwds": [self.project.to_string_lossy()] });
+        let (line, _) = self.request(Sent::Skills, "skills/list", params);
+        out.writes.push(line);
     }
 
     /// Asks Codex for the account's limits, once the thread is ready and
@@ -2077,6 +2192,13 @@ impl AppServer {
             // The window reads past turns from the transcript.
             params["excludeTurns"] = json!(true);
         }
+        if let Some((from, last)) = &self.fork {
+            params["threadId"] = json!(from);
+            params["excludeTurns"] = json!(true);
+            if let Some(turn) = last {
+                params["lastTurnId"] = json!(turn);
+            }
+        }
         if let Some(model) = &self.start_model {
             params["model"] = json!(model);
         }
@@ -2148,7 +2270,9 @@ impl AppServer {
         if !config.is_empty() {
             params["config"] = Value::Object(config);
         }
-        let method = if self.resume.is_some() {
+        let method = if self.fork.is_some() {
+            "thread/fork"
+        } else if self.resume.is_some() {
             "thread/resume"
         } else {
             "thread/start"
@@ -2370,7 +2494,7 @@ impl AppServer {
                 .map(ModeInfo::from)
                 .collect(),
             efforts: self.efforts_of(self.model.as_deref()),
-            commands: vec![],
+            commands: builtin_commands(),
             default_model: self.configured_model.clone(),
         });
         if self.signed_out {
@@ -2381,6 +2505,7 @@ impl AppServer {
             });
         }
         self.ask_rate_limits(out);
+        self.ask_skills(out);
     }
 
     /// An answer to a request this side sent.
@@ -2485,9 +2610,12 @@ impl AppServer {
                     self.introduce(out);
                 }
                 Err(error) => {
-                    let what = match &self.resume {
-                        Some(thread) => format!("Codex could not resume the thread {thread}"),
-                        None => "Codex could not start a thread".to_string(),
+                    let what = match (&self.fork, &self.resume) {
+                        (Some((from, _)), _) => format!("Codex could not fork the thread {from}"),
+                        (None, Some(thread)) => {
+                            format!("Codex could not resume the thread {thread}")
+                        }
+                        (None, None) => "Codex could not start a thread".to_string(),
                     };
                     out.fatal = Some((ErrorKind::Agent, format!("{what}: {error}")));
                 }
@@ -2589,9 +2717,45 @@ impl AppServer {
                 }
                 out.replies.push((id.to_string(), reply));
             }
+            Sent::Review => {
+                // A review Codex did not start ends the turn the window was
+                // told of, unless that turn began all the same.
+                if let Err(error) = reply {
+                    if std::mem::take(&mut self.review_told) {
+                        self.interrupt_wanted = false;
+                        out.events.push(Event::TurnEnded {
+                            outcome: Outcome::Failed,
+                            error: Some(format!("Codex did not start the review: {error}")),
+                            total_cost_usd: None,
+                            duration_ms: None,
+                            usage: None,
+                            activity: None,
+                        });
+                    }
+                }
+            }
             Sent::Revert => out
                 .replies
                 .push((id.to_string(), reply.map(|_| Value::Null))),
+            Sent::SignIn(server) => {
+                let page = reply.and_then(|result| {
+                    let url = result["authorizationUrl"]
+                        .as_str()
+                        .and_then(crate::codex_elicitation::web_page)
+                        .ok_or_else(|| "Codex gave no web page to sign in on".to_string())?;
+                    Ok((url, result["loginId"].as_str().map(str::to_string)))
+                });
+                let (state, error) = match &page {
+                    Ok((_, login)) => {
+                        self.signing_in.insert(server.clone(), login.clone());
+                        (SignInState::SigningIn, None)
+                    }
+                    Err(error) => (SignInState::Failed, Some(error.clone())),
+                };
+                out.events.push(sign_in(server, state, error));
+                out.replies
+                    .push((id.to_string(), page.map(|(url, _)| json!({ "url": url }))));
+            }
             Sent::Goal {
                 key,
                 then,
@@ -2631,6 +2795,37 @@ impl AppServer {
                     .replies
                     .push((key.to_string(), Ok(json!({ "unsettled": error })))),
                 (Err(error), _) => out.replies.push((key.to_string(), Err(error))),
+            },
+            Sent::Skills => {
+                // A Codex that cannot list them keeps the built-in commands.
+                if let Ok(result) = &reply {
+                    self.skills = Skills::read(result);
+                    out.events.push(Event::Commands {
+                        commands: self.skills.commands(),
+                    });
+                }
+            }
+            // Naming the thread is a turn of its own to the window, with no
+            // model asked, as a command of the terminal's is.
+            Sent::Rename(message, name) => match reply {
+                Ok(_) => {
+                    out.events.push(Event::TurnStarted {
+                        messages: vec![message],
+                    });
+                    out.events.push(Event::Titled { title: name });
+                    out.events.push(Event::TurnEnded {
+                        outcome: Outcome::Done,
+                        error: None,
+                        total_cost_usd: None,
+                        duration_ms: None,
+                        usage: None,
+                        activity: None,
+                    });
+                }
+                Err(error) => {
+                    out.events
+                        .push(Event::message(&message, MessageState::Dropped, Some(error)))
+                }
             },
             Sent::GoalRead => {
                 // A Codex with no goals, or a read that fails, tells nothing.
@@ -2674,8 +2869,9 @@ impl AppServer {
             self.base = self.total;
             self.lasts = Tokens::default();
             // The window has this start already where it was told the
-            // offered command's turn is on its way.
-            if !shown || !messages.is_empty() {
+            // offered command's turn, or a review's, is on its way.
+            let reviewing = std::mem::take(&mut self.review_told);
+            if (!shown || !messages.is_empty()) && !reviewing {
                 out.events.push(Event::TurnStarted { messages });
             }
         }
@@ -2852,7 +3048,10 @@ impl AppServer {
             if matches!(&self.awaited, Some((Some(awaited), _)) if awaited == ended) {
                 let message = self.awaited.take().expect("matched above").1;
                 self.begin(ended, vec![message], out);
-            } else if self.offering.is_some() && self.starting.is_none() && self.awaited.is_none() {
+            } else if (self.offering.is_some() || self.review_told)
+                && self.starting.is_none()
+                && self.awaited.is_none()
+            {
                 self.begin(ended, vec![], out);
             }
         }
@@ -2919,6 +3118,11 @@ impl AppServer {
             )),
         };
         self.notice(NoticeLevel::Info, allowed, out);
+        self.review_item = None;
+        self.review_echo = Echo::None;
+        if let Some(review) = self.reviewed.take().filter(|_| outcome == Outcome::Done) {
+            out.events.push(Event::Reviewed { review });
+        }
         let end = Event::TurnEnded {
             outcome,
             error,
@@ -3070,6 +3274,35 @@ impl AppServer {
         true
     }
 
+    /// Takes an item that brackets a review, and says whether it was one.
+    /// The item that begins the review is told once, as it starts or as it
+    /// completes; the one that ends it holds the review, kept for the end
+    /// of the turn.
+    fn review_mode(&mut self, id: &str, item: &Value, out: &mut Reading) -> bool {
+        match item["type"].as_str() {
+            Some("enteredReviewMode") => {
+                if self.review_item.as_deref() != Some(id) {
+                    self.review_item = Some(id.to_string());
+                    out.events.push(Event::ReviewStarted {
+                        target: text(&item["review"]).unwrap_or_default(),
+                    });
+                }
+                true
+            }
+            Some("exitedReviewMode") => {
+                if let Some(review) = text(&item["review"]) {
+                    self.reviewed = Some(review);
+                }
+                if self.review_echo == Echo::None {
+                    self.review_echo = Echo::Awaited;
+                }
+                true
+            }
+            Some("agentMessage") => self.review_echo.takes(id),
+            _ => false,
+        }
+    }
+
     fn item_started(&mut self, item: &Value, turn: Option<String>, out: &mut Reading) {
         let Some(id) = item["id"].as_str() else {
             return;
@@ -3103,6 +3336,9 @@ impl AppServer {
             }
             return;
         }
+        if self.review_mode(id, item, out) {
+            return;
+        }
         self.start_call(id, item, out);
         self.follow_children(item, out);
     }
@@ -3113,6 +3349,9 @@ impl AppServer {
         };
         if let Some(shell) = self.user_shell(item) {
             shell.ended = Some(shell_ended(shell, item));
+            return;
+        }
+        if self.review_mode(id, item, out) {
             return;
         }
         match item["type"].as_str() {
@@ -3455,6 +3694,23 @@ impl AppServer {
         }
     }
 
+    /// Whether a login Codex says has ended is the one the window waits
+    /// on for `server`, forgetting it when it is. A login is matched by
+    /// its id, and by the server's name when Codex gave no id at either
+    /// end. An earlier login to the same server ends unheard, so a retry
+    /// is never told the end of the attempt before it.
+    fn login_ended(&mut self, server: &str, login: Option<&str>) -> bool {
+        let latest = match (self.signing_in.get(server), login) {
+            (None, _) => false,
+            (Some(Some(waited)), Some(login)) => waited == login,
+            (Some(_), _) => true,
+        };
+        if latest {
+            self.signing_in.remove(server);
+        }
+        latest
+    }
+
     fn notice(&mut self, level: NoticeLevel, message: Option<String>, out: &mut Reading) {
         if let Some(message) = message.filter(|message| !message.trim().is_empty()) {
             out.events.push(Event::Notice { level, message });
@@ -3563,6 +3819,9 @@ impl AppServer {
                 if let (Some(block), Some(delta)) =
                     (params["itemId"].as_str(), params["delta"].as_str())
                 {
+                    if self.review_echo.takes(block) {
+                        return;
+                    }
                     out.events.push(Event::Text {
                         block: block.to_string(),
                         parent: None,
@@ -3702,6 +3961,11 @@ impl AppServer {
                     out.events.push(self.configured());
                 }
             }
+            "skills/changed" => {
+                if self.ready {
+                    self.ask_skills(out);
+                }
+            }
             "thread/compacted" => {
                 // What an older Codex says in place of a compaction item.
                 if self.compacting.is_empty() {
@@ -3791,12 +4055,42 @@ impl AppServer {
                 self.notice(NoticeLevel::Warning, message, out);
             }
             "mcpServer/startupStatus/updated" if params["status"] == "failed" => {
-                let name = params["name"].as_str().unwrap_or("an");
+                let name = params["name"].as_str();
+                let server = crate::codex_elicitation::server(name);
+                let reauth = params["failureReason"] == "reauthenticationRequired";
                 let message = match text(&params["error"]).filter(|e| !e.is_empty()) {
-                    Some(error) => format!("The {name} MCP server could not start: {error}"),
-                    None => format!("The {name} MCP server could not start"),
+                    _ if reauth => match name.filter(|name| !name.trim().is_empty()) {
+                        Some(name) => {
+                            out.events
+                                .push(sign_in(name.to_string(), SignInState::Needed, None));
+                            return;
+                        }
+                        None => format!("{server} needs you to sign in again"),
+                    },
+                    Some(error) => format!("{server} could not start: {error}"),
+                    None => format!("{server} could not start"),
                 };
                 self.notice(NoticeLevel::Warning, Some(message), out);
+            }
+            "mcpServer/oauthLogin/completed" => {
+                if let Some(server) = params["name"]
+                    .as_str()
+                    .filter(|name| self.login_ended(name, params["loginId"].as_str()))
+                {
+                    let done = params["success"] == true;
+                    let error = (!done).then(|| {
+                        text(&params["error"])
+                            .map(|error| error.trim().to_string())
+                            .filter(|error| !error.is_empty())
+                            .unwrap_or_else(|| "Codex did not say why".to_string())
+                    });
+                    let state = if done {
+                        SignInState::Done
+                    } else {
+                        SignInState::Failed
+                    };
+                    out.events.push(sign_in(server.to_string(), state, error));
+                }
             }
             "account/rateLimits/updated" => self.rate_limits_updated(&params["rateLimits"], out),
             "thread/goal/updated" => {
@@ -3827,12 +4121,14 @@ impl AppServer {
     /// A request of this session's thread, or with `child` the call that
     /// started the subagent whose thread asks, which the request names as
     /// its parent and no call in it, since its calls are not this thread's.
+    /// `line` is the request as it came, for the order of a form's fields.
     fn asked_of(
         &mut self,
         id: &Value,
         method: &str,
         params: &Value,
         child: Option<String>,
+        line: &str,
         out: &mut Reading,
     ) {
         let key = request_key(id);
@@ -4030,13 +4326,61 @@ impl AppServer {
                     reads_only: self.reads_only
                         && !(attached && crate::show::CONTAINED_TOOLS.contains(&tool.as_str())),
                     choices: asked.offers(),
+                    page: None,
                 });
                 self.asked.insert(key, asked);
                 return;
             }
             "mcpServer/elicitation/request" => {
-                // A form from an MCP server, which no window draws.
-                let server = params["serverName"].as_str().unwrap_or("an");
+                if let Some((form, questions)) = crate::codex_elicitation::form(params, line) {
+                    out.events.push(Event::QuestionAsked {
+                        request: key.clone(),
+                        call: None,
+                        parent: child.clone(),
+                        questions,
+                    });
+                    self.asked.insert(
+                        key,
+                        Asked {
+                            id: id.clone(),
+                            turn,
+                            child: by.clone(),
+                            asking: Asking::Form(form),
+                        },
+                    );
+                    return;
+                }
+                if let Some((url, message)) = crate::codex_elicitation::page(params) {
+                    let asked = Asked {
+                        id: id.clone(),
+                        turn,
+                        child: by.clone(),
+                        asking: Asking::Page,
+                    };
+                    out.events.push(Event::PermissionAsked {
+                        request: key.clone(),
+                        call: None,
+                        parent: child.clone(),
+                        tool: params["serverName"]
+                            .as_str()
+                            .map(str::trim)
+                            .unwrap_or_default()
+                            .to_string(),
+                        requested: None,
+                        input: json!({ "url": url }),
+                        truncated: false,
+                        description: message,
+                        path: None,
+                        reads_only: false,
+                        choices: asked.offers(),
+                        page: Some(url),
+                    });
+                    self.asked.insert(key, asked);
+                    return;
+                }
+                // A page that is not on the web, or a form the questions
+                // cannot draw.
+                let server = crate::codex_elicitation::server(params["serverName"].as_str());
                 out.writes.push(
                     json!({ "id": id, "result": { "action": "decline", "content": null } })
                         .to_string(),
@@ -4044,7 +4388,7 @@ impl AppServer {
                 self.notice(
                     NoticeLevel::Warning,
                     Some(format!(
-                        "The {server} MCP server asked for something Chord cannot show, \
+                        "{server} asked for something Chord cannot show, \
                          and was told no"
                     )),
                     out,
@@ -4074,6 +4418,7 @@ impl AppServer {
             path,
             reads_only: self.reads_only && matches!(asked.asking, Asking::Permissions { .. }),
             choices: asked.offers(),
+            page: None,
         });
         self.asked.insert(key, asked);
     }
@@ -4155,10 +4500,14 @@ impl Driver for AppServer {
             // call that started it. Any other thread's request is not this
             // session's to ask; it is told no rather than left waiting.
             (Some(id), Some(method)) if elsewhere => match self.child_of(&value["params"]) {
-                Some(call) => self.asked_of(id, method, &value["params"], Some(call), &mut out),
+                Some(call) => {
+                    self.asked_of(id, method, &value["params"], Some(call), line, &mut out)
+                }
                 None => out.writes.push(turned_down(id, method)),
             },
-            (Some(id), Some(method)) => self.asked_of(id, method, &value["params"], None, &mut out),
+            (Some(id), Some(method)) => {
+                self.asked_of(id, method, &value["params"], None, line, &mut out)
+            }
             (Some(id), None) => {
                 if let Some(id) = id.as_i64() {
                     self.answered(id, &value, &mut out);
@@ -4252,7 +4601,16 @@ impl Driver for AppServer {
             .thread
             .clone()
             .ok_or("Codex has no thread to take the message yet")?;
-        let input = user_input(text, images)?;
+        if let Some(name) = renamed(text).filter(|_| images.is_empty()) {
+            if name.is_empty() {
+                return Err("Write the conversation's name after /rename".into());
+            }
+            let params = json!({ "threadId": thread, "name": name });
+            let sent = Sent::Rename(message.to_string(), name.to_string());
+            let (line, _) = self.request(sent, "thread/name/set", params);
+            return Ok(line);
+        }
+        let input = self.input(text, images)?;
         let mut params = json!({
             "threadId": thread,
             "input": input,
@@ -4278,7 +4636,10 @@ impl Driver for AppServer {
         let (Some(thread), Some(turn)) = (self.thread.clone(), self.turn.clone()) else {
             return Err("no turn runs to send the message into".into());
         };
-        let input = user_input(text, images)?;
+        if renamed(text).is_some() && images.is_empty() {
+            return Err("Codex names the conversation once the turn ends".into());
+        }
+        let input = self.input(text, images)?;
         let params = json!({
             "threadId": thread,
             "input": input,
@@ -4310,6 +4671,15 @@ impl Driver for AppServer {
             .asked
             .get(request)
             .ok_or("the agent is not waiting on that question")?;
+        if let Asking::Form(form) = &asked.asking {
+            let result = match answers {
+                Some(answers) => json!({ "action": "accept", "content": form.content(answers)? }),
+                None => json!({ "action": "decline", "content": null }),
+            };
+            let line = json!({ "id": asked.id, "result": result }).to_string();
+            self.asked.remove(request);
+            return Ok(line);
+        }
         let Asking::Question { ids, options } = &asked.asking else {
             return Err("that request is a permission, answered with a choice".into());
         };
@@ -4347,17 +4717,22 @@ impl Driver for AppServer {
     }
 
     /// Declines the question with no answers, which Codex takes as the
-    /// user not answering; the message steered into the turn just before
-    /// is read at the turn's next step.
+    /// user not answering, and puts a form away unanswered; the message
+    /// steered into the turn just before is read at the turn's next step.
     fn reply_in_chat(&mut self, request: &str) -> Result<String, String> {
         let asked = self
             .asked
             .get(request)
             .ok_or("the agent is not waiting on that question")?;
-        if !matches!(asked.asking, Asking::Question { .. }) {
-            return Err("that request is a permission, answered with a choice".into());
+        match asked.asking {
+            Asking::Question { .. } => self.reply(request, None),
+            Asking::Form(_) | Asking::Page => {
+                let line = json!({ "id": asked.id, "result": asked.refusal() }).to_string();
+                self.asked.remove(request);
+                Ok(line)
+            }
+            _ => Err("that request is a permission, answered with a choice".into()),
         }
-        self.reply(request, None)
     }
 
     /// A message steered into a turn waiting on a question is the user's
@@ -4381,6 +4756,7 @@ impl Driver for AppServer {
                 _ => {
                     // A turn on its way is stopped once it has an id.
                     self.interrupt_wanted = self.starting.is_some()
+                        || self.review_told
                         || self.awaited.is_some()
                         || self.held.is_some()
                         || self.offering.is_some();
@@ -4404,6 +4780,36 @@ impl Driver for AppServer {
                 Ok(Sending::Request {
                     line,
                     key: id.to_string(),
+                })
+            }
+            Control::Review { target } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                if self.turn.is_some()
+                    || self.starting.is_some()
+                    || self.awaited.is_some()
+                    || self.offering.is_some()
+                    || self.shell.is_some()
+                    || self.held.is_some()
+                    || self.review_told
+                {
+                    return Err("a turn runs".into());
+                }
+                let target = review_target(target)?;
+                let (line, _) = self.request(
+                    Sent::Review,
+                    "review/start",
+                    json!({ "threadId": thread, "delivery": "inline", "target": target }),
+                );
+                self.review_told = true;
+                // The turn is told as it goes, so a message sent meanwhile
+                // waits for the review.
+                Ok(Sending::Begun {
+                    line,
+                    events: vec![Event::TurnStarted { messages: vec![] }],
                 })
             }
             Control::SetModel(model) => {
@@ -4481,6 +4887,22 @@ impl Driver for AppServer {
                     Sent::Revert,
                     "thread/revert",
                     json!({ "threadId": thread, "beforeTurnId": turn }),
+                );
+                Ok(Sending::Request {
+                    line,
+                    key: id.to_string(),
+                })
+            }
+            Control::SignIn { server } => {
+                let thread = self
+                    .thread
+                    .clone()
+                    .filter(|_| self.ready)
+                    .ok_or("Codex is not ready yet")?;
+                let (line, id) = self.request(
+                    Sent::SignIn(server.clone()),
+                    "mcpServer/oauth/login",
+                    json!({ "name": server, "threadId": thread }),
                 );
                 Ok(Sending::Request {
                     line,
