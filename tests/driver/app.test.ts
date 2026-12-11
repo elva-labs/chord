@@ -855,7 +855,7 @@ describe("the real app", () => {
       input:
         messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
     }).toString();
-    expect(said).toContain("Opened the diff of");
+    expect(said).toContain("Asked the viewer to open the diff of");
     await driver.wait(
       until.elementLocated(By.css("[data-testid='viewer'][data-view='diff']")),
       10_000,

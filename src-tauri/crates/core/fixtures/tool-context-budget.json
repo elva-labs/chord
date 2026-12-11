@@ -1,38 +1,38 @@
 {
   "conversation": {
     "instructions": 3015,
-    "tools": 33609
+    "tools": 33635
   },
   "conversation, orchestrator": {
     "instructions": 3820,
-    "tools": 33609
+    "tools": 33635
   },
   "conversation, run lead": {
     "instructions": 3820,
-    "tools": 38557
+    "tools": 38583
   },
   "conversation, run member": {
     "instructions": 3015,
-    "tools": 34938
+    "tools": 34964
   },
   "conversation, run reviewer": {
     "instructions": 3015,
-    "tools": 36795
+    "tools": 36821
   },
   "terminal": {
     "instructions": 2871,
-    "tools": 32730
+    "tools": 32756
   },
   "terminal, orchestrator": {
     "instructions": 3676,
-    "tools": 32730
+    "tools": 32756
   },
   "terminal, woken": {
     "instructions": 2984,
-    "tools": 32775
+    "tools": 32801
   },
   "terminal, woken, orchestrator": {
     "instructions": 3789,
-    "tools": 32775
+    "tools": 32801
   }
 }

@@ -386,6 +386,35 @@ pub fn repository_of(path: &Path) -> Option<PathBuf> {
     Some(repo.workdir()?.components().collect())
 }
 
+/// Whether git ignores the file, relative to `root`, as the file listing
+/// does: untracked and matched by an ignore rule.
+pub fn ignored(root: &Path, file: &str) -> bool {
+    let Ok(repo) = open(root) else {
+        return false;
+    };
+    repo.status_file(Path::new(file))
+        .map(|status| status.is_ignored())
+        .unwrap_or(false)
+}
+
+/// The checkouts of the project `cwd` is in, resolved: its main checkout
+/// and the worktrees the workbench made for it. Empty outside a
+/// repository.
+pub fn project_checkouts(cwd: &Path) -> Vec<PathBuf> {
+    let Ok(repo) = Repository::discover(cwd) else {
+        return Vec::new();
+    };
+    let Some(main) = Repository::open(repo.commondir())
+        .ok()
+        .and_then(|main| main.workdir().map(canonical))
+    else {
+        return Vec::new();
+    };
+    let mut checkouts = worktree_paths(&main).unwrap_or_default();
+    checkouts.insert(0, main);
+    checkouts
+}
+
 /// A path inside the worktree, and nothing else: the frontend only ever asks
 /// for paths git listed, but the core is the one that has to make that true.
 pub(crate) fn inside_worktree(file: &str) -> Result<&Path, String> {
