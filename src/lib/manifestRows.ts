@@ -188,6 +188,19 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
   if (!harness.on) {
     return { ...row, icon: "none", version: null, status: { text: "Off", tone: "plain" }, say: null };
   }
+  if (!harness.found && harness.other) {
+    return {
+      ...row,
+      icon: "need",
+      version: null,
+      status: { text: "A different program", tone: "warn" },
+      say: {
+        before: "The program found as ",
+        code: binary,
+        after: ` is a different program from ${name}: its version is not what the manifest expects, so Chord does not start it. Remove or rename it, or put ${name} ahead of it on the PATH.`,
+      },
+    };
+  }
   if (!harness.found) {
     return {
       ...row,

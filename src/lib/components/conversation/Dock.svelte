@@ -24,6 +24,7 @@
   import AskChoices, { SETTLE, type AskChoice } from "$lib/components/AskChoices.svelte";
   import AskKey from "$lib/components/AskKey.svelte";
   import ConductCard from "$lib/components/ConductCard.svelte";
+  import SecretCard from "$lib/components/SecretCard.svelte";
   import Icon from "./Icon.svelte";
   import Plain from "./Plain.svelte";
 
@@ -704,6 +705,18 @@
       {armed}
       id="dock-{sessionKey}"
       testid={entry.ask.round !== null ? "round-dock" : "conduct-ask"}
+      aside={waiting}
+      bind:element={dock}
+      {onAnswered}
+    />
+  {:else if entry.kind === "secret"}
+    <!-- This session's agent asks for a secret. -->
+    <SecretCard
+      ask={entry.ask}
+      who={agent}
+      {armed}
+      id="secret-{sessionKey}"
+      place="dock"
       aside={waiting}
       bind:element={dock}
       {onAnswered}

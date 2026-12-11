@@ -86,6 +86,10 @@ Each session keeps short notes of its conversation through the app: a brief of w
 
 A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. Resume whole, in the row's menu, reads it all again instead, and with notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
 
+## Secrets
+
+An agent that needs a password, a token or a key asks Chord for it by name, and the session shows a card with a masked field. The value the user types there goes to the core and stays in its memory for that session; the agent gets only the name, and runs commands with it through Chord, which hides the value in what they print. The row shows a lock while the session holds one, and Secrets in the row's menu forgets it. See [secrets](reference/sessions.md#secrets).
+
 ## Goals
 
 A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. Chord's judge checks after each turn with a small model on a harness the user is signed in to, and sends the session on until the goal is met, up to five tries in a row; it runs every Antigravity CLI goal, and a `/goal` typed in `agy`'s own terminal is `agy`'s and not one Chord keeps. See [goals](reference/sessions.md#goals).

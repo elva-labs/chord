@@ -656,6 +656,27 @@ struct NotesForgetParams {
     tokens: Vec<String>,
 }
 
+/// The user's answer to a secret ask: the value, or none where they did
+/// not give it.
+#[derive(Deserialize)]
+struct SecretGiveParams {
+    id: String,
+    #[serde(default)]
+    value: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SecretForgetParams {
+    session: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SecretSwapParams {
+    session: String,
+    text: String,
+}
+
 #[derive(Deserialize)]
 struct PathParams {
     path: PathBuf,
@@ -1723,6 +1744,21 @@ fn run(
             core.set_selection(p.selection)?;
             Ok(Value::Null)
         }
+        "secret_give" => {
+            let p: SecretGiveParams = parse(params)?;
+            core.secret_give(&p.id, p.value.map(zeroize::Zeroizing::new))?;
+            Ok(Value::Null)
+        }
+        "secret_forget" => {
+            let p: SecretForgetParams = parse(params)?;
+            core.secret_forget(&p.session, &p.name)?;
+            Ok(Value::Null)
+        }
+        "secret_names" => value(core.secret_names()?),
+        "secret_swap" => {
+            let p: SecretSwapParams = parse(params)?;
+            value(core.secret_swap(&p.session, &p.text)?)
+        }
         "conduct_answer" | "browser_answer" | "settings_answer" => {
             let p: AnswerParams = parse(params)?;
             core.conduct_answer(&p.id, p.content, p.error)?;
@@ -2681,6 +2717,96 @@ mod tests {
             Some("The user declined the change.")
         );
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_secret_is_given_listed_swapped_and_forgotten_over_the_wire() {
+        let home = crate::scratch::Scratch::new("protocol-secrets");
+        let core = Core::in_home(Arc::new(Recorder::default()), home.to_path_buf());
+        let asked = std::cell::RefCell::new(std::collections::HashMap::new());
+        let ask = |id: &str, name: &str| {
+            let answer = core
+                .secrets_here()
+                .open_ask(
+                    id,
+                    "tok",
+                    &crate::secret_channel::Call {
+                        tool: "secret_ask".into(),
+                        arguments: json!({ "name": name, "why": "To run the migration" }),
+                        cwd: "/p".into(),
+                        session: None,
+                        wait: None,
+                    },
+                )
+                .unwrap();
+            asked.borrow_mut().insert(id.to_string(), answer);
+        };
+        let answered = |id: &str| -> crate::show::Answer {
+            asked.borrow_mut().remove(id).unwrap().recv().unwrap()
+        };
+        let give = |id: &str, value: Value| {
+            dispatch(
+                &core,
+                "secret_give",
+                json!({ "id": id, "cwd": "/p", "value": value }),
+                no_output,
+            )
+        };
+        assert_eq!(
+            give("never-asked", json!("hunter22")),
+            Err(crate::secrets::ENDED.to_string())
+        );
+        ask("k-1", "DB_PASSWORD");
+        assert_eq!(
+            give("k-1", json!("abc")),
+            Err(crate::secrets::TOO_SHORT.to_string())
+        );
+        assert_eq!(give("k-1", json!("hunter22")), Ok(Value::Null));
+        assert_eq!(
+            answered("k-1").content,
+            Some(crate::secrets::given("DB_PASSWORD"))
+        );
+        ask("k-2", "API_TOKEN");
+        assert_eq!(give("k-2", Value::Null), Ok(Value::Null));
+        assert_eq!(
+            answered("k-2").content,
+            Some(crate::secrets::declined("API_TOKEN"))
+        );
+        assert_eq!(
+            dispatch(&core, "secret_names", json!({ "cwd": "/p" }), no_output),
+            Ok(json!({ "tok": ["DB_PASSWORD"] }))
+        );
+        assert_eq!(
+            dispatch(
+                &core,
+                "secret_swap",
+                json!({ "cwd": "/p", "session": "tok", "text": "it is hunter22" }),
+                no_output
+            ),
+            Ok(json!({ "text": "it is {{secret:DB_PASSWORD}}", "names": ["DB_PASSWORD"] }))
+        );
+        assert_eq!(
+            dispatch(
+                &core,
+                "secret_forget",
+                json!({ "cwd": "/p", "session": "tok", "name": "DB_PASSWORD" }),
+                no_output
+            ),
+            Ok(Value::Null)
+        );
+        assert_eq!(
+            dispatch(&core, "secret_names", json!({ "cwd": "/p" }), no_output),
+            Ok(json!({}))
+        );
+        assert_eq!(
+            dispatch(
+                &core,
+                "secret_swap",
+                json!({ "cwd": "/p", "session": "tok", "text": "it is hunter22" }),
+                no_output
+            ),
+            Ok(json!({ "text": "it is hunter22", "names": [] }))
+        );
     }
 
     #[test]
