@@ -14,6 +14,8 @@
     variant?: "ask" | "offer" | "sheet";
     /** Who wants what. */
     what: Snippet;
+    /** Drawn before who wants what in place of an ask's ring. */
+    mark?: Snippet;
     whatId?: string;
     /** Beside who wants what: how many more wait, the way to the asker. */
     aside?: Snippet;
@@ -39,6 +41,7 @@
   let {
     variant = "ask",
     what,
+    mark,
     whatId,
     aside,
     fact,
@@ -59,7 +62,7 @@
 
 <div class="ask-card {variant} {extra}" bind:this={element} {...rest}>
   <div class="what">
-    {#if variant === "ask"}<span class="ring"></span>{/if}
+    {#if mark}<span class="mark">{@render mark()}</span>{:else if variant === "ask"}<span class="ring"></span>{/if}
     <p id={whatId}>{@render what()}</p>
     {@render aside?.()}
   </div>
@@ -143,6 +146,17 @@
     height: var(--ask-dot);
     border-radius: 50%;
     box-shadow: inset 0 0 0 1.75px var(--accent);
+  }
+
+  .mark {
+    flex: none;
+    align-self: flex-start;
+    display: inline-flex;
+    justify-content: center;
+    width: var(--ask-dot);
+    height: 1lh;
+    align-items: center;
+    color: var(--accent);
   }
 
   .fact {

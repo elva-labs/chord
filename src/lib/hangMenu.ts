@@ -57,3 +57,55 @@ export function hangMenu(node: HTMLElement, options: { gap?: number } = {}) {
 
   return { destroy: () => cancelAnimationFrame(frame) };
 }
+
+/**
+ * Hangs a menu's submenu beside the item it opens from, whole inside the
+ * window: on the menu's right with its first item level with that item,
+ * or on its left where the window leaves no room on the right. With the
+ * `up` class it stands with its last item level with the item instead,
+ * as the menu it opens from stands over its anchor. The item is the
+ * element just before it.
+ *
+ * It is shown as a manual popover, like the menu it belongs to, and
+ * follows the item while open.
+ */
+export function hangBeside(node: HTMLElement, options: { gap?: number } = {}) {
+  const item = node.previousElementSibling as HTMLElement;
+  const menu = node.parentElement!;
+  const gap = options.gap ?? 2;
+  const edge = 4;
+  node.popover = "manual";
+  node.showPopover?.();
+
+  let placed = "";
+  const place = () => {
+    const at = item.getBoundingClientRect();
+    const box = menu.getBoundingClientRect();
+    const width = node.offsetWidth;
+    const height = node.offsetHeight;
+    const style = getComputedStyle(node);
+    const lead = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
+    const tail = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0);
+    const right = box.right + gap;
+    const left =
+      right + width <= window.innerWidth - edge
+        ? right
+        : Math.max(edge, Math.min(box.left - gap - width, window.innerWidth - width - edge));
+    const wanted = node.classList.contains("up") ? at.bottom + tail - height : at.top - lead;
+    const top = Math.max(edge, Math.min(wanted, window.innerHeight - height - edge));
+    const next = `${left} ${top}`;
+    if (next === placed) return;
+    placed = next;
+    node.style.left = `${left}px`;
+    node.style.top = `${top}px`;
+  };
+
+  let frame = 0;
+  const follow = () => {
+    place();
+    frame = requestAnimationFrame(follow);
+  };
+  follow();
+
+  return { destroy: () => cancelAnimationFrame(frame) };
+}
