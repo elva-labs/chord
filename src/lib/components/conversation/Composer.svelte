@@ -249,6 +249,8 @@
     /** Its machine is out of reach: why it takes no message, in place of
         its prompt. */
     offLine?: string | null;
+    /** The session is a fork on its way: it takes nothing until it is. */
+    forking?: boolean;
   }
 
   let {
@@ -276,6 +278,7 @@
     backable = false,
     goal = null,
     offLine = null,
+    forking = false,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -284,6 +287,8 @@
   let leads = $derived(runs.of[sessionKey] != null && runs.of[sessionKey]?.run.lead === byKey(sessionKey)?.token);
   let back = $derived(backOf(sessionKey));
   let backChoices = $derived(back.phase === "choices" ? choicesOf(sessionKey) : []);
+  /** One of the choices forks a new session from before the message. */
+  let backForks = $derived(backChoices.some((choice) => choice.way === "fork"));
   let backId = $derived(`back-${sessionKey.replace(/[^\w-]/g, "_")}`);
   let backRow = $derived(back.rows[back.marked]);
   /** How long a second Escape has to come to make a pair with the first. */
@@ -355,7 +360,8 @@
 
   /** What the list holds, for a screen reader, as it opens and turns. */
   let backAnnounced = $derived.by(() => {
-    if (back.phase === "choices") return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back`;
+    if (back.phase === "choices")
+      return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back${backForks ? " or fork" : ""}`;
     if (back.reading) return "Reading where the conversation can go back to";
     if (back.rows.length === 0) return back.why ?? "";
     return `${back.rows.length === 1 ? "One message" : `${back.rows.length} messages`} to go back to before`;
@@ -1778,7 +1784,7 @@
   });
 </script>
 
-<div class="composer" class:sh={shell !== null} bind:this={box} data-drop={sessionKey} data-testid="composer">
+<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={sessionKey} data-testid="composer">
   {#if reviewing !== null}
     <ReviewPicker
       id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
@@ -1839,7 +1845,10 @@
       testid="back-choices"
     >
       {#snippet head()}
-        <p class="back-head">Go back to before {backRow.at === null ? "this message" : clock(backRow.at)}</p>
+        <p class="back-head">
+          {backForks ? "Go back or fork, before" : "Go back to before"}
+          {backRow.at === null ? "this message" : clock(backRow.at)}
+        </p>
         <p class="back-quote">“<Plain text={backRow.line} />”</p>
       {/snippet}
       {#snippet row(choice)}
@@ -1863,7 +1872,11 @@
         {/if}
       {/snippet}
       {#snippet keys()}
-        {#if backChoices.every((choice) => choice.undoable)}
+        {#if backForks && backChoices.every((choice) => choice.undoable)}
+          <span
+            >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{` ${choice.way === "fork" ? "fork" : "go back"} `}{/each}</span
+          >
+        {:else if backChoices.every((choice) => choice.undoable)}
           <span
             >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{" "}{/each}or <kbd>↵</kbd> go back</span
           >
@@ -2039,9 +2052,11 @@
       }}
       onblur={() => (focused = false)}
       rows="1"
-      readonly={offLine !== null}
+      readonly={offLine !== null || forking}
       placeholder={offLine !== null
         ? offLine
+        : forking
+        ? "Forking…"
         : answers
         ? "↑ to answer, or write a message"
         : leads
@@ -2435,6 +2450,11 @@
     border-radius: calc(var(--radius) * 2);
     background: var(--surface-2);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+  }
+
+  /* A fork on its way takes nothing yet. */
+  .composer.forking {
+    opacity: 0.6;
   }
 
   .composer:focus-within {

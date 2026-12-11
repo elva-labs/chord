@@ -1478,9 +1478,26 @@ describe("the real app", () => {
       } finally {
         rmSync(down, { force: true });
       }
-      // Try now, rather than the wait the tries have grown to.
-      await driver.wait(until.elementLocated(By.css("[data-testid='reach-action']")), 15_000);
-      await driver.findElement(By.css("[data-testid='reach-action']")).click();
+      // Try now, rather than the wait the tries have grown to. Try now rests
+      // while a try runs, and a click on it then does nothing; a try that
+      // runs as the network comes back may reconnect first, and the line
+      // goes, Try now with it.
+      await driver.wait(
+        async () => {
+          try {
+            const [action] = await driver.findElements(By.css("[data-testid='reach-action']"));
+            if (action === undefined) return (await offs()) === 0;
+            if (!(await action.isEnabled())) return false;
+            await action.click();
+            return true;
+          } catch (e) {
+            if (e instanceof error.StaleElementReferenceError) return false;
+            throw e;
+          }
+        },
+        15_000,
+        "Try now never took a click, and the machine was not back",
+      );
       await waitForText(driver, "later: done", 30_000);
       await driver.wait(async () => (await offs()) === 0, 30_000, "the window stayed off once the machine was back");
       const caught = await screenText(driver);

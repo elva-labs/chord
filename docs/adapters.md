@@ -190,6 +190,9 @@ harness says; a manifest harness's are derived from its file, as
 | `reportsMode` | Its hooks say a terminal session's mode. | Holds a start from the terminal to the mode the hooks last said, rather than the one the session started in. | yes | no | no |
 | `goesBack` | A conversation can go back to before a message of the user's. | Offers going back, and treats a conversation that cannot as one nothing can go back in. | yes | yes | no |
 | `filesBack` | Going back can put files back. | Offers putting files back and shows what would change, or says the files stay and going back cannot be undone. | yes | no | no |
+| `forks` | A conversation at rest can be forked from its end into a new session. | Offers Fork in a session's menu and the palette for a session in Chord, and greyed with `forkCommand` for one in a terminal. | yes | yes | yes |
+| `forksAtMessage` | A conversation can also be forked from before a message of the user's. | Offers Fork from here on a message and a new session among the ways to go back. | yes | yes | no |
+| `forkCommand` | What the user types in a terminal session to fork it there. Empty where it has none. | Says it under Fork, greyed, for a terminal session. | `/branch` | `/fork` | `/fork` |
 | `restartsOnGoingBack` | A conversation goes back, and goes on after a limit, by starting its run again, and is held at the point until it does. | Asks whether a conversation is held, says the run is starting again, and starts a run at rest again for a new compaction figure or after a limit. | yes | no | no |
 | `goesOnAfterLimit` | A conversation a usage limit cut short can go on by itself. | Offers going on by itself once the limit resets, where the harness also has `restartsOnGoingBack`, since the conversation goes on by starting its run at rest again. | yes | no | no |
 | `goesOnFromNotes` | Its records judge whether a conversation that rested cold and large goes on from its notes. | Asks, before the next message, whether the conversation goes on from its notes in a fresh one; one whose records cannot judge is always taken up whole. | yes | yes | yes |
@@ -216,6 +219,11 @@ harness says; a manifest harness's are derived from its file, as
 | `carries` | Its conversations can be taken out and placed on another machine to continue there. | Nothing in the window reads it; the conformance checks hold it to the carry part. | yes | yes | no |
 | `goals` | Who runs a session's goal: `native`, the harness's own goals, `chord`, Chord's judge, or none where its sessions take no goal. It is the harness's default; its own engine can send one session's goal to Chord's judge, as for a Claude Code session whose hooks are off, and the goal kept names the engine that actually runs it. A `/goal` typed in Antigravity CLI's own terminal is `agy`'s and not a goal Chord keeps. | Offers a goal for its sessions, and names the goal's checker from the engine the goal keeps, never from this. | native | native | chord |
 | `goalBudget` | A goal can be given a budget of tokens, which the harness keeps. Only a harness that runs goals natively has one. | Asks for a budget with a goal. | no | yes | no |
+
+A harness a manifest describes, such as [Grok Build](grok.md), has the
+capabilities its manifest fills in and none of the others. A manifest says
+nothing of forking, so `forks` and `forksAtMessage` are false and
+`forkCommand` is empty for one.
 
 A capability that names a part is true exactly when the harness has the
 part, and one that needs a part is never true without it. The
@@ -375,7 +383,10 @@ or no with a reason. It takes a conversation out as the files that make it
 up under the account's directory, each saying whether it grows by appending
 or is replaced, with a consistent snapshot where a file is a live database.
 It places a carried conversation in its own folders on another machine,
-and undoes a placement that was not resumed.
+and undoes a placement that was not resumed. Once a carried conversation's
+files have come and before anything changes, it says what placing it here
+would cost beyond these promises: nothing, a loss the user is warned of
+first, or a reason it cannot be placed.
 
 The shared flow handles bounded reads, compression, encryption, retrying and
 storage, and never chooses a file layout by the harness's name. A placement
@@ -418,6 +429,24 @@ links below the account root are refused. Codex exports the thread's newest
 rollout and every rollout its history reaches, and never its databases,
 since it rebuilds its index of a thread from the rollout. Antigravity CLI
 does not carry conversations.
+
+Codex keeps a thread in the rollout its index names and never moves that
+entry to another file. A thread that comes back to a machine after a
+message was taken back in it elsewhere arrives with a newer rollout than
+the one the index here names; an index entry naming a rollout that is gone
+while others of the thread are here is in the same state. Placing either
+costs the copy here: Codex is asked to delete the thread, which removes its
+rollouts, its index entry and everything Codex keeps of it beside them,
+such as its name, pins and logs. The rollouts are written back as they
+were, the conversation is placed over them, and Codex reads the thread
+afresh from its newest rollout, after which it lists only the turns that
+rollout holds. Every check of the placement runs before the delete, and the
+delete happens only when the user went on past the warning that names this
+cost; a placement that finds the cost the card did not show stops with
+nothing changed. Undoing the placement does the same once its own files are
+gone, so Codex resumes the copy that was here; what Codex kept beside the
+rollouts stays lost. Codex refuses to delete a thread another thread forks
+from, and the placement then stops with nothing changed.
 
 ## How the contract is held
 

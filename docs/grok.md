@@ -26,6 +26,8 @@ turn it on again; see [turning it on](manifests.md#turning-it-on).
 - Grok's turns in a terminal are not heard: Chord does not see when a
   terminal session works, waits or asks. Grok runs a project's hooks only
   once the folder is trusted. Its conversations in Chord are heard.
+- Its conversations cannot go back to before a message, and cannot be
+  forked in Chord.
 
 ## The manifest
 

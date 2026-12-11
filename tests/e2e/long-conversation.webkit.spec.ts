@@ -150,11 +150,12 @@ test.describe("a long conversation", () => {
       return at?.closest("[data-testid='user-message']")?.textContent?.match(/Question (\d+)/)?.[1] ?? null;
     });
 
-  /** How many stops the arrows make in one turn: those of the first
-      question and the first run. */
+  /** How many stops the arrows make in one turn: those of the second
+      question and its run. The first question has one fewer: nothing
+      before it can be forked. */
   const stopsPerTurn = (page: Page) =>
     page.evaluate(() => {
-      const [question, run] = [...document.querySelectorAll<HTMLElement>("[data-testid='thread-rows'] > [data-row]")];
+      const [, , question, run] = [...document.querySelectorAll<HTMLElement>("[data-testid='thread-rows'] > [data-row]")];
       return [question, run]
         .flatMap((row) => [...row.querySelectorAll<HTMLElement>("[data-thread-item], a[href]")])
         .filter((item) => item.getClientRects().length > 0).length;
@@ -198,9 +199,10 @@ test.describe("a long conversation", () => {
     const first = await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null);
     await expect(page.locator(":focus")).toBeInViewport();
     await expect(page.getByText(`Reply ${TURNS},`)).toHaveCount(0);
-    // Twenty turns' worth of steps down is the same stop of turn 21, well
-    // past what was drawn at the top.
-    const steps = 20 * (await stopsPerTurn(page));
+    // Twenty turns' worth of steps down, less the Fork from here the first
+    // question lacks, is the same stop of turn 21, well past what was drawn
+    // at the top.
+    const steps = 20 * (await stopsPerTurn(page)) - 1;
     for (let step = 0; step < steps; step++) await page.keyboard.press("ArrowDown");
     await expect.poll(() => focusedTurn(page)).toBe("21");
     expect(await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null)).toBe(first);

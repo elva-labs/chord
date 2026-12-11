@@ -31,6 +31,7 @@
     ownerSettled,
   } from "$lib/editor.svelte";
   import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
+  import { fork, forkGlyphTitle, forkOffer, isFork } from "$lib/forks.svelte";
   import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
@@ -712,6 +713,20 @@
                   : "Stop it, and go on with the same conversation in the agent's own terminal",
               disabled: false,
               run: () => void reopenAsking(session, other),
+            },
+          ]),
+      ...(forkOffer(session.key) === null
+        ? []
+        : [
+            {
+              id: "session-menu-fork",
+              label: "Fork",
+              title: forkOffer(session.key)!.title,
+              ...(forkOffer(session.key)!.why === null ? {} : { detail: forkOffer(session.key)!.why! }),
+              disabled: !forkOffer(session.key)!.can,
+              run: () => {
+                if (fork(session.key) !== null) focusPane("agent");
+              },
             },
           ]),
       ...(wentOnNow === null
@@ -2292,6 +2307,9 @@
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first">
+        {#if isFork(session)}
+          <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
+        {/if}
         <span
           class="label"
           class:strong={session.status !== "dormant"}
@@ -2495,6 +2513,7 @@
           onclick={() => fromSessionMenu(item)}
           onpointerenter={() => pointSessionItem(item, index)}
           disabled={item.disabled}
+          class:told={item.detail !== undefined}
           title={item.title}
           aria-haspopup={item.children === undefined ? undefined : "menu"}
           aria-expanded={item.children === undefined ? undefined : opened}
@@ -2502,6 +2521,7 @@
         >
           <span>{item.label}</span>
           {#if item.children !== undefined}<span class="sub-chev" aria-hidden="true"><Icon name="chev" size={11} /></span>{/if}
+          {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
         {#if opened && item.children !== undefined}
           <!-- Beside the item, the items it opens. -->
@@ -4159,12 +4179,20 @@
     cursor: default;
   }
 
-  .project-menu button.told {
+  .project-menu button.told,
+  .session-menu button.told {
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
   }
 
+  .session-menu button.told {
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .session-menu .detail,
   .project-menu .detail {
     max-width: 260px;
     font-size: var(--label-size);
@@ -4280,6 +4308,16 @@
   .first .label,
   .second .note {
     flex: 1;
+  }
+
+  /* A fork's glyph, one icon's width before its name. */
+  .fork-glyph {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    margin-right: 4px;
+    color: var(--ink-3);
   }
 
   /* The chat a session drawn in its project was started by: a small

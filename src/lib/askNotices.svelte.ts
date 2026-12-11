@@ -159,7 +159,9 @@ function fromConduct(ask: ConductAsk): Waiting {
   const given = ask.request.arguments?.name;
   const body =
     ask.round !== null
-      ? `Wants another round of ${ask.round.step} on “${ask.round.name}”`
+      ? ask.round.gate !== undefined
+        ? `Wants another round of ${ask.round.step} on ${ask.round.name}`
+        : `Wants another round of ${ask.round.step} on “${ask.round.name}”`
       : typeof given === "string" && given.trim() !== ""
         ? `Wants to start “${given.trim()}”`
         : "Wants to start a session";

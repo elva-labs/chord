@@ -1473,6 +1473,43 @@ it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
 
+A session at rest can also be forked, as [sessions in
+Chord](../integrated.md#forking) describes, where its harness forks: Fork
+in the row's menu, after Reopen in a terminal, and Fork this conversation
+in the palette for the session on screen, with its harness named beside
+it, fork from the end; Fork from
+here, shown before Go back to here on each of the user's messages but the
+first, and A new session from here, the second of the choices for a
+marked message, keyed 2, fork from before the message. Antigravity CLI
+forks only from the end, so it offers neither of the last two. While a
+turn runs or anything else keeps the session from being at rest, Fork in
+the menu is greyed and says why under it, such as Once the turn ends, and
+the palette and the messages offer none. In a conversation that holds no
+message of the user's yet, Fork is greyed the same way, with Once
+something is said. A session in a terminal shows Fork greyed with its
+harness's own command under it, as Type /fork in its terminal, since
+Chord forks only the sessions it runs.
+
+The fork opens at once as a new row at the top of the project, selected,
+under the original's name with a small fork glyph before it, whose tooltip
+says what it was forked from. Its thread shows the conversation it goes on
+from, as far as the point forked, with a line there: `Forking from the end
+of` the original's name, or `Forking from before` the message, while the
+composer is dimmed and says Forking…. Once it is ready the line reads
+`Forked from` the original's name, or `Forked before` the message, with
+the time and Go to the original, and the composer takes messages. A fork
+from before a message has that message in its composer to edit, as going
+back leaves it, and the files are left as they are. The original's thread
+gains `Forked here` and the time at the point forked, with Go to the fork.
+The harness keeps nothing of the fork until something is said in it, so
+until then the messages it goes on from offer neither Go back to here nor
+Fork from here, and the fork offers no Fork of its own; from then they are
+the fork's own. Both lines come back after a restart once something was
+said in the fork; a fork closed before that leaves no line in the
+original. Where the fork fails, no row is left: the original comes back on
+screen with a notice above its composer saying Could not fork, why, and
+that the conversation is as it was, with Try again and Dismiss.
+
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
 comes from the session's events, never from the hooks or from output; the
@@ -2850,17 +2887,31 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
 
 A check that fails stops Continue here when the agent is not installed
 here, cannot carry the conversation here, or its account is not here; when
 the agent says a conversation of that version cannot be placed here, or
-that something on this machine stops it taking the conversation; when the
-conversation has not reached the account or the project is not open here;
-when the checkout is busy, with a session here in a turn in it or git in
-the middle of something; when there is no commit to go on from; and when
-what Chord keeps of runs left waiting cannot be read. Every other check is
-a warning or a line for your information.
+that something on this machine stops it taking the conversation or what
+placing it here costs; when the conversation has not reached the account
+or the project is not open here; when the checkout is busy, with a session
+here in a turn in it or git in the middle of something; when there is no
+commit to go on from; and when what Chord keeps of runs left waiting
+cannot be read. Every other check is a warning or a line for your
+information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

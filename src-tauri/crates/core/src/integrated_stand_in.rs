@@ -274,6 +274,7 @@ fn start_tapped(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -394,6 +395,7 @@ impl Harness {
             instructions: None,
             start_only: false,
             resume_at: again.at.as_deref(),
+            fork: None,
             reads_only: again.settings.reads_only,
             home: None,
             start: &crate::adapter::NO_START,
@@ -2256,6 +2258,7 @@ fn a_missing_agent_explains_itself() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2299,6 +2302,7 @@ fn real_claude_holds_a_short_turn() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -3180,4 +3184,63 @@ fn a_hub_client_that_never_reads_is_cut_off_and_the_turn_finishes() {
     assert_eq!(hub.attached(), 0);
     assert!(!hub.flush(never_reads, Duration::ZERO));
     h.stop();
+}
+
+/// A fork is a new conversation under the id Chord chose, copied from the
+/// one forked as far as the entry given, which is left as it was.
+#[test]
+fn a_fork_starts_a_new_conversation_from_the_one_forked_as_far_as_the_entry() {
+    let h = start_with("fork", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+        launch.resume_at = Some("entry-before");
+        // The record the stand-in checks the entry in, there before it
+        // starts.
+        let entry = json!({ "type": "assistant", "uuid": "entry-before" });
+        std::fs::write(launch.project.join("transcript"), entry.to_string()).unwrap();
+    });
+    h.until_type("ready");
+    let args = h.args(1);
+    assert_eq!(
+        value_after(&args, "--resume").as_deref(),
+        Some("the-original")
+    );
+    assert!(args.contains(&"--fork-session".to_string()));
+    assert_eq!(value_after(&args, "--session-id"), Some(h.session.clone()));
+    assert_eq!(
+        value_after(&args, "--resume-session-at").as_deref(),
+        Some("entry-before")
+    );
+    assert_eq!(h.stop()["clean"], true);
+}
+
+/// From the end of the conversation forked, the fork names no entry.
+#[test]
+fn a_fork_from_the_end_names_no_entry() {
+    let h = start_with("fork-end", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+    });
+    h.until_type("ready");
+    let args = h.args(1);
+    assert_eq!(
+        value_after(&args, "--resume").as_deref(),
+        Some("the-original")
+    );
+    assert_eq!(value_after(&args, "--session-id"), Some(h.session.clone()));
+    assert!(!args.contains(&"--resume-session-at".to_string()));
+    assert_eq!(h.stop()["clean"], true);
+}
+
+/// A fork from an entry the agent does not have ends before it is ready,
+/// in the agent's own words, and the core's wait for it says them.
+#[test]
+fn a_fork_from_an_entry_the_agent_lacks_ends_saying_why() {
+    let h = start_with("fork-lost", &format!("{READY}\ndrain"), |launch| {
+        launch.fork = Some("the-original");
+        launch.resume_at = Some(BACK_TO);
+    });
+    let why = ready(&h.sessions, &h.id).unwrap_err();
+    assert!(
+        why.contains("No message found with message.uuid of"),
+        "{why}"
+    );
 }

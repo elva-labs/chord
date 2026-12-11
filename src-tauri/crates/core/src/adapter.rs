@@ -60,6 +60,17 @@ pub struct Caps {
     pub goes_back: bool,
     /// Going back in a conversation can put its files back as they were.
     pub files_back: bool,
+    /// A conversation at rest can be forked from its end: a new session
+    /// goes on from everything said so far, and the original stays as it
+    /// was.
+    pub forks: bool,
+    /// A conversation can also be forked from before a message of the
+    /// user's, where it can go back to.
+    pub forks_at_message: bool,
+    /// What the user types in a terminal session of the harness to fork
+    /// it there, where it has such a command. Chord forks only the
+    /// conversations it runs.
+    pub fork_command: Option<&'static str>,
     /// A conversation goes back, and goes on after a limit, by starting its
     /// run again from its record, and is held at the point until it does.
     pub restarts_on_going_back: bool,
@@ -170,6 +181,9 @@ impl Caps {
         reports_mode: false,
         goes_back: false,
         files_back: false,
+        forks: false,
+        forks_at_message: false,
+        fork_command: None,
         restarts_on_going_back: false,
         goes_on_after_limit: false,
         goes_on_from_notes: false,
@@ -2688,6 +2702,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
 
         // Untrusted path outside the allow-list is refused before writing or recording a receipt.

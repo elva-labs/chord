@@ -88,12 +88,15 @@ pub(crate) fn read_within(
 
 /// A message of the user's in a thread, with the turn it is in, and whether
 /// it began that turn rather than being taken into it as it ran: going
-/// back to before a turn takes every message in it.
+/// back to before a turn takes every message in it. `before` is the turn
+/// just before that one, whatever began it, which a fork from before the
+/// message keeps as its last; None for the thread's first turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
     pub message: String,
     pub turn: String,
     pub first: bool,
+    pub before: Option<String>,
 }
 
 /// Turns asked for at once where only their messages are read.
@@ -133,8 +136,8 @@ pub(crate) fn marks_of(
         Answer::Refused(error) | Answer::Gone(error) => return Err(plain(error)),
         Answer::TooLong => {}
     }
-    // Newest first, each turn's messages in order.
-    let mut turns: Vec<Vec<Mark>> = Vec::new();
+    // Newest first, each turn's id and its messages in order.
+    let mut turns: Vec<(String, Vec<Mark>)> = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
         let ask = |server: &mut dyn Ask, limit: u64| {
@@ -180,16 +183,27 @@ pub(crate) fn marks_of(
                     message: message.to_string(),
                     turn: id.to_string(),
                     first: at == 0,
+                    before: None,
                 })
                 .collect();
-            turns.push(said);
+            turns.push((id.to_string(), said));
         }
         match page["nextCursor"].as_str() {
             Some(next) if Some(next) != cursor.as_deref() => cursor = Some(next.to_string()),
             _ => break,
         }
     }
-    Ok((turns.into_iter().rev().flatten().collect(), None))
+    turns.reverse();
+    let mut before: Option<String> = None;
+    let mut marks = Vec::new();
+    for (turn, said) in turns {
+        marks.extend(said.into_iter().map(|mark| Mark {
+            before: before.clone(),
+            ..mark
+        }));
+        before = Some(turn);
+    }
+    Ok((marks, None))
 }
 
 /// Whether an id can be a thread's: Codex's are UUIDs.
@@ -1040,6 +1054,12 @@ impl AppServer {
                 .map_err(Answer::Gone),
             answer => Err(answer),
         }
+    }
+
+    /// Ends Codex and returns once it has ended, so it changes nothing
+    /// after this.
+    pub(crate) fn end(self) {
+        self.process.end();
     }
 
     fn write(&mut self, line: &str) -> Result<(), String> {
