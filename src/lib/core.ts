@@ -2995,6 +2995,8 @@ export type ContinueCheck =
   | { kind: "noConversation" }
   | { kind: "version"; from: string; here: string }
   | { kind: "acrossSystems"; from: CarryPlatform; to: CarryPlatform }
+  /** The agent's word on placing the conversation here, read once it came. */
+  | { kind: "placing"; harness: string }
   | {
       kind: "workGoes";
       into: ContinueDestination;
