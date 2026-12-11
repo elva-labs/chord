@@ -40,7 +40,9 @@ project the session is in.
 The same core crate builds a daemon that speaks the core's commands as JSON
 lines over stdio. The app runs it on a remote machine over ssh and drives it
 exactly as it drives its own core, with a path's `ssh://host` prefix deciding
-where a command goes. [Remote](remote.md) has the whole of it. The same
+where a command goes. There the core lives in a daemon that keeps the
+machine's sessions running between connections and serves several
+desktops at once. [Remote](remote.md) has the whole of it. The same
 binary is the tool server the agent talks to over MCP: a call lands in a
 log under the app's directory in the user's home, which the core tails and
 hands to the window as an event, and the one call that runs the other way,

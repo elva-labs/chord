@@ -345,7 +345,7 @@ const OWN_SERVER = "chord";
 
 /** Whether a call's server is the app's own: by its name, or by the
     earlier one a transcript written before the rename has. */
-function isOwn(server: string): boolean {
+export function isOwn(server: string): boolean {
   return server === OWN_SERVER || EARLIER_SERVER_NAMES.includes(server);
 }
 

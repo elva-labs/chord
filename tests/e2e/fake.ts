@@ -201,7 +201,28 @@ export const dropped = (host: string, more: Record<string, unknown> = {}) => ({
   ...more,
 });
 
-/** What the window asked of the machines: retry, disconnect, stop. */
+/** Tells the window what an opening of a machine heard of its daemon, as
+    the app does on each hello, accepted or refused. */
+export async function tellDaemon(page: Page, seen: Record<string, unknown>) {
+  await page.evaluate((heard) => {
+    (window as unknown as { __remoteDaemon: (seen: unknown) => void }).__remoteDaemon(heard);
+  }, daemonSeen(seen));
+}
+
+/** What a hello heard: a daemon at a version, with what waits there and
+    which side it refused, if any. */
+export const daemonSeen = (seen: Record<string, unknown>) => ({
+  version: "1.0.0-test",
+  waiting: null,
+  installed: null,
+  refused: null,
+  running: null,
+  at: Date.now(),
+  ...seen,
+});
+
+/** What the window asked of the machines: retry, disconnect, stop,
+    restart, retire. */
 export const remoteCalls = (page: Page) =>
   page.evaluate(() => (window as unknown as { __remoteCalls?: string[] }).__remoteCalls ?? []);
 
@@ -1342,6 +1363,10 @@ export async function installFakeCore(
       let continueProgress: ((progress: unknown) => void) | null = null;
       // Attempts cancelled before their run was asked for.
       const continueCancelledAhead = new Set<string>();
+      // This run of the app, which a reload of the window keeps, as the
+      // core's process goes on under it, and a new page does not.
+      const fakeRun = sessionStorage.getItem("fake.run") ?? `run-${Math.random().toString(36).slice(2)}`;
+      sessionStorage.setItem("fake.run", fakeRun);
       // The runs that wait on the user, kept in the session's storage so a
       // reload reads them back as the core reads its state folder.
       const continueWaiting = (): Array<Record<string, unknown> & { token: string }> => {
@@ -1565,6 +1590,7 @@ export async function installFakeCore(
           arch: "arm64",
           commit: "abcd1234",
           osVersion: "27.2",
+          run: fakeRun,
         }),
         pickProject: async () => null,
         // What the file picker hands back: what a test put in `__picked`,
@@ -1913,11 +1939,22 @@ export async function installFakeCore(
         },
         // Every size a pty is told, for a test to count the layouts its
         // terminal was measured in: a fit that changes nothing sends nothing.
-        resize: async (id: string, cols: number, rows: number) => {
+        // What a resize answers comes from `__ptyRuns` by pty id, as a
+        // machine other computers reach answers the size it runs at; the
+        // ones a click or a key sent are kept in `__sizedHere`.
+        resize: async (id: string, cols: number, rows: number, active?: boolean) => {
           const w = window as unknown as {
             __resizes?: { id: string; cols: number; rows: number }[];
+            __sizedHere?: { id: string; cols: number; rows: number }[];
+            __ptyRuns?: Record<string, unknown>;
           };
           (w.__resizes ??= []).push({ id, cols, rows });
+          if (active) (w.__sizedHere ??= []).push({ id, cols, rows });
+          return w.__ptyRuns?.[id] ?? null;
+        },
+        onPtySized: async (handler: (sized: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__ptySized = handler;
+          return () => {};
         },
         kill: async (id: string) => {
           const w = window as unknown as { __killed?: string[] };
@@ -2232,6 +2269,17 @@ export async function installFakeCore(
         onConductCancel: async (handler: (request: unknown) => void) => {
           (window as unknown as Record<string, unknown>).__conductCancel =
             handler;
+          return () => {};
+        },
+        // A question this window puts up for a call it carries out, told
+        // to the other computers, kept for the test; and theirs, pushed by
+        // the test through `__conductAsking`.
+        conductAsking: async (id: string, cwd: string, asking: boolean) => {
+          const w = window as unknown as { __conductAskings?: unknown[] };
+          (w.__conductAskings ??= []).push({ id, cwd, asking });
+        },
+        onConductAsking: async (handler: (news: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__conductAsking = handler;
           return () => {};
         },
         conductAnswer: async (
@@ -2880,8 +2928,12 @@ export async function installFakeCore(
         },
 
         // Two ways in: `lab`, which the user's own ssh setup reaches, and a
-        // token from a machine's `chord-remote connect`.
-        remoteHosts: async () => ({ configured: ["lab", "work"], saved: [] }),
+        // token from a machine's `chord-remote connect`, and the machines a
+        // test paired before the window loaded, in `fake.savedHosts`.
+        remoteHosts: async () => ({
+          configured: ["lab", "work"],
+          saved: JSON.parse(localStorage.getItem("fake.savedHosts") ?? "[]"),
+        }),
         remoteConnect: async (target: string) => {
           if (!remotes.reachable.has(target)) {
             throw new Error(
@@ -2891,6 +2943,14 @@ export async function installFakeCore(
           return { host: target, version: "0.1.0" };
         },
         remotePair: async (token: string) => {
+          // A machine whose Chord is too old for this app: its daemon
+          // refuses the hello, and the app says what it heard first.
+          const old = (window as unknown as { __pairTooOld?: Record<string, unknown> }).__pairTooOld;
+          if (old !== undefined) {
+            const heard = (window as unknown as { __remoteDaemon?: (seen: unknown) => void }).__remoteDaemon;
+            heard?.({ waiting: null, installed: null, running: null, refused: "daemon", at: Date.now(), ...old });
+            throw new Error(`${old.host}: the daemon speaks protocol 1, this app 2 to 3`);
+          }
           if (token !== "awb1.demo")
             throw new Error("the token is not whole; copy all of it");
           remotes.reachable.add("ada@lab.example");
@@ -2928,6 +2988,32 @@ export async function installFakeCore(
             offline: false,
           });
         },
+        // A restart drops the connection, as the app's does, and the test
+        // brings the host back; a retire steps aside where `__retires` says.
+        remoteRestart: async (host: string) => {
+          remoteCalls().push(`restart ${host}`);
+          remoteState()?.({
+            host,
+            state: "reconnecting",
+            kept: true,
+            tries: 0,
+            trying: true,
+            nextIn: null,
+            offline: false,
+            reason: "restarting",
+          });
+        },
+        remoteRetire: async (host: string) => {
+          remoteCalls().push(`retire ${host}`);
+          return (window as unknown as { __retires?: boolean }).__retires === true;
+        },
+        // What each machine's daemon said this run, for a window loaded
+        // after: a test puts it in `fake.remoteDaemons` before it loads.
+        remoteDaemons: async () => JSON.parse(localStorage.getItem("fake.remoteDaemons") ?? "[]"),
+        onRemoteDaemon: async (handler: (seen: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__remoteDaemon = handler;
+          return () => {};
+        },
         remoteStopSessions: async (host: string) => {
           remoteCalls().push(`stop ${host}`);
           if ((window as unknown as { __stopFails?: boolean }).__stopFails === true)
@@ -2952,6 +3038,21 @@ export async function installFakeCore(
         onPtyTruncated: async (handler: (id: string) => void) => {
           (window as unknown as Record<string, unknown>).__ptyTruncated =
             handler;
+          return () => {};
+        },
+        // What runs on a machine as `running` lists it: a test puts the
+        // entries in `__running`. This computer is "laptop"; a test tells
+        // the window of another's start through `__started`, and of who
+        // is connected through `__clients`.
+        remoteRunning: async () =>
+          (window as unknown as { __running?: unknown[] }).__running ?? [],
+        remoteClient: async () => ({ client: "c-laptop", label: "laptop" }),
+        onStarted: async (handler: (entry: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__started = handler;
+          return () => {};
+        },
+        onClients: async (handler: (news: unknown) => void) => {
+          (window as unknown as Record<string, unknown>).__clients = handler;
           return () => {};
         },
         onOpenSettings: async (handler: () => void) => {
@@ -3463,6 +3564,10 @@ export async function installFakeCore(
         },
         leaveHeard: async (generation: number) => {
           leave.heard = Math.max(leave.heard, generation);
+        },
+        onAppEnding: async (handler: () => void) => {
+          (window as unknown as { __appEnding?: () => void }).__appEnding = handler;
+          return () => {};
         },
         leaveConfirmed: async (kind: string) => {
           leave.allowed = true;

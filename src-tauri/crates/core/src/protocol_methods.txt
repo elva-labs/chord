@@ -103,6 +103,7 @@ run_allow_round
 run_end
 run_state
 run_waive
+running
 secret_forget
 secret_give
 secret_names

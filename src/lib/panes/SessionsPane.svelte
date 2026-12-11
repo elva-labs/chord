@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { othersNamed, waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -116,10 +117,12 @@
     disconnect,
     machineName,
     offFor,
+    offTurns,
     offWord,
     reachOf,
     stopLine,
     tryNow,
+    updateNote,
   } from "$lib/reconnect.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
@@ -606,6 +609,13 @@
         run: () => askStopSessions(host),
       },
     ];
+  }
+
+  /** The other computers connected to a project's machine, as a sentence
+      names them: null for a project here, or with nobody else there. */
+  function alsoHereOn(path: string): string | null {
+    const host = hostOf(path);
+    return host === null ? null : othersNamed(host);
   }
 
   /** Whether the project's menu offers filing it under Inactive: only a
@@ -2223,7 +2233,12 @@
   {@const chatSaid = isChat(session) && session.note === null && news.length === 0 ? chatLine(session) : null}
   <!-- The chat that started a session drawn in its own project. -->
   {@const byChat = chatOf(session)}
-  {@const line = folded
+  <!-- A call of its that another computer carries out waits on the user
+       there, which says so in place of its note. -->
+  {@const there = waitsThere(session.token)}
+  {@const line = there !== null
+    ? `Waiting for you on ${there}`
+    : folded
     ? startedWords(kids)
     : (session.note ??
       chatSaid ??
@@ -2263,7 +2278,7 @@
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
   {@const off = offFor(session.project)}
-  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
+  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
   <!-- A review running, and what it reviews. -->
   {@const reviewNow = reviewingOf(session.key)}
   {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
@@ -2330,7 +2345,7 @@
       {#if off !== null}
         <span class="second">
           <span class="note" data-testid="session-off"
-            ><OffWord turning={off === "reconnecting"} text={offWord(off)} /></span
+            ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
       {:else if away !== null}
@@ -2357,19 +2372,22 @@
           {:else}
           <span
             class="note"
-            class:asking={owned
+            class:asking={there !== null ||
+              (owned
               ? session.needs === "permission"
               : chatSaid !== null
                 ? chatStarted(session).some(isAsking)
                 : subsSaid !== null
                 ? drawnSubs.some((one) => one.state === "asking")
-                : kids.some(isAsking)}
+                : kids.some(isAsking))}
             class:first-say={news.length > 0}
             class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
               : line}
-            data-testid={owned
+            data-testid={there !== null
+              ? "session-waits-there"
+              : owned
               ? "session-note"
               : resumesSaid
                 ? "session-resumes"
@@ -2834,6 +2852,12 @@
       role="menu"
       data-testid="project-menu"
     >
+      {#if alsoHereOn(path) !== null}
+        {@const alsoHere = alsoHereOn(path)}
+        <!-- The one place that says another computer is connected. -->
+        <p class="who-here" data-testid="project-menu-also"><span class="pc"></span>Also connected from {alsoHere}</p>
+        <div class="separator" role="separator"></div>
+      {/if}
       {#each projectItems as item, index (item.id)}
         {#if item.syncRow}
           {@const syncState = projectSyncMenuState(path)}
@@ -4184,6 +4208,25 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
+  }
+
+  /* Another computer on the project's machine, said quietly at the menu's
+     top, with the dot a connected computer wears. */
+  .project-menu .who-here {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    padding: 5px 12px 4px;
+    font-size: var(--label-size);
+    color: var(--ink-3);
+  }
+
+  .project-menu .who-here .pc {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--add);
   }
 
   .session-menu button.told {
