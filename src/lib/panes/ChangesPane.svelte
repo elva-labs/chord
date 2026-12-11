@@ -42,7 +42,7 @@
     refresh,
     search,
     searchingLines,
-    select,
+    pickFile,
     selectedEntry,
     setMode,
     setQuery,
@@ -124,7 +124,16 @@
     isLive,
     type Session,
   } from "$lib/sessions.svelte";
-  import { activeProject, followedWorktree, goTo, projectLabel, watchRoot, workspace } from "$lib/workspace.svelte";
+  import {
+    activeProject,
+    followedWorktree,
+    goTo,
+    projectLabel,
+    unfollow,
+    viewingLabel,
+    watchRoot,
+    workspace,
+  } from "$lib/workspace.svelte";
   import { offFor } from "$lib/reconnect.svelte";
   import { putAway } from "$lib/popover";
   import { isOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
@@ -161,6 +170,8 @@
   let view = $derived(effectiveView());
   let root = $derived(watchRoot());
   let worktree = $derived(followedWorktree());
+  /** Another session's worktree, read for a file an agent asked to open. */
+  let viewing = $derived(viewingLabel());
   let notGit = $derived(activeProject() !== null && root === null);
   /** The orchestrator folder is in front: it is no open project, so there
       is nothing of it to watch. */
@@ -664,6 +675,8 @@
   $effect(() => {
     const watching = root;
     untrack(() => {
+      // A checkout held for another project or session is let go.
+      if (workspace.viewing !== null && workspace.viewing.root !== watching) unfollow();
       clear();
       if (watching === null) return;
       watch(watching);
@@ -696,7 +709,7 @@
       void openFile(path);
       return;
     }
-    select(path);
+    void pickFile(path);
     enterReview();
   }
 
@@ -1183,6 +1196,17 @@
               />
             </div>
           {/if}
+        {/if}
+        {#if viewing !== null && !editing}
+          <div class="viewing" data-testid="viewing-worktree">
+            <span class="viewing-what">{viewing}</span>
+            <button
+              class="head-action accent"
+              onclick={unfollow}
+              title="Show this session's own files again"
+              data-testid="viewing-back">Back</button
+            >
+          </div>
         {/if}
         <div class="tree-slot">
           {#if away !== null && !editing}
@@ -2800,6 +2824,26 @@
   /* A page that asked for the whole pane: the viewer is the only column. */
   .split.full {
     grid-template-columns: 1fr;
+  }
+
+  .viewing {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    padding: 6px 6px 6px var(--pane-pad);
+    border-bottom: 1px solid var(--head-rule);
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--ink-2);
+  }
+
+  .viewing-what {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .away-empty {

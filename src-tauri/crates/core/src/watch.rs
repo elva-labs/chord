@@ -2253,29 +2253,29 @@ mod tests {
 
     // A stream that never settles still refreshes now and then; the burst
     // after one cut off waits at the flooded pace, and is cut off in turn.
+    // The events wait in the channel and each takes a while to look at, so
+    // the stream never pauses however the test's threads are scheduled.
     #[test]
     fn a_stream_that_never_settles_is_cut_off() {
+        const LOOK: Duration = Duration::from_millis(10);
         let (sender, receiver) = channel::<notify::Result<Event>>();
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let writer = std::thread::spawn({
-            let done = Arc::clone(&done);
-            move || {
-                let mut n = 0;
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    if sender.send(noise(n)).is_err() {
-                        return;
-                    }
-                    n += 1;
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-        });
+        // More than both paces' `most` can look at, and fewer a calm burst
+        // looks at than make a flood.
+        assert!(CALM.most.as_millis() / LOOK.as_millis() < FLOOD as u128);
+        let enough = ((CALM.most + FLOODED.most).as_millis() / LOOK.as_millis()) as usize * 2;
+        for n in 0..enough {
+            sender.send(noise(n)).unwrap();
+        }
+        let slowly = |_: &notify::Result<Event>| {
+            std::thread::sleep(LOOK);
+            true
+        };
         let calm = gather(
             &noise(0),
             &receiver,
             false,
             |_| true,
-            |_| true,
+            slowly,
             &Shown::default(),
         )
         .unwrap();
@@ -2286,15 +2286,15 @@ mod tests {
             &receiver,
             true,
             |_| true,
-            |_| true,
+            slowly,
             &Shown::default(),
         )
         .unwrap();
         let took = started.elapsed();
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
-        writer.join().unwrap();
         assert!(took >= FLOODED.most, "{took:?}");
         assert!(flooded.flooded && flooded.worth_it);
+        assert!(receiver.try_recv().is_ok(), "the stream ran dry");
+        drop(sender);
     }
 
     // Events the system lost are worth a refresh: what they were is not

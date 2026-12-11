@@ -713,12 +713,13 @@ pub fn diff_tool() -> Value {
     json!({
         "name": "diff",
         "annotations": { "readOnlyHint": true },
-        "description": "Opens a file's diff against the last commit in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. A file with no changes opens as it is.",
+        "description": "Opens a file's diff in the user's Chord viewer, with a short note above: one call, for the file you are telling them about. The diff is against the last commit; for a change already committed, name the commit or range. A file in another session's worktree opens from there. The answer says what the viewer was asked to show.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "The file, relative to the working directory or absolute." },
-                "note": { "type": "string", "description": "One sentence on what changed, shown above the diff." }
+                "note": { "type": "string", "description": "One sentence on what changed, shown above the diff." },
+                "commit": { "type": "string", "description": "A commit, shown against its parent, or a range from..to with two dots." }
             },
             "required": ["path"]
         }
@@ -2167,15 +2168,24 @@ fn show_call(
         .filter(|note| !note.is_empty())
         .map(str::to_string);
     let absolute = resolve(cwd, path);
+    let shown = absolute.to_string_lossy().to_string();
+    let place = Place::of(cwd, &absolute);
+    let mut text = if place.ignored {
+        ignored_answer(&shown)
+    } else {
+        format!("Asked the viewer to show {shown} lines {from} to {to}.")
+    };
+    text.push_str(&place.said);
+    text.push_str(held_answer(session));
     let request = ShowRequest {
-        path: absolute.to_string_lossy().to_string(),
+        path: shown,
         from,
         to,
         note,
         cwd: cwd.to_string_lossy().to_string(),
         session: session.map(str::to_string),
+        root: place.root.map(|root| root.to_string_lossy().to_string()),
     };
-    let text = format!("Shown: {} lines {from} to {to}.", request.path);
     show::append(home, &Request::Show(request))?;
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
 }
@@ -2197,19 +2207,157 @@ fn diff_call(
         .map(str::trim)
         .filter(|note| !note.is_empty())
         .map(str::to_string);
+    let commit = arguments
+        .get("commit")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+        .map(str::to_string);
     let absolute = resolve(cwd, path);
     if !absolute.is_file() {
         return Err(format!("{} is not a file", absolute.display()));
     }
+    let shown = absolute.to_string_lossy().to_string();
+    let place = Place::of(cwd, &absolute);
+    // Whether there is a change to show, read the way the viewer reads it,
+    // so the answer can say what the viewer was asked to show.
+    let changed = match &place.repository {
+        None if commit.is_some() => {
+            return Err(format!(
+                "{shown} is in no git repository, so it has no commits"
+            ));
+        }
+        None => false,
+        Some(_) if place.ignored => false,
+        Some(repository) => {
+            let relative = absolute
+                .strip_prefix(repository)
+                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                .map_err(|_| format!("{shown} is not inside {}", repository.display()))?;
+            let diff = match &commit {
+                None => crate::git::diff(repository, &relative)?,
+                Some(commit) => crate::git::range_diff(
+                    repository,
+                    &crate::git::Range::of_rev(commit)?,
+                    &relative,
+                )?,
+            };
+            diff.binary || !diff.lines.is_empty()
+        }
+    };
+    let mut text = match (changed, &commit) {
+        _ if place.ignored => ignored_answer(&shown),
+        (true, None) => {
+            format!("Asked the viewer to open the diff of {shown} against the last commit.")
+        }
+        (true, Some(commit)) => format!("Asked the viewer to open the diff of {shown} in {commit}."),
+        (false, None) if place.repository.is_none() => format!(
+            "{shown} is in no git repository; asked the viewer to open it as it is."
+        ),
+        (false, None) => format!(
+            "{shown} has no uncommitted changes; asked the viewer to open it as it is, with a line saying so. To show what a commit changed in it, call diff again with commit."
+        ),
+        (false, Some(commit)) => format!(
+            "{shown} did not change in {commit}; asked the viewer to open it as it is, with a line saying so."
+        ),
+    };
+    text.push_str(&place.said);
+    text.push_str(held_answer(session));
     let request = DiffRequest {
-        path: absolute.to_string_lossy().to_string(),
+        path: shown,
         note,
         cwd: cwd.to_string_lossy().to_string(),
         session: session.map(str::to_string),
+        root: place.root.map(|root| root.to_string_lossy().to_string()),
+        commit,
     };
-    let text = format!("Opened the diff of {}.", request.path);
     show::append(home, &Request::Diff(request))?;
     Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+}
+
+/// Where a file the show or diff tool names is, for the request and the
+/// answer.
+struct Place {
+    /// The checkout or worktree the file is in, resolved.
+    repository: Option<PathBuf>,
+    /// That checkout, for the viewer to read the file from: only one of
+    /// the project the agent runs in, its main checkout or a worktree the
+    /// workbench made for it.
+    root: Option<PathBuf>,
+    /// Git ignores the file, so the viewer, which lists what git lists,
+    /// cannot show it.
+    ignored: bool,
+    /// A sentence for the answer on where the file is, when that is not
+    /// the checkout the agent runs in; empty when it is.
+    said: String,
+}
+
+impl Place {
+    fn of(cwd: &Path, file: &Path) -> Place {
+        let Some(repository) =
+            crate::git::repository_of(file).map(|root| dunce::canonicalize(&root).unwrap_or(root))
+        else {
+            return Place {
+                repository: None,
+                root: None,
+                ignored: false,
+                said: String::new(),
+            };
+        };
+        let ignored = file
+            .strip_prefix(&repository)
+            .map(|relative| {
+                crate::git::ignored(&repository, &relative.to_string_lossy().replace('\\', "/"))
+            })
+            .unwrap_or(false);
+        let own =
+            crate::git::repository_of(cwd).map(|root| dunce::canonicalize(&root).unwrap_or(root));
+        if own.as_deref() == Some(repository.as_path()) {
+            return Place {
+                root: Some(repository.clone()),
+                repository: Some(repository),
+                ignored,
+                said: String::new(),
+            };
+        }
+        if crate::git::project_checkouts(cwd).contains(&repository) {
+            let said = format!(
+                " It is in the worktree at {}; the viewer reads it from there.",
+                repository.display()
+            );
+            return Place {
+                root: Some(repository.clone()),
+                repository: Some(repository),
+                ignored,
+                said,
+            };
+        }
+        let said = format!(
+            " It is in {}, outside the project you run in and its worktrees, so the viewer shows it only if that is a project open in Chord.",
+            repository.display()
+        );
+        Place {
+            repository: Some(repository),
+            root: None,
+            ignored,
+            said,
+        }
+    }
+}
+
+/// The answer for a file git ignores, which the viewer lists nothing of.
+fn ignored_answer(shown: &str) -> String {
+    format!("Git ignores {shown}, so the viewer cannot show it; asked it to say so instead.")
+}
+
+/// What the answer adds for a call from a session: the window opens what
+/// it asks for only while that session is on screen.
+fn held_answer(session: Option<&str>) -> &'static str {
+    if session.is_some() {
+        " If the user is on another session, it opens when they switch to yours."
+    } else {
+        ""
+    }
 }
 
 fn terminal_call(
@@ -4884,7 +5032,7 @@ mod tests {
         assert!(answer["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Shown:"));
+            .starts_with("Asked the viewer to show "));
         let Request::Show(request) = first(&home) else {
             panic!("a show request");
         };
@@ -4911,7 +5059,7 @@ mod tests {
         assert!(answer["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Opened the diff of "));
+            .ends_with("a.rs is in no git repository; asked the viewer to open it as it is. If the user is on another session, it opens when they switch to yours."));
         let Request::Diff(request) = first(&home) else {
             panic!("not a diff request");
         };
@@ -4920,6 +5068,158 @@ mod tests {
         assert_eq!(request.session.as_deref(), Some("s-4"));
         let missing = test_handle(&home, &cwd, None, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"diff","arguments":{"path":"src/b.rs"}}}"#).unwrap();
         assert_eq!(missing["result"]["isError"], true);
+    }
+
+    /// A lead's diff of a file a sub-session committed in its own worktree:
+    /// the request names that worktree, the answer says the file has no
+    /// uncommitted changes, and with the commit named, its diff is shown.
+    #[test]
+    fn a_diff_call_names_the_worktree_and_says_what_is_shown() {
+        let home = home("workbench-mcp-diff-worktree");
+        let lead = home.join("project");
+        std::fs::create_dir_all(lead.join("src")).unwrap();
+        let git = |dir: &Path, args: &[&str]| git_in(dir, args);
+        git(&lead, &["init", "-q", "-b", "main"]);
+        git(&lead, &["config", "user.email", "test@example.com"]);
+        git(&lead, &["config", "user.name", "Test"]);
+        std::fs::write(lead.join("src/a.rs"), "a\n").unwrap();
+        git(&lead, &["add", "-A"]);
+        git(&lead, &["commit", "-qm", "first"]);
+        std::fs::write(lead.join("b.txt"), "b\n").unwrap();
+        git(&lead, &["add", "-A"]);
+        git(&lead, &["commit", "-qm", "second"]);
+        let tree = crate::git::worktree_add(&lead, "fix").unwrap();
+        let tree = Path::new(&tree);
+        std::fs::write(tree.join("src/a.rs"), "a\nb\n").unwrap();
+        git(tree, &["commit", "-qam", "fix"]);
+        let fix = git(tree, &["rev-parse", "--short", "HEAD"]);
+        let file = tree.join("src/a.rs").to_string_lossy().to_string();
+        let call = |id: u32, arguments: Value| {
+            let line = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "diff", "arguments": arguments}});
+            let answer = test_handle(&home, &lead, Some("s-4"), &line.to_string()).unwrap();
+            answer["result"].clone()
+        };
+        let last = || {
+            let text = std::fs::read_to_string(show::requests_path(&home)).unwrap();
+            match show::classify(text.lines().last().unwrap()).unwrap() {
+                Request::Diff(request) => request,
+                _ => panic!("not a diff request"),
+            }
+        };
+        let root = dunce::canonicalize(tree)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let shown = dunce::canonicalize(tree.join("src/a.rs"))
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let held = " If the user is on another session, it opens when they switch to yours.";
+        let away =
+            format!(" It is in the worktree at {root}; the viewer reads it from there.{held}");
+
+        let unchanged = call(1, json!({ "path": file }));
+        assert_eq!(
+            unchanged["content"][0]["text"],
+            format!("{shown} has no uncommitted changes; asked the viewer to open it as it is, with a line saying so. To show what a commit changed in it, call diff again with commit.{away}")
+        );
+        assert_eq!(last().root.as_deref(), Some(root.as_str()));
+        assert_eq!(last().commit, None);
+
+        let committed = call(2, json!({ "path": file, "commit": fix }));
+        assert_eq!(
+            committed["content"][0]["text"],
+            format!("Asked the viewer to open the diff of {shown} in {fix}.{away}")
+        );
+        assert_eq!(last().commit.as_deref(), Some(fix.as_str()));
+
+        let untouched = call(3, json!({ "path": file, "commit": "main" }));
+        assert_eq!(
+            untouched["content"][0]["text"],
+            format!("{shown} did not change in main; asked the viewer to open it as it is, with a line saying so.{away}")
+        );
+
+        let unknown = call(4, json!({ "path": file, "commit": "no-such-commit" }));
+        assert_eq!(unknown["isError"], true);
+
+        let range = format!("main..{fix}");
+        let between = call(6, json!({ "path": file, "commit": range }));
+        assert_eq!(
+            between["content"][0]["text"],
+            format!("Asked the viewer to open the diff of {shown} in {range}.{away}")
+        );
+        let three = call(
+            7,
+            json!({ "path": file, "commit": format!("main...{fix}") }),
+        );
+        assert_eq!(three["isError"], true);
+
+        // A file of the agent's own checkout, changed: its diff, and no
+        // word of another checkout.
+        std::fs::write(lead.join("src/a.rs"), "A\n").unwrap();
+        let own = call(5, json!({ "path": "src/a.rs" }));
+        assert!(own["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Asked the viewer to open the diff of "));
+        assert!(own["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!(" against the last commit.{held}")));
+        assert!(last().root.is_some());
+
+        // A file git ignores: the viewer lists nothing of it, and the
+        // answer says it cannot show it.
+        std::fs::write(lead.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(lead.join(".env"), "KEY=1\n").unwrap();
+        let ignored = call(6, json!({ "path": ".env" }));
+        let text = ignored["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Git ignores "), "{text}");
+        assert!(text.contains("so the viewer cannot show it"), "{text}");
+
+        // A worktree git knows of outside the project: its checkout is not
+        // one the viewer follows, and the answer says so.
+        let outside = home.join("outside");
+        git(
+            &lead,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "outside",
+                &outside.to_string_lossy(),
+            ],
+        );
+        let away = call(
+            7,
+            json!({ "path": outside.join("src/a.rs").to_string_lossy() }),
+        );
+        let text = away["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("outside the project you run in and its worktrees"),
+            "{text}"
+        );
+        assert_eq!(last().root, None);
+    }
+
+    /// A show call for a file git ignores says the viewer cannot show it.
+    #[test]
+    fn a_show_call_says_when_git_ignores_the_file() {
+        let home = home("workbench-mcp-show-ignored");
+        let cwd = home.join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        git_in(&cwd, &["init", "-q", "-b", "main"]);
+        std::fs::write(cwd.join(".gitignore"), "build/\n").unwrap();
+        std::fs::create_dir_all(cwd.join("build")).unwrap();
+        std::fs::write(cwd.join("build/out.js"), "x\n").unwrap();
+        let answer = test_handle(&home, &cwd, None, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"show","arguments":{"path":"build/out.js","from":1}}}"#).unwrap();
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Git ignores "), "{text}");
+        let Request::Show(request) = first(&home) else {
+            panic!("a show request");
+        };
+        assert!(request.root.is_some());
     }
 
     #[test]

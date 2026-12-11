@@ -654,6 +654,8 @@ fn added_lines(mut reader: impl Read, probe: bool) -> Option<u32> {
     Some(lines)
 }
 
+/// The file's uncommitted changes, against the last commit. [`range_diff`]
+/// shows those in a commit or a range of them.
 pub fn diff(root: &Path, file: &str) -> Result<FileDiff, String> {
     let repo = open(root)?;
 
@@ -723,13 +725,36 @@ fn patch_lines(diff: &git2::Diff) -> FileDiff {
 
 /// Changes the diff view shows in place of the working tree's: those since
 /// the head left a branch, from their merge base to the working tree and
-/// index, as `git diff <merge base>` reads them, or one commit's own,
-/// against its first parent, or against nothing for a commit with none.
+/// index, as `git diff <merge base>` reads them, one commit's own,
+/// against its first parent, or against nothing for a commit with none,
+/// or those between two commits, as `git diff from..to` reads them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Range {
     Base { branch: String },
     Commit { sha: String },
+    Between { from: String, to: String },
+}
+
+impl Range {
+    /// The range a revision an agent names stands for: `from..to` between
+    /// two commits, an end left out being the head, as git reads it, and
+    /// anything else one commit.
+    pub fn of_rev(rev: &str) -> Result<Range, String> {
+        let Some((from, to)) = rev.split_once("..") else {
+            return Ok(Range::Commit {
+                sha: rev.to_string(),
+            });
+        };
+        if to.starts_with('.') {
+            return Err(format!("{rev} is a range of three dots; name it with two"));
+        }
+        let end = |side: &str| if side.is_empty() { "HEAD" } else { side }.to_string();
+        Ok(Range::Between {
+            from: end(from),
+            to: end(to),
+        })
+    }
 }
 
 /// The commit a branch's changes are counted from: its upstream where that
@@ -780,6 +805,14 @@ fn range_trees<'r>(
                 .find_commit(fork)
                 .map_err(|e| e.message().to_string())?;
             Ok((Some(tree(&fork)?), None))
+        }
+        Range::Between { from, to } => {
+            let commit = |spec: &str| {
+                repo.revparse_single(spec)
+                    .and_then(|object| object.peel_to_commit())
+                    .map_err(|_| format!("{spec} is not a commit here"))
+            };
+            Ok((Some(tree(&commit(from)?)?), Some(tree(&commit(to)?)?)))
         }
         Range::Commit { sha } => {
             let commit = repo
@@ -881,6 +914,44 @@ pub fn range_diff(root: &Path, range: &Range, file: &str) -> Result<FileDiff, St
     let paths: Vec<&str> = std::iter::once(file).chain(renamed.as_deref()).collect();
     let diff = range_diff_of(&repo, range, &paths)?;
     Ok(patch_lines(&diff))
+}
+
+/// The working tree of the repository `path` lies in: the checkout or the
+/// worktree, not the main repository it shares objects with. None when it
+/// is in none, or in a bare one.
+pub fn repository_of(path: &Path) -> Option<PathBuf> {
+    let start = if path.is_file() { path.parent()? } else { path };
+    let repo = Repository::discover(start).ok()?;
+    Some(repo.workdir()?.components().collect())
+}
+
+/// Whether git ignores the file, relative to `root`, as the file listing
+/// does: untracked and matched by an ignore rule.
+pub fn ignored(root: &Path, file: &str) -> bool {
+    let Ok(repo) = open(root) else {
+        return false;
+    };
+    repo.status_file(Path::new(file))
+        .map(|status| status.is_ignored())
+        .unwrap_or(false)
+}
+
+/// The checkouts of the project `cwd` is in, resolved: its main checkout
+/// and the worktrees the workbench made for it. Empty outside a
+/// repository.
+pub fn project_checkouts(cwd: &Path) -> Vec<PathBuf> {
+    let Ok(repo) = Repository::discover(cwd) else {
+        return Vec::new();
+    };
+    let Some(main) = Repository::open(repo.commondir())
+        .ok()
+        .and_then(|main| main.workdir().map(canonical))
+    else {
+        return Vec::new();
+    };
+    let mut checkouts = worktree_paths(&main).unwrap_or_default();
+    checkouts.insert(0, main);
+    checkouts
 }
 
 /// A path inside the worktree, and nothing else: the frontend only ever asks
@@ -2512,6 +2583,18 @@ mod tests {
             .collect();
         assert_eq!(added, ["two", "dirty"]);
 
+        let between = Range::of_rev(&format!("{first}..{second}")).unwrap();
+        assert_eq!(listed(&between), [("a.txt".into(), "M".into(), 1, 0)]);
+        assert_eq!(
+            Range::of_rev(&format!("{first}..")).unwrap(),
+            Range::Between {
+                from: first.clone(),
+                to: "HEAD".into()
+            },
+            "an end left out is the head"
+        );
+        assert!(Range::of_rev(&format!("{first}...{second}")).is_err());
+
         let commit = Range::Commit { sha: second };
         assert_eq!(listed(&commit), [("a.txt".into(), "M".into(), 1, 0)]);
         assert!(range_diff(&dir, &commit, "b.txt").unwrap().lines.is_empty());
@@ -2973,6 +3056,53 @@ mod tests {
         let result = diff(&dir, "new.txt").unwrap();
         assert!(result.lines.iter().filter(|l| l.kind == "add").count() >= 2);
         assert!(result.lines.iter().all(|l| l.kind != "del"));
+    }
+
+    #[test]
+    fn diffs_a_file_in_a_commit_and_across_a_range() {
+        let dir = repo("revdiff");
+        write(&dir, "a.txt", "one\n");
+        commit(&dir);
+        let first = git(&dir, &["rev-parse", "HEAD"]);
+        write(&dir, "a.txt", "one\ntwo\n");
+        commit(&dir);
+        write(&dir, "a.txt", "one\ntwo\nthree\n");
+        commit(&dir);
+
+        // Committed, so nothing against the last commit.
+        assert!(diff(&dir, "a.txt").unwrap().lines.is_empty());
+
+        let added = |rev: &str| -> Vec<String> {
+            range_diff(&dir, &Range::of_rev(rev).unwrap(), "a.txt")
+                .unwrap()
+                .lines
+                .into_iter()
+                .filter(|l| l.kind == "add")
+                .map(|l| l.text)
+                .collect()
+        };
+        assert_eq!(added("HEAD"), ["three"]);
+        assert_eq!(added(&format!("{first}..HEAD")), ["two", "three"]);
+        // A root commit is diffed against nothing.
+        assert_eq!(added(&first), ["one"]);
+        assert!(range_diff(&dir, &Range::of_rev("no-such-branch").unwrap(), "a.txt").is_err());
+    }
+
+    #[test]
+    fn names_the_worktree_a_file_is_in() {
+        let dir = repo("repository-of");
+        write(&dir, "src/a.txt", "x\n");
+        commit(&dir);
+        let tree = worktree_add(&dir, "side").unwrap();
+
+        let of = |path: &Path| repository_of(path).map(|p| p.canonicalize().unwrap());
+        let canonical = |path: &Path| Some(path.canonicalize().unwrap());
+        assert_eq!(of(&dir.join("src/a.txt")), canonical(&dir));
+        assert_eq!(
+            of(&Path::new(&tree).join("src/a.txt")),
+            canonical(Path::new(&tree))
+        );
+        assert_eq!(repository_of(Path::new("/")), None);
     }
 
     #[test]
