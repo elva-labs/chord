@@ -78,6 +78,7 @@ mod claude_place;
 pub mod claude_records;
 pub mod claude_stream;
 pub mod client;
+pub mod cmd_shim;
 pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;
@@ -142,6 +143,8 @@ pub mod run;
 pub mod running;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
+pub mod secret_channel;
+pub mod secrets;
 pub mod selection;
 pub mod session_store;
 pub mod settings;

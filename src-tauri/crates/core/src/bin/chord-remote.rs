@@ -12,6 +12,10 @@
 //! where none answers. Either way each request gets a thread, so a slow
 //! `git status` never holds up a keystroke bound for a pty, and what goes
 //! out goes through the core's hub.
+//!
+//! `chord-remote askpass <prompt>` is the helper a `secret_run` with
+//! `askpass` points ssh, sudo and git at: it asks the core that runs the
+//! command for the secret and prints it for a password prompt.
 
 use std::io::BufRead;
 use std::sync::{Arc, Once};
@@ -232,6 +236,12 @@ fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
 }
 
 fn main() {
+    // A run's askpass helper answers before anything else is read: it is
+    // started for each password prompt.
+    if std::env::args().nth(1).as_deref() == Some("askpass") {
+        let prompt = std::env::args().skip(2).collect::<Vec<_>>().join(" ");
+        std::process::exit(chord_core::secrets::askpass(&prompt));
+    }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
     let mut args = std::env::args().skip(1);
@@ -291,7 +301,7 @@ fn main() {
                 std::process::exit(status);
             }
             if cfg!(unix) {
-                eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+                eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
             } else {
                 eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
             }

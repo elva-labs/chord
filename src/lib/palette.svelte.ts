@@ -67,6 +67,7 @@ import {
   type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
+import { forgetSecret, heldBy } from "$lib/secrets.svelte";
 import {
   bringForward,
   goTo,
@@ -152,7 +153,8 @@ export type CommandId =
   | "source"
   | "wrap"
   | "setup"
-  | "welcome";
+  | "welcome"
+  | "forgetSecret";
 
 /** An answer to one of the questions a new session asks. */
 export type Step =
@@ -215,6 +217,8 @@ export type PaletteItem =
       group: null;
       command: CommandId;
       chord: string;
+      /** The secret Forget forgets, by its name. */
+      secret?: string;
       /** A line beside the label, such as the harness a session's command
           acts through. */
       detail?: string;
@@ -466,6 +470,21 @@ const COMMAND_LABELS = {
   welcome: "Show welcome",
 };
 
+/** Forget, for each secret the session on screen holds. */
+function forgetCommands(): PaletteItem[] {
+  const session = sessions.active === null ? null : byKey(sessions.active);
+  if (session === null) return [];
+  return heldBy(session.token).map((name) => ({
+    kind: "command",
+    id: `command:forgetSecret:${name}`,
+    label: `Forget ${name}`,
+    group: null,
+    command: "forgetSecret",
+    chord: "",
+    secret: name,
+  }));
+}
+
 /** The product of the harness a row runs, which the palette names beside
     forking it. */
 function forkHarness(key: string): string | undefined {
@@ -712,6 +731,8 @@ export function commandItems(query: string): PaletteItem[] {
       : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
+    // Each secret the session on screen holds, forgotten on its own.
+    ...forgetCommands(),
     command("open", COMMAND_LABELS.open),
     command("remote", COMMAND_LABELS.remote),
     command("setup", COMMAND_LABELS.setup),
@@ -1612,6 +1633,12 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: openSetup };
         case "welcome":
           return { type: "close", then: () => void core().welcomeShow() };
+        case "forgetSecret": {
+          const session = sessions.active === null ? null : byKey(sessions.active);
+          const name = item.secret;
+          if (session === null || name === undefined) return { type: "stay" };
+          return { type: "close", then: () => void forgetSecret(session, name) };
+        }
         case "fork": {
           const key = sessions.active;
           if (key === null || !canFork(key)) return { type: "stay" };

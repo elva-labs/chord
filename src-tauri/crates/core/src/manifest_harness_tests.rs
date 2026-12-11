@@ -13,12 +13,24 @@ fn harness(text: &str, id: &str) -> ManifestHarness {
     ManifestHarness::new(&format!("{id}.toml"), parse(text, id).unwrap())
 }
 
-/// A folder holding an empty program under `binary`, and the environment
-/// that finds it.
+/// A folder holding a program under `binary` that prints a version, and the
+/// environment that finds it. On Windows the program is a `.cmd`, which is
+/// what PATHEXT finds and the core runs through the command interpreter.
 fn with_program(dir: &Path, binary: &str) -> HashMap<String, String> {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    crate::executable::write(bin.join(binary), "#!/bin/sh\n").unwrap();
+    #[cfg(windows)]
+    crate::executable::write(
+        bin.join(format!("{binary}.cmd")),
+        format!("@echo off\r\necho {binary} 0.2.5\r\n"),
+    )
+    .unwrap();
+    #[cfg(not(windows))]
+    crate::executable::write(
+        bin.join(binary),
+        format!("#!/bin/sh\necho \"{binary} 0.2.5\"\n"),
+    )
+    .unwrap();
     HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
 }
 
@@ -42,8 +54,17 @@ fn ctx<'a>(project: &'a Path, env: &'a HashMap<String, String>, start: &'a Start
     }
 }
 
+/// The arguments the program is given. On Windows the program is a `.cmd`
+/// the interpreter runs by the line in [`crate::cmd_shim::LINE_VAR`], so
+/// they are that line's after the script.
 fn args(surface: Surface) -> Vec<String> {
     let Surface::Pty(command) = surface;
+    if let Some(line) = command.get_env(crate::cmd_shim::LINE_VAR) {
+        return crate::cmd_shim::tests::split(&line.to_string_lossy())
+            .into_iter()
+            .skip(1)
+            .collect();
+    }
     command
         .get_argv()
         .iter()
@@ -459,4 +480,81 @@ fn a_session_id_is_checked_where_a_template_takes_one() {
         .launch(&asked, "-rf")
         .unwrap_err()
         .contains("is not a session id"));
+}
+
+/// A folder holding a `grok` that prints a bare version, as the community
+/// grok-cli does, and leaves `started` beside it when run with anything
+/// else.
+#[cfg(unix)]
+fn other_grok(dir: &Path) -> HashMap<String, String> {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.1.7; exit 0; fi\ntouch \"$(dirname \"$0\")/started\"\n",
+    )
+    .unwrap();
+    HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_is_another_one_is_never_started() {
+    let dir = Scratch::new("manifest-other-program");
+    let env = other_grok(&dir);
+    let started = dir.join("bin/started");
+    let grok = harness(GROK, "grok");
+    assert_eq!(grok.detect(&env), None);
+    let said = "is not Grok Build: its version does not match what Grok Build prints";
+
+    let start = Start::empty();
+    let Err(refused) = grok.launch(&ctx(&dir, &env, &start), "s") else {
+        panic!("a terminal session of another program started");
+    };
+    assert!(
+        refused.contains(said) && refused.ends_with("on the PATH."),
+        "{refused}"
+    );
+    assert!(!refused.contains("was not found"), "{refused}");
+
+    let launch = crate::integrated::Launch {
+        registry: crate::adapter::test_registry(),
+        project: &dir,
+        env: &env,
+        session: None,
+        token: None,
+        resume: false,
+        fork: None,
+        model: None,
+        mode: None,
+        effort: None,
+        config_dir: None,
+        tool_server: None,
+        orchestrator: false,
+        instructions: None,
+        start_only: false,
+        resume_at: None,
+        reads_only: false,
+        home: None,
+        start: &start,
+    };
+    let Err(refused) = grok.integrated().unwrap().command(&launch) else {
+        panic!("a conversation with another program started");
+    };
+    assert!(refused.contains(said), "{refused}");
+
+    let held = crate::rewind::Held::new(None);
+    let registry = crate::adapter::Registry::default();
+    let description = grok.describe().clone();
+    let ctx = crate::records::RecordsCtx::new(&registry, &description, &dir, None, &env, &held);
+    assert!(grok.records().unwrap().list(&ctx, &dir).is_empty());
+    assert!(grok
+        .records()
+        .unwrap()
+        .history(&ctx, &dir, None, "s")
+        .is_err());
+    assert!(
+        !started.exists(),
+        "another program was started with `agent stdio`"
+    );
 }

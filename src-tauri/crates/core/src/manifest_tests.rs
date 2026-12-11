@@ -122,8 +122,13 @@ fn a_full_manifest_describes_every_part_it_fills_in() {
     assert_eq!(described.id, "kestrel");
     assert_eq!(described.product, "Kestrel Code");
     assert_eq!(described.setup.oldest, Some((0, 9, 0)));
+    let one_word = if cfg!(windows) {
+        "kestrel login \"--device code\""
+    } else {
+        "kestrel login '--device code'"
+    };
     assert_eq!(
-        described.sign_in.terminal, "kestrel login '--device code'",
+        described.sign_in.terminal, one_word,
         "the sign-in terminal types each argument as one word"
     );
     assert_eq!(described.sign_in.setup_command, described.sign_in.terminal);
@@ -241,11 +246,62 @@ fn a_sign_in_terminal_is_a_list_of_arguments_never_a_shell_line() {
     assert!(error(&quoted, "kestrel").contains("has a quote in `it's`"));
     let newline = FULL.replace("\"--device code\"", "\"x\\nrm -rf ~\"");
     assert!(error(&newline, "kestrel").contains("`sign_in.terminal` has a hidden character"));
-    let odd = FULL.replace("\"--device code\"", "\"$(id) `id` ; | & > *\"");
+    let double = FULL.replace("\"--device code\"", "'say \"hi\"'");
+    assert!(error(&double, "kestrel").contains("has a quote in `say \"hi\"`"));
+    for expanded in ["100%", "%PATH%", "wow!"] {
+        let text = FULL.replace("\"--device code\"", &format!("\"{expanded}\""));
+        assert!(
+            error(&text, "kestrel").contains("which the Windows command interpreter would read"),
+            "{expanded}"
+        );
+    }
+    let odd = "$(id) `id` ; | & > < ^ ( ) , = *";
+    let text = FULL.replace("\"--device code\"", &format!("\"{odd}\""));
+    let manifest = parse(&text, "kestrel").unwrap();
+    let args = manifest.sign_in.terminal.as_deref();
     assert_eq!(
-        parse(&odd, "kestrel").unwrap().sign_in_line(),
-        "kestrel login '$(id) `id` ; | & > *'",
-        "an argument a shell would read is typed in single quotes"
+        crate::manifest::sign_in_line_for("kestrel", args, false),
+        format!("kestrel login '{odd}'"),
+        "an argument a POSIX shell would read is typed in single quotes"
+    );
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", args, true),
+        format!("kestrel login \"{odd}\""),
+        "an argument the command interpreter would read is typed in double quotes"
+    );
+    assert_eq!(
+        manifest.sign_in_line(),
+        crate::manifest::sign_in_line_for("kestrel", args, cfg!(windows)),
+        "the line is for the shell of the platform the core runs on"
+    );
+    let windows_plain = ["login", "--device-code", "a@b", "x:y/z.w", "+1"];
+    let plain: Vec<String> = windows_plain.iter().map(|arg| arg.to_string()).collect();
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", Some(&plain), true),
+        "kestrel login --device-code a@b x:y/z.w +1"
+    );
+    let split: Vec<String> = ["a,b", "a=b", "a;b"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", Some(&split), true),
+        "kestrel \"a,b\" \"a=b\" \"a;b\"",
+        "what the command interpreter splits on is quoted"
+    );
+    let folders: Vec<String> = [r"C:\my dir\", r"C:\two\\ x\\", r"C:\mid\dle x"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    let typed = crate::manifest::sign_in_line_for("kestrel", Some(&folders), true);
+    assert_eq!(
+        typed, r#"kestrel "C:\my dir\\" "C:\two\\ x\\\\" "C:\mid\dle x""#,
+        "a backslash before the closing quote is doubled"
+    );
+    assert_eq!(
+        crate::cmd_shim::tests::split(&typed)[1..],
+        folders[..],
+        "the program reads each folder back as given"
     );
 }
 
@@ -686,4 +742,196 @@ fn the_grok_example_loads_turns_on_and_is_offered() {
     );
     assert!(harness.integrated().is_some() && harness.records().is_some());
     assert!(harness.installer().is_none());
+}
+
+#[test]
+fn a_version_pattern_is_bounded_and_must_compile() {
+    let with = |pattern: &str| {
+        FULL.replace(
+            "oldest = ",
+            &format!("version_pattern = '{pattern}'\noldest = "),
+        )
+    };
+    assert_eq!(
+        parse(&with("^kestrel \\d+"), "kestrel")
+            .unwrap()
+            .version_pattern
+            .as_deref(),
+        Some("^kestrel \\d+")
+    );
+    let said = error(&with("(unclosed"), "kestrel");
+    assert!(
+        said.starts_with("`version_pattern` is not a regular expression on line 6:"),
+        "{said}"
+    );
+    let said = error(&with(&"a".repeat(201)), "kestrel");
+    assert!(
+        said.contains("is longer than 200 characters on line 6"),
+        "{said}"
+    );
+    assert!(error(
+        &FULL.replace("oldest = ", "version_pattern = 4\noldest = "),
+        "kestrel"
+    )
+    .contains("`version_pattern` is not a string"));
+    assert_eq!(parse(FULL, "kestrel").unwrap().version_pattern, None);
+}
+
+#[cfg(unix)]
+fn grok_identity() -> Identity {
+    Identity::new(&["--version".to_string()], "^grok [0-9]+\\.[0-9]+").unwrap()
+}
+
+#[cfg(unix)]
+fn path_of(bin: &Path) -> HashMap<String, String> {
+    HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_whose_version_does_not_match_is_another_one() {
+    let home = Scratch::new("manifest-version-pattern");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    let identity = grok_identity();
+    crate::executable::write(bin.join("grok"), "#!/bin/sh\necho 1.1.7\n").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Other(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "grok", None), Located::Is(bin.join("grok")));
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\necho 'grok 0.2.5 (abc1234) [alpha]'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+    assert_eq!(locate(&vars, "absent", Some(&identity)), Located::None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_output_is_matched_as_one_text_with_its_line_ends_and_end_trimmed() {
+    let home = Scratch::new("manifest-version-text");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\nprintf 'grok 0.2.5\\r\\n\\r\\n'\n",
+    )
+    .unwrap();
+    let ends = Identity::new(&["--version".to_string()], "^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&ends)),
+        Located::Is(bin.join("grok"))
+    );
+    let lines = Identity::new(&["--version".to_string()], "(?m)^grok [0-9.]+$").unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&lines)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_that_did_not_finish_is_not_remembered_as_another_program() {
+    let home = Scratch::new("manifest-version-unchecked");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let vars = path_of(&bin);
+    let identity = grok_identity();
+    // The program's bytes never change: only whether its interpreter exists.
+    let interpreter = home.join("interpreter");
+    crate::executable::write(
+        bin.join("grok"),
+        format!("#!{}\necho 'grok 0.2.5'\n", interpreter.display()),
+    )
+    .unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Unchecked(bin.join("grok"))
+    );
+    let said = Located::Unchecked(bin.join("grok"))
+        .program("grok", "Grok Build")
+        .unwrap_err();
+    assert!(
+        said.contains("could not be run to check") && !said.contains("is not Grok Build"),
+        "{said}"
+    );
+    std::os::unix::fs::symlink("/bin/sh", &interpreter).unwrap();
+    assert_eq!(
+        locate(&vars, "grok", Some(&identity)),
+        Located::Is(bin.join("grok"))
+    );
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_says_why_without_the_engine_s_prefix() {
+    let said = error(
+        &FULL.replace("oldest = ", "version_pattern = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(!said.contains("error:"), "{said}");
+    assert!(
+        said.contains("is not a regular expression on line 6: unclosed"),
+        "{said}"
+    );
+    let quoted = error(
+        &FULL.replace("oldest = ", "\"version_pattern\" = '(unclosed'\noldest = "),
+        "kestrel",
+    );
+    assert!(quoted.contains("on line 6"), "{quoted}");
+}
+
+/// A manifest of a program `grok`, turned on or left off, with a pattern.
+#[cfg(unix)]
+fn listed_with_other_grok(on: bool) -> (Listed, Scratch) {
+    let home = Scratch::new(if on {
+        "manifest-list-on"
+    } else {
+        "manifest-list-off"
+    });
+    write(&home, "grok.toml", GROK);
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(
+        bin.join("grok"),
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\necho 1.1.7\n",
+    )
+    .unwrap();
+    let vars = path_of(&bin);
+    let empty = crate::adapter::Registry::default();
+    if on {
+        let hash = list(&home, &empty, &vars).remove(0).hash;
+        set(&home, "grok.toml", true, hash.as_deref()).unwrap();
+    }
+    let listed = list(&home, &empty, &vars).remove(0);
+    (listed, home)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_names_another_program_of_the_same_name_only_for_a_file_that_is_on() {
+    let (on, _home) = listed_with_other_grok(true);
+    assert_eq!(on.found, None);
+    assert!(on
+        .other
+        .as_deref()
+        .is_some_and(|path| path.ends_with("bin/grok")));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_listing_runs_no_program_of_a_file_that_is_off() {
+    let (off, home) = listed_with_other_grok(false);
+    assert!(off.found.is_some() && off.other.is_none());
+    assert!(
+        !home.join("bin/ran").exists(),
+        "the listing ran a program of a file that is off"
+    );
 }

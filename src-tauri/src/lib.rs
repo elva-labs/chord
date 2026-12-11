@@ -326,6 +326,7 @@ async fn integrated_start(
     account: Option<chord_core::account::Dirs>,
     about: Option<Value>,
     fork: Option<chord_core::api::ForkFrom>,
+    forked: Option<chord_core::api::UnsaidFork>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
@@ -370,12 +371,14 @@ async fn integrated_start(
             joining,
             wrap_up_at,
             account.clone(),
-            fork.clone(),
+            fork.clone()
+                .map(chord_core::api::Forking::From)
+                .or(forked.clone().map(chord_core::api::Forking::Again)),
         )?),
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -2478,6 +2481,108 @@ async fn settings_answer(
     .await
 }
 
+/// The user's answer to a secret ask, for the core that runs the session
+/// at `cwd`: the value, or none where they did not give it. The value goes
+/// to that core alone and is kept nowhere here.
+#[tauri::command]
+async fn secret_give(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    cwd: String,
+    value: Option<String>,
+) -> Result<Value, String> {
+    // Every copy of the value held here is cleared when it goes; the line
+    // written to a remote core is not.
+    let value = value.map(zeroize::Zeroizing::new);
+    let sent = (id.clone(), value.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_give",
+        move |rest| {
+            let (id, value) = sent;
+            json!({ "id": id, "cwd": rest, "value": value.as_deref().map(String::as_str) })
+        },
+        move |core, _| {
+            core.secret_give(&id, value)?;
+            Ok(Value::Null)
+        },
+    )
+    .await
+}
+
+/// Drops a secret a session holds, on the core that runs it.
+#[tauri::command]
+async fn secret_forget(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+    session: String,
+    name: String,
+) -> Result<Value, String> {
+    let sent = (session.clone(), name.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_forget",
+        move |rest| {
+            let (session, name) = sent;
+            json!({ "cwd": rest, "session": session, "name": name })
+        },
+        move |core, _| {
+            core.secret_forget(&session, &name)?;
+            Ok(Value::Null)
+        },
+    )
+    .await
+}
+
+/// The names of the secrets each session holds on the core `cwd` routes to.
+#[tauri::command]
+async fn secret_names(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_names",
+        move |rest| json!({ "cwd": rest }),
+        move |core, _| core.secret_names(),
+    )
+    .await
+}
+
+/// A draft with every value its session holds put as its placeholder, by
+/// the core that runs the session.
+#[tauri::command]
+async fn secret_swap(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    cwd: String,
+    session: String,
+    text: String,
+) -> Result<Value, String> {
+    let sent = (session.clone(), text.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        "secret_swap",
+        move |rest| {
+            let (session, text) = sent;
+            json!({ "cwd": rest, "session": session, "text": text })
+        },
+        move |core, _| core.secret_swap(&session, &text),
+    )
+    .await
+}
+
 /// Where the middle of the leftmost header is, in points from the window's
 /// top: the window measures it, and the platform's own controls follow.
 /// It asks for the window: one that shows a browser holds more than one
@@ -4413,6 +4518,10 @@ pub fn run() {
             conduct_asking,
             browser_answer,
             settings_answer,
+            secret_give,
+            secret_forget,
+            secret_names,
+            secret_swap,
             orchestrator_dir,
             chats_dir,
             controls_centre,
