@@ -114,6 +114,7 @@ export const noopCore = (): Core => {
     teamCheck: nothing,
     runState: nothing,
     runWaive: nothing,
+    runAllowRound: nothing,
     onRunChanged: listening,
     usageLog: nothing,
     goingOn: nothing,
