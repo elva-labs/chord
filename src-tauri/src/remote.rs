@@ -49,6 +49,26 @@ const IDLE_STOPPED: &str = "idle_stopped";
 ///   shown here that are gone. Ids carry the host.
 pub const REMOTE_STATE: &str = "remote_state";
 
+/// What an opening heard of a host's daemon, each time one answers its
+/// hello, accepted or refused: `{ host, version, waiting, installed,
+/// refused, running, restarted, at }`. `version` is the daemon's build;
+/// `waiting`, the newer build on the machine that runs once this daemon
+/// ends, or null; `installed`, `brew` where Homebrew put the daemon there,
+/// or null; `refused`, the side to update where the two speak no protocol
+/// in common, `daemon` or `app`, or null; `running`, what the daemon runs,
+/// `{ integrated, ptys }`, where it refused or a newer build waits and it
+/// said; `restarted`, whether the opening asked for an older daemon there
+/// to be restarted; `at`, when, in milliseconds since the epoch.
+pub const REMOTE_DAEMON: &str = "remote_daemon";
+
+/// How long a daemon has to answer whether it steps aside.
+const RETIRE_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a restart the user confirmed is asked for by the tries that
+/// open the host again. Past it, what runs there is no longer what the
+/// user was shown, so the tries open it as usual.
+const RESTART_HOLD: Duration = Duration::from_secs(120);
+
 /// The longest wait between tries.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
@@ -100,8 +120,17 @@ pub fn route(value: &str) -> Route {
 }
 
 /// A path on the host, as the window sees it.
+///
+/// The result always routes to `host` with a path there, whatever the host
+/// sent: a path that does not start with `/` is put under the root, so it
+/// can neither run on into the host's name, as `en/srv` after `box` would
+/// name `boxen`, nor be read as a pty id, as `#pty-1` would.
 pub fn with_host(host: &str, path: &str) -> String {
-    format!("{SCHEME}{host}{path}")
+    if path.is_empty() || path.starts_with('/') {
+        format!("{SCHEME}{host}{path}")
+    } else {
+        format!("{SCHEME}{host}/{path}")
+    }
 }
 
 /// A pty id on the host, as the window sees it.
@@ -248,13 +277,56 @@ pub fn homeward(host: &str, event: &str, mut payload: Value) -> Value {
             }
             payload["host"] = Value::String(host.to_string());
         }
-        IDLE_STOPPED => put_back(&mut payload, "id", |id| with_host_id(host, id)),
+        IDLE_STOPPED | chord_core::hub::PTY_SIZED => {
+            put_back(&mut payload, "id", |id| with_host_id(host, id))
+        }
+        chord_core::running::STARTED => payload = running_homeward(host, payload),
+        chord_core::hub::CLIENTS | chord_core::hub::CONDUCT_ASKING => {
+            payload["host"] = Value::String(host.to_string());
+        }
         chord_core::goals::GOAL_CHANGED | chord_core::goals::GOAL_CLEARED => {
             payload["host"] = Value::String(host.to_string());
         }
         _ => {}
     }
     payload
+}
+
+/// What a start said of a session or terminal on a remote core, as
+/// `running` lists it and `started` tells it, with the host put back on its
+/// id and on the project its start named.
+///
+/// The host's word is not trusted for where the run is: where its project
+/// is not an absolute path there, the entry says nothing of itself.
+pub fn running_homeward(host: &str, mut entry: Value) -> Value {
+    put_back(&mut entry, "id", |id| with_host_id(host, id));
+    if let Some(about) = entry.get_mut("about") {
+        match about.get("project") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(path)) if is_path_on_host(path) => {
+                put_back(about, "project", |path| with_host(host, path));
+            }
+            Some(_) => *about = Value::Null,
+        }
+    }
+    entry
+}
+
+/// Whether a path a host names is a project there: an absolute path.
+fn is_path_on_host(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// What a window says of a session or terminal it starts on a machine,
+/// with the project as that machine names it.
+pub fn about_outward(about: Option<Value>, rest: &str) -> Value {
+    match about {
+        Some(Value::Object(mut fields)) => {
+            fields.insert("project".into(), Value::String(rest.to_string()));
+            Value::Object(fields)
+        }
+        _ => Value::Null,
+    }
 }
 
 /// A project described by a remote core, with the host put back on its paths.
@@ -453,6 +525,10 @@ impl Nudge {
     }
 }
 
+/// What an opening came to: the daemon's answer to the hello, and what
+/// was heard of the daemon, where one answered.
+type Opened = (Result<Value, String>, Option<Value>);
+
 /// What a connection does when it goes away, with the reason.
 type OnLost = Arc<dyn Fn(&Value) + Send + Sync>;
 
@@ -464,8 +540,11 @@ trait Reach: Send + Sync {
     /// when it goes away.
     fn unopened(&self, host: &str, lost: OnLost) -> Arc<Connection>;
     /// Opens a connection, for the first time or again, and hands back the
-    /// daemon's answer to the hello.
-    fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String>;
+    /// daemon's answer to the hello, and what the opening heard of the
+    /// daemon, as [`REMOTE_DAEMON`] tells it, where one answered. Where
+    /// `restart`, the hello asks for an older daemon there to be stopped
+    /// and the build on the machine started in its place.
+    fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened;
     /// The hosts the user disconnected from, as kept across runs.
     fn let_go(&self) -> Vec<String>;
     /// Keeps whether the user disconnected from a host. Called under the
@@ -475,6 +554,8 @@ trait Reach: Send + Sync {
     fn switches(&self) -> Option<Value>;
     /// Tells the window where a host's connection stands.
     fn tell(&self, host: &str, state: Value);
+    /// Tells the window what an opening heard of a host's daemon.
+    fn tell_daemon(&self, _host: &str, _seen: Value) {}
     /// Whether there is no network to try on.
     fn offline(&self, network: &BTreeSet<std::net::IpAddr>) -> bool;
 }
@@ -490,20 +571,25 @@ impl Reach for AppReach {
         Connection::unopened(heard(self.app.clone(), host.to_string(), lost))
     }
 
-    fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
+    fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
         // A paired machine has the daemon, since the daemon made the token,
         // and its key can run nothing else; a host from the ssh
         // configuration gets the daemon put there when it is missing, until
         // a daemon there has answered.
-        let files = files()?;
+        let files = match files() {
+            Ok(files) => files,
+            Err(error) => return (Err(error), None),
+        };
         if connection.peer().is_none()
             && std::env::var_os("CHORD_REMOTE_COMMAND").is_none()
             && !files.is_saved(host)
         {
             let resources = self.app.path().resource_dir().ok();
-            ssh::ensure_daemon(host, resources.as_deref())?;
+            if let Err(error) = ssh::ensure_daemon(host, resources.as_deref()) {
+                return (Err(error), None);
+            }
         }
-        open(host, &files, connection)
+        open(host, &files, connection, restart)
     }
 
     fn let_go(&self) -> Vec<String> {
@@ -526,6 +612,11 @@ impl Reach for AppReach {
 
     fn tell(&self, host: &str, state: Value) {
         tell(&self.app, host, state);
+    }
+
+    fn tell_daemon(&self, host: &str, mut seen: Value) {
+        seen["host"] = Value::String(host.to_string());
+        let _ = self.app.emit(REMOTE_DAEMON, seen);
     }
 
     fn offline(&self, network: &BTreeSet<std::net::IpAddr>) -> bool {
@@ -556,6 +647,15 @@ struct Host {
     /// While it first opens: whether any caller wants it tried again
     /// should that fail, rather than forgotten.
     keep: bool,
+    /// What the latest opening that reached the daemon heard of it, as
+    /// [`REMOTE_DAEMON`] tells it.
+    seen: Option<Value>,
+    /// When the user asked for the daemon there to be restarted on the
+    /// build the machine has. Only an opening that starts within
+    /// [`RESTART_HOLD`] asks for it. The first opening that reaches a
+    /// daemon ends the ask, whether it asked or not, and so does a
+    /// disconnect.
+    restart: Option<Instant>,
 }
 
 pub struct Remotes {
@@ -651,7 +751,9 @@ impl Remotes {
                 }
             }
         };
-        let opened = self.reach.reopen(host, &connection).and_then(|_| {
+        let (opened, seen) = self.reach.reopen(host, &connection, false);
+        self.saw(host, seen, false);
+        let opened = opened.and_then(|_| {
             self.told_switches(&connection);
             // Going away before the host counts as connected is never
             // heard as lost: it is this opening's failure instead.
@@ -768,6 +870,89 @@ impl Remotes {
         Ok(json!({ "host": host, "version": version }))
     }
 
+    /// Keeps what an opening heard of a host's daemon, and whether it asked
+    /// for a restart, and tells the window.
+    fn saw(&self, host: &str, seen: Option<Value>, restarted: bool) {
+        let Some(mut seen) = seen else {
+            return;
+        };
+        seen["restarted"] = Value::Bool(restarted);
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        seen["at"] = Value::from(at);
+        if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
+            known.seen = Some(seen.clone());
+        }
+        self.reach.tell_daemon(host, seen);
+    }
+
+    /// What the latest opening of each host heard of its daemon this run,
+    /// as [`REMOTE_DAEMON`] tells it, for a window that starts later.
+    pub fn daemons(&self) -> Vec<Value> {
+        let hosts = self.hosts.lock().expect("hosts lock");
+        hosts
+            .iter()
+            .filter_map(|(host, known)| {
+                let mut seen = known.seen.clone()?;
+                seen["host"] = Value::String(host.clone());
+                Some(seen)
+            })
+            .collect()
+    }
+
+    /// Restarts the daemon on a host on the build the machine has, where
+    /// that is newer: its connection is opened again with a hello that
+    /// asks for it, which stops the daemon there and every session and
+    /// terminal it runs, and the window hears it as a connection lost and
+    /// back. A host let go of is connected again for it. A host not known
+    /// here, or still opening for the first time, is not restarted.
+    pub fn restart(&self, host: &str) -> Result<(), String> {
+        let standing = {
+            let mut hosts = self.hosts.lock().expect("hosts lock");
+            let Some(known) = hosts.get_mut(host) else {
+                return Err(format!("{host} is not connected."));
+            };
+            if known.standing == Standing::Opening {
+                return Err(format!(
+                    "{host} is still connecting. Restart it once it is connected."
+                ));
+            }
+            known.restart = Some(Instant::now());
+            (
+                known.standing,
+                Arc::clone(&known.connection),
+                Arc::clone(&known.nudge),
+            )
+        };
+        match standing {
+            (Standing::Connected, connection, _) => {
+                connection.close();
+                self.lost(host, &Value::String("restarting".into()));
+            }
+            (Standing::Reconnecting, _, nudge) => nudge.nudge(),
+            (Standing::Disconnected, _, _) => {
+                if self.set_reconnecting(host) {
+                    self.keep_trying(host, 0, None);
+                }
+            }
+            (Standing::Opening, _, _) => {}
+        }
+        Ok(())
+    }
+
+    /// Asks the daemon on a connected host to step aside where it runs
+    /// nothing, so the newer build on the machine takes its place: the
+    /// connection then goes and is opened again to the new daemon. Says
+    /// whether it stepped aside.
+    pub fn retire(&self, host: &str) -> Result<bool, String> {
+        let connection = self
+            .live_connection(host)
+            .ok_or_else(|| format!("{host} is not connected."))?;
+        let answer = connection.call_within("daemon_retire", Value::Null, RETIRE_WAIT)?;
+        Ok(answer["retired"] == true)
+    }
+
     /// Tries a lost connection again now, or one let go of, without
     /// waiting for the answer: the window hears how it goes. A connection
     /// that went away unheard is lost from here.
@@ -808,6 +993,7 @@ impl Remotes {
                 return;
             };
             known.standing = Standing::Disconnected;
+            known.restart = None;
             known.round += 1;
             known.nudge.nudge();
             // Kept under the same lock as the standing, so the file follows
@@ -1097,7 +1283,27 @@ impl Remotes {
         // A connection never opened this run had nothing shown here, so
         // nothing was missed.
         let first = connection.peer().is_none();
-        let answer = self.reach.reopen(host, &connection)?;
+        let restart = self
+            .hosts
+            .lock()
+            .expect("hosts lock")
+            .get_mut(host)
+            .is_some_and(|known| {
+                known.restart = known.restart.filter(|asked| asked.elapsed() < RESTART_HOLD);
+                known.restart.is_some()
+            });
+        let (answer, seen) = self.reach.reopen(host, &connection, restart);
+        // An opening that reached a daemon, let in or refused, ends the
+        // ask, whether it asked or was under way before the user did: the
+        // window hears from the daemon event whether it asked. One that
+        // did not reach the machine leaves it for the next try.
+        if answer.is_ok() || seen.is_some() {
+            if let Some(known) = self.hosts.lock().expect("hosts lock").get_mut(host) {
+                known.restart = None;
+            }
+        }
+        self.saw(host, seen, restart);
+        let answer = answer?;
         self.told_switches(&connection);
         let resumed = first || answer["resumed"] == true;
         let same = before.is_some() && connection.instance() == before;
@@ -1148,6 +1354,8 @@ impl Host {
             round: 0,
             told: None,
             keep: false,
+            seen: None,
+            restart: None,
         }
     }
 }
@@ -1217,35 +1425,40 @@ fn tell(app: &AppHandle, host: &str, mut state: Value) {
 /// its addresses in turn, the one that reached it last first, and the one
 /// that answers is remembered; a host from the ssh configuration is what
 /// ssh makes of it. Hands back the daemon's answer to the hello.
-fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>) -> Result<Value, String> {
+fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>, restart: bool) -> Opened {
     let Some(saved) = files.saved_target(host) else {
-        return open_at(host, files, None, connection);
+        return open_at(host, files, None, connection, restart);
     };
     if std::env::var_os("CHORD_REMOTE_COMMAND").is_some() {
-        return open_at(host, files, None, connection);
+        return open_at(host, files, None, connection, restart);
     }
     let addresses = saved.addresses();
     let mut failures = Vec::new();
+    let mut heard = None;
     for address in &addresses {
-        match open_at(host, files, Some((&saved, address)), connection) {
-            Ok(opened) => {
+        match open_at(host, files, Some((&saved, address)), connection, restart) {
+            (Ok(opened), seen) => {
                 let _ = files.remember_address(host, address);
-                return Ok(opened);
+                return (Ok(opened), seen);
             }
-            Err(error) => failures.push((address.clone(), error)),
+            (Err(error), seen) => {
+                heard = heard.or(seen);
+                failures.push((address.clone(), error));
+            }
         }
     }
     // Every address said no. One that was refused by the machine itself,
     // a key or a version, is the reason; addresses that never answered are
     // the network, and that is said plainly with what helps.
     if let Some((_, refused)) = failures.iter().find(|(_, error)| !unreachable(error)) {
-        return Err(refused.clone());
+        return (Err(refused.clone()), heard);
     }
     let tried = addresses.join(", ");
-    Err(format!(
+    let error = format!(
         "{}: none of its addresses answered on port {} from here ({tried}). The machine is on another network, or the port is closed there. A VPN such as Tailscale on both ends, a port forwarded to it, or a host your ssh configuration knows how to reach all work.",
         saved.name, saved.port
-    ))
+    );
+    (Err(error), heard)
 }
 
 /// Whether ssh's complaint is the network, not the machine: nothing
@@ -1297,31 +1510,64 @@ fn open_at(
     files: &ssh::Files,
     at: Option<(&ssh::Saved, &str)>,
     connection: &Arc<Connection>,
-) -> Result<Value, String> {
-    let mut command = transport(host, files, at)?;
-    connection.reopen(&mut command)?;
+    restart: bool,
+) -> Opened {
+    let mut command = match transport(host, files, at) {
+        Ok(command) => command,
+        Err(error) => return (Err(error), None),
+    };
+    if let Err(error) = connection.reopen(&mut command) {
+        return (Err(error), None);
+    }
     // The first exchange proves the daemon is there and agrees a protocol.
     // An ssh that could not get in has said why on stderr, and that is the
     // error.
-    let answer = connection.hello(introduction(), HELLO);
+    let answer = connection.hello(introduction(restart), HELLO);
     let said = answer.clone().unwrap_or(Value::Null);
-    let agreed = match greeting(host, answer) {
-        Greeting::Speaks(peer) => Ok(peer),
-        Greeting::Refused(error) => Err(error),
-        Greeting::Older => connection
-            .call_within("ping", Value::Null, HELLO)
-            .and_then(|answer| same_version(host, &answer)),
+    let about = connection.about().unwrap_or(Value::Null);
+    let (agreed, daemon) = match greeting(host, answer) {
+        Greeting::Speaks(peer) => {
+            let version = peer.version.clone();
+            (Ok(peer), Some((version, None)))
+        }
+        Greeting::Refused(error, side) => (Err(error), side.map(|(v, behind)| (v, Some(behind)))),
+        Greeting::Older => match connection.call_within("ping", Value::Null, HELLO) {
+            Ok(ping) => {
+                let agreed = same_version(host, &ping);
+                let version = ping["version"].as_str().unwrap_or("?").to_string();
+                let behind = agreed.is_err().then_some(protocol::Behind::Daemon);
+                (agreed, Some((version, behind)))
+            }
+            Err(error) => (Err(error), None),
+        },
     };
+    let seen = daemon.map(|(version, behind)| seen(&version, behind, &about));
     match agreed {
         Ok(peer) => {
             connection.agree(peer);
-            Ok(said)
+            (Ok(said), seen)
         }
         Err(error) => {
             connection.close();
-            Err(error)
+            (Err(error), seen)
         }
     }
+}
+
+/// What an opening heard of a daemon, as [`REMOTE_DAEMON`] tells it: its
+/// version, the side to update where it was refused, and what its answer
+/// said of it besides.
+fn seen(version: &str, refused: Option<protocol::Behind>, about: &Value) -> Value {
+    json!({
+        "version": version,
+        "waiting": about["waiting"],
+        "installed": about["installed"],
+        "refused": refused.map(|behind| match behind {
+            protocol::Behind::Daemon => "daemon",
+            protocol::Behind::App => "app",
+        }),
+        "running": about["running"],
+    })
 }
 
 /// A remote pty's bytes jumped past what the window had: `{ id }`, the
@@ -1342,18 +1588,38 @@ pub fn reset_to(app: AppHandle, host: &str, id: &str, channel: tauri::ipc::Chann
     })
 }
 
-/// The hello this app opens every connection with: who it is, an id kept
-/// for the app's run and this machine's name, the protocols it speaks, and
-/// that it wants the daemon that keeps sessions between connections.
-fn introduction() -> Value {
+/// This app as a client of the machines it reaches: the id it keeps
+/// across its runs, read once a run, and this computer's name.
+pub fn client_by() -> chord_core::caller::By {
     static CLIENT: OnceLock<String> = OnceLock::new();
-    let client = CLIENT.get_or_init(|| uuid::Uuid::new_v4().to_string());
-    json!({
-        "client": client,
-        "label": chord_core::account_here::host_name(),
+    let client = CLIENT.get_or_init(|| match files() {
+        Ok(files) => files.client_id(),
+        Err(_) => uuid::Uuid::new_v4().to_string(),
+    });
+    chord_core::caller::By {
+        client: client.clone(),
+        label: chord_core::account_here::host_name().to_string(),
+    }
+}
+
+/// The hello this app opens every connection with: who it is, as
+/// [`client_by`] says, the protocols it speaks, that it wants the daemon
+/// that keeps sessions between connections, and that it carries out only
+/// the calls that name it conductor. Where `restart`, it asks for an older
+/// daemon there to be stopped and the build on the machine started.
+fn introduction(restart: bool) -> Value {
+    let by = client_by();
+    let mut hello = json!({
+        "client": by.client,
+        "label": by.label,
         "protocol": [PROTOCOL_OLDEST, PROTOCOL],
         "daemon": true,
-    })
+        "conducts": true,
+    });
+    if restart {
+        hello["restart"] = Value::Bool(true);
+    }
+    hello
 }
 
 /// What a daemon's answer to the hello makes of the connection.
@@ -1364,8 +1630,10 @@ enum Greeting {
     /// The daemon has no hello: a build from before protocol numbers,
     /// which connects only at this app's own version.
     Older,
-    /// The daemon refused, or answered what this app cannot speak.
-    Refused(String),
+    /// The daemon refused, or answered what this app cannot speak: why,
+    /// and the daemon's version and the side to update where it is a
+    /// matter of versions.
+    Refused(String, Option<(String, protocol::Behind)>),
 }
 
 fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
@@ -1373,9 +1641,10 @@ fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
         Err(error) if protocol::unknown_method(&error) => return Greeting::Older,
         // The daemon's refusal names no machine; ssh's own errors do.
         Err(error) if error.starts_with("chord-remote ") => {
-            return Greeting::Refused(format!("{host}: {error}"))
+            let side = protocol::refused(&error);
+            return Greeting::Refused(format!("{host}: {error}"), side);
         }
-        Err(error) => return Greeting::Refused(error),
+        Err(error) => return Greeting::Refused(error, None),
         Ok(answer) => answer,
     };
     let version = answer["version"].as_str().unwrap_or("?");
@@ -1383,9 +1652,10 @@ fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
         .as_u64()
         .and_then(|picked| u32::try_from(picked).ok())
     else {
-        return Greeting::Refused(format!(
-            "{host}: chord-remote {version} there answered the hello with no protocol"
-        ));
+        return Greeting::Refused(
+            format!("{host}: chord-remote {version} there answered the hello with no protocol"),
+            None,
+        );
     };
     let ours = [PROTOCOL_OLDEST, PROTOCOL];
     match protocol::pick([picked, picked], ours) {
@@ -1393,10 +1663,13 @@ fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
             protocol: Some(picked),
             version: version.to_string(),
         }),
-        Err(behind) => Greeting::Refused(format!(
-            "{host}: {}",
-            protocol::refusal(version, [picked, picked], ours, behind)
-        )),
+        Err(behind) => Greeting::Refused(
+            format!(
+                "{host}: {}",
+                protocol::refusal(version, [picked, picked], ours, behind)
+            ),
+            Some((version.to_string(), behind)),
+        ),
     }
 }
 
@@ -1481,6 +1754,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_running_entry_keeps_its_project_only_where_it_is_a_path_on_that_host() {
+        let entry = |project: Value| json!({"id": "int-4", "about": {"kind": "integrated", "project": project}});
+        let kept = running_homeward("box", entry(json!("/srv/api")));
+        assert_eq!(kept["id"], "ssh://box#int-4");
+        assert_eq!(kept["about"]["project"], "ssh://box/srv/api");
+        // Each would name another host, a pty, or nothing on this one.
+        for crafted in [
+            json!("en/srv/api"),
+            json!(".lan/srv/api"),
+            json!("@other/srv/api"),
+            json!(":2222/srv/api"),
+            json!("#int-9"),
+            json!("ssh://other/srv/api"),
+            json!(""),
+            json!(7),
+        ] {
+            let dropped = running_homeward("box", entry(crafted.clone()));
+            assert_eq!(dropped["about"], Value::Null, "{crafted}");
+            assert_eq!(dropped["id"], "ssh://box#int-4");
+        }
+        let hashed = running_homeward("box", entry(json!("/srv/a#1")));
+        assert_eq!(hashed["about"]["project"], "ssh://box/srv/a#1");
+        assert_eq!(
+            route(hashed["about"]["project"].as_str().unwrap()),
+            Route::Remote {
+                host: "box".into(),
+                rest: "/srv/a#1".into()
+            }
+        );
+        let unsaid = running_homeward("box", json!({"id": "pty-2", "about": {"kind": "shell"}}));
+        assert_eq!(unsaid["about"], json!({"kind": "shell"}));
+    }
+
+    #[test]
     fn a_daemon_that_picks_a_protocol_this_app_speaks_is_connected() {
         let answer = json!({"protocol": PROTOCOL, "version": "9.9.9", "resumed": false});
         assert_eq!(
@@ -1521,13 +1828,19 @@ mod tests {
         let refused = protocol::refusal("2.0.0", [5, 6], [1, 1], protocol::Behind::App);
         assert_eq!(
             greeting("lab", Err(refused.clone())),
-            Greeting::Refused(format!("lab: {refused}"))
+            Greeting::Refused(
+                format!("lab: {refused}"),
+                Some(("2.0.0".into(), protocol::Behind::App))
+            )
         );
         let ssh = "ssh: Could not resolve hostname lab".to_string();
-        assert_eq!(greeting("lab", Err(ssh.clone())), Greeting::Refused(ssh));
+        assert_eq!(
+            greeting("lab", Err(ssh.clone())),
+            Greeting::Refused(ssh, None)
+        );
         // A protocol this app does not speak, picked anyway.
         let ahead = json!({"protocol": PROTOCOL + 1, "version": "2.0.0"});
-        let Greeting::Refused(error) = greeting("lab", Ok(ahead)) else {
+        let Greeting::Refused(error, side) = greeting("lab", Ok(ahead)) else {
             panic!("a protocol past this app's range is refused");
         };
         assert!(
@@ -1535,13 +1848,31 @@ mod tests {
             "{error}"
         );
         assert!(error.ends_with("update this app"), "{error}");
+        assert_eq!(side, Some(("2.0.0".into(), protocol::Behind::App)));
         let behind = json!({"protocol": 0, "version": "0.1.0"});
-        let Greeting::Refused(error) = greeting("lab", Ok(behind)) else {
+        let Greeting::Refused(error, side) = greeting("lab", Ok(behind)) else {
             panic!("a protocol before this app's range is refused");
         };
         assert!(error.ends_with("update chord-remote there"), "{error}");
+        assert_eq!(side, Some(("0.1.0".into(), protocol::Behind::Daemon)));
         let empty = greeting("lab", Ok(json!({"version": "2.0.0"})));
-        assert!(matches!(empty, Greeting::Refused(error) if error.contains("no protocol")));
+        assert!(matches!(empty, Greeting::Refused(error, None) if error.contains("no protocol")));
+    }
+
+    #[test]
+    fn what_was_heard_of_a_daemon_says_what_waits_and_what_to_update() {
+        let about = json!({"waiting": "0.9.4", "installed": "brew", "running": {"integrated": 4, "ptys": 2}});
+        let heard = seen("0.8.2", Some(protocol::Behind::Daemon), &about);
+        assert_eq!(heard["version"], "0.8.2");
+        assert_eq!(heard["waiting"], "0.9.4");
+        assert_eq!(heard["installed"], "brew");
+        assert_eq!(heard["refused"], "daemon");
+        assert_eq!(heard["running"]["ptys"], 2);
+        let plain = seen("0.9.4", None, &Value::Null);
+        assert_eq!(
+            plain,
+            json!({"version": "0.9.4", "waiting": null, "installed": null, "refused": null, "running": null})
+        );
     }
 
     #[test]
@@ -1584,6 +1915,106 @@ mod tests {
         assert_eq!(with_host("lab", "/repo"), "ssh://lab/repo");
         assert_eq!(with_host_id("lab", "pty-1"), "ssh://lab#pty-1");
         assert_eq!(route(&with_host("ada@lab", "/r")), route("ssh://ada@lab/r"));
+    }
+
+    /// Paths a host might send that, glued onto its name, would name
+    /// another host or a pty there.
+    const CRAFTED: [&str; 7] = [
+        "en/srv",
+        ".lan/srv",
+        "@other/srv",
+        ":2222/srv",
+        "#pty-9",
+        "ssh://other/srv",
+        "../srv",
+    ];
+
+    fn on_box(value: &Value) {
+        let Some(text) = value.as_str() else {
+            panic!("not a path: {value}");
+        };
+        match route(text) {
+            Route::Remote { host, rest } => {
+                assert_eq!(host, "box", "{text}");
+                assert!(rest.starts_with('/'), "{text}");
+            }
+            Route::Local(_) => panic!("local: {text}"),
+        }
+    }
+
+    #[test]
+    fn a_path_a_host_sends_stays_a_path_on_that_host() {
+        for path in CRAFTED {
+            on_box(&Value::String(with_host("box", path)));
+        }
+        assert_eq!(with_host("box", "en/srv"), "ssh://box/en/srv");
+        assert_eq!(with_host("box", "/srv/a#1"), "ssh://box/srv/a#1");
+        assert_eq!(with_host("box", ""), "ssh://box");
+    }
+
+    #[test]
+    fn every_path_an_event_or_answer_names_stays_on_its_host() {
+        use chord_core::{integrated, plugins, show, watch};
+        for crafted in CRAFTED {
+            let path = json!(crafted);
+            let files = json!([crafted]);
+            let event = homeward(
+                "box",
+                integrated::INTEGRATED_EVENT,
+                json!({"id": "int-1", "type": "rewound", "path": path, "files": files,
+                       "changes": [{"path": path, "to": path}]}),
+            );
+            for found in [
+                &event["path"],
+                &event["files"][0],
+                &event["changes"][0]["path"],
+                &event["changes"][0]["to"],
+            ] {
+                on_box(found);
+            }
+            on_box(&homeward("box", watch::GIT_CHANGED, path.clone()));
+            on_box(&homeward("box", watch::SHOWN_CHANGED, files.clone())[0]);
+            for kind in [show::SHOW_REQUEST, show::DIFF_REQUEST] {
+                let asked = homeward("box", kind, json!({"path": path, "cwd": path}));
+                on_box(&asked["path"]);
+                on_box(&asked["cwd"]);
+            }
+            on_box(&homeward("box", show::TERMINAL_REQUEST, json!({"cwd": path}))["cwd"]);
+            let present = homeward(
+                "box",
+                show::PRESENT_REQUEST,
+                json!({"files": files, "cwd": path}),
+            );
+            on_box(&present["files"][0]);
+            on_box(&present["cwd"]);
+            on_box(&homeward("box", plugins::PLUGIN_START, json!({"project": path}))["project"]);
+            on_box(&files_homeward("box", json!({"files": files}))["files"][0]);
+            let project = project_homeward("box", json!({"path": path, "repository": path}));
+            on_box(&project["path"]);
+            on_box(&project["repository"]);
+            let data = session_store_data_homeward(
+                "box",
+                json!({"mine": {crafted: []}, "tombstones": {crafted: []},
+                       "tokens": {"t": {"project": path}}}),
+            );
+            for map in ["mine", "tombstones"] {
+                let keys: Vec<Value> = data[map]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(|k| json!(k))
+                    .collect();
+                on_box(&keys[0]);
+            }
+            on_box(&data["tokens"]["t"]["project"]);
+            let entry = session_store_entry_homeward(
+                "box",
+                json!({"projects": [crafted], "tombstonedIn": [crafted], "token": {"project": path}}),
+            );
+            on_box(&entry["projects"][0]);
+            on_box(&entry["tombstonedIn"][0]);
+            on_box(&entry["token"]["project"]);
+        }
     }
 
     #[test]
@@ -2095,6 +2526,8 @@ mod standing_tests {
         opens: Arc<AtomicUsize>,
         offline: Arc<AtomicBool>,
         let_go: Arc<Mutex<Vec<String>>>,
+        /// Whether each opening asked for a restart, in turn.
+        restarts: Arc<Mutex<Vec<bool>>>,
     }
 
     impl Fake {
@@ -2130,6 +2563,20 @@ mod standing_tests {
             Ok(command)
         }
 
+        fn open(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
+            let mut command = self.next(host)?;
+            let exits = command.get_args().any(|arg| arg == "exit 0");
+            connection.reopen(&mut command)?;
+            Self::settled(connection, exits);
+            let hello = Self::hello(connection, exits)?;
+            // As the app's own opening does once a daemon has answered.
+            connection.agree(Peer {
+                protocol: Some(PROTOCOL),
+                version: "fake".into(),
+            });
+            Ok(hello)
+        }
+
         /// The hello a daemon is opened with, which says whether it keeps
         /// its sessions; a process that is gone at once is not asked.
         fn hello(connection: &Connection, exits: bool) -> Result<Value, String> {
@@ -2157,18 +2604,9 @@ mod standing_tests {
             }))
         }
 
-        fn reopen(&self, host: &str, connection: &Arc<Connection>) -> Result<Value, String> {
-            let mut command = self.next(host)?;
-            let exits = command.get_args().any(|arg| arg == "exit 0");
-            connection.reopen(&mut command)?;
-            Self::settled(connection, exits);
-            let hello = Self::hello(connection, exits)?;
-            // As the app's own opening does once a daemon has answered.
-            connection.agree(Peer {
-                protocol: Some(PROTOCOL),
-                version: "fake".into(),
-            });
-            Ok(hello)
+        fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
+            self.restarts.lock().unwrap().push(restart);
+            (self.open(host, connection), None)
         }
 
         fn let_go(&self) -> Vec<String> {
@@ -2240,6 +2678,91 @@ mod standing_tests {
         assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
         assert!(remotes.connection("lab").is_ok());
         remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_opens_the_host_again_asking_for_it_until_one_opening_does() {
+        let fake = Fake {
+            plans: Mutex::new(
+                vec![
+                    Plan::Answers,
+                    Plan::Fails("no route to host"),
+                    Plan::Answers,
+                    Plan::Answers,
+                ]
+                .into(),
+            ),
+            ..Fake::default()
+        };
+        let restarts = Arc::clone(&fake.restarts);
+        let told = Arc::clone(&fake.told);
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        remotes.restart("lab").unwrap();
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["state"] == "reconnecting")
+        });
+        back(&remotes);
+        // The try that failed asked, and so did the one that opened.
+        assert_eq!(*restarts.lock().unwrap(), [false, true, true]);
+        drop_connection(&remotes);
+        back(&remotes);
+        assert_eq!(*restarts.lock().unwrap(), [false, true, true, false]);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_ends_with_a_disconnect_and_is_not_asked_by_a_later_connect() {
+        let fake = Fake {
+            plans: Mutex::new(
+                vec![
+                    Plan::Answers,
+                    Plan::Fails("no route to host"),
+                    Plan::Answers,
+                ]
+                .into(),
+            ),
+            ..Fake::default()
+        };
+        let restarts = Arc::clone(&fake.restarts);
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        remotes.restart("lab").unwrap();
+        until(|| restarts.lock().unwrap().len() == 2);
+        remotes.disconnect("lab");
+        remotes.connect("lab").unwrap();
+        assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_is_asked_by_one_opening_only() {
+        let fake = Fake {
+            plans: Mutex::new(vec![Plan::Answers, Plan::Answers, Plan::Answers].into()),
+            ..Fake::default()
+        };
+        let restarts = Arc::clone(&fake.restarts);
+        let remotes = Remotes::with(Box::new(fake));
+        remotes.connection("lab").unwrap();
+        remotes.restart("lab").unwrap();
+        back(&remotes);
+        drop_connection(&remotes);
+        back(&remotes);
+        assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_restart_of_a_host_not_known_says_so() {
+        let (remotes, _, opens) = remotes(vec![]);
+        assert_eq!(
+            remotes.restart("lab"),
+            Err("lab is not connected.".to_string())
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { heldHere } from "$lib/movedAway.svelte";
 import {
   core,
   isHeld,
+  type About,
   type HarnessId,
   type PtyEnd,
   type SessionEnded,
@@ -2773,6 +2774,28 @@ export function reopened(
   return live;
 }
 
+/** What a window on another computer needs to show a row whose run starts
+    on another machine, as the run's start tells that machine; nothing for
+    a run here. */
+export function aboutOf(
+  session: Session,
+  kind: "integrated" | "terminal",
+  conversation: string | null = session.id,
+): { about?: About } {
+  if (hostOf(session.project) === null) return {};
+  return {
+    about: {
+      kind,
+      agent: session.agent,
+      id: conversation ?? session.id,
+      token: session.token,
+      startIn: session.startIn,
+      model: session.model,
+      account: session.account,
+    },
+  };
+}
+
 /** Who hears that a row left from the last quit is about to start, while
     it can still be turned the way it is to run. */
 let waking: (session: Session) => void = () => {};
@@ -3189,6 +3212,7 @@ export async function launch(
         profile: session.profile ?? undefined,
         ...told,
         ...originOf(session),
+        ...aboutOf(session, "terminal", resume),
         cols,
         rows,
       },

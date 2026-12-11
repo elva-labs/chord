@@ -359,6 +359,8 @@ export interface AboutInfo {
   commit: string | null;
   /** The system's version, as `27.2`, when it can be read. */
   osVersion: string | null;
+  /** This run of the app, the same for every call until it quits. */
+  run: string;
 }
 
 /** What the app found on the machine, in the order it is shown. */
@@ -447,6 +449,8 @@ export interface Workflow {
 }
 
 export interface SpawnOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -531,6 +535,8 @@ export interface Spawned {
     the events of an id it does not know yet and plays them once it does.
     A message's id is the caller's own, chosen before it sends. */
 export interface IntegratedStartOptions {
+  /** What another computer's window needs to show it. */
+  about?: About;
   agent: HarnessId;
   project: string;
   /** Where to run when that is not the project: a worktree under it. */
@@ -926,6 +932,9 @@ export type IntegratedEventBody =
       /** A command about the session's goal, drawn as a goal line rather
           than as a message of the user's. */
       goal?: boolean;
+      /** The computer that sent it, on its first event, or took it back,
+          on `withdrawn`, where one connected to the machine's daemon did. */
+      by?: By;
     }
   /** Where a command of the user's stands: a line typed with a leading
       `!`, run in the session's folder, whose output the agent takes
@@ -1054,6 +1063,9 @@ export type IntegratedEventBody =
       answers: (string[] | null)[] | null;
       message: string | null;
       inChat?: string;
+      /** The computer that answered, where one connected to the machine's
+          daemon did. */
+      by?: By;
     }
   /** The agent stopped waiting for that permission or question. */
   | { type: "withdrawn"; request: string }
@@ -1192,13 +1204,61 @@ export type IntegratedEventBody =
       message: string;
     }
   /** The process is gone; nothing follows. */
-  | { type: "ended"; code: number | null; clean: boolean }
+  | { type: "ended"; code: number | null; clean: boolean; by?: By }
   /** The session went back to before `message`, a message of the user's:
       with `conversation`, the message and everything after it left the
       conversation; `files` are those put back as they were before it, none
       where only the conversation went back. Told on the session that goes
       on, after its `ready` where it was started again. */
-  | { type: "rewound"; message: string; conversation: boolean; files: string[] };
+  | { type: "rewound"; message: string; conversation: boolean; files: string[]; by?: By };
+
+/** A computer connected to a machine's daemon: the id its app keeps and
+    the computer's name. */
+export interface By {
+  client: string;
+  label: string;
+}
+
+/** A computer connected to a machine's daemon, and since when, in
+    milliseconds since the epoch. */
+export interface Present extends By {
+  since: number;
+}
+
+/** Which computers are connected to a machine, each time that changes. */
+export interface ClientsNews {
+  host: string;
+  clients: Present[];
+}
+
+/** What a window says of a session or terminal it starts on another
+    machine, for a window on another computer that did not start it. The
+    app fills in the project. */
+export interface About {
+  project?: string;
+  /** `integrated`, `terminal` for an agent in a terminal, or `shell`. */
+  kind: "integrated" | "terminal" | "shell";
+  agent?: HarnessId;
+  /** The conversation's id, where it is known at the start. */
+  id?: string | null;
+  token?: string;
+  startIn?: string | null;
+  model?: string | null;
+  account?: string | null;
+  /** For a shell, the conversation of the session it was opened beside. */
+  owner?: string | null;
+}
+
+/** A session or terminal a machine runs, with what its start said of it. */
+export interface RunningEntry {
+  id: string;
+  kind: "integrated" | "pty";
+  about: About | null;
+  startedBy?: By;
+  startedAt?: number;
+  /** For a session, its conversation once its agent said it. */
+  sessionId?: string | null;
+}
 
 /** An event with the session it belongs to. */
 export type IntegratedEvent = IntegratedEventBody & { id: string };
@@ -1490,6 +1550,19 @@ export interface ConductCancel {
   cwd: string;
 }
 
+/** A computer carrying out a conductor's call on a machine put a question
+    to the user for it, or has it answered: the calling session waits on
+    the user there. */
+export interface ConductAsking {
+  id: string;
+  asking: boolean;
+  /** The client carrying the call out. */
+  conductor: string;
+  /** The token of the calling session. */
+  session: string | null;
+  host: string;
+}
+
 /** A call an agent made on one of the conductor's tools: what one session
     asks about the projects, the sessions, and the ones it starts. The
     window answers each one, by id, except a wait the agent gave up on.
@@ -1505,6 +1578,10 @@ export interface ConductRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the browser's tools: opening a tab,
@@ -1531,6 +1608,10 @@ export interface BrowserRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A call an agent made on one of the settings tools: reading the
@@ -1546,6 +1627,10 @@ export interface SettingsRequest {
   /** The token of the session the calling agent runs as, when its
       environment named one. */
   session: string | null;
+  /** The client of a machine's daemon to carry it out, where several
+      computers may: this window acts on it only where it names this
+      app's client. */
+  conductor?: string;
 }
 
 /** A plugin as its manifest declares it, plus what is on and running. */
@@ -1952,6 +2037,8 @@ export interface ShellOptions {
   project: string;
   cols: number;
   rows: number;
+  /** What another computer's window needs to show it. */
+  about?: About;
 }
 
 /** Machines the window can offer: named in the user's ssh configuration,
@@ -2007,6 +2094,43 @@ export type RemoteState =
       /** The ptys shown here that are gone. */
       ended: string[];
     };
+
+/** What an opening of a host heard of the daemon there, accepted or
+    refused, as `remote_daemon` says it. */
+export interface RemoteDaemon {
+  host: string;
+  /** The daemon's own build. */
+  version: string;
+  /** A newer build on the machine's disk, which the daemon there, busy
+      with sessions, has not stepped aside for; or null. */
+  waiting: string | null;
+  /** How the daemon was put there: `brew` for Homebrew, `script` for
+      anything else, null where it did not say. */
+  installed: "brew" | "script" | null;
+  /** The side to update where the two speak nothing in common: the
+      daemon, too old for this app, or this app, too old for it. */
+  refused: "daemon" | "app" | null;
+  /** What a daemon that refused runs, where a newer build waits. */
+  running: { integrated: number; ptys: number } | null;
+  /** Whether the opening asked for the daemon to be restarted. An app
+      from before it says nothing. */
+  restarted?: boolean;
+  /** When, in milliseconds since the epoch. */
+  at: number;
+}
+
+/** The size a terminal on a machine runs at, and the computer whose
+    window it is sized for. */
+export interface PtySize {
+  cols: number;
+  rows: number;
+  by: By;
+}
+
+/** A terminal on a machine was sized for a window, by its pty id. */
+export interface PtySized extends PtySize {
+  id: string;
+}
 
 /** The machine stopped a session or closed a terminal after its idle
     limit with no window attached. */
@@ -3926,7 +4050,14 @@ export interface Core {
       null while it runs. Fails where the machine runs no such terminal. */
   ptyReattach(id: string, onOutput: (bytes: Uint8Array) => void): Promise<PtyEnd | null>;
   write(id: string, data: string): Promise<void>;
-  resize(id: string, cols: number, rows: number): Promise<void>;
+  /** Tells a pty the size its terminal is drawn at. `active` says it was
+      typed in or clicked here, which on a machine other computers reach
+      makes this the window the pty is sized for; a size only measured is
+      kept and used where no other window set one. Answers the size the
+      pty runs at on such a machine, and null elsewhere. */
+  resize(id: string, cols: number, rows: number, active?: boolean): Promise<PtySize | null>;
+  /** A terminal on a machine was sized for one window: by its pty id. */
+  onPtySized(handler: (sized: PtySized) => void): Promise<() => void>;
   kill(id: string): Promise<void>;
   /** Where the process is working now. Null when the OS will not say. */
   ptyCwd(id: string): Promise<string | null>;
@@ -4146,6 +4277,13 @@ export interface Core {
   onConductCancel(
     handler: (request: ConductCancel) => void,
   ): Promise<() => void>;
+  /** Tells the other computers on the call's machine that a conductor's
+      call this window carries out put a question to the user, or has it
+      answered. Nothing for a call on this computer's own core. */
+  conductAsking(id: string, cwd: string, asking: boolean): Promise<void>;
+  /** Another computer carrying out a conductor's call put a question to
+      the user for it, or has it answered. */
+  onConductAsking(handler: (news: ConductAsking) => void): Promise<() => void>;
   /** The window's one answer to a conductor call: the text the agent
       reads, or the reason it could not be done. The directory the call
       came from says which machine waits for it. */
@@ -4601,6 +4739,8 @@ export interface Core {
   leaveHeard(generation: number): Promise<void>;
   /** The user's answer: close the window, or quit, after all. */
   leaveConfirmed(kind: "window" | "quit"): Promise<void>;
+  /** The app begins to end with sessions running, which it stops next. */
+  onAppEnding(handler: () => void): Promise<() => void>;
   /** An item of the app's own File menu was chosen, by its action. */
   onMenuAction(handler: (action: string) => void): Promise<() => void>;
   /** The chord table, for the menu items that do what an action does to
@@ -4627,6 +4767,18 @@ export interface Core {
   remoteRetry(host: string): Promise<void>;
   /** Stops every session and terminal on a host. */
   remoteStopSessions(host: string): Promise<void>;
+  /** Starts the daemon on a host again on the newer build the machine
+      has: every session and terminal there stops, and the window hears
+      the host lost and back. */
+  remoteRestart(host: string): Promise<void>;
+  /** Asks the daemon on a connected host to step aside for the newer
+      build there, where it runs nothing. Says whether it did. */
+  remoteRetire(host: string): Promise<boolean>;
+  /** What the latest opening of each host heard of its daemon this run,
+      for a window that starts later. */
+  remoteDaemons(): Promise<RemoteDaemon[]>;
+  /** What each opening of a host heard of its daemon. */
+  onRemoteDaemon(handler: (seen: RemoteDaemon) => void): Promise<() => void>;
   /** Where each host that is not connected stands, as `remote_state`
       last said, for a window that starts while one is away. */
   remoteStates(): Promise<RemoteState[]>;
@@ -4637,6 +4789,16 @@ export interface Core {
   /** A remote terminal's bytes jumped past the earlier ones, which the
       machine no longer keeps: by the pty's id. */
   onPtyTruncated(handler: (id: string) => void): Promise<() => void>;
+  /** Every session and terminal a connected machine runs, with what its
+      start said of it; none for a machine not connected. */
+  remoteRunning(host: string): Promise<RunningEntry[]>;
+  /** This app as a client of the machines it reaches. */
+  remoteClient(): Promise<By>;
+  /** A session or terminal started on a connected machine, by any
+      computer. */
+  onStarted(handler: (entry: RunningEntry) => void): Promise<() => void>;
+  /** Which computers are connected to a machine, each time that changes. */
+  onClients(handler: (news: ClientsNews) => void): Promise<() => void>;
 }
 
 /**
@@ -4824,7 +4986,11 @@ const tauriCore: Core = {
   },
 
   write: (id, data) => invoke("pty_write", { id, data }),
-  resize: (id, cols, rows) => invoke("pty_resize", { id, cols, rows }),
+  resize: (id, cols, rows, active = false) =>
+    invoke<PtySize | null>("pty_resize", { id, cols, rows, active }),
+  async onPtySized(handler) {
+    return listen<PtySized>("pty_sized", (event) => handler(event.payload));
+  },
   kill: (id) => invoke("pty_kill", { id }),
   ptyCwd: (id) => invoke<string | null>("pty_cwd", { id }),
   ptyProcesses: (id) => invoke<Process[]>("pty_processes", { id }),
@@ -5019,6 +5185,13 @@ const tauriCore: Core = {
   },
   conductAnswer: (id, cwd, content, error) =>
     invoke<void>("conduct_answer", { id, cwd, content, error }),
+  conductAsking: (id, cwd, asking) =>
+    invoke<void>("conduct_asking", { id, cwd, asking }),
+  async onConductAsking(handler) {
+    return listen<ConductAsking>("conduct_asking", (event) =>
+      handler(event.payload),
+    );
+  },
   async onBrowserRequest(handler) {
     return listen<BrowserRequest>("browser_request", (event) =>
       handler(event.payload),
@@ -5276,6 +5449,9 @@ const tauriCore: Core = {
   },
   leaveHeard: (generation) => invoke("leave_heard", { generation }),
   leaveConfirmed: (kind) => invoke("leave_confirmed", { kind }),
+  async onAppEnding(handler) {
+    return listen("app_ending", () => handler());
+  },
   async onMenuAction(handler) {
     return listen<string>("menu_action", (event) => handler(event.payload));
   },
@@ -5293,6 +5469,12 @@ const tauriCore: Core = {
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
   remoteStopSessions: (host) => invoke<void>("remote_stop_sessions", { host }),
+  remoteRestart: (host) => invoke<void>("remote_restart", { host }),
+  remoteRetire: (host) => invoke<boolean>("remote_retire", { host }),
+  remoteDaemons: () => invoke<RemoteDaemon[]>("remote_daemons"),
+  async onRemoteDaemon(handler) {
+    return listen<RemoteDaemon>("remote_daemon", (event) => handler(event.payload));
+  },
   remoteStates: () => invoke<RemoteState[]>("remote_states"),
   async onRemoteState(handler) {
     return listen<RemoteState>("remote_state", (event) => handler(event.payload));
@@ -5302,6 +5484,14 @@ const tauriCore: Core = {
   },
   async onPtyTruncated(handler) {
     return listen<{ id: string }>("pty_truncated", (event) => handler(event.payload.id));
+  },
+  remoteRunning: (host) => invoke<RunningEntry[]>("remote_running", { host }),
+  remoteClient: () => invoke<By>("remote_client"),
+  async onStarted(handler) {
+    return listen<RunningEntry>("started", (event) => handler(event.payload));
+  },
+  async onClients(handler) {
+    return listen<ClientsNews>("clients", (event) => handler(event.payload));
   },
 };
 
@@ -5338,7 +5528,7 @@ const detachedCore: Core = {
   async welcomeShow() {},
   async aboutOpen() {},
   async aboutInfo() {
-    return { version: "", os: "", arch: "", commit: null, osVersion: null };
+    return { version: "", os: "", arch: "", commit: null, osVersion: null, run: "" };
   },
   async pickProject() {
     return null;
@@ -5464,7 +5654,12 @@ const detachedCore: Core = {
     return () => {};
   },
   async write() {},
-  async resize() {},
+  async resize() {
+    return null;
+  },
+  async onPtySized() {
+    return () => {};
+  },
   async kill() {},
   async ptyProcesses() {
     return [];
@@ -5650,6 +5845,10 @@ const detachedCore: Core = {
     return () => {};
   },
   async conductAnswer() {},
+  async conductAsking() {},
+  async onConductAsking() {
+    return () => {};
+  },
   async onBrowserRequest() {
     return () => {};
   },
@@ -6026,6 +6225,9 @@ const detachedCore: Core = {
   },
   async leaveHeard() {},
   async leaveConfirmed() {},
+  async onAppEnding() {
+    return () => {};
+  },
   async onMenuAction() {
     return () => {};
   },
@@ -6048,6 +6250,16 @@ const detachedCore: Core = {
   async remoteForget() {},
   async remoteRetry() {},
   async remoteStopSessions() {},
+  async remoteRestart() {},
+  async remoteRetire() {
+    return false;
+  },
+  async remoteDaemons() {
+    return [];
+  },
+  async onRemoteDaemon() {
+    return () => {};
+  },
   async remoteStates() {
     return [];
   },
@@ -6058,6 +6270,18 @@ const detachedCore: Core = {
     return () => {};
   },
   async onPtyTruncated() {
+    return () => {};
+  },
+  async remoteRunning() {
+    return [];
+  },
+  async remoteClient() {
+    return { client: "", label: "" };
+  },
+  async onStarted() {
+    return () => {};
+  },
+  async onClients() {
     return () => {};
   },
 };

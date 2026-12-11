@@ -24,7 +24,7 @@
 //! About in the app menu on macOS and from the popup elsewhere.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use chord_core::account_here::Standing;
@@ -378,8 +378,13 @@ pub async fn about_open(app: AppHandle) {
     open_about(&app);
 }
 
+/// This run of the app, told from every other run: what the window keeps
+/// under another run is from before the app last started.
+static RUN: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
+
 /// The app's version, the commit it was built from, the system with its
-/// version, and the processor, which About shows and copies for an issue.
+/// version, and the processor, which About shows and copies for an issue,
+/// with this run of the app.
 #[tauri::command]
 pub fn about_info(app: AppHandle) -> serde_json::Value {
     let os = match std::env::consts::OS {
@@ -398,6 +403,7 @@ pub fn about_info(app: AppHandle) -> serde_json::Value {
         "os": os,
         "osVersion": chord_core::setup::system_version(),
         "arch": arch,
+        "run": RUN.as_str(),
     })
 }
 
