@@ -36,9 +36,11 @@ A gate may name paths, as globs relative to the project such as `infra/**`,
 and then holds only when the plan or the change touches one of them. In a
 glob, `*` stands for any characters within one part of a path, `?` for one
 character, and a part that is `**` for any number of parts. A gate may ask
-for changes three times on the plan, and three times on the change in
-each folder, and then waits for the user there; the team does not set it
-either.
+for changes as many times as its rounds on the plan, and as many on the
+change in each folder, and then waits for the user there. A team sets its
+gates' rounds, from 1 to 10, and a gate may set its own in place of the
+team's; where neither does, a gate has three. A run keeps the rounds its
+gates had when it began.
 
 Chord ships three teams:
 
@@ -54,9 +56,10 @@ Chord ships three teams:
 How the settings file keeps them, how they are made and changed on the
 Agents tab, and how a file from before teams is given its own, is in
 [settings](reference/settings.md#teams). A team made from a
-workflow keeps its agents and models, and not the orchestrator's model, how
-many times a review may send the work back, or how many sessions a step
-runs at once.
+workflow keeps its agents and models, and its review limit as rounds, one
+more than the limit so the user is asked after as many reviews as before.
+It does not keep the orchestrator's model or how many sessions a step runs
+at once.
 
 ## A team's run
 
@@ -336,9 +339,10 @@ the rounds they raised, and the next change starts with none.
 The user allows a round from the run's line in the window, or by
 answering the start tool: a lead that starts a member, resumes one with
 a prompt or sends a line to a finished one, where the member's agent
-approves a gate that waits for the user, is asked about first, "Reviewer
-asked for changes to the change 3 times, and its gate waits for you.
-Allow a 4th round?" A yes allows the round and lets the start through;
+approves a gate that waits for the user, is asked about first, the round
+named against the gate's own rounds: "Reviewer asked for changes to the
+change 3 times, and its gate waits for you. Allow round 4? The gate allows
+3." A yes allows the round and lets the start through;
 a no refuses it, and the lead is told to ask the user how to go on. A
 Chord from before allowances ignores them and reads the gate at its
 limit, where the user can still waive it.
@@ -521,8 +525,9 @@ and its line of what it handed over. A gate that holds offers Waive, which
 asks only why, in 500 characters at most, and one that waits for the user
 offers Another round before it, which allows a round at once and sends the
 lead "I allowed Reviewer another round on the change." as from the user,
-after its turn where it is at work. While the allowed round is read the
-line says so, the gate's row says "Round 4, allowed by you after it asked
+after its turn where it is at work. A gate that holds after asking for
+changes, short of its limit, says under its row the round it is in of its
+rounds, "Round 3 of 5". While the allowed round is read the line says so, the gate's row says "Round 4, allowed by you after it asked
 for changes 3 times", then "Approved in a 4th round you allowed", and its
 record notes when the latest round that counts was allowed. A gate whose
 waiver was for an earlier plan or change reads as its verdicts have it,

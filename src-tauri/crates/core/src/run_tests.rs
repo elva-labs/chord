@@ -1,6 +1,6 @@
 use super::*;
 use crate::scratch::Scratch;
-use crate::team::{shipped, QUICK_FIX, REVIEWER, SHIP_WITH_CHECKS};
+use crate::team::{shipped, QUICK_FIX, REVIEWER, ROUNDS, SHIP_WITH_CHECKS};
 use std::process::Command;
 use std::time::Instant;
 
@@ -50,11 +50,20 @@ pub(crate) fn started(
     name: &str,
     members: &[(&str, &str, bool)],
 ) -> (Scratch, Scratch) {
+    started_with(label, &team(name), members)
+}
+
+/// As [`started`], with the team given.
+pub(crate) fn started_with(
+    label: &str,
+    team: &Team,
+    members: &[(&str, &str, bool)],
+) -> (Scratch, Scratch) {
     let home = Scratch::new(&format!("run-home-{label}"));
     let dir = repo(label);
     write(&dir, "src/main.rs", "fn main() {}\n");
     commit(&dir);
-    test_begin(home.path(), "lead", &team(name), &dir).unwrap();
+    test_begin(home.path(), "lead", team, &dir).unwrap();
     for (token, agent, reads_only) in members {
         join(
             home.path(),
@@ -5532,6 +5541,73 @@ fn ordinals_read_as_places_in_a_series() {
 }
 
 #[test]
+fn a_run_takes_each_gates_rounds_from_its_team_as_it_began() {
+    let mut ship = team(SHIP_WITH_CHECKS);
+    ship.rounds = Some(serde_json::json!(5));
+    ship.gates[3].rounds = Some(serde_json::json!(1));
+    let (home, _dir) = started_with("own-rounds", &ship, &[]);
+    let rounds = |home: &Path| -> Vec<u32> {
+        state(home, "lead")
+            .unwrap()
+            .unwrap()
+            .gates
+            .iter()
+            .map(|gate| gate.gate.rounds)
+            .collect()
+    };
+    assert_eq!(rounds(home.path()), [5, 5, 5, 1]);
+    // A gate the lead adds has the team's rounds.
+    let added = test_gate_add(home.path(), "lead", "Tester", When::Change, None).unwrap();
+    assert_eq!(added.rounds, 5);
+    assert_eq!(rounds(home.path()), [5, 5, 5, 1, 5]);
+    // A team with none set gives every gate three.
+    let (home, _dir) = started("default-rounds", SHIP_WITH_CHECKS, &[]);
+    assert_eq!(rounds(home.path()), [ROUNDS; 4]);
+}
+
+#[test]
+fn a_gate_of_one_round_waits_for_the_user_after_one_ask_and_says_once() {
+    let mut quick = team(QUICK_FIX);
+    quick.gates[0].rounds = Some(serde_json::json!(1));
+    let (home, dir) = started_with("one-round", &quick, &[("rev", "Reviewer", true)]);
+    write(&dir, "src/main.rs", "// round 1\n");
+    let gates = given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+    assert_eq!((gates[0].asks, gates[0].at_limit), (1, true));
+    assert_eq!(
+        gates[0].reason,
+        "Reviewer asked for changes to the change once; the gate waits for the user, who may allow another round or waive it"
+    );
+    let refused = given(home.path(), "rev", When::Change, true, "", None).unwrap_err();
+    assert!(refused.contains("waits for the user"), "{refused}");
+}
+
+#[test]
+fn a_gate_of_five_rounds_takes_verdicts_through_four_asks_and_an_allowance_raises_it_to_six() {
+    let mut quick = team(QUICK_FIX);
+    quick.rounds = Some(serde_json::json!(5));
+    let (home, dir) = started_with("five-rounds", &quick, &[("rev", "Reviewer", true)]);
+    for round in 1..=5 {
+        write(&dir, "src/main.rs", &format!("// round {round}\n"));
+        let gates = given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+        assert_eq!((gates[0].asks, gates[0].at_limit), (round, round == 5));
+    }
+    assert_eq!(
+        state(home.path(), "lead").unwrap().unwrap().gates[0].reason,
+        "Reviewer asked for changes to the change 5 times; the gate waits for the user, who may allow another round or waive it"
+    );
+    allowed(home.path(), 1).unwrap();
+    let gate = &state(home.path(), "lead").unwrap().unwrap().gates[0];
+    assert!(!gate.at_limit);
+    assert_eq!(
+        gate.reason,
+        "the user allowed Reviewer a 6th round on the change"
+    );
+    write(&dir, "src/main.rs", "// round 6\n");
+    let gates = given(home.path(), "rev", When::Change, false, "Fix it.", None).unwrap();
+    assert_eq!((gates[0].asks, gates[0].at_limit), (6, true));
+}
+
+#[test]
 fn the_gate_reasons_the_window_rewords_are_those_in_the_shared_fixture() {
     let reason = |asks, allowed| {
         judge(
@@ -5551,6 +5627,8 @@ fn the_gate_reasons_the_window_rewords_are_those_in_the_shared_fixture() {
         "raisedOnce": reason(4, 1),
         "raisedTwice": reason(5, 2),
         "raisedThrice": reason(6, 3),
+        "atLimitOnce": judge("Reviewer", "the plan", None, |_| false, 1, 1, 0).2,
+        "atLimitTwice": judge("Reviewer", "the plan", None, |_| false, 2, 2, 0).2,
     });
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/gate-reasons.json");
     let written = serde_json::to_string_pretty(&said).unwrap() + "\n";

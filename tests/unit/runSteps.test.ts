@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RunGateState, RunState } from "$lib/core";
-import { allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
+import { allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, roundOf, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
 import reasons from "../../src-tauri/crates/core/fixtures/gate-reasons.json";
 
 const gate = (id: number, who: string, when: "plan" | "change", over: Partial<RunGateState> = {}): RunGateState => ({
@@ -186,6 +186,26 @@ describe("memberWords", () => {
   });
 });
 
+describe("the round a gate is in", () => {
+  const ofFive = (over: Partial<RunGateState>) =>
+    gate(3, "Reviewer", "change", { ...over, gate: { id: 3, who: "Reviewer", when: "change", touches: null, rounds: 5, added: false } });
+
+  it("is said against the gate's own rounds once it asked for changes, until its limit", () => {
+    expect(roundOf(ofFive({ asks: 0 }))).toBeNull();
+    expect(roundOf(ofFive({ asks: 1 }))).toBe("Round 2 of 5");
+    expect(roundOf(ofFive({ asks: 2 }))).toBe("Round 3 of 5");
+    expect(roundOf(ofFive({ asks: 4 }))).toBe("Round 5 of 5");
+    expect(roundOf(ofFive({ asks: 5, atLimit: true }))).toBeNull();
+    // A gate of the default three says so too.
+    expect(roundOf(gate(3, "Reviewer", "change", { asks: 1 }))).toBe("Round 2 of 3");
+  });
+
+  it("is not said once the gate passes, nor in a round the user allowed", () => {
+    expect(roundOf(ofFive({ asks: 2, standing: "approved" }))).toBeNull();
+    expect(roundOf(ofFive({ asks: 5, allowed: 1 }))).toBeNull();
+  });
+});
+
 describe("a round the user allowed", () => {
   const asked = { token: "Reviewer-token", approved: false, at: 4 } as RunGateState["verdict"];
   const limit =
@@ -230,6 +250,12 @@ describe("a round the user allowed", () => {
     );
     expect(forYou(reasons.raisedThrice)).toBe(
       "Reviewer asked for changes to the change 6 times, 3 times in rounds you allowed; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.atLimitOnce)).toBe(
+      "Reviewer asked for changes to the plan once; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.atLimitTwice)).toBe(
+      "Reviewer asked for changes to the plan twice; the gate waits for you: allow another round or waive it",
     );
     for (const said of Object.values(reasons)) expect(forYou(said)).not.toContain("the user");
   });

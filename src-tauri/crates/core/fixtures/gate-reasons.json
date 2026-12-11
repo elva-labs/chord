@@ -1,6 +1,8 @@
 {
   "allowedNext": "the user allowed Reviewer a 4th round on the change",
   "atLimit": "Reviewer asked for changes to the change 3 times; the gate waits for the user, who may allow another round or waive it",
+  "atLimitOnce": "Reviewer asked for changes to the plan once; the gate waits for the user, who may allow another round or waive it",
+  "atLimitTwice": "Reviewer asked for changes to the plan twice; the gate waits for the user, who may allow another round or waive it",
   "raisedOnce": "Reviewer asked for changes to the change 4 times, once in a round the user allowed; the gate waits for the user, who may allow another round or waive it",
   "raisedThrice": "Reviewer asked for changes to the change 6 times, 3 times in rounds the user allowed; the gate waits for the user, who may allow another round or waive it",
   "raisedTwice": "Reviewer asked for changes to the change 5 times, twice in rounds the user allowed; the gate waits for the user, who may allow another round or waive it"

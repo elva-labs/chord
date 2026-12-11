@@ -7951,7 +7951,7 @@ describe("a start of an agent whose team gate waits for the user", () => {
     const asked = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
     await settle();
     expect(roundQuestion(conductor.asking!.round!)).toBe(
-      "Reviewer asked for changes to the change 3 times, and its gate waits for you. Allow a 4th round?",
+      "Reviewer asked for changes to the change 3 times, and its gate waits for you. Allow round 4? The gate allows 3.",
     );
     refuse();
     await asked;
@@ -7967,6 +7967,26 @@ describe("a start of an agent whose team gate waits for the user", () => {
     );
     expect(row.prompt).toContain("Check it again");
     expect(allowedRounds).toEqual([{ lead: tok("caller-1"), gate: 1 }]);
+  });
+
+  it("names the round against the gate's own rounds and those the user allowed", async () => {
+    leading();
+    teamRun = waiting({ gate: { id: 1, who: "Reviewer", when: "change", touches: null, rounds: 5, added: false }, asks: 6, allowed: 1 });
+    const asked = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
+    await settle();
+    expect(roundQuestion(conductor.asking!.round!)).toBe(
+      "Reviewer asked for changes to the change 6 times, and its gate waits for you. Allow round 7? The gate allows 5, and you allowed 1 more.",
+    );
+    refuse();
+    await asked;
+    teamRun = waiting({ gate: { id: 1, who: "Reviewer", when: "change", touches: null, rounds: 1, added: false }, asks: 1 });
+    const again = handle(call("start", { project: A, prompt: "Check it", agent: "Reviewer" }, { session: "caller-1" }));
+    await settle();
+    expect(roundQuestion(conductor.asking!.round!)).toBe(
+      "Reviewer asked for changes to the change once, and its gate waits for you. Allow round 2? The gate allows 1.",
+    );
+    refuse();
+    await again;
   });
 
   it("asks nothing where the gate does not wait for the user, or another agent is started", async () => {

@@ -68,7 +68,7 @@ import { keepMode } from "$lib/sessionModes";
 
 import { core, type ConductRequest, type ProjectInfo } from "$lib/core";
 import { seenOf } from "$lib/runs.svelte";
-import { holds as gateHolds, ordinal } from "$lib/runSteps";
+import { holds as gateHolds } from "$lib/runSteps";
 import { HOLD } from "$lib/hold";
 import {
   nameTaken,
@@ -582,6 +582,9 @@ export interface GateRound {
   id: number;
   lead: string;
   project: string;
+  /** How many times the gate itself allows its agent to ask for changes,
+      without the rounds the user allowed past them. */
+  rounds: number;
 }
 
 /** The account a started session runs under, as the question and the
@@ -3578,12 +3581,19 @@ function reviewRested(caller: string, review: ReviewStep, piece: string, round: 
 
 /** What the user is asked about a round past the limit, in the words
     they know the work by: "Review has run twice on Fix the cache, as many
-    times as the workflow allows. Allow another round?" */
+    times as the workflow allows. Allow another round?" For a team's gate,
+    the round is named against the gate's own rounds: "Reviewer asked for
+    changes to the change 5 times, and its gate waits for you. Allow round
+    6? The gate allows 5." */
 export function roundQuestion(beyond: Beyond): string {
   const times =
     beyond.done === 1 ? "once" : beyond.done === 2 ? "twice" : `${beyond.done} times`;
-  if (beyond.gate !== undefined)
-    return `${beyond.step} asked for changes to ${beyond.name} ${times}, and its gate waits for you. Allow a ${ordinal(beyond.limit + 1)} round?`;
+  if (beyond.gate !== undefined) {
+    const { rounds } = beyond.gate;
+    const more = beyond.limit - rounds;
+    const allows = more > 0 ? `The gate allows ${rounds}, and you allowed ${more} more.` : `The gate allows ${rounds}.`;
+    return `${beyond.step} asked for changes to ${beyond.name} ${times}, and its gate waits for you. Allow round ${beyond.limit + 1}? ${allows}`;
+  }
   const most =
     beyond.done === beyond.limit + 1
       ? "as many times as the workflow allows"
@@ -3633,7 +3643,7 @@ async function gateBeyond(request: Placed, agent: string): Promise<Beyond | null
     name: `the ${gate.gate.when}`,
     done: gate.asks,
     limit: gate.gate.rounds + (gate.allowed ?? 0),
-    gate: { id: gate.gate.id, lead: lead.token, project: lead.project },
+    gate: { id: gate.gate.id, lead: lead.token, project: lead.project, rounds: gate.gate.rounds },
   };
 }
 

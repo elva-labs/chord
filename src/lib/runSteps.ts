@@ -107,6 +107,14 @@ export function allowedRound(gate: RunGateState): number | null {
 export const inAllowedRound = (gate: RunGateState) =>
   allowedRound(gate) !== null && !gate.atLimit && gate.asks >= gate.gate.rounds;
 
+/** The round a gate that holds after asking for changes is in, against
+    its rounds: "Round 3 of 5". Null before it asked, at its limit, and in
+    a round the user allowed, which say more of their own. */
+export function roundOf(gate: RunGateState): string | null {
+  if (!holds(gate) || gate.atLimit || gate.asks === 0 || inAllowedRound(gate)) return null;
+  return `Round ${gate.asks + 1} of ${gate.gate.rounds}`;
+}
+
 /** The core's words on a gate, which name the user, as the user reads
     them. */
 export function forYou(reason: string | null): string {

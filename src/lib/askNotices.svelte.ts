@@ -160,7 +160,7 @@ function fromConduct(ask: ConductAsk): Waiting {
   const body =
     ask.round !== null
       ? ask.round.gate !== undefined
-        ? `Wants another round of ${ask.round.step} on ${ask.round.name}`
+        ? `Wants round ${ask.round.limit + 1} of ${ask.round.step} on ${ask.round.name}, past its ${ask.round.gate.rounds}`
         : `Wants another round of ${ask.round.step} on “${ask.round.name}”`
       : typeof given === "string" && given.trim() !== ""
         ? `Wants to start “${given.trim()}”`
