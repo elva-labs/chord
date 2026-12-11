@@ -2753,17 +2753,31 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
 
 A check that fails stops Continue here when the agent is not installed
 here, cannot carry the conversation here, or its account is not here; when
 the agent says a conversation of that version cannot be placed here, or
-that something on this machine stops it taking the conversation; when the
-conversation has not reached the account or the project is not open here;
-when the checkout is busy, with a session here in a turn in it or git in
-the middle of something; when there is no commit to go on from; and when
-what Chord keeps of runs left waiting cannot be read. Every other check is
-a warning or a line for your information.
+that something on this machine stops it taking the conversation or what
+placing it here costs; when the conversation has not reached the account
+or the project is not open here; when the checkout is busy, with a session
+here in a turn in it or git in the middle of something; when there is no
+commit to go on from; and when what Chord keeps of runs left waiting
+cannot be read. Every other check is a warning or a line for your
+information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

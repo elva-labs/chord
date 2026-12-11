@@ -381,6 +381,7 @@ mod tests {
             folder: "/work/repo".into(),
             home: "/home/b".into(),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         }
     }
 
@@ -487,6 +488,7 @@ mod tests {
             folder: "/Users/a/repo".into(),
             home: "/Users/a".into(),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
         let placed = place(&home.ctx(), &back, &from, &to, &mut |_| Ok(())).unwrap();
         assert!(placed.receipt.data().to_string().contains("appended"));
