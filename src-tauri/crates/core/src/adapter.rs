@@ -1548,15 +1548,13 @@ pub fn codex_developer_instructions(
 /// its entry there says, which the hooks write as the same unless the user
 /// chose others: Codex takes the command line over the project's file.
 ///
-/// A Codex the command interpreter runs, a script on Windows, is not told
-/// the server its configuration already names. Each setting of the server
-/// holds quotes, and the interpreter takes the first and the last quote off
-/// a line that has more than two, which cuts a script path with a space in
-/// it short. Codex then starts the server from its configuration alone, and
-/// the session's calls name no session. Nor is it given developer
-/// instructions, wherever the server is named: the interpreter reads the
-/// quotes inside the setting as its own, and the `<` and `>` of what the
-/// server says between them as redirections.
+/// A Codex the command interpreter runs, a script on Windows that is not
+/// npm's shim, is given neither developer instructions, which run over
+/// several lines where the interpreter's line holds none, nor the server
+/// its configuration already names, nor a folder's trust. It starts the
+/// server from its configuration alone, so the session's calls name no
+/// session, and asks about the folder itself. A Codex on Windows is
+/// refused a workflow however it runs.
 fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<String>, String> {
     if windows && ctx.instructions.is_some() {
         return Err(CODEX_WORKFLOW_ON_WINDOWS.into());
@@ -1570,8 +1568,7 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
     let mut settings = own.profile.clone();
-    // A setting that names a folder holds quotes, which the interpreter
-    // reads as its own, so Codex asks about the folder there itself.
+    // A Codex the interpreter runs asks about the folder itself.
     if let Some(trust) = own.trust.as_ref().filter(|_| !(windows && script)) {
         settings.push(trust.clone());
     }
