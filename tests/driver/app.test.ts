@@ -44,17 +44,24 @@ function located(driver: WebDriver, selector: string, ms = 10_000) {
 
 /** Clicks a control once it takes clicks: one disabled while the store is
     busy, as the plugin controls are until the core has answered, takes
-    none, and a click on it does nothing. */
+    none, and a click on it does nothing. A control the page re-renders
+    between the lookup and the click is looked up again. */
 async function clickEnabled(driver: WebDriver, selector: string, ms = 10_000) {
   await driver.wait(
     async () => {
-      const found = await driver.findElements(By.css(selector));
-      return found.length > 0 && (await found[0].isEnabled());
+      try {
+        const found = await driver.findElements(By.css(selector));
+        if (found.length === 0 || !(await found[0].isEnabled())) return false;
+        await found[0].click();
+        return true;
+      } catch (e) {
+        if (e instanceof error.StaleElementReferenceError) return false;
+        throw e;
+      }
     },
     ms,
     `${selector} never took a click`,
   );
-  await driver.findElement(By.css(selector)).click();
 }
 
 /** Closes the viewer once its close button takes clicks. The button is in the
@@ -1539,18 +1546,28 @@ describe("the real app", () => {
         // Studio types in it at a size of its own: the app draws it at
         // that size and says whose it is.
         await studio.call("pty_resize", { id: pty, cols: 60, rows: 12, active: true });
-        const strip = await located(driver, "[data-testid='terminal-sized']", 15_000);
-        await driver.wait(until.elementTextContains(strip, "Sized for the window on studio."), 10_000);
+        // The strip re-renders as the sizes arrive, so it is read and
+        // clicked by selector each time, never held as an element.
+        const sizedStrip = "[data-testid='terminal-sized']";
+        await driver.wait(
+          async () => (await textOf(driver, sizedStrip)).includes("Sized for the window on studio."),
+          15_000,
+          "the strip never said whose size the terminal had",
+        );
         await studio.call("pty_write", { id: pty, data: "size\n" });
         await waitForText(driver, "12 60");
 
         // Fit here gives it the app's size, and studio is told whose.
-        await strip.click();
+        await clickEnabled(driver, sizedStrip);
         const sized = await studio.heard(
           (event, payload) => event === "pty_sized" && payload.id === pty && payload.by?.label !== "studio",
         );
         await driver.wait(
-          async () => (await driver.findElements(By.css("[data-testid='terminal-sized']"))).length === 0,
+          async () =>
+            (await driver.executeScript(
+              (selector: string) => document.querySelectorAll(selector).length,
+              sizedStrip,
+            )) === 0,
           10_000,
           "the strip stayed once the terminal was sized here",
         );
@@ -1560,8 +1577,12 @@ describe("the real app", () => {
         // The host's menu names the other computer at its top.
         const row = await located(driver, "[data-row^='project:ssh://'] .project-row");
         await driver.actions().contextClick(row).perform();
-        const also = await located(driver, "[data-testid='project-menu-also']");
-        await driver.wait(until.elementTextContains(also, "Also connected from studio"), 10_000);
+        await driver.wait(
+          async () =>
+            (await textOf(driver, "[data-testid='project-menu-also']")).includes("Also connected from studio"),
+          10_000,
+          "the menu never named the other computer",
+        );
         await driver.actions().sendKeys(Key.ESCAPE).perform();
       } finally {
         await studio.close();
