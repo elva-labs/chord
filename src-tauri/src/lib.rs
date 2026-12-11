@@ -3940,6 +3940,30 @@ fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
     remotes.retry(&host);
 }
 
+/// Restarts the daemon on a host on the newer build the machine has: it
+/// stops every session and terminal there, and the window hears the host
+/// lost and back. Says why where the host is not known here or is still
+/// connecting for the first time.
+#[tauri::command]
+fn remote_restart(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<(), String> {
+    remotes.restart(&host)
+}
+
+/// Asks the daemon on a connected host to step aside for the newer build
+/// there, where it runs nothing. Says whether it did.
+#[tauri::command]
+async fn remote_retire(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<bool, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || remotes.retire(&host)).await
+}
+
+/// What the latest opening of each host heard of its daemon this run, as
+/// `remote_daemon` said it, for a window that starts later.
+#[tauri::command]
+fn remote_daemons(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
+    remotes.daemons()
+}
+
 /// Every session and terminal a connected host runs, each with what its
 /// start said of it, for a window that shows what another computer
 /// started there. None for a host this app is not connected to, or whose
@@ -4397,6 +4421,9 @@ pub fn run() {
             remote_connect,
             remote_disconnect,
             remote_retry,
+            remote_restart,
+            remote_retire,
+            remote_daemons,
             remote_states,
             remote_running,
             remote_client,

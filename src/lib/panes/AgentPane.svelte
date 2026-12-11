@@ -1,6 +1,6 @@
 <script lang="ts">
   import OffWord from "$lib/components/OffWord.svelte";
-  import { offFor, offWord } from "$lib/reconnect.svelte";
+  import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
   import AccountOffer from "$lib/components/AccountOffer.svelte";
   import WorkflowTagButton from "$lib/components/WorkflowTagButton.svelte";
@@ -281,8 +281,8 @@
   {#if off !== null}
     <!-- Its machine is out of reach: said beside the title, not over the
          conversation. -->
-    <span class="off-head"
-      ><OffWord turning={off === "reconnecting"} text={offWord(off)} testid="pane-off" /></span
+    <span class="off-head" data-keep
+      ><OffWord turning={offTurns(off, current?.project)} text={offWord(off, current?.project)} testid="pane-off" /></span
     >
   {/if}
 {/snippet}
@@ -699,7 +699,11 @@
     outline-offset: 2px;
   }
 
+  /* Kept beside the title while there is room, and cut short at the
+     header's end rather than drawn over the next pane's. */
   .off-head {
+    min-width: 0;
+    overflow: hidden;
     font-size: var(--label-size);
     color: var(--ink-3);
   }
