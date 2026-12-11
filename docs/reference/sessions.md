@@ -1521,11 +1521,17 @@ gains `Forked here` and the time at the point forked, with Go to the fork.
 The harness keeps nothing of the fork until something is said in it, so
 until then the messages it goes on from offer neither Go back to here nor
 Fork from here, and the fork offers no Fork of its own; from then they are
-the fork's own. Both lines come back after a restart once something was
-said in the fork; a fork closed before that leaves no line in the
-original. Where the fork fails, no row is left: the original comes back on
-screen with a notice above its composer saying Could not fork, why, and
-that the conversation is as it was, with Try again and Dismiss.
+the fork's own. A fork still open with nothing said in it comes back after
+a restart as the same fork, its thread showing what it goes on from as far
+as the point forked, as [forking](../integrated.md#forking) describes.
+Where it cannot be forked again it goes on as a fresh conversation, no
+longer a fork, its thread opening with This fork could not be made again,
+why, and It goes on as a fresh conversation. Both lines come back after a
+restart once something was said in the fork; a fork closed before that
+leaves no line in the original. Where the fork fails, no row is left: the
+original comes back on screen with a notice above its composer saying
+Could not fork, why, and that the conversation is as it was, with Try
+again and Dismiss.
 
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
@@ -2029,7 +2035,8 @@ and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,
 told to wait for the user when nothing else goes with it. Where the
-harness's command runs through the Windows command interpreter, a first
+harness's command runs through the Windows command interpreter, as a
+script other than an npm shim does, a first
 prompt too long or with characters it would read as its own goes in a
 file of the session's own, readable by the user alone, and the agent is
 told to read it.

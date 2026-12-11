@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fakeIntegrated } from "../fakeIntegrated";
+import { installNoopCore } from "./noopCore";
 import { BUILD_AND_REVIEW, foldedWidth, paletteChoice, sessionBox, sessionRowOf, startNew, startWith } from "./fake";
 
 /**
@@ -115,6 +116,7 @@ declare global {
 }
 
 async function installFakeCore(page: Page, options: FakeOptions = {}) {
+  await installNoopCore(page);
   await page.addInitScript(
     ({
       open,
@@ -208,6 +210,7 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        ...window.__NOOP_CORE__,
         harnesses: async () => harnesses,
         detect: async (agent: string) => ({
           id: agent,

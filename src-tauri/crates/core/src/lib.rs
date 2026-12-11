@@ -4,6 +4,8 @@
 //! with no window attached: the desktop app wraps it in Tauri commands, the
 //! remote daemon in a stream of JSON lines, and both hear from it through a
 //! [`Sink`]. Rust owns state; whatever is on the other side owns pixels.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 pub mod account;
 #[cfg(all(
@@ -76,6 +78,7 @@ mod claude_place;
 pub mod claude_records;
 pub mod claude_stream;
 pub mod client;
+pub mod cmd_shim;
 pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;

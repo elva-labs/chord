@@ -45,6 +45,7 @@ import {
   isUntrusted,
   type ForkFrom,
   type GoingOn,
+  type SessionFork,
   type IntegratedEvent,
   type IntegratedEventBody,
   type IntegratedImage,
@@ -56,7 +57,7 @@ import {
   type SignInOutcome,
 } from "$lib/core";
 import { Conversation, type Command, type Message, type Part, type Ready } from "$lib/conversation.svelte";
-import { earlierAtStart, layEarlier, runFrom } from "$lib/earlier";
+import { earlierAtStart, earlierOfFork, layEarlier, runFrom } from "$lib/earlier";
 import {
   keepTeamLine,
   noneTakenUp,
@@ -828,8 +829,11 @@ export async function launch(key: string): Promise<void> {
   if (link.handle !== null || link.busy) return;
   link.busy = true;
   link.untrusted = false;
-  // What a resumed session said before goes above what this run says.
-  earlierAtStart(session, link.conversation, !link.unspoken);
+  // What a resumed session said before goes above what this run says; a
+  // fork nothing was said in yet shows what it goes on from.
+  const again = forks.again(key);
+  if (again === null) earlierAtStart(session, link.conversation, !link.unspoken);
+  else earlierOfFork(session, link.conversation, again);
   try {
     // A resumed row finds out here what it follows, and a lost workflow
     // fails it with the question for the user.
@@ -840,8 +844,9 @@ export async function launch(key: string): Promise<void> {
       return;
     }
     // A cold and large conversation goes on fresh from its notes, under
-    // its earlier messages, which are still drawn from the old one.
-    if (starting.resumedFrom !== null) {
+    // its earlier messages, which are still drawn from the old one. A fork
+    // nothing was said in yet is forked again instead.
+    if (starting.resumedFrom !== null && again === null) {
       const notesAt = goesOnAt(starting);
       const resume = await takeUp(starting, notesAt === null ? {} : { figure: notesAt });
       // The row follows the conversation it goes on with or from, and a row
@@ -940,8 +945,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
-  // A fork's start forks the conversation of the session it is a fork of.
+  // A fork's start forks the conversation of the session it is a fork of,
+  // and one nothing was said in yet forks it again.
   const fork = forks.start(key);
+  const forked = fork === null ? forks.again(key) : null;
   const started = await core().integratedStart({
     agent: starting.agent,
     project: starting.project,
@@ -966,6 +973,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
     ...(fork === null ? {} : { fork }),
+    ...(forked === null ? {} : { forked }),
   });
   link.busy = false;
   if (run.fromHere === true) startedFromHere(starting.token);
@@ -982,6 +990,17 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     return;
   }
   link.handle = started.id;
+  // A fork that could not be made again goes on as a fresh conversation,
+  // without what it was forked from above it.
+  if (forked !== null && started.unforked !== undefined) {
+    const notice = forks.unmade(key, started.unforked);
+    row.resumedFrom = null;
+    const fresh = new Conversation(clock);
+    fresh.keptTeamLines = link.conversation.keptTeamLines;
+    fresh.settings = link.conversation.settings;
+    link.conversation = fresh;
+    fresh.apply({ type: "notice", level: "info", message: notice });
+  }
   if (started.ledNone !== undefined) ledNone(row, link, started.ledNone);
   link.ranWith = { compactAt: started.compactAt, compactsAsSet: started.compactsAsSet };
   heardRanWith(hostOf(row.project), link.ranWith);
@@ -1000,9 +1019,13 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   }
   row.error = null;
   row.exitCode = null;
+  // A fork started again under a new id lets the old one go before the
+  // row follows the new one.
+  if (forked !== null && started.unforked === undefined)
+    forks.started(key, started.sessionId, forked, started.fork ?? null);
   for (const body of claim(started.id)) deliver(key, link, body);
   if (started.sessionId !== null) identify(row, started.sessionId);
-  if (fork !== null) forks.started(key, started.sessionId);
+  if (fork !== null) forks.started(key, started.sessionId, null, started.fork ?? null);
   // Every start and resume keeps the copy of the workflow this run was
   // started on, which a reload goes on with; an agent that makes its own
   // id is kept once ready names it.
@@ -1042,12 +1065,24 @@ function ledNone(row: Session, link: Link, why: LedNone) {
     core to fork, and what follows the core's answer. */
 interface ForkHooks {
   start: (key: string) => ForkFrom | null;
-  started: (key: string, conversation: string | null) => void;
+  /** Where the row was forked from, where it is a fork nothing was said
+      in yet, which its start forks again. */
+  again: (key: string) => SessionFork | null;
+  started: (key: string, conversation: string | null, again: SessionFork | null, told: SessionFork | null) => void;
+  /** A fork started again could not be made again, for why: the row is
+      no longer a fork. Answers what its thread says of it. */
+  unmade: (key: string, why: string) => string;
   /** True where the row was a fork, which its failure is then said for. */
   failed: (key: string, why: string) => boolean;
 }
 
-let forks: ForkHooks = { start: () => null, started: () => {}, failed: () => false };
+let forks: ForkHooks = {
+  start: () => null,
+  again: () => null,
+  started: () => {},
+  unmade: (_key, why) => why,
+  failed: () => false,
+};
 
 /** Sets what a fork's start does. */
 export function onForks(hooks: ForkHooks) {
@@ -1767,12 +1802,16 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     link.held = claim(handle);
     try {
       const snapshotting = core().integratedSnapshot(handle);
-      // What it said before goes above what is heard meanwhile.
+      // What it said before goes above what is heard meanwhile; for a fork
+      // nothing was said in, what it goes on from.
       const row = byKey(key);
+      const again = forks.again(key);
       const earlier =
-        row !== null && link.conversation.earlier === null && link.conversation.entries.length === 0
-          ? layEarlier(row, link.conversation, runFrom(snapshotting), undefined, spoken)
-          : null;
+        row === null || link.conversation.earlier !== null || link.conversation.entries.length > 0
+          ? null
+          : again === null
+            ? layEarlier(row, link.conversation, runFrom(snapshotting), undefined, spoken)
+            : layEarlier({ ...row, resumedFrom: again.from }, link.conversation, runFrom(snapshotting), undefined, true, again);
       const snapshot = await snapshotting;
       const session = byKey(key);
       if (
