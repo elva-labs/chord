@@ -1,6 +1,6 @@
 import { tick } from "svelte";
 import { SvelteSet } from "svelte/reactivity";
-import { core, type ChangedFile, type DiffLine, type GrepHit } from "$lib/core";
+import { core, type ChangedFile, type DiffLine, type GitRange, type GrepHit } from "$lib/core";
 import type { MediaItem } from "$lib/media.svelte";
 import {
   browser,
@@ -32,6 +32,13 @@ import { unfollow, watchRoot, workspace } from "$lib/workspace.svelte";
  * content. The viewer resolves that itself rather than making you notice,
  * and a Markdown file with no diff opens rendered. A picture git calls
  * binary, an image or a PDF, is shown as one whatever the view.
+ *
+ * In place of the working tree, the pane can list a range: the changes
+ * since the head left a base branch, uncommitted ones included, or one
+ * commit's. While it does, the list and every diff come from that range,
+ * the pane says which it is, and the scope, a lines search, a file opened
+ * from elsewhere, or the way back puts the working tree's changes in its
+ * place again.
  *
  * Everything here comes from the core. The core holds no state of its own for
  * this: the watcher says the tree moved and the pane asks again, because
@@ -119,6 +126,11 @@ export const files = $state({
 
   changed: [] as FileEntry[],
   everything: [] as FileEntry[],
+  /** The range of commits listed in place of the working tree's changes,
+      null while the working tree's are. */
+  range: null as GitRange | null,
+  /** The files the range changed, while one is listed. */
+  inRange: [] as FileEntry[],
   /** Loaded lazily: the all-files list is only worth asking for when shown. */
   everythingLoaded: false,
 
@@ -338,6 +350,9 @@ async function readTree() {
 
   if (files.everythingLoaded || files.scope === "all")
     await loadEverything(read);
+  // A commit's changes stay as they are; changes against a branch run to
+  // the working tree, so they move with it.
+  if (read === treeRead && files.range?.type === "base") await loadRange(read);
   // The open file may have been changed by the agent, so its diff is stale.
   if (read === treeRead && files.selected !== null) await loadSelected();
   // The files moved, so what matched may have too.
@@ -373,7 +388,81 @@ async function loadEverything(read = treeRead) {
 }
 
 export function listed(): FileEntry[] {
+  if (files.range !== null) return files.inRange;
   return files.scope === "changed" ? files.changed : files.everything;
+}
+
+/** Which range is the one listed: counted up each time it changes, so a
+    read of an earlier one does not land in its place. */
+let rangeShown = 0;
+
+/** Reads the files the listed range changed into `inRange`; false where
+    it could not be read, which `error` says. `read` is the read of the
+    tree it is part of, null for one of its own. */
+async function loadRange(read: number | null): Promise<boolean> {
+  const root = watchRoot();
+  const range = files.range === null ? null : $state.snapshot(files.range);
+  const shown = rangeShown;
+  if (root === null || range === null) return false;
+  const current = () => shown === rangeShown && (read === null || read === treeRead);
+  try {
+    const listed = (await core().gitRangeStatus(root, range)).map(fromChanged);
+    if (!current()) return false;
+    files.inRange = listed;
+    files.error = null;
+    return true;
+  } catch (error) {
+    if (current()) {
+      files.inRange = [];
+      files.error = String(error);
+    }
+    return false;
+  }
+}
+
+/** What the pane says it lists while it lists a range. */
+export function rangeSaid(range: GitRange): string {
+  if (range.type === "base") return `Changes against ${range.branch}`;
+  if (range.type === "between") return `Changes in ${range.from}..${range.to}`;
+  return `Commit ${range.sha.slice(0, 7)}`;
+}
+
+/** Lists a range of commits in place of the working tree's changes and
+    opens the viewer on the first file it changed. */
+export async function showRangeChanges(range: GitRange) {
+  rangeShown += 1;
+  files.range = range;
+  files.inRange = [];
+  // A range lists files by path; a lines search is of the working tree, and
+  // the text typed for it would narrow the range's paths to nothing.
+  if (files.mode === "lines") clearQuery();
+  setMode("files");
+  deselect();
+  enterReview();
+  if (!(await loadRange(null))) return;
+  const first = files.inRange[0];
+  if (first !== undefined) {
+    files.view = "diff";
+    await select(first.path);
+  }
+}
+
+/** Back from a range to the working tree's changes, keeping the open file
+    where the working tree lists it too. */
+export async function leaveRange() {
+  if (files.range === null) return;
+  rangeShown += 1;
+  files.range = null;
+  files.inRange = [];
+  // What failed was reading the range, which is no longer asked for.
+  files.error = null;
+  if (files.selected !== null && listed().some((file) => file.path === files.selected)) await loadSelected();
+  else if (files.selected !== null) {
+    files.selected = null;
+    files.diff = null;
+    files.content = null;
+    fileRead += 1;
+  }
 }
 
 /** Whether the tree is being narrowed by the field right now. */
@@ -411,8 +500,12 @@ export function setQuery(query: string) {
 export function setMode(mode: SearchMode) {
   if (files.mode === mode) return;
   files.mode = mode;
-  if (mode === "lines") scheduleSearch();
-  else {
+  if (mode === "lines") {
+    // Lines are searched in the working tree, so a range listed in its
+    // place would name files the hits are not from.
+    void leaveRange();
+    scheduleSearch();
+  } else {
     files.hits = [];
     files.hitsTruncated = false;
   }
@@ -477,6 +570,7 @@ export async function search() {
 
 /** Opens a file at a line: the whole file, scrolled and marked there. */
 export async function openAt(path: string, line: number) {
+  await leaveRange();
   files.target = { path, line };
   files.view = "content";
   await select(path);
@@ -492,6 +586,7 @@ export async function showRange(
   to: number,
   note: string | null,
 ) {
+  await leaveRange();
   await widen(path);
   files.target = { path, line: from, to: Math.max(from, to), note };
   files.view = "content";
@@ -504,6 +599,7 @@ export async function showRange(
     or range `rev`. A file with no change to show opens as it is, and the
     viewer says so. */
 export async function showDiff(path: string, note: string | null, rev: string | null = null) {
+  await leaveRange();
   await widen(path);
   files.target = { path, line: 0, note, diff: true, rev };
   files.view = "diff";
@@ -582,10 +678,21 @@ export function revOf(entry: FileEntry | null): string | null {
   return files.target.rev ?? null;
 }
 
+/** The range a revision the agent named stands for: `from..to` between
+    two commits, an end left out being the head, and anything else one
+    commit. The tool server has refused any it cannot read. */
+export function rangeOfRev(rev: string | null): GitRange | null {
+  if (rev === null) return null;
+  const ends = rev.split("..");
+  if (ends.length === 1) return { type: "commit", sha: rev };
+  return { type: "between", from: ends[0] || "HEAD", to: ends.slice(1).join("..") || "HEAD" };
+}
+
 /** A file can be shown rendered if it is a Markdown document still there. */
 export function canRender(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary !== true &&
     /\.(md|markdown)$/i.test(entry.path)
@@ -598,6 +705,7 @@ export function canRender(entry: FileEntry | null): boolean {
 export function canPreview(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary !== true &&
     /\.(md|markdown|html?|mmd|mermaid|svg)$/i.test(entry.path)
@@ -609,6 +717,7 @@ export function canPreview(entry: FileEntry | null): boolean {
 export function isPicture(entry: FileEntry | null): boolean {
   return (
     entry !== null &&
+    files.range === null &&
     entry.status !== "D" &&
     entry.binary === true &&
     /\.(png|jpe?g|gif|webp|bmp|pdf)$/i.test(entry.path)
@@ -629,6 +738,9 @@ export function absolute(path: string): string | null {
 
 /** The views the selected file has, in the order the chord walks them. */
 export function views(entry = selectedEntry()): View[] {
+  // A range's files are read only as its diff: the working tree holds
+  // them as they are now, not as the range left them.
+  if (files.range !== null) return ["diff"];
   const own: View[] = [];
   if (canDiff(entry)) own.push("diff");
   own.push("content");
@@ -676,11 +788,18 @@ async function loadSelected() {
   }
 
   files.loading = true;
+  const range = files.range === null ? null : $state.snapshot(files.range);
   try {
-    const diff = canDiff(entry) ? await core().gitDiff(root, entry.path, revOf(entry)) : null;
-    // A deleted file has a diff but nothing left to read.
+    const asked = range ?? rangeOfRev(revOf(entry));
+    const diff = !canDiff(entry)
+      ? null
+      : asked === null
+        ? await core().gitDiff(root, entry.path)
+        : await core().gitRangeDiff(root, asked, entry.path);
+    // A deleted file has a diff but nothing left to read, and a range's
+    // file is read only as its diff.
     const content =
-      entry.status === "D" ? null : await core().gitContent(root, entry.path);
+      entry.status === "D" || range !== null ? null : await core().gitContent(root, entry.path);
     if (read !== fileRead) return;
     files.diff = diff;
     files.content = content;
@@ -799,6 +918,7 @@ export function closeViewer() {
 }
 
 export async function setScope(scope: Scope) {
+  await leaveRange();
   files.scope = scope;
   if (scope === "all" && !files.everythingLoaded) await loadEverything();
 
@@ -906,6 +1026,9 @@ export function clear() {
   files.changed = [];
   files.everything = [];
   files.everythingLoaded = false;
+  rangeShown += 1;
+  files.range = null;
+  files.inRange = [];
   files.selected = null;
   files.renderedFor = null;
   files.diff = null;

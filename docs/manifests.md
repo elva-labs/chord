@@ -1,0 +1,425 @@
+# Adding a harness by manifest
+
+Besides its three built-in harnesses, Chord runs a harness described by a
+manifest: a TOML file that says in plain data what the harness is called,
+the program that runs it, the arguments its terminal takes, and which of a
+few shapes Chord already knows each of its other parts has. A manifest
+never holds code, and adding one needs no build of Chord.
+
+This page is for someone writing a manifest. It says where the file goes,
+how Settings turns it on, every key the file may hold, and what a manifest
+cannot say. [Grok Build](grok.md) is given as a whole manifest, and is the
+worked example for everything here. [Harnesses](adapters.md) describes the
+contract every harness keeps, built in or not.
+
+## Where the file goes
+
+Each harness is one file in the `harnesses` folder under Chord's own
+folder, `~/.chord/harnesses`, on the machine that runs it. While it holds
+no file, the Setup tab offers Show folder, which opens it, made first
+where it is missing.
+
+- The file is named after the harness's id with `.toml` after it, such as
+  `grok.toml`. Files with any other extension are passed over.
+- It is UTF-8 text, a byte order mark allowed, and at most 64 KB.
+- It is read strictly. A key Chord does not know, a value of the wrong
+  kind, an empty string value, a placeholder a template does not take, or a
+  shape Chord does not speak is an error that says what is wrong, and the
+  file adds no harness. Text that is not TOML names the line.
+- An id one of the built-in harnesses has, `claude-code`, `codex` or
+  `antigravity`, is refused, and so is an id two files give: neither of
+  them adds a harness.
+
+The harnesses a machine offers are the built-in ones first, then each
+manifest harness that is on, in the order of their files' names.
+
+The least a manifest holds is the harness's id, product, program and
+guide, and a `[terminal]` table, which may be empty. This one,
+`kestrel.toml`, gives a harness that runs in a terminal only, starts the
+program alone, and is not resumed, not heard and given no model:
+
+```toml
+id = "kestrel"
+product = "Kestrel Code"
+binary = "kestrel"
+docs = "https://kestrel.example/docs"
+
+[terminal]
+new = []
+```
+
+## Turning it on
+
+A manifest names a program Chord runs with your rights, so every file is
+off until you turn it on. Settings lists the files under Added harnesses
+in the Setup tab, which reads the folder each time the tab opens and again
+on Check again.
+
+A file that reads shows the product's name and program, what it can do in
+one line, and every thing its switch approves that runs or is written.
+Once Chord runs it, the row also says whether the program is on the PATH, and
+its version:
+
+| Line | What it shows |
+| --- | --- |
+| In Chord | The command a conversation runs. |
+| In a terminal | The command a new terminal session runs. |
+| Resume | The command a terminal session is resumed with. |
+| Model, Effort, Mode, Prompt | The arguments a start adds for each, with the placeholder in place of the value. |
+| Version | The command the setup checks run for the version. |
+| Sign in, Sign in (browser), Status | The sign-in commands. |
+| Hooks file | The file in each project Chord writes the hooks into. |
+| Env | What a conversation sets in the environment, as `KEY=value`. |
+
+Version and Sign in always show, the sign-in as the program alone where
+the file gives no arguments. Every other line shows only where the
+manifest gives what it shows. An argument with a space, a quote or a
+backslash in it is shown in double quotes, so that what is shown cannot
+read differently from what runs.
+
+A file that does not read shows why and has no switch. The reason puts the
+key it is about in code, such as "`conversation.protocol` is `grpc`, which
+Chord does not speak; it takes `acp`."
+
+The switch is kept apart from the file, in `harness-switches.json` under
+Chord's own folder, outside the harnesses folder, so that a file arriving
+in the folder never turns itself on. It holds the harness's id and the
+SHA-256 of the file's bytes as the Setup tab listed them. Turning a file on
+gives that hash back: if the file changed between the listing and the
+click, the switch is refused with "the file changed; check it again", and
+the list is read afresh to show what the file holds now.
+
+Turning a file on or off takes effect when Chord next starts, since the
+harnesses a core offers are built once as it starts and the file is read
+then. Until then the row says "On when Chord starts again" or "Off when
+Chord starts again".
+
+### Changing the file
+
+A switch holds the file's bytes, not its name, so any change to a file
+that is on turns it off.
+
+- The running core keeps the version that was read as it started. The
+  row says the file changed since you turned it on, that Chord keeps
+  running that version until it starts again, and to check the commands
+  shown first.
+- At the next start the harness is not offered until you turn it on again,
+  which approves the file as it now reads.
+- A file that is on and then stops reading, from a typing slip say, shows
+  its error, and is not loaded at the next start. While the running core
+  still offers the version it read as it started, the row also says "On
+  until Chord starts again"; otherwise it says "Not loaded".
+- A file that is removed adds nothing at the next start. Its switch stays
+  in the switches file, and turns the same bytes on again if the file
+  comes back unchanged.
+
+Copying a newer version of a manifest over the old one is a change like
+any other: turn it on again after checking the commands it shows.
+
+### What the switch guards against
+
+The switch guards against a manifest that arrives on its own: from a sync,
+an archive, another program writing into the folder. It does not guard
+against code already running as you, which could write the switches file
+itself or turn a file on through the daemon's socket. Such code can
+already run anything a manifest could.
+
+### On another machine
+
+A remote machine's core offers the manifests turned on in that machine's
+own Chord folder, read as it starts. The Setup tab lists and switches only
+this machine's files, so a remote's manifest is turned on by editing that
+machine's `harness-switches.json` by hand: its `on` table maps the
+harness's id to the lowercase hex SHA-256 of the file's bytes, as
+`shasum -a 256` prints it. Restart that machine's core afterwards.
+
+```json
+{
+  "on": {
+    "grok": "<the file's SHA-256>"
+  }
+}
+```
+
+## The keys
+
+Each section below lists the keys of one table, and what each does. A key
+not listed is an error. A key whose value is a string may not be empty or
+only spaces. A list
+of arguments is a list of strings, each passed to the program as one
+argument, with no shell between.
+
+No argument, product, name or environment value may hold a hidden
+character: a control character, or one that changes the direction or the
+joins of the text around it without showing (U+061C, U+200B to U+200F,
+U+2028 to U+202E, U+2060 to U+2069 and U+FEFF), since what Settings shows
+would then differ from what runs.
+
+### At the top
+
+| Key | Required | What it does |
+| --- | --- | --- |
+| `id` | yes | The harness's id, which settings, sessions and accounts keep it by. Lowercase letters and digits in words joined by dashes, such as `grok` or `kestrel-code`, and the same as the file's name. |
+| `product` | yes | The name of the product, as setup and sign-in words give it, such as "Grok Build". |
+| `name` | no | The short name rows and menus use, such as "Grok". The product's name where left out. |
+| `binary` | yes | The program's name on the login shell's PATH: letters, digits and `._+-`, not beginning with `-`. Never a path. Every command the harness runs starts with it. |
+| `version` | no | The arguments that make the program print its version, `["--version"]` where left out. The setup checks run it, and read the first dotted number it prints where it ends with success; one that gives none within five seconds shows as Found, unless the manifest has a `version_pattern`. |
+| `version_pattern` | no | A regular expression, up to 200 characters, that what the version command prints must match, such as `'^grok [0-9]+\.[0-9]+\.[0-9]+'`. It tells the program from another of the same name. The text matched is the command's standard output as a whole, with `\r\n` read as `\n` and the end trimmed, so `^` is the start of the output and `$` its end. Where the output does not match, or the command fails, the program is taken as not installed for this manifest, is never started, and Settings says the program found is a different one. A command that does not start or does not finish within five seconds leaves the program unchecked and not started, and the setup checks show it as not found; it is checked again the next time. Where left out, the program found by `binary` is taken as it is. An expression that does not compile is an error in the manifest, with its line. |
+| `oldest` | no | The oldest version a conversation runs on, such as `"0.9.0"`. A conversation whose agent reports an older version as it starts ends there, saying to update. A terminal session starts all the same. |
+| `dir_var` | no | The variable that names the harness's own folder, such as `GROK_HOME`. With it, an [agent account](reference/settings.md#agent-accounts) can name a folder of its own for the harness, and a session under the account runs with the variable set to it. Without it, every session runs on the harness's own folder. It may not be `HOME`, nor any variable the [refused list](#variables-a-manifest-cannot-set) names. |
+| `default_dir` | no | The harness's folder under the home when the variable is not set, such as `.grok`. A relative path of plain names, with no `..`. Where left out, a dot and the id: `.grok` for the id `grok`, and so on. |
+| `install` | no | The command that installs the harness, shown to copy where Chord says how to install it. Chord never runs it. It is one command for every platform. |
+| `docs` | yes | The link to the harness's own guide, shown beside the install command. |
+| `efforts` | no | The reasoning efforts the harness takes, from least to most. Each is given once. |
+
+### `[sign_in]`
+
+The whole table may be left out. Each command runs the program with the
+arguments given.
+
+| Key | What it does |
+| --- | --- |
+| `terminal` | The arguments after the program that sign in at the program's own prompt, such as `["login"]`. Chord types the command into a terminal's shell when the user asks to sign in there. It is a list, never a shell line, and no argument may hold a quote, `%` or `!`. Each argument that holds more than plain characters is typed in single quotes for a POSIX shell, and in double quotes on Windows, where the terminal's shell is the command interpreter. Where left out, the command is the program alone. |
+| `browser` | The arguments that sign in through the browser with no terminal, which signing an account in runs with the account's folder in `dir_var`. It runs until the user has signed in or given up, ten minutes at most. Where left out, the harness offers no such sign-in. |
+| `status` | The arguments of a command that ends with success when the account is signed in, which Chord runs after a sign-in through the browser ends. |
+| `page` | The words for the page a sign-in opens, such as "an xAI sign-in page". "a sign-in page" where left out. |
+
+### `[terminal]`
+
+Required: every harness can run in a terminal. Each key is a list of
+arguments, with a placeholder Chord fills in.
+
+| Key | Placeholder | What it does |
+| --- | --- | --- |
+| `new` | `{session}`, optional | The arguments a new session starts with. `[]`, which is also what it is where left out, starts the program alone. Where it names `{session}`, Chord chooses each session's id and gives it there; where it does not, the harness mints its own. |
+| `resume` | `{session}`, required | The arguments that resume a session by its id. Without it, the harness's sessions are not resumed in a terminal. A harness that mints its own ids resumes only sessions whose id Chord was given: a conversation reopened in a terminal, and a past conversation its records list. A session it started in a terminal is not resumed, since Chord never learns that session's id. |
+| `mode` | `{mode}`, required | The arguments that start a session in a [mode](#modes), given the mode's id. |
+| `model` | `{model}`, required | The arguments that start a session on a model, given one of the [models](#models)' ids. |
+| `effort` | `{effort}`, required | The arguments that start a session at an effort, given one of the `efforts`. It needs `efforts` to list at least one. |
+| `prompt` | `{prompt}`, required | The arguments that give a session its first prompt. Without it, a start that has a first prompt is refused, saying the harness takes none on its command line. |
+
+A placeholder may stand inside an argument, as in `--effort={effort}`. A
+template that does not name its placeholder, or names another, is an
+error.
+
+A start's command is the program, then the arguments of `new` or `resume`,
+then those of `mode`, `model`, `effort` and `prompt` in that order, each
+only where the start has the value and the manifest the template:
+
+- A mode is given only where the session starts in one of the modes
+  marked `startable`; a mode the manifest does not start in is refused.
+- A model is given only where it is one of `[[models]]`, and an effort only
+  where it is one of `efforts`. Any other is left off the command line,
+  and the session runs on the program's own.
+- A value that would make an argument begin with `-`, and so be read as an
+  option, is refused, unless the template has `--` before it. Put `--`
+  before `{prompt}` where the program reads a first word as a subcommand,
+  as Grok Build does.
+- An id given for `{session}` is letters, digits and `._:-`, beginning
+  with a letter, a digit or `_`, and at most 200 characters; a start with
+  any other is refused.
+
+The session is named to Chord's tools in its environment, as for every
+harness.
+
+### `[conversation]`
+
+Where it is given, the harness can also run as a [session in
+Chord](integrated.md), driven in messages over the Agent Client Protocol
+(ACP), with the conversation drawn by the window.
+
+| Key | What it does |
+| --- | --- |
+| `protocol` | Required, and `"acp"`, the only protocol a manifest speaks. |
+| `args` | The arguments that start the program speaking ACP on its standard input and output, such as `["agent", "stdio"]`. `[]`, the program alone, where left out. Settings shows them as the In Chord command. |
+| `busy` | What a message sent while a turn runs does: `"interrupts"`, which ends the turn and sends the message, or `"steers"`, which puts it into the running turn. `"interrupts"` where left out. |
+| `compact` | The command that asks a conversation to compact, such as `"/compact"`. With it, Chord can ask a conversation to compact. |
+| `reads_only_mode` | The id of one of the [modes](#modes) that never edits the project. A session that is to read only is put in it, and back again after. Where left out, reading only is held by refusing every edit the agent asks about, which holds only in a mode where the agent asks before each edit. |
+| `modes` | `false` for an agent that offers no modes over ACP. See below. `true` where left out. |
+| `env` | A table of variables set for every conversation and every read of the records, such as `{ GROK_CLAUDE_HOOKS_ENABLED = "false" }`. Each key is a variable's name, and none may be one the [refused list](#variables-a-manifest-cannot-set) names. The values are shown in Settings. |
+
+A harness with a conversation mints its own ids, as an ACP agent does, so
+`terminal.new` may not name `{session}`.
+
+The conversation uses what the agent advertises as it starts: it resumes
+or loads a conversation by id where the agent offers either, and lists its
+slash commands as the agent gives them. Its modes are the agent's, matched
+to the manifest's by id. A session that is to run in a mode the agent
+cannot be put in ends as it opens, naming both, unless the agent is in a
+mode that allows less, where it goes on with a notice.
+
+#### An agent that offers no modes
+
+Some agents offer no modes over ACP at all. For such an agent, set
+`modes = false` and hold the agent in the mode that asks first through its
+own arguments, as Grok Build's manifest does with
+`["--permission-mode", "default", "agent", "stdio"]`. Chord then takes
+every conversation of the harness to be in the mode marked `asks_first`:
+
+- Every conversation starts in that mode, and reports it as its mode.
+- A conversation asked to start in a wider mode, such as Auto from a
+  starting session, starts in the asks-first mode with a notice that it
+  allows less.
+- One asked to start in a narrower mode, such as a mode that only plans,
+  ends as it opens.
+- The composer's mode chip is disabled, and a change of mode is refused.
+
+`modes = false` cannot go with `reads_only_mode`, since the agent could not
+be put in that mode. Without `modes = false`, an agent that offers no modes
+ends every conversation that is to be in a named mode.
+
+### Modes
+
+Each `[[modes]]` table is one permission mode, in the order menus offer
+them. A manifest with none has one: `default`, labelled Default, which
+asks before anything changes.
+
+| Key | What it does |
+| --- | --- |
+| `id` | Required. What the program calls it, given for `{mode}` and matched to the agent's modes over ACP. |
+| `label` | What menus call it. The id where left out. |
+| `description` | A line on what it lets a session do. |
+| `standing` | Required. Where it stands on the scale every harness shares, from 0 for a mode that cannot edit, through 1 for one that asks before anything changes, to 5 for one that asks nothing. [Permission modes](adapters.md#permission-modes) says how the scale is used. |
+| `startable` | Whether Chord starts a session in it and lets a session switch to it. `true` where left out. |
+| `kept` | Whether a new session begins in it when it was the user's last choice. Where left out, true for a startable mode that stands from 1 to 4. A kept mode must stand from 1 to 4. |
+| `asks_first` | Whether it is the mode a session begins in unless told otherwise. Exactly one mode says so, and it must be startable and kept. |
+
+Ids are unique. Where more than one mode is startable, `terminal.mode` is
+required, since a start could not otherwise say which. List only the modes
+the program actually honours, with the standing it actually gives them:
+the standing is what holds a session started by another to no more than
+its starter allows.
+
+### Models
+
+Each `[[models]]` table is a model Chord offers for the harness, in menu
+order. A manifest with none offers no model of its own, and sessions run on
+the program's.
+
+| Key | What it does |
+| --- | --- |
+| `id` | Required. The model's name as the program takes it, given for `{model}`. |
+| `label` | What menus call it. The id where left out. |
+
+Ids are unique. Models need `terminal.model`. A manifest's models carry no
+capability tier.
+
+### `[hooks]`
+
+Where it is given, Chord installs hooks into the file it names in each
+project that has the hooks on, which is how Chord hears a terminal
+session's turns begin, end, fail and ask. Only one shape is spoken: the
+file is JSON whose `hooks` key maps an event's name to entries of
+commands, and each command reads the event as JSON on its standard input,
+with `session_id` and `hook_event_name` in it, as Claude Code's hooks are.
+[Hooks](hooks.md#what-is-installed) describes what is written.
+
+| Key | What it does |
+| --- | --- |
+| `shape` | Required, and `"claude"`. |
+| `file` | Required. The file in a project the hooks go in, such as `".kestrel/hooks/chord.json"`: a relative path of plain names, with no `..`, ending in `.json`, whose first folder's name begins with a dot. It may not be in a folder a built-in harness keeps as its own, `.claude`, `.codex`, `.agents` or `.agent` among them, nor any file a built-in harness's hooks are written to, compared without regard to case. |
+| `events` | Required. A table of the harness's names for the events: `prompt` for a prompt sent and `stop` for a turn ended, both required, and `failed` for a turn an error ended and `asks` for a permission asked, both optional. |
+| `trust` | Left out, or `"none"`. Chord keeps no harness's trust of a folder for a manifest; see [what a manifest cannot say](#what-a-manifest-cannot-say). |
+
+With hooks, the harness's turns in a terminal are heard, so another
+session can start it and a workflow can name it. On Windows they are not,
+since the commands are written for a POSIX shell.
+
+### `[records]`
+
+| Key | What it does |
+| --- | --- |
+| `from` | `"acp"` reads the harness's past conversations through its agent: the list of a project's past conversations with their titles by the agent's `session/list`, and what was said in one by `session/load`. It needs `[conversation]`. `"none"`, or a manifest with no `[records]`, reads none. |
+
+Each read starts the agent, as its conversation would, asks and stops it,
+so it is slower than reading files. A listing gives the agent five seconds
+for each request and fifteen in all, and reads at most ten pages of a
+project's conversations; loading one gives it thirty seconds. An agent
+that does not advertise listing or loading has no past conversations or
+history. A read under an account runs with the account's folder in
+`dir_var`, so each account reads its own conversations.
+
+### `[limits]`
+
+| Key | What it does |
+| --- | --- |
+| `from` | `"none"`, the only value: a manifest harness's usage limits are not read. The table may be left out. |
+
+### Variables a manifest cannot set
+
+`dir_var` and the keys of `conversation.env` may not be any variable that
+changes which program runs, what a program loads as it starts, or the
+shell it runs under, since the command approved would then run something
+else. Names are compared without regard to case, and a name ending in `*`
+stands for every name that begins with what comes before it:
+
+`PATH`, `PATHEXT`, `COMSPEC`, `HOME`, `USERPROFILE`, `SHELL`, `ENV`,
+`BASH_ENV`, `BASH_FUNC_*`, `ZDOTDIR`, `PROMPT_COMMAND`, `IFS`, `LD_*`,
+`DYLD_*`, `NODE_OPTIONS`, `NODE_PATH`, `ELECTRON_RUN_AS_NODE`,
+`PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERL5LIB`,
+`PERL5OPT`, `PERLLIB`, `PERL5DB`, `RUBYOPT`, `RUBYLIB`, `GEM_HOME`,
+`GEM_PATH`, `LUA_PATH*`, `LUA_CPATH*`, `LUA_INIT*`, `CLASSPATH`,
+`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `GIT_*`,
+`EDITOR`, `VISUAL`, `PAGER`, `BROWSER`, `SSH_ASKPASS` and `SUDO_ASKPASS`.
+
+The list is a second guard. The first is that Settings shows every value
+`env` sets, so read them before turning a file on.
+
+## What the harness can do
+
+Chord derives the harness's [capabilities](adapters.md#what-a-harness-can-do)
+from what the manifest fills in, and sets every other one off:
+
+| Capability | Where it comes from |
+| --- | --- |
+| `resumable` | `terminal.resume` is given. |
+| `mintsOwnId` | `terminal.new` does not name `{session}`. |
+| `integrated`, `acp`, `commands` | `[conversation]` is given. |
+| `compactsWhenAsked` | `conversation.compact` is given. |
+| `sendNow` | `conversation.busy`. |
+| `titles` | `records.from` is `"acp"`. |
+| `heard` | `[hooks]` is given, off Windows. |
+| `terminalEffort` | `terminal.effort` is given. |
+
+The Setup tab sums these up in the row's last line: whether the harness
+runs in Chord or in a terminal only, and whether Chord hears its turns end
+so that workflows can use it.
+
+## What a manifest cannot say
+
+A manifest gives a harness a terminal, a conversation over ACP, a choice of
+model, effort and mode, turn ends heard where its hooks are shaped as
+Claude Code's, and past conversations read through ACP. Everything richer
+is code, in a built-in harness. A manifest cannot:
+
+- Give a session Chord's tool server. A conversation is offered no tool
+  server, and the hooks point the program's configuration at none.
+- Keep a harness's own trust of a folder, as Codex's hook hashes and
+  Antigravity CLI's trusted folders are kept. A harness that runs a
+  project's hooks only in a folder it trusts is not heard, and `hooks.trust`
+  takes no other value than `"none"`.
+- Read records from the harness's own files, so its past conversations come
+  only from its agent, and nothing judges whether a conversation that rested
+  cold and large goes on from its notes. Its conversations cannot go back,
+  and none is held at a point.
+- Learn the id of a terminal session whose harness mints its own, which a
+  built-in harness does by watching its records or a file its hooks write.
+- Read usage limits, profiles or installed agents, or carry a conversation
+  to another machine.
+- Give a figure the harness compacts at, a goal of its own, or a reader of
+  its subagents.
+- Set variables for a terminal session: `conversation.env` reaches only
+  conversations and reads of the records.
+
+A harness that needs any of these is a built-in one; [adding a built-in
+harness](adapters.md#adding-a-built-in-harness) says how.
+
+## A worked example
+
+[Grok Build](grok.md) gives a whole manifest, with comments, for xAI's
+coding agent. It shows a terminal that mints its own ids and resumes with
+`-r` the conversations Chord knows the id of, a prompt after `--`, an agent held in its asks-first mode by its own
+arguments with `modes = false`, an `env` that keeps the agent from running
+another harness's hooks, records read through ACP, and only the three modes
+Grok's terminal honours. The page also says what to know before turning
+it on.

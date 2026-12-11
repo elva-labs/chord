@@ -13,6 +13,9 @@ git_content
 git_diff
 git_files
 git_grep
+git_range_diff
+git_range_status
+git_review_targets
 git_status
 git_unwatch
 git_watch
@@ -38,6 +41,7 @@ integrated_held
 integrated_history
 integrated_interrupt
 integrated_reply
+integrated_review
 integrated_rewind
 integrated_rewind_points
 integrated_rewind_preview
@@ -45,6 +49,7 @@ integrated_rewind_undo
 integrated_run
 integrated_send
 integrated_send_now
+integrated_sign_in
 integrated_snapshot
 integrated_start
 integrated_stop
@@ -53,6 +58,12 @@ integrated_trust
 integrated_withdraw
 keep_media
 list_dirs
+manifest_check
+manifest_folder
+manifest_harness_set
+manifest_harnesses
+manifest_undo
+manifest_write
 media_gone
 notes_briefing
 notes_forget
@@ -88,9 +99,15 @@ read_media
 read_page_file
 read_page_file_anyhow
 refresh_limits
+run_allow_round
 run_end
 run_state
 run_waive
+running
+secret_forget
+secret_give
+secret_names
+secret_swap
 session_store_get
 session_store_hand_over
 session_store_update

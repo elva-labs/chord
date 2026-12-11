@@ -3,6 +3,8 @@
 //! transcripts per project, and a Codex index with fifty threads per project.
 //! Run with `--nocapture` to see the timings. `CHORD_LISTING_BYTES` sets
 //! the size of a transcript, `CHORD_LISTING_PROJECTS` how many projects.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

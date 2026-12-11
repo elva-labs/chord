@@ -14,6 +14,7 @@
   import { renderSaid } from "$lib/media.svelte";
   import { goTo } from "$lib/workspace.svelte";
   import { reduced } from "$lib/motion";
+  import { elsewhere } from "$lib/computers.svelte";
   import Copy from "./Copy.svelte";
   import Icon from "./Icon.svelte";
   import Parts from "./Parts.svelte";
@@ -21,7 +22,10 @@
   import Sent from "./Sent.svelte";
   import SentImages from "./SentImages.svelte";
   import Started from "./Started.svelte";
-  import { checksSaid, lineSaid, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import ReviewCard from "./ReviewCard.svelte";
+  import type { ReviewTarget } from "$lib/core";
+  import { checksSaid, lineSaid, sentFolded, type GoalChecks, type GoalItem, type GoalLine } from "$lib/goals.svelte";
+  import type { ForkLine } from "$lib/forks.svelte";
 
   /**
    * The thread: who said what, in the order it happened. The user's words
@@ -100,6 +104,10 @@
     onGoBack?: ((message: Message) => void) | null;
     /** Undoes going back, from the line that marks it. */
     onUndo?: () => void;
+    /** Signs in again to the MCP server named, from the note that says it
+        needs it. None where the browser it would open is not the one the
+        agent signs in from: the note then says how to sign in there. */
+    onSignIn?: ((server: string) => void) | null;
     /** What the user's commands can do: be stopped while they run, taken
         back while they wait, and put back in the composer when they never
         reached the agent. Absent where a thread offers none of it. */
@@ -119,6 +127,22 @@
     /** The goal's lines: each change of it after the entry it followed, and
         its checks of a turn as one line at the turn's end. */
     goalLines?: GoalItem[];
+    /** What a review's card offers: writing a message asking to fix what
+        it found into the composer, and opening the changes it looked at,
+        for a review whose target the viewer shows. Absent where a thread
+        offers neither. */
+    reviews?: {
+      fix: (target: string) => void;
+      changes: (asked: ReviewTarget | null, target: string) => (() => void) | null;
+    };
+    /** Where the conversation was forked, or this fork begins, each after
+        the entry it follows. */
+    forkLines?: ForkLine[];
+    /** Forks a new session from before a message of the user's own, while
+        the session can fork there: on each one but the first. */
+    onForkHere?: ((message: Message) => boolean) | null;
+    /** Starts the fork from before a message. */
+    onFork?: (message: Message) => void;
   }
 
   let {
@@ -137,11 +161,51 @@
     marked = null,
     onGoBack = null,
     onUndo,
+    onSignIn = null,
     commands,
     onRun,
     agentSettings,
     goalLines = [],
+    reviews,
+    forkLines = [],
+    onForkHere = null,
+    onFork,
   }: Props = $props();
+
+  type ReviewEntry = Extract<Entry, { kind: "review" }>;
+  /** Each turn's review, by the turn. */
+  let reviewOf = $derived(
+    new Map(
+      conversation.entries.flatMap((entry) => (entry.kind === "review" ? [[entry.turn, entry] as const] : [])),
+    ),
+  );
+  /** A review the user stopped: its turn ended interrupted before the
+      agent wrote it. */
+  function stopped(review: ReviewEntry): boolean {
+    return review.review === null && conversation.turns[review.turn]?.outcome === "interrupted";
+  }
+  /** Whether a stopped review's line stands under its started line, as no
+      run of its turn draws anything to stand under. */
+  function stoppedUnderStart(review: ReviewEntry): boolean {
+    return (
+      stopped(review) &&
+      !conversation.entries.some((entry) => entry.kind === "agent" && entry.turn === review.turn && visible(entry))
+    );
+  }
+
+  /** The fork lines, by the entry they follow: before every row where
+      none, and after every row where it is no longer drawn. */
+  let forkAfter = $derived.by(() => {
+    const after = new Map<string, ForkLine[]>();
+    const first: ForkLine[] = [];
+    const last: ForkLine[] = [];
+    for (const line of forkLines) {
+      if (line.after === null) first.push(line);
+      else if (!rowAt.has(line.after)) last.push(line);
+      else after.set(line.after, [...(after.get(line.after) ?? []), line]);
+    }
+    return { after, first, last };
+  });
 
   /** The goal's checks of each turn, by the agent entry they end. */
   let goalChecks = $derived(
@@ -168,6 +232,13 @@
     if (!next.delete(id)) next.add(id);
     checksOpen = next;
   }
+  /** The lines Chord sent shown whole, by check line and place in it. */
+  let sentOpen = $state(new Set<string>());
+  function toggleSent(id: string) {
+    const next = new Set(sentOpen);
+    if (!next.delete(id)) next.add(id);
+    sentOpen = next;
+  }
 
 
   /** A message's first words, to tell its buttons from another's. */
@@ -182,7 +253,9 @@
   /** The newest of the user's own messages that wait, which the chord
       takes back. */
   let newestOwn = $derived(
-    conversation.waiting.findLast((said) => said.state === "queued" && (sender?.(said) ?? null) === null)?.id ?? null,
+    conversation.waiting.findLast(
+      (said) => said.state === "queued" && (sender?.(said) ?? null) === null && elsewhere(said.by) === null,
+    )?.id ?? null,
   );
 
   shareFolds(() => conversation.opened);
@@ -650,7 +723,7 @@
   let endedWith = $derived.by(() => {
     if (conversation.ended === null) return null;
     const last = conversation.entries[conversation.entries.length - 1];
-    return last?.kind === "note" && last.tone === "error" ? last.key : null;
+    return last?.kind === "note" && last.tone === "error" && last.signIn === undefined ? last.key : null;
   });
 
   function visible(entry: Entry): boolean {
@@ -658,6 +731,11 @@
     if (entry.kind !== "agent") return true;
     if (entry.parts.some(drawnPart) || entry.key === liveKey) return true;
     const turn = conversation.turns[entry.turn];
+    const review = reviewOf.get(entry.turn);
+    // A review's run draws its card, and a stopped review says so on a
+    // line of its own.
+    if (review !== undefined && lastOfTurn.has(entry.key))
+      return review.review !== null || turn?.outcome === "failed";
     return lastOfTurn.has(entry.key) && (turn?.outcome === "interrupted" || turn?.outcome === "failed");
   }
 
@@ -1299,6 +1377,7 @@
     {/if}
 
     {#each goalAfter.first as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
+    {#each forkAfter.first as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
     {#if rows.length > 0}
     <div class="rows" bind:this={box} data-testid="thread-rows">
     {#each drawn as entry (entry.key)}
@@ -1322,6 +1401,7 @@
         {@const live = entry.key === liveKey}
         {@const doing = live ? nowDoing(conversation, entry.parts) : null}
         {@const as = workedAs.get(entry.turn)}
+        {@const review = lastOfTurn.has(entry.key) ? reviewOf.get(entry.turn) : undefined}
         <article class="msg agent" data-testid="agent-run" data-turn={entry.turn} data-copy-host="message">
           <header class="who" title={entry.at === null ? undefined : exactTime(entry.at)}>
             {#if entry.at !== null}<time class="said-at" datetime={new Date(entry.at).toISOString()}>{exactTime(entry.at)}</time>{/if}<i class="mark"></i>{#if as !== undefined}<b data-testid="agent-run-as"><Plain text={as} /></b><span
@@ -1331,13 +1411,24 @@
               <Copy label="Copy as Markdown" text={() => replyMarkdown(entry.parts)} host="message" place="end" testid="copy-reply" />
             {/if}
           </header>
-          <Parts parts={entry.parts} {root} onrun={onRun} />
+          <Parts parts={entry.parts} {root} onrun={onRun} review={reviewOf.has(entry.turn)} />
           <Started ids={startedIds(entry.parts)} />
           {#if goalChecks.has(entry.key)}{@render goalChecksLine(goalChecks.get(entry.key)!)}{/if}
           {#if live && doing !== null}
             <p class="now" data-testid="now"><span class="caret"></span><Plain text={doing} /></p>
           {/if}
-          {#if lastOfTurn.has(entry.key) && turn?.outcome === "interrupted"}
+          {#if review !== undefined && review.review !== null}
+            <ReviewCard
+              target={review.target}
+              review={review.review}
+              at={review.reviewedAt}
+              onfix={reviews === undefined ? undefined : () => reviews.fix(review.target)}
+              onchanges={reviews?.changes(review.asked, review.target) ?? undefined}
+            />
+          {/if}
+          {#if review !== undefined && turn?.outcome === "interrupted"}
+            <!-- A stopped review says so under the run, on a line of its own. -->
+          {:else if lastOfTurn.has(entry.key) && turn?.outcome === "interrupted"}
             <p class="outcome" data-testid="turn-outcome">Interrupted</p>
           {:else if lastOfTurn.has(entry.key) && turn?.outcome === "failed" && turn.limit !== null}
             <p class="outcome" data-testid="turn-outcome">Stopped at the usage limit</p>
@@ -1347,18 +1438,45 @@
             </p>
           {/if}
         </article>
+        {#if review !== undefined && stopped(review)}{@render reviewStopped(review)}{/if}
+      {:else if entry.kind === "review"}
+        <div class="divider goal review" title="Review started: {entry.target}" data-testid="review-started">
+          <Icon name="review" size={13} /><span><b>Review started</b>{#if entry.target !== ""}{" · "}<Plain
+                text={entry.target}
+              />{/if}</span><time class="num tm" datetime={new Date(entry.at).toISOString()}>{clock(entry.at)}</time>
+        </div>
+        {#if stoppedUnderStart(entry)}{@render reviewStopped(entry)}{/if}
       {:else if entry.kind === "command"}
         {@const command = conversation.commands[entry.command]}
         {#if command !== undefined}
           {@render commandEntry(command)}
         {/if}
       {:else if entry.kind === "note" && entry.key !== endedWith}
-        <p class="note {entry.tone}" data-testid="note" data-find={entry.key}>
-          <Icon name={entry.tone === "info" ? "info" : "warn"} size={13} /><Plain text={entry.text} />
+        {@const signIn = entry.signIn ?? null}
+        <p class="note {entry.tone}" data-testid="note" data-find={entry.key} data-sign-in={signIn?.state}>
+          {#if signIn?.state === "signingIn"}<span class="spin" aria-hidden="true"></span>{:else}<Icon
+              name={entry.tone === "info" ? "info" : "warn"}
+              size={13}
+            />{/if}<span><Plain text={entry.text} />{#if signIn !== null && onSignIn === null && signIn.state !== "done" && signIn.state !== "signingIn"}{" "}{#if signIn.login !== null}Run <code class="login">{signIn.login}</code> in a terminal
+              on the machine {agent} runs on.{:else}Sign in to it from a terminal on the machine {agent} runs
+              on.{/if}{/if}</span
+          >
+          {#if signIn !== null && onSignIn !== null && (signIn.state === "needed" || signIn.state === "failed")}
+            <button
+              class="act"
+              tabindex="-1"
+              data-thread-item
+              onclick={() => onSignIn?.(signIn.server)}
+              data-testid="sign-in">{signIn.state === "failed" ? "Try again" : "Sign in"}</button
+            >
+          {/if}
         </p>
       {:else if entry.kind === "rewound"}
+        {@const place = elsewhere(entry.by)}
         <div class="divider" data-testid="rewound">
-          <span>Rewound here, <time class="num">{clock(entry.at)}</time></span>
+          <span
+            >Rewound here{#if place !== null}&nbsp;from <Plain text={place} />{/if}, <time class="num">{clock(entry.at)}</time></span
+          >
           {#if entry.undo && onUndo !== undefined}
             <button class="link undo" tabindex="-1" data-thread-item onclick={onUndo} data-testid="rewound-undo">Undo</button>
           {/if}
@@ -1371,6 +1489,14 @@
         <div class="divider" data-testid="team-line">
           <span><Plain text={entry.text} />, <time class="num">{dayName(entry.at)} {clock(entry.at)}</time></span>
         </div>
+      {:else if entry.kind === "forgot"}
+        <p class="forgot" data-testid="secret-forgotten">
+          <Icon name="lock" size={12} /><span
+            >You forgot <span class="secret-name">{entry.name}</span> at <time class="num" datetime={new Date(entry.at).toISOString()}
+              >{clock(entry.at)}</time
+            >. <Plain text={entry.agent} /> would have to ask for it again.</span
+          >
+        </p>
       {:else if entry.kind === "compaction"}
         <div class="divider" data-testid="compaction">
           <span>
@@ -1385,6 +1511,7 @@
         </div>
       {/if}
       {#each goalAfter.after.get(entry.key) ?? [] as line (line.id)}{@render goalLine(line)}{/each}
+      {#each forkAfter.after.get(entry.key) ?? [] as line (line.id)}{@render forkLine(line)}{/each}
       {#if conversation.began !== null && entry.key === conversation.began.after}
         {@render runBegan()}
       {/if}
@@ -1393,6 +1520,7 @@
     </div>
     {/if}
     {#each goalAfter.last as line (line.id)}<div class="row">{@render goalLine(line)}</div>{/each}
+    {#each forkAfter.last as line (line.id)}<div class="row">{@render forkLine(line)}</div>{/each}
 
     {#each conversation.below as item (item.kind === "message" ? item.message.id : item.command.id)}
       {#if item.kind === "message"}
@@ -1413,6 +1541,17 @@
 {/if}
 </div>
 
+<!-- A review the user stopped, in the warm tone, when its turn ended. -->
+{#snippet reviewStopped(review: ReviewEntry)}
+  {@const at = conversation.turns[review.turn]?.endedAt ?? null}
+  <div class="divider goal w review-stopped" data-testid="review-stopped">
+    <Icon name="review-stop" size={13} /><span><b>Review stopped</b></span>{#if at !== null}<time
+        class="num tm"
+        datetime={new Date(at).toISOString()}>{clock(at)}</time
+      >{/if}
+  </div>
+{/snippet}
+
 {#snippet goalLine(line: GoalLine)}
   {@const tone = line.line === "met" ? "ok" : line.line === "stuck" || line.line === "stopped" || line.line === "budgetSpent" ? "w" : ""}
   <div class="divider goal {tone}" data-testid="goal-thread-line" data-line={line.line}>
@@ -1423,6 +1562,16 @@
       class="num tm"
       datetime={new Date(line.at).toISOString()}>{clock(line.at)}</time
     >
+  </div>
+{/snippet}
+
+{#snippet forkLine(line: ForkLine)}
+  <div class="divider" data-testid="fork-line">
+    <span><Plain text={line.text} /></span>
+    {#if line.go !== null}
+      {@const go = line.go}
+      <button class="link go" tabindex="-1" data-thread-item onclick={go.to} data-testid="fork-line-go">{go.label}</button>
+    {/if}
   </div>
 {/snippet}
 
@@ -1441,6 +1590,24 @@
       <ol data-testid="goal-checks-list">
         {#each group.checks as check, at (at)}
           <li><time class="num tm" datetime={new Date(check.at).toISOString()}>{clock(check.at)}</time>{#if check.reason === null}<span class="ok">Met</span>{:else}<q><Plain text={check.reason} /></q>{/if}</li>
+          {#if check.sent !== null}
+            {@const line = sentFolded(check.sent)}
+            {@const whole = sentOpen.has(`${group.id}:${at}`)}
+            <li data-testid="goal-check-sent">
+              <span></span><span class="sent"
+                >Chord sent{#if !whole}: <q><Plain text={line.folded} /></q>{/if}{#if line.more}<button
+                    class="link"
+                    tabindex="-1"
+                    data-thread-item
+                    onclick={() => toggleSent(`${group.id}:${at}`)}
+                    aria-expanded={whole}
+                    data-testid="goal-check-sent-more">{whole ? "Less" : "More"}</button
+                  >{/if}{#if whole}<span class="whole" data-testid="goal-check-sent-whole"
+                    ><Sent text={check.sent.trim()} mentions={[]} find="" /></span
+                  >{/if}</span
+              >
+            </li>
+          {/if}
         {/each}
       </ol>
     {/if}
@@ -1481,6 +1648,7 @@
       ? pluginWords(said.text)
       : spoken(said.text, from === null)}
   {@const putBack = from?.workbench ? undefined : onPutBack}
+  {@const place = from === null ? elsewhere(said.by) : null}
   {@const images = ownImages(said.text, said.images)}
   <article
     class="msg you"
@@ -1500,6 +1668,7 @@
           <Copy label="Copy" name="Copy the message" text={() => unsent(words.text, mentionsOf(said.id)).draft} host="message" testid="copy-message" />
         {/if}
         <b>You</b>
+        {#if place !== null}<span class="place" data-testid="message-place">from <Plain text={place} /></span>{/if}
       {:else if from.asked}
         <i class="mark asker"></i><span class="sender" data-testid="message-sender"><Plain text={from.name} /></span><span>asked</span>
       {:else}
@@ -1507,6 +1676,16 @@
         {#if from.key !== null}<button class="link go" tabindex="-1" data-thread-item onclick={() => goToSender(from)} data-testid="message-sender-go"
             >Go to it</button
           >{/if}
+      {/if}
+      {#if from === null && said.placed && onForkHere?.(said) === true}
+        <button
+          class="goback fork"
+          tabindex="-1"
+          data-thread-item
+          onclick={() => onFork?.(said)}
+          aria-label="Fork from before “{shortly(words.text)}”"
+          data-testid="fork-here">Fork from here</button
+        >
       {/if}
       {#if from === null && said.placed && onGoBack !== null && conversation.runsNow(said)}
         <button
@@ -1632,7 +1811,7 @@
     {#if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
-      {@const take = waiting !== undefined && from === null && waiting.canTake}
+      {@const take = waiting !== undefined && from === null && place === null && waiting.canTake}
       <p class="state" data-testid="message-waiting">
         {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
@@ -2232,6 +2411,63 @@
     color: var(--ink-2);
   }
 
+  /* The command that signs in again from a terminal, for a session that
+     runs on another machine. */
+  .note .login {
+    font-family: var(--mono);
+    color: var(--ink);
+    user-select: all;
+  }
+
+  /* The way to sign in again, on the note that says it is needed. */
+  .note .act {
+    flex: none;
+    height: 24px;
+    margin-left: 2px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: var(--radius);
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--rule-strong);
+    font: inherit;
+    font-size: var(--conv-meta);
+    font-weight: 500;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .note .act:hover {
+    background: var(--surface-2);
+  }
+
+  .note .act:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* A turning ring while the browser has the sign-in. */
+  .note .spin {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink-3);
+    border-top-color: transparent;
+    animation: note-turn 0.9s linear infinite;
+  }
+
+  @keyframes note-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .note .spin {
+      animation: none;
+    }
+  }
+
   .note.error {
     color: var(--del);
   }
@@ -2294,6 +2530,22 @@
 
   /* A change of the goal: the change in words, coloured where it is met or
      stopped short, and when. */
+  /* A secret forgotten: a quiet line of its own, centred, with the lock. */
+  .forgot {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0 2px;
+    font-size: var(--conv-meta);
+    color: var(--ink-3);
+    text-align: center;
+  }
+
+  .forgot :global(svg) {
+    flex: none;
+  }
+
   .divider.goal :global(svg) {
     flex: none;
     color: var(--ink-3);
@@ -2316,6 +2568,20 @@
   .divider.goal.w :global(svg),
   .divider.goal.w b {
     color: var(--dormant);
+  }
+
+  /* A review's start keeps to one line, a long target cut short, its
+     time whole. */
+  .divider.review span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .divider.review .tm {
+    flex: none;
+    white-space: nowrap;
   }
 
   /* The goal's checks in a turn: one quiet line, opened on its checks. */
@@ -2394,6 +2660,20 @@
     color: var(--ink);
   }
 
+  .chk li .sent {
+    color: var(--ink-3);
+  }
+
+  .chk li .sent q {
+    color: var(--ink-2);
+  }
+
+  .chk li .sent .whole {
+    display: block;
+    margin-top: 3px;
+    color: var(--ink-2);
+  }
+
   .divider .undo {
     flex: none;
   }
@@ -2420,6 +2700,15 @@
   :global([data-copy-host="message"]:hover:not(:has([data-copy-host]:hover))) .goback,
   .goback:focus-visible {
     opacity: 1;
+  }
+
+  /* Fork from here stands just before Go back to here. */
+  .goback.fork {
+    margin-right: 0;
+  }
+
+  .goback.fork + .goback {
+    margin-left: 0;
   }
 
   .goback:hover {

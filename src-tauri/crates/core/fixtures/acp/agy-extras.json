@@ -3,7 +3,7 @@
   "sent": {
     "systemPrompt.append": {
       "path": ["antigravity", "systemPrompt", "append"],
-      "on": ["session/new", "session/resume", "session/load"],
+      "on": ["session/new", "session/resume", "session/load", "session/fork"],
       "shape": {"antigravity": {"systemPrompt": {"append": "Answer in one line."}}}
     }
   },
@@ -23,6 +23,13 @@
     "session/load": {
       "path": ["_meta"],
       "shape": {"antigravity": {"tier": {"name": "string", "id": "string", "upgradeUri": "string"}}}
+    }
+  },
+  "methods": {
+    "session/fork": {
+      "from": "ACP's session fork RFD, revised 2026-12-08, advertised by agy 1.5.23 and later under sessionCapabilities.fork",
+      "request": "LoadSessionRequest",
+      "result": "NewSessionResponse"
     }
   },
   "read": [

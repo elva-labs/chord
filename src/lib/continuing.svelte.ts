@@ -275,9 +275,13 @@ function settle(
     case "refused":
       continuing.runs[token] = {
         phase: "ended",
-        title: outcome.lines.every((line) => line.level === "warn")
-          ? "A warning came up since the card was read."
-          : "Something changed since the card was read.",
+        title: outcome.lines.every((line) => line.kind === "placing")
+          ? outcome.lines.every((line) => line.level === "warn")
+            ? "A warning came up once its conversation was read. Nothing was done here."
+            : "Its conversation cannot be placed here. Nothing was done here."
+          : outcome.lines.every((line) => line.level === "warn")
+            ? "A warning came up since the card was read."
+            : "Something changed since the card was read.",
         detail: outcome.lines.map((line) => line.text).join(" "),
       };
       void readChecks(token);
@@ -733,6 +737,9 @@ export function checkLines(checks: ContinueChecks, project: string, snapshotSays
       case "cannotCarry":
         shown.push({ line, title: `${harnessName(line.harness)} cannot carry its conversation` });
         break;
+      case "notReadyHere":
+        shown.push({ line, title: `${harnessName(line.harness)} cannot take its conversation here yet` });
+        break;
       case "noAccount":
         shown.push({ line, title: `The account ${line.account} is not here`, action: "account" });
         break;
@@ -744,6 +751,15 @@ export function checkLines(checks: ContinueChecks, project: string, snapshotSays
         break;
       case "acrossSystems":
         shown.push({ line, title: "It ran on another system" });
+        break;
+      case "placing":
+        shown.push({
+          line,
+          title:
+            line.level === "warn"
+              ? `Continuing loses what ${harnessName(line.harness)} here kept of it`
+              : `${harnessName(line.harness)} here cannot take it in`,
+        });
         break;
       case "workGoes": {
         const action = switchable ? ("change" as const) : undefined;

@@ -4,6 +4,8 @@
 //! with no window attached: the desktop app wraps it in Tauri commands, the
 //! remote daemon in a stream of JSON lines, and both hear from it through a
 //! [`Sink`]. Rust owns state; whatever is on the other side owns pixels.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 pub mod account;
 #[cfg(all(
@@ -52,6 +54,7 @@ pub mod agents;
 pub mod antigravity;
 pub mod antigravity_acp;
 pub mod antigravity_agents;
+mod antigravity_carry;
 pub mod antigravity_history;
 pub mod antigravity_index;
 pub mod antigravity_install;
@@ -61,6 +64,7 @@ pub mod antigravity_pty;
 pub mod antigravity_records;
 pub mod api;
 pub mod browser;
+pub mod caller;
 pub mod carry;
 mod carry_files;
 pub mod chats;
@@ -74,9 +78,12 @@ mod claude_place;
 pub mod claude_records;
 pub mod claude_stream;
 pub mod client;
+pub mod cmd_shim;
 pub mod codex;
 pub mod codex_app_server;
 mod codex_carry;
+mod codex_commands;
+mod codex_elicitation;
 pub mod codex_harness;
 pub mod codex_history;
 pub mod codex_install;
@@ -114,6 +121,11 @@ pub(crate) mod json_text;
 pub mod judge;
 pub mod known;
 pub mod limits;
+pub mod manifest;
+pub mod manifest_harness;
+mod manifest_hooks;
+mod manifest_records;
+pub mod manifest_save;
 pub mod mcp;
 pub mod media_copies;
 pub mod migrate;
@@ -128,8 +140,11 @@ pub mod pty;
 pub mod records;
 pub mod rewind;
 pub mod run;
+pub mod running;
 #[cfg(any(test, feature = "test-support"))]
 pub mod scratch;
+pub mod secret_channel;
+pub mod secrets;
 pub mod selection;
 pub mod session_store;
 pub mod settings;

@@ -17,8 +17,9 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::claude_harness::CLAUDE_CODE_HARNESS;
+use crate::cmd_shim;
 use crate::codex_harness::CODEX_HARNESS;
-use crate::env::{find_on_path, is_shell_script};
+use crate::env::find_on_path;
 
 /// What an agent can and cannot do. Be honest here: a pane greys itself out
 /// rather than failing when it asks for something the agent has no notion of.
@@ -60,6 +61,17 @@ pub struct Caps {
     pub goes_back: bool,
     /// Going back in a conversation can put its files back as they were.
     pub files_back: bool,
+    /// A conversation at rest can be forked from its end: a new session
+    /// goes on from everything said so far, and the original stays as it
+    /// was.
+    pub forks: bool,
+    /// A conversation can also be forked from before a message of the
+    /// user's, where it can go back to.
+    pub forks_at_message: bool,
+    /// What the user types in a terminal session of the harness to fork
+    /// it there, where it has such a command. Chord forks only the
+    /// conversations it runs.
+    pub fork_command: Option<&'static str>,
     /// A conversation goes back, and goes on after a limit, by starting its
     /// run again from its record, and is held at the point until it does.
     pub restarts_on_going_back: bool,
@@ -95,6 +107,9 @@ pub struct Caps {
     /// should keep. One that cannot compacts on its own, or through a
     /// command of its own where it lists one.
     pub compacts_when_asked: bool,
+    /// Chord can ask a conversation to review code, on a target the user
+    /// picks, in a turn of its own.
+    pub reviews: bool,
     /// A run compacts at the context figure Chord gives it, and keeps its
     /// cache for as long as Chord says.
     pub compacts_at_figure: bool,
@@ -167,6 +182,9 @@ impl Caps {
         reports_mode: false,
         goes_back: false,
         files_back: false,
+        forks: false,
+        forks_at_message: false,
+        fork_command: None,
         restarts_on_going_back: false,
         goes_on_after_limit: false,
         goes_on_from_notes: false,
@@ -178,6 +196,7 @@ impl Caps {
         title_from_terminal: false,
         commands: false,
         compacts_when_asked: false,
+        reviews: false,
         compacts_at_figure: false,
         message_closes_questions: false,
         turn_models: false,
@@ -268,6 +287,10 @@ pub struct Description {
     /// runs, with `{product}` for its name. Empty for a harness that runs
     /// no goals of its own.
     pub goal_check: Cow<'static, str>,
+    /// A goal it runs itself is found met by a check at the end of a turn,
+    /// which the thread draws as a check. False where it says only that the
+    /// goal is met, and for a harness that runs no goals of its own.
+    pub goal_met_checked: bool,
     /// Its permission modes, in the order its menus offer them.
     pub modes: Cow<'static, [PermissionMode]>,
 }
@@ -862,6 +885,12 @@ pub trait Harness: Send + Sync {
         &self.describe().id
     }
 
+    /// The manifest file the harness was read from, in the manifests'
+    /// folder, for a harness a manifest describes. None for one built in.
+    fn source(&self) -> Option<&str> {
+        None
+    }
+
     /// Where the agent's binary lives, looked up on the captured environment's
     /// PATH rather than on this process's own.
     fn detect(&self, vars: &HashMap<String, String>) -> Option<PathBuf>;
@@ -1042,20 +1071,21 @@ pub fn prepare_process(
     );
 }
 
-/// A plain process for a program found on PATH. A `.cmd` or `.bat` on
-/// Windows goes through the command interpreter, as in [`program`], and no
+/// A plain process for a program found on PATH. An npm shim on Windows
+/// runs as node and the script it wraps; any other `.cmd` or `.bat` is left
+/// to the standard library, which runs it through the command interpreter
+/// with its arguments escaped for it and refuses one it cannot escape. No
 /// console window opens for it.
 pub fn process(binary: &Path, vars: &HashMap<String, String>) -> std::process::Command {
-    let command = if cfg!(windows) && is_shell_script(binary) {
-        let comspec = vars
-            .get("COMSPEC")
-            .cloned()
-            .unwrap_or_else(|| "cmd.exe".to_string());
-        let mut command = std::process::Command::new(comspec);
-        command.arg("/c").arg(binary);
-        command
-    } else {
-        std::process::Command::new(binary)
+    let command = match cmd_shim::launch(binary, vars) {
+        cmd_shim::Launch::Node { node, script } => {
+            let mut command = std::process::Command::new(node);
+            command.arg(script);
+            command
+        }
+        cmd_shim::Launch::Direct | cmd_shim::Launch::Interpreter => {
+            std::process::Command::new(binary)
+        }
     };
     #[cfg(windows)]
     let command = {
@@ -1074,6 +1104,7 @@ pub fn process(binary: &Path, vars: &HashMap<String, String>) -> std::process::C
 /// `claude` typed into that shell behaves exactly like the agent pane's own.
 pub fn prepare(command: &mut CommandBuilder, project: &Path, vars: &HashMap<String, String>) {
     command.cwd(project);
+    let line = command.get_env(cmd_shim::LINE_VAR).map(ToOwned::to_owned);
 
     // Start from nothing rather than from this process's environment. The
     // captured login-shell environment is meant to be the whole story, and
@@ -1095,32 +1126,47 @@ pub fn prepare(command: &mut CommandBuilder, project: &Path, vars: &HashMap<Stri
     // Claude Code reads this to decide how wide to draw before the first
     // SIGWINCH arrives.
     command.env("COLORTERM", "truecolor");
+    // The escaped line a script runs by through the command interpreter,
+    // which [`program`] set, outlives the environment above.
+    if let Some(line) = line {
+        command.env(cmd_shim::LINE_VAR, line);
+    }
 }
 
 /// A command for a program found on PATH, with its arguments. A `.cmd` or
-/// `.bat` on Windows cannot be started by the OS; it goes through the command
-/// interpreter, which is what a shell would do with it.
+/// `.bat` on Windows cannot be started by the OS: an npm shim runs as node
+/// and the script it wraps, and any other goes through the command
+/// interpreter with the escaped line in [`cmd_shim::LINE_VAR`], which
+/// [`prepare`] keeps. An argument the interpreter cannot be given is
+/// refused.
 pub(crate) fn program(
     binary: PathBuf,
     args: &[&str],
     vars: &HashMap<String, String>,
-) -> CommandBuilder {
-    let mut command = if cfg!(windows) && is_shell_script(&binary) {
-        let comspec = vars
-            .get("COMSPEC")
-            .cloned()
-            .unwrap_or_else(|| "cmd.exe".to_string());
-        let mut command = CommandBuilder::new(comspec);
-        command.arg("/c");
-        command.arg(binary);
-        command
-    } else {
-        CommandBuilder::new(binary)
+) -> Result<CommandBuilder, String> {
+    let mut command = match cmd_shim::launch(&binary, vars) {
+        cmd_shim::Launch::Direct => CommandBuilder::new(binary),
+        cmd_shim::Launch::Node { node, script } => {
+            let mut command = CommandBuilder::new(node);
+            command.arg(script);
+            command
+        }
+        cmd_shim::Launch::Interpreter => {
+            let line = cmd_shim::line(&binary.to_string_lossy(), args)?;
+            let comspec = vars
+                .get("COMSPEC")
+                .cloned()
+                .unwrap_or_else(|| "cmd.exe".to_string());
+            let mut command = CommandBuilder::new(comspec);
+            command.args(cmd_shim::INTERPRETER_ARGS);
+            command.env(cmd_shim::LINE_VAR, line);
+            return Ok(command);
+        }
     };
     for arg in args {
         command.arg(arg);
     }
-    command
+    Ok(command)
 }
 
 /// The configuration that names the tool server to Claude Code, which the
@@ -1502,15 +1548,13 @@ pub fn codex_developer_instructions(
 /// its entry there says, which the hooks write as the same unless the user
 /// chose others: Codex takes the command line over the project's file.
 ///
-/// A Codex the command interpreter runs, a script on Windows, is not told
-/// the server its configuration already names. Each setting of the server
-/// holds quotes, and the interpreter takes the first and the last quote off
-/// a line that has more than two, which cuts a script path with a space in
-/// it short. Codex then starts the server from its configuration alone, and
-/// the session's calls name no session. Nor is it given developer
-/// instructions, wherever the server is named: the interpreter reads the
-/// quotes inside the setting as its own, and the `<` and `>` of what the
-/// server says between them as redirections.
+/// A Codex the command interpreter runs, a script on Windows that is not
+/// npm's shim, is given neither developer instructions, which run over
+/// several lines where the interpreter's line holds none, nor the server
+/// its configuration already names, nor a folder's trust. It starts the
+/// server from its configuration alone, so the session's calls name no
+/// session, and asks about the folder itself. A Codex on Windows is
+/// refused a workflow however it runs.
 fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<String>, String> {
     if windows && ctx.instructions.is_some() {
         return Err(CODEX_WORKFLOW_ON_WINDOWS.into());
@@ -1524,8 +1568,7 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
     let mut settings = own.profile.clone();
-    // A setting that names a folder holds quotes, which the interpreter
-    // reads as its own, so Codex asks about the folder there itself.
+    // A Codex the interpreter runs asks about the folder itself.
     if let Some(trust) = own.trust.as_ref().filter(|_| !(windows && script)) {
         settings.push(trust.clone());
     }
@@ -1668,7 +1711,7 @@ impl ClaudeCode {
                 .to_string()
         })?;
 
-        let mut command = program(binary, args, ctx.env);
+        let mut command = program(binary, args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         if let Some(dir) = ctx.config_dir {
@@ -1821,7 +1864,7 @@ impl Codex {
                 .to_string()
         })?;
 
-        let mut command = program(binary, args, ctx.env);
+        let mut command = program(binary, args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         if let Some(dir) = ctx.config_dir {
@@ -1863,11 +1906,11 @@ impl Codex {
             .then_some("--no-daemon")
     }
 
-    /// Whether the Codex found is a script, which Windows runs through the
+    /// Whether the Codex found is a script Windows runs through the
     /// command interpreter.
     fn script(&self, ctx: &LaunchCtx) -> bool {
         self.detect(ctx.env)
-            .is_some_and(|binary| is_shell_script(&binary))
+            .is_some_and(|binary| cmd_shim::through_cmd(&binary, ctx.env))
     }
 }
 
@@ -2042,6 +2085,7 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
     profiles: ProfileWords::NONE,
     agent_alias: false,
     goal_check: Cow::Borrowed(""),
+    goal_met_checked: false,
     caps: Caps {
         resumable: true,
         acp: true,
@@ -2094,6 +2138,20 @@ impl Default for Registry {
 }
 
 impl Registry {
+    /// The built-in harnesses, then each manifest harness turned on on the
+    /// machine whose home is `home`, in its file's order. One whose id is
+    /// taken is left out, as the settings say.
+    pub fn with_manifests(home: Option<&Path>) -> Self {
+        let mut registry = Self::default();
+        for (file, manifest) in home.map(crate::manifest::turned_on).unwrap_or_default() {
+            let harness = crate::manifest_harness::ManifestHarness::new(&file, manifest);
+            if let Err(error) = registry.register(std::sync::Arc::new(harness)) {
+                eprintln!("{file}: {error}");
+            }
+        }
+        registry
+    }
+
     /// Adds a harness after the others, or names its id when already registered.
     pub fn register(&mut self, harness: std::sync::Arc<dyn Harness>) -> Result<(), String> {
         if self.adapter_for(harness.id()).is_some() {
@@ -2659,6 +2717,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
 
         // Untrusted path outside the allow-list is refused before writing or recording a receipt.

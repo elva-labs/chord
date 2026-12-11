@@ -28,6 +28,7 @@ import {
   type SessionStoreToken,
   type SessionStoreUpdateOutcome,
 } from "$lib/core";
+import { takeStoredForks } from "$lib/forkStore.svelte";
 import { takeStoredGoals } from "$lib/goals.svelte";
 
 const SSH_SCHEME = "ssh://";
@@ -1373,7 +1374,8 @@ function acceptCoreSnapshot(host: string | null, rawIncoming: SessionStoreData):
   if (incomingRev !== undefined) {
     coreRevision.set(host, incomingRev);
   }
-  takeStoredGoals(host, rawIncoming.goals);
+  takeStoredGoals(host, rawIncoming.goals, rawIncoming.goalChecks);
+  takeStoredForks(host, rawIncoming.forks);
 
   const baseForGuard = ackedBaseline ?? hooks?.current() ?? emptySessionStore();
   const incoming = guardNewerPartialVersions(host, rawIncoming, baseForGuard);

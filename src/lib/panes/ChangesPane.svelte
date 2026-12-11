@@ -33,6 +33,8 @@
     canPreview,
     effectiveView,
     clear,
+    leaveRange,
+    rangeSaid,
     clearQuery,
     closeViewer,
     files,
@@ -1793,7 +1795,7 @@
         <div class="menu" data-card role="menu" use:coversBrowser data-testid="changes-menu-items">
           <button
             role="menuitemradio"
-            aria-checked={files.scope === "changed"}
+            aria-checked={files.range === null && files.scope === "changed"}
             onclick={() => choose(() => setScope("changed"))}
             data-testid="menu-scope-changed"
           >
@@ -1801,7 +1803,7 @@
           </button>
           <button
             role="menuitemradio"
-            aria-checked={files.scope === "all"}
+            aria-checked={files.range === null && files.scope === "all"}
             onclick={() => choose(() => setScope("all"))}
             data-testid="menu-scope-all"
           >
@@ -1823,7 +1825,7 @@
           <button
             role="menuitemradio"
             aria-checked={view === "content"}
-            disabled={files.selected === null}
+            disabled={files.selected === null || files.range !== null}
             onclick={() => choose(() => setView("content"))}
             data-testid="menu-view-content"
           >
@@ -1850,6 +1852,20 @@
       {/if}
     </div>
   </div>
+
+  {#if files.range !== null}
+    <!-- A range of commits listed in place of the working tree's changes,
+         named, with the way back to them. -->
+    <div class="notice range" data-testid="changes-range">
+      <span class="range-said" data-testid="changes-range-said">{rangeSaid(files.range)}</span>
+      <button
+        class="range-back"
+        onclick={() => void leaveRange()}
+        title="List the working tree's changes again"
+        data-testid="changes-range-back">Back to working tree</button
+      >
+    </div>
+  {/if}
 
   {#if files.error}
     <p class="notice error" data-testid="changes-error">{files.error}</p>
@@ -2739,6 +2755,45 @@
 
   .notice.error {
     color: var(--del);
+  }
+
+  .notice.range {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    font-family: var(--chrome);
+    color: var(--ink-2);
+  }
+
+  .range-said {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .range-back {
+    flex: none;
+    padding: 2px 8px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    background: none;
+    font-family: var(--chrome);
+    font-size: var(--btn-size);
+    font-weight: var(--btn-weight);
+    letter-spacing: var(--label-track-tight);
+    text-transform: var(--label-case);
+    color: var(--ink-3);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .range-back:hover {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 
   .split {

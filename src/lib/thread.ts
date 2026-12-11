@@ -1,6 +1,7 @@
 export { revealed, shown } from "$lib/unseen";
 import { shown } from "$lib/unseen";
 import { spoken } from "$lib/instructions";
+import { namesSaid } from "$lib/secretText";
 import { EARLIER_SERVER_NAMES } from "$lib/migrate";
 import type {
   IntegratedEventBody,
@@ -136,10 +137,11 @@ export function startsSession(call: ToolCall): boolean {
 }
 
 /** A stretch of work in one line: how long, and what came of it. While it
-    runs, how long so far. */
+    runs, how long so far. Work done in a review says it reviewed. */
 export function workSummary(
   parts: (ToolCall | TextPart)[],
   now: number,
+  review = false,
 ): { running: boolean; head: string; detail: string } {
   const running = parts.some((part) => !part.done);
   const from = Math.min(...parts.map((part) => part.at));
@@ -201,8 +203,8 @@ export function workSummary(
       ? "Thinking"
       : `Thought for ${span(to - from)}`
     : running
-      ? `Working for ${span(to - from)}`
-      : `Worked for ${span(to - from)}`;
+      ? `${review ? "Reviewing" : "Working"} for ${span(to - from)}`
+      : `${review ? "Reviewed" : "Worked"} for ${span(to - from)}`;
   return { running, head, detail: said.join(", ") };
 }
 
@@ -272,6 +274,17 @@ export interface Phrase {
   quoted?: boolean;
   /** The app's own words after the thing: how many more there are. */
   tail?: string;
+  /** The secrets the call uses, by name, after the thing: each group with
+      the app's words before and after it, as "with" DB_PASSWORD "in its
+      environment". The names are drawn as pills. */
+  secrets?: SecretUse[];
+}
+
+/** Secrets a call uses one way, and the app's words around them. */
+export interface SecretUse {
+  before: string;
+  names: string[];
+  after: string;
 }
 
 export type Piece = string | { name: string };
@@ -280,7 +293,44 @@ export type Piece = string | { name: string };
 export function phraseText(phrase: Phrase): string {
   const lead = phrase.lead.map((piece) => (typeof piece === "string" ? piece : piece.name)).join("");
   const thing = phrase.object === null ? "" : ` ${phrase.quoted ? `“${phrase.object}”` : phrase.object}`;
-  return `${lead}${thing}${phrase.tail === undefined ? "" : ` ${phrase.tail}`}`;
+  const secrets = (phrase.secrets ?? [])
+    .map((use) => [use.before, namesSaid(use.names), use.after].filter((words) => words !== "").join(" "))
+    .map((words) => ` ${words}`)
+    .join("");
+  return `${lead}${thing}${secrets}${phrase.tail === undefined ? "" : ` ${phrase.tail}`}`;
+}
+
+/** The names a list in a call's input gives, and one name alone as one. */
+function namesIn(input: unknown, key: string): string[] {
+  if (input === null || typeof input !== "object") return [];
+  const value = (input as Record<string, unknown>)[key];
+  const listed = Array.isArray(value) ? value : [value];
+  return listed.filter((name): name is string => typeof name === "string" && name !== "");
+}
+
+/** How a `secret_run` call uses its secrets: in its command's environment,
+    on its standard input, and for an SSH password, each said once in that
+    order, joined by "with" then "and". */
+export function secretUses(input: unknown): SecretUse[] {
+  const ways: [string[], string][] = [
+    [namesIn(input, "env"), "in its environment"],
+    [namesIn(input, "stdin"), "on stdin"],
+    [namesIn(input, "askpass"), "for the SSH password"],
+  ];
+  return ways
+    .filter(([names]) => names.length > 0)
+    .map(([names, after], at) => ({ before: at === 0 ? "with" : "and", names, after }));
+}
+
+/** Every secret a call of Chord's secret tools names, for drawing its
+    output's `[NAME]` marks. None for any other call. */
+export function secretsNamed(call: ToolCall): string[] {
+  const named = call.tool === "mcp" ? mcpName(call.name) : null;
+  if (named === null || !isOwn(named.server)) return [];
+  const input = call.inputDone ? call.input : partialInput(call.inputText);
+  if (named.tool === "secret_run") return secretUses(input).flatMap((use) => use.names);
+  if (named.tool === "secret_ask") return namesIn(input, "name");
+  return [];
 }
 
 /** The name an MCP server is called by in a phrase: the workbench's own
@@ -295,7 +345,7 @@ const OWN_SERVER = "chord";
 
 /** Whether a call's server is the app's own: by its name, or by the
     earlier one a transcript written before the rename has. */
-function isOwn(server: string): boolean {
+export function isOwn(server: string): boolean {
   return server === OWN_SERVER || EARLIER_SERVER_NAMES.includes(server);
 }
 
@@ -458,6 +508,17 @@ function workbenchPhrase(
       return say("Listing the open tabs", "Listed the open tabs", "list the open tabs");
     case "browser_close":
       return say("Closing a tab", "Closed a tab", "close a tab");
+    case "secret_ask": {
+      const asked = field(input, "name");
+      return asked === null
+        ? say("Asking for a secret", "Asked for a secret", "ask for a secret")
+        : { ...say("Asking for", "Asked for", "ask for"), secrets: [{ before: "", names: [asked], after: "" }] };
+    }
+    case "secret_run": {
+      const ran = say("Running", "Ran", "run", firstLine(field(input, "command")));
+      const uses = secretUses(input);
+      return uses.length === 0 ? ran : { ...ran, secrets: uses };
+    }
     case "settings":
       return say("Reading Chord's settings", "Read Chord's settings", "read Chord's settings");
     case "settings_change":
@@ -470,6 +531,19 @@ function workbenchPhrase(
     }
     case "styles_write":
       return say("Writing Chord's stylesheet", "Wrote Chord's stylesheet", "write Chord's stylesheet");
+    case "harness_save": {
+      const manifest = (input as Record<string, unknown> | null)?.manifest;
+      const id = field(manifest, "id");
+      const changing = field(input, "replaces") !== null;
+      if (id === null) {
+        return changing
+          ? say("Changing a harness", "Changed a harness", "change a harness")
+          : say("Adding a harness", "Added a harness", "add a harness");
+      }
+      return changing
+        ? name("Changing the harness", "Changed the harness", "change the harness", shown(id))
+        : name("Adding the harness", "Added the harness", "add the harness", shown(id));
+    }
     case "git_status":
       return say("Checking the git status", "Checked the git status", "check the git status");
     case "git_log":
@@ -634,7 +708,8 @@ function runningWait(parts: Part[]): ToolCall | null {
 }
 
 /** What the agent is doing now, in a few words, or null when what it is
-    doing is in sight: text streaming in, or nothing at all. */
+    doing is in sight: text streaming in, or nothing at all. A review with
+    no step running says it reviews. */
 export function nowDoing(conversation: Conversation, parts: Part[]): string | null {
   if (conversation.open.length > 0) return "Waiting for your answer";
   if (conversation.interrupting) return "Stopping";
@@ -661,7 +736,7 @@ export function nowDoing(conversation: Conversation, parts: Part[]): string | nu
     return `Waiting on ${plural(subagents, "subagent")} to report`;
   if (turn === null && conversation.waiting.some((message) => message.state === "sent"))
     return "Starting";
-  return "Working";
+  return conversation.reviewing !== null ? "Reviewing" : "Working";
 }
 
 /** How a thread ends a sentence about earlier messages it could not draw:
@@ -690,7 +765,7 @@ export function offeredModel(
 ): NonNullable<Conversation["ready"]>["models"][number] | null {
   if (model === null) return null;
   const words = model.toLowerCase().split(/[-_.\s]/);
-  const models = conversation.ready?.models ?? [];
+  const models = conversation.ready?.models ?? conversation.inheritedModels;
   return (
     models.find((option) => option.value === model) ??
     models.find((option) => option.value !== "default" && words.includes(option.value.toLowerCase())) ??
@@ -1263,8 +1338,16 @@ export function stepInput(part: ToolCall, title: Phrase): StepInput {
   const record = value as Record<string, unknown>;
   if (part.tool === "command" && typeof record.command === "string") return { command: record.command };
   const said = new Set([inputPath(value), title.object].filter((known) => known !== null));
+  const named = new Set((title.secrets ?? []).flatMap((use) => use.names));
+  const namesSaid = (field: unknown) => {
+    const listed = Array.isArray(field) ? field : [field];
+    return named.size > 0 && listed.length > 0 && listed.every((name) => typeof name === "string" && named.has(name));
+  };
   const fields = Object.entries(record)
-    .filter(([, field]) => field !== null && field !== undefined && field !== "" && !said.has(field as string))
+    .filter(
+      ([, field]) =>
+        field !== null && field !== undefined && field !== "" && !said.has(field as string) && !namesSaid(field),
+    )
     .map(([name, field]) => ({
       name: name.replace(/_/g, " "),
       value: typeof field === "string" ? field : JSON.stringify(field, null, 2),

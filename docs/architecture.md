@@ -40,7 +40,9 @@ project the session is in.
 The same core crate builds a daemon that speaks the core's commands as JSON
 lines over stdio. The app runs it on a remote machine over ssh and drives it
 exactly as it drives its own core, with a path's `ssh://host` prefix deciding
-where a command goes. [Remote](remote.md) has the whole of it. The same
+where a command goes. There the core lives in a daemon that keeps the
+machine's sessions running between connections and serves several
+desktops at once. [Remote](remote.md) has the whole of it. The same
 binary is the tool server the agent talks to over MCP: a call lands in a
 log under the app's directory in the user's home, which the core tails and
 hands to the window as an event, and the one call that runs the other way,
@@ -72,7 +74,7 @@ like. The window decides how it treats a session by these flags and never by
 the harness's id, and takes a harness it has no description of at the safe
 side of each, as [what a harness can do](adapters.md#what-a-harness-can-do)
 says.
-[Harnesses](adapters.md) lists them. A harness with a structured protocol
+[Harnesses](adapters.md) lists them, and a harness can also be [added by a manifest](manifests.md) without a build. A harness with a structured protocol
 can instead run as a process the core speaks to in messages; see
 [sessions in Chord](integrated.md).
 
@@ -91,7 +93,9 @@ path, along with a copy of the settings and the session store to paint its
 first frame with and fall back to when a core has none.
 [Settings](reference/settings.md#where-they-are-kept) says how the file and that copy relate.
 Hooks the user turns on are written into the project's own harness
-configuration, and only there.
+configuration, and only there. A secret a session holds is kept in the
+memory of the core running it and nowhere else (see
+[secrets](reference/sessions.md#secrets)).
 ## What the window may load
 
 The window carries a content security policy. It runs only the app's own

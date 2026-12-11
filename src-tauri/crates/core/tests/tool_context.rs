@@ -1,6 +1,8 @@
 //! The size budget of what the tool server puts in an agent's context: the
 //! bytes of its instructions and of its tool list, for each kind of session,
 //! as a checked-in file records them.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::collections::BTreeMap;
 use std::io::Write;

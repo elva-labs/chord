@@ -21,6 +21,14 @@
  * keeps it by, then shown to the user as the sheet itself, and written and
  * turned on only if they allow it. Undo puts back the sheet it replaced.
  *
+ * So is a harness manifest: its keys are written out as one TOML text by
+ * the core and checked with the loader the settings read the folder with,
+ * then shown to the user whole, the commands it runs first, and written
+ * only if they allow it. A new file is written off and a changed one goes
+ * off: turning a harness on is the user's own step, in the settings. A
+ * file already in the folder is changed only when the call names it. Undo
+ * removes the file, or puts back the one it replaced.
+ *
  * The hooks and the plugins are not the agent's to change. They are
  * refused with a word saying they are the user's, in the settings.
  */
@@ -37,7 +45,16 @@ import {
   type Background,
 } from "$lib/background";
 import { coloursOf } from "$lib/paletteColours";
-import { core, type HarnessId, type SettingsRequest, type UnreadWorkflow } from "$lib/core";
+import {
+  core,
+  type DiffLine,
+  type HarnessId,
+  type ManifestChecked,
+  type SettingsRequest,
+  type UnreadWorkflow,
+} from "$lib/core";
+import { lineDiff } from "$lib/lineDiff";
+import { manifests, readManifests } from "$lib/manifests.svelte";
 import {
   COLOUR_TOKENS,
   DEFAULTS,
@@ -127,6 +144,8 @@ interface Next {
   keys?: Keymap;
   /** A workflow added or replaced, one deleted, or the default named. */
   workflows?: WorkflowChange;
+  /** A harness manifest written, as the core checked it. */
+  harness?: ManifestChecked;
 }
 
 export interface Ask {
@@ -142,11 +161,22 @@ export interface Ask {
   ground: { light: string; dark: string } | null;
   /** A stylesheet being written, to be shown as it is. */
   css: string | null;
+  /** A harness manifest being written, to be shown whole. */
+  harness: HarnessShown | null;
+}
+
+/** A harness manifest as the user is shown it: as the core checked it,
+    and its file line by line, each line kept, taken out or put in. */
+export interface HarnessShown {
+  checked: ManifestChecked;
+  lines: DiffLine[];
 }
 
 export interface Undo {
   caller: string;
   changes: Change[];
+  /** What the caller did, where the changes do not say it. */
+  did?: string;
 }
 
 export const settingsAsk = $state({
@@ -191,7 +221,19 @@ const USERS_OWN = new Set([
   "projectWorkflows",
   "agents",
   "agent",
+  "harness",
+  "harnesses",
+  "manifest",
+  "manifests",
+  "harnessSwitches",
 ]);
+
+/** Names an agent might give to have a harness written turned on. */
+const TURNS_ON = new Set(["on", "enabled", "enable", "turnOn", "turnedOn", "switch", "switchOn", "active"]);
+
+/** What a call that asks for a harness turned on is answered. */
+export const TURNING_ON =
+  "Turning a harness on is the user's own step, in Settings under Setup. Nothing was written. Leave out on to write the file off.";
 
 /** The ids of the calls handled lately, so a call delivered twice is
     handled once. */
@@ -245,7 +287,13 @@ export async function handle(request: SettingsRequest): Promise<void> {
     else {
       const work = change(
         request,
-        request.tool === "theme_save" ? planTheme : request.tool === "styles_write" ? planStyles : plan,
+        request.tool === "theme_save"
+          ? planTheme
+          : request.tool === "styles_write"
+            ? planStyles
+            : request.tool === "harness_save"
+              ? planHarness
+              : plan,
       ).catch((error: unknown) => refused(error instanceof Error ? error.message : String(error)));
       let timer: ReturnType<typeof setTimeout> | undefined;
       const done = await Promise.race([
@@ -874,20 +922,94 @@ export function planStyles(args: Record<string, unknown>): {
   return { next, changes, css };
 }
 
+/** Today on the user's clock, as a manifest's first line gives it. */
+function today(): string {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
+/** A reason from the core as a sentence of its own. */
+function sentenceOf(reason: string): string {
+  const text = reason.trim();
+  const capital = `${text.slice(0, 1).toUpperCase()}${text.slice(1)}`;
+  return /[.!?]$/.test(capital) ? capital : `${capital}.`;
+}
+
+/**
+ * What saving a harness manifest would write: the file, checked by the
+ * core with the settings' own loader, as a new file or as a change to the
+ * one `replaces` names. A call that asks for the harness turned on is
+ * refused before the core is asked anything. Throws the reason when it
+ * will not do.
+ */
+export async function planHarness(args: Record<string, unknown>): Promise<{
+  next: Next;
+  changes: Change[];
+  harness: HarnessShown;
+}> {
+  for (const field of Object.keys(args)) {
+    if (TURNS_ON.has(field)) throw new Error(TURNING_ON);
+    if (field !== "manifest" && field !== "replaces" && field !== "reason") {
+      throw new Error(`harness_save takes the manifest, replaces and a reason, not ${field}.`);
+    }
+  }
+  const fields = args.manifest;
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) {
+    throw new Error("harness_save needs the manifest, an object of its keys as the TOML file has them.");
+  }
+  if (Object.keys(fields).some((key) => TURNS_ON.has(key))) throw new Error(TURNING_ON);
+  const replaces = args.replaces;
+  if (replaces !== undefined && typeof replaces !== "string") {
+    throw new Error("replaces is the file name of the manifest to change, such as kestrel.toml.");
+  }
+  let checked: ManifestChecked;
+  try {
+    checked = await core().manifestCheck(fields as Record<string, unknown>, replaces ?? null, today());
+  } catch (error) {
+    throw new Error(sentenceOf(error instanceof Error ? error.message : String(error)));
+  }
+  const lines =
+    checked.previous === null
+      ? lineDiff("", checked.text).map((line) => ({ ...line, kind: "ctx" as const }))
+      : lineDiff(checked.previous.text, checked.text);
+  return {
+    next: { harness: checked },
+    changes: [
+      {
+        field: "harness",
+        label: "Harness",
+        from: checked.previous === null ? "none" : `${checked.file} as it is`,
+        to: `${checked.product}, ${checked.previous === null ? "new" : "changed"}`,
+      },
+    ],
+    harness: { checked, lines },
+  };
+}
+
+type Planned = {
+  next: Next;
+  changes: Change[];
+  theme?: CustomTheme;
+  ground?: { light: string; dark: string } | null;
+  css?: string;
+  harness?: HarnessShown;
+};
+
+/** What a plan puts in front of the user, to tell whether it moved. */
+function shownOf(planned: Planned): string {
+  const checked = planned.harness?.checked;
+  return JSON.stringify([planned.changes, checked?.hash ?? null, checked?.previous?.hash ?? null]);
+}
+
 async function change(
   request: SettingsRequest,
-  planned: (args: Record<string, unknown>) => {
-    next: Next;
-    changes: Change[];
-    theme?: CustomTheme;
-    ground?: { light: string; dark: string } | null;
-    css?: string;
-  },
+  planned: (args: Record<string, unknown>) => Planned | Promise<Planned>,
 ): Promise<Answered> {
   // Checked now, so a change that will not do is refused without a wait.
-  planned(request.arguments ?? {});
+  await planned(request.arguments ?? {});
   return inTurn(async () => {
-    const { next, changes, theme: shown, ground, css } = planned(request.arguments ?? {});
+    const { next, changes, theme: shown, ground, css, harness } = await planned(request.arguments ?? {});
     if (changes.length === 0) {
       return said("Nothing to change: the settings are already so.");
     }
@@ -896,7 +1018,7 @@ async function change(
         ? request.arguments.reason.trim()
         : null;
     const caller = callerOf(request);
-    let asked = { next, changes, theme: shown, ground, css };
+    let asked: Planned = { next, changes, theme: shown, ground, css, harness };
     // The change is planned again once it is allowed, against the settings
     // as they are by then; if what it would do has moved meanwhile, the user
     // is asked again about what it now does.
@@ -911,19 +1033,21 @@ async function change(
           theme: question.theme ?? null,
           ground: question.ground ?? null,
           css: question.css ?? null,
+          harness: question.harness ?? null,
         };
         pending = settle;
       });
       if (choice === "decline") {
         return refused("The user declined the change. Nothing changed.");
       }
-      const now = planned(request.arguments ?? {});
+      const now = await planned(request.arguments ?? {});
       if (now.changes.length === 0) {
         return said("Nothing to change: the settings are already so.");
       }
-      asked = { next: now.next, changes: now.changes, theme: now.theme, ground: now.ground, css: now.css };
-      if (JSON.stringify(now.changes) === JSON.stringify(question.changes)) break;
+      asked = now;
+      if (shownOf(now) === shownOf(question)) break;
     }
+    if (asked.next.harness !== undefined) return saveHarness(caller, asked.next.harness);
     const { undo, notSaved } = await take(asked.next);
     const kept = asked.changes.filter((change) => !notSaved.has(storedAs(change.field)));
     const lost = asked.changes.filter((change) => notSaved.has(storedAs(change.field)));
@@ -942,6 +1066,48 @@ async function change(
       `The user allowed the change, and only part of it was saved. ${made}. Not saved: ${unmade}, because ${reasonsOf(lost, notSaved)}. They can undo what was saved for a short while.`,
     );
   });
+}
+
+/** Writes a harness manifest the user allowed, and offers to take it back.
+    The answer tells the agent the file is off and whose step turning it on
+    is. */
+async function saveHarness(caller: string, checked: ManifestChecked): Promise<Answered> {
+  const previous = checked.previous;
+  try {
+    await core().manifestWrite(checked.file, checked.text, checked.hash, previous?.hash ?? null);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return refused(`The user allowed it, but it could not be written: ${sentenceOf(reason)}`);
+  }
+  if (manifests.list !== null) void readManifests();
+  const changes: Change[] = [
+    {
+      field: "harness",
+      label: "Harness",
+      from: previous === null ? "none" : `${checked.file} as it was`,
+      to: checked.product,
+    },
+  ];
+  offerUndo(
+    { caller, changes, did: `${previous === null ? "added" : "changed"} the harness ${checked.product}` },
+    () => {
+      void core()
+        .manifestUndo(checked.file, checked.hash, previous?.text ?? null)
+        .catch(() => {})
+        .finally(() => {
+          if (manifests.list !== null) void readManifests();
+        });
+    },
+  );
+  const step =
+    "Turning it on is the user's own step in Settings, under Setup, and Chord offers it after its next start. Do not ask to turn it on through a tool.";
+  if (previous === null) {
+    return said(`The user allowed it. ${checked.path} is written, and off. ${step} They can take it back for a short while.`);
+  }
+  const off = previous.on
+    ? "It is off until the user turns it on again; Chord runs it as it was until its next start."
+    : "It stays off.";
+  return said(`The user allowed it. ${checked.path} is changed. ${off} ${step} They can put back the file as it was for a short while.`);
 }
 
 /** The setting of the file a line of a change is kept in. */

@@ -212,7 +212,24 @@ projects, in the order they had and under the names they had, with nothing
 running behind them. Their time and their dot are the ones they had: a quit and a start change neither. The session that was on screen
 starts at once, through the harness's resume command, and each of the others
 starts when it is selected, so bringing a project forward starts none. With
-no session on screen at the quit, none is put there. A session closed by hand
+no session on screen at the quit, none is put there.
+
+A session on this machine that was running when the app quit or stopped
+unexpectedly starts again by itself as the app starts, as Resume would,
+wherever it is: the one on screen first, then the others a few at a time.
+One never prompted has nothing to resume and waits to be selected. A
+conversation says in its thread, under what it said before, that it was
+stopped for the restart, or for the update when the app came back on a
+newer version, with the version. A turn the
+quit cut short ends where it stood, its last steps stopped rather than
+failed, and its row says Stopped for the restart, or for the update, until
+it is opened. A terminal session starts again in its terminal, its row
+saying the same when its turn was cut. Shells are not started again. A row
+that came back from an earlier start and was never started since stays as
+it was, starting when it is selected. Sessions on another machine run on
+there through the restart and are taken up again; see
+[remote](../remote.md). Reloading the window starts nothing again: what
+the app still runs is taken up where it is. A session closed by hand
 before the quit stays closed, and a session whose project did not open
 again is left out. A session another session started comes back under its
 starter, where it stood among the others, with the starter folded or
@@ -1067,7 +1084,34 @@ once at most. More stays open where it was until it is pressed again. A
 line under the choices says what the one in focus or under the pointer
 does. A question docks the same way with its options, answered by
 picking one where one is all it takes, with room for the user's own words
-where it takes them; a secret answer is typed hidden. A question is
+where it takes them; a secret answer is typed hidden. A question that may
+be left blank says Optional after its words, and Send is offered once every
+question not so marked is answered; until then Send says which are left.
+A question left blank shows as Left blank in the conversation. A lone
+question that may be left blank is answered with Send rather than by its
+pick, and its one pick is taken back by picking it again. A form an MCP
+server asks a Codex session to fill in docks as a question with one part
+per field, each saying which server asks, and the first what for: text and
+numbers are typed, yes or no and a list of values are picked. A part says
+what its field takes where the form sets it: a number's range, how long
+text may be, how many picks, or a format such as a date or an email
+address. A field's chip shows its title cut to 28 characters, and the
+question reads it whole. An answer the form does not take, such as a word
+where it wants a number, or text that is plainly not the date asked for,
+shows why under the question, which stays open. Skip declines the form. A form
+of a kind the dock cannot show is declined with a note in the conversation
+that says so. An MCP server that asks a Codex session's user to open a page
+docks with its words, the address whole and the host it goes to: Open page
+opens it in the browser and lets the server go on, and Skip turns it down.
+A message the user sends meanwhile leaves the page unopened and goes into
+the turn.
+A Codex MCP server that needs signing in again says so in a note with a
+Sign in button, which opens the server's sign-in page in the browser; the
+note then says it is signing in, and once that ends, that it is done or
+why it failed, with Try again. A session on another machine has no button,
+since the sign-in page would answer there: the note gives the command to
+run in a terminal on that machine, such as `codex mcp login linear`, the
+name quoted where a shell needs it. A question is
 answered by its picks or by the user's own words, never both: typing
 unpicks its options, and picking one empties the field. What the user
 picked and typed for a question stays as they left it for as long as the
@@ -1446,6 +1490,49 @@ it comes again. Where going back fails, the composer says why, the thread
 is whole again, the words leave the composer where they stand unchanged,
 and a message sent meanwhile is not sent.
 
+A session at rest can also be forked, as [sessions in
+Chord](../integrated.md#forking) describes, where its harness forks: Fork
+in the row's menu, after Reopen in a terminal, and Fork this conversation
+in the palette for the session on screen, with its harness named beside
+it, fork from the end; Fork from
+here, shown before Go back to here on each of the user's messages but the
+first, and A new session from here, the second of the choices for a
+marked message, keyed 2, fork from before the message. Antigravity CLI
+forks only from the end, so it offers neither of the last two. While a
+turn runs or anything else keeps the session from being at rest, Fork in
+the menu is greyed and says why under it, such as Once the turn ends, and
+the palette and the messages offer none. In a conversation that holds no
+message of the user's yet, Fork is greyed the same way, with Once
+something is said. A session in a terminal shows Fork greyed with its
+harness's own command under it, as Type /fork in its terminal, since
+Chord forks only the sessions it runs.
+
+The fork opens at once as a new row at the top of the project, selected,
+under the original's name with a small fork glyph before it, whose tooltip
+says what it was forked from. Its thread shows the conversation it goes on
+from, as far as the point forked, with a line there: `Forking from the end
+of` the original's name, or `Forking from before` the message, while the
+composer is dimmed and says Forking…. Once it is ready the line reads
+`Forked from` the original's name, or `Forked before` the message, with
+the time and Go to the original, and the composer takes messages. A fork
+from before a message has that message in its composer to edit, as going
+back leaves it, and the files are left as they are. The original's thread
+gains `Forked here` and the time at the point forked, with Go to the fork.
+The harness keeps nothing of the fork until something is said in it, so
+until then the messages it goes on from offer neither Go back to here nor
+Fork from here, and the fork offers no Fork of its own; from then they are
+the fork's own. A fork still open with nothing said in it comes back after
+a restart as the same fork, its thread showing what it goes on from as far
+as the point forked, as [forking](../integrated.md#forking) describes.
+Where it cannot be forked again it goes on as a fresh conversation, no
+longer a fork, its thread opening with This fork could not be made again,
+why, and It goes on as a fresh conversation. Both lines come back after a
+restart once something was said in the fork; a fork closed before that
+leaves no line in the original. Where the fork fails, no row is left: the
+original comes back on screen with a notice above its composer saying
+Could not fork, why, and that the conversation is as it was, with Try
+again and Dismiss.
+
 The row's id is the conversation's id as the harness says it once ready, so
 the agent's own tools find the row. Its state, working, asking or idle,
 comes from the session's events, never from the hooks or from output; the
@@ -1595,6 +1682,157 @@ sees the drag: the window takes it and reports paths with a position, and
 the terminal under a drag shows an accent inset while it lasts. Dropped on
 an in-Chord session, an image goes with the next message and any other
 file is its path in the text.
+
+## Secrets
+
+A session can hold secrets, each a value under an environment variable's
+name, such as `DB_PASSWORD`. Only the agent asks for one, with Chord's
+`secret_ask` tool, giving the name and a line saying why. The window shows
+a card in the session's dock, or over the window when the session is a
+terminal or not on screen: the agent's reason, the name, a password field
+with Show, what Chord does with the value, and Give it and Don't give it.
+Give it needs at least four characters. The value goes to the core that
+runs the session and the field is cleared; the window keeps only names. The
+agent's answer is that the name is held, never the value. Don't give it
+tells the agent the user declined and not to ask again unless asked. An ask
+for a name the session already holds shows no card and tells the agent the
+held value was reused. The card has no countdown. An ask nobody answers
+ends after ten minutes, and the agent is told it timed out and to say it
+can ask again when the user is ready; a value typed after that is not kept.
+
+The agent uses a secret with `secret_run`, which takes a command and the
+names it needs. Chord shows no card of its own for a run. The harness asks
+before each run as its permission rules say for Chord's `secret_run` tool,
+which can differ from its rules for its own shell commands: in Claude Code,
+`mcp__chord__secret_run` or `mcp__chord__*` among the allowed tools means
+runs are never asked while Bash still is. In a mode that asks for nothing,
+nobody is asked (see [hooks](../hooks.md)). That ask is the harness's, in
+front of its own tool call: a process under the session's harness can call
+Chord's channel itself, without being asked. The core runs the command through the
+user's shell in the session's folder, with the user's login environment, no
+input, and a timeout of two minutes unless the call asks for up to ten. The
+command runs outside any sandbox the harness keeps its own shell commands
+in, such as Codex's sandbox or Claude Code's sandboxed shell: it has the
+user's files, network and login environment. Once a session holds a secret,
+a call that names it gives the agent a shell without that sandbox. A secret
+reaches the command in one of three ways the call names:
+
+- in its environment, as a variable of the secret's name, for that command
+  only;
+- on its standard input, the value exactly with no line break, as `gh
+  secret set`, `docker login --password-stdin` and similar commands read
+  it;
+- through SSH's password prompt. The command's environment points
+  `SSH_ASKPASS`, `SUDO_ASKPASS` and `GIT_ASKPASS` at a small helper and
+  sets `SSH_ASKPASS_REQUIRE` to `force`, so `ssh`, `scp`, `git` over SSH
+  and `sudo -A` ask the helper. The helper fetches the value from the core
+  over a socket in a private folder of that run, showing a token made for
+  that run, which the command's environment holds. The core answers only a
+  process under the run's own shell, pinned as the channel's callers are,
+  that writes its question within five seconds, only a prompt that asks
+  for a password or a passphrase, and only once: every ask after the value was given is
+  refused. A question about an unknown host key is refused rather than
+  answered with the password, so ssh refuses a host that is not yet in
+  `known_hosts`; connect to it once in a terminal first. The value is not
+  in the command's environment, and a process outside the run gets nothing
+  even with the socket and the token. A process the command itself starts
+  can fetch the value before ssh does. This way works on macOS and Linux.
+
+The call's answer is what the command wrote to its standard output, then
+what it wrote to its standard error, the last 64 KB of it, with its exit
+code and how many times a value was hidden. Before it goes back, every
+value the session holds is replaced by `[NAME]` wherever it appears, each
+stream on its own before the two are joined. The forms hidden are the value
+as it is; its base64, standard and URL-safe, encoded on its own or within a
+longer encoded text; percent-encoded, with upper or lower case hex and a
+space as `%20` or `+`; JSON-escaped, with characters past ASCII as they are
+or as `\uXXXX` escapes; and hex in either case. Other forms are not
+hidden: the value in UTF-16, broken up by colour codes or other text,
+compressed or encrypted. A name the session does not hold is refused.
+
+When the command's shell ends, whatever it left running in its process
+group is ended with it, so nothing outlives the run with the value. A
+process that leaves the group, as one that calls `setsid` or turns itself
+into a daemon does, is not reached and keeps what it was given. On Windows,
+what a command starts in the background is not ended when its shell ends.
+
+That leaves open what the user should know. Any later command in the
+session can use the secret; where the harness does not ask before a run,
+the user sees it only afterwards, as a step in the thread. Hiding the value in output does not stop a
+command that transforms it, writes it to a file the agent later reads, or
+sends it elsewhere. While a command runs with a secret in its environment,
+other processes of the same user can read that environment.
+
+Secret calls do not go through the request log the other tools write to,
+which any process of the user can write. Each core listens on a channel of
+its own, a socket in a private folder on macOS and Linux and a named pipe
+open to the user alone on Windows, and the agent's tool server reaches the
+core that started its harness there. The tool server uses a channel only
+where the process listening on it is the one the channel is named for. The
+core asks the operating system which process called, and works out the
+session as it takes the connection, before it reads any of the call: the
+session whose harness that process descends from, while that harness is
+still running as the core's own process, so a harness's process id given to
+another process after the harness ended names no session. From the moment
+the core takes the connection it pins the calling process, so that a pid
+that has come to name another process by then is refused: by the pid
+version in the caller's audit token on macOS, a pidfd on Linux (the
+process's start time on kernels before 6.5), and a handle to the process on
+Windows. Only Linux 6.5 and later record the process when it connects. On
+macOS, on Windows and on older Linux, a process that connects and ends
+before the core takes the connection leaves a moment in which another
+process could be given its pid; a process of the user able to stop the core
+could try to win that race. The call must be written whole within five
+seconds, and it cannot name another session. So the agent of another session, a session
+an agent started, and any other process of the user can neither ask for
+nor use a session's secrets directly, nor put a card in front of the user.
+A secret call written to the request log is refused.
+
+That is isolation against calling the secrets, not against an agent being
+driven or a file it runs being changed. Any process under the session's
+own harness acts for that session: a command its agent runs, and anything
+the harness runs on its own, such as Claude Code hooks, a repository's git
+hooks or `direnv`, so a process that can write those files can get code
+under another session's harness. The request log still takes a message
+from any process holding a session's token, and tokens are in
+`~/.chord/sessions.json`, so a process of the user can type into a session
+an agent started, as its parent would, and ask that agent to use its
+secrets. A process that can debug or inject code into the harness or the
+core can do whatever they can, and the machine's administrator can read any
+process's memory. On another machine, a process of the user that reaches
+the daemon's own socket can drive the sessions there as the window does;
+that includes testing guesses of a value against a session's secrets, as
+the composer's check does, as often as it likes.
+
+The value is never written to disk: not to the request log, not to an
+answer, the session store, a synced record or a carried conversation. The
+core keeps it in memory it clears when the value is dropped. That covers
+the store, not every copy on the way: the value passes through the window,
+the message that carries it to a core on another machine, and the
+command's environment, and those copies are not cleared. Values are not
+locked in memory, so the system may write them to swap or a crash dump. A value the user pastes or types into the composer of a
+session that holds it is swapped for `{{secret:NAME}}` before it is sent,
+and a line under the draft says so; the placeholder is drawn as a lock with
+the name, and the agent reads it as a secret the session holds. The core
+checks every message before it goes. What is typed while it checks stays in
+the field as the next message. Where the check is not answered within five
+seconds, or fails, the message is not sent, stays in the field, and a line
+under it says so. Only a core on another machine too old to know secrets
+lets a message go unchecked, and only to a session the window knows holds
+none.
+
+A secret lasts until the user forgets it, the session ends, or Chord quits.
+A session's process ending drops its secrets after half a minute unless the
+session comes back under the same token in that time, as it does when it is
+reopened in a terminal or goes back. The row shows a lock while the session
+holds a secret, titled with the names. Secrets in the row's menu opens a
+list of Forget NAME, and the palette offers Forget NAME for the current
+session. Forgetting drops the value, stops a command running with it,
+closes an open card for that name, and marks the thread with the time. A
+fork, a session another session started and a conversation carried to
+another machine hold no secrets; their agent asks again. A session on
+another machine holds its secrets in the memory of the core there, and its
+card says the value is sent there.
 
 ## Notes
 
@@ -1797,7 +2035,8 @@ and for at most 100 conversations. Codex takes no slash commands here, so
 its briefing goes with whatever is sent first. A
 terminal session is given it as its first prompt,
 told to wait for the user when nothing else goes with it. Where the
-harness's command runs through the Windows command interpreter, a first
+harness's command runs through the Windows command interpreter, as a
+script other than an npm shim does, a first
 prompt too long or with characters it would read as its own goes in a
 file of the session's own, readable by the user alone, and the agent is
 told to read it.
@@ -1905,9 +2144,11 @@ whether the user set it or the harness did in its own terminal, who runs
 it, a budget of tokens where the harness keeps one, which is the most it
 may spend in all, the tokens and time spent on it, the last check that
 found it not met with why and when, the tries in a row it has had, and
-whether it is paused. Each time a goal is set it is a new setting of it,
-with nothing spent, no tries and no check, even with the same objective.
-Its budget can be changed without setting it again: what was spent, the
+whether it is paused; and for a goal Chord's judge runs, the model and
+harness that ran its latest check. Each time a goal is set it is a new
+setting of it, with nothing spent, no tries and no check, even with the
+same objective. Its budget can be changed without setting it again: what
+was spent, the
 tries and the last check are kept, a budget at or below what was spent is
 refused, and a goal whose budget was spent is active again under the
 larger one.
@@ -2283,7 +2524,9 @@ goal is not simply at work, a word for where it stands:
 Stuck, stopped and a spent budget draw the line's box in the warm colour.
 A click on the line opens it upward, the composer staying where it is: the
 objective whole; who checks it, Chord after each turn where its judge runs
-the goal and otherwise the harness in the words its description gives;
+the goal, with the model and harness its latest check ran on, as "with
+Haiku through Claude Code", and otherwise the harness in the words its
+description gives;
 what was spent, or for a goal with a budget a meter of it and the time
 spent; the last check that found it not met, with why and when,
 until the goal is met; the tries in a row of five since the user's last
@@ -2301,13 +2544,32 @@ Goal resumed, Goal met and Budget spent with what was spent, Budget raised
 or Budget lowered with what was spent of the new budget, or "no limit",
 Stuck, Goal
 stopped after 5 tries, and Goal cleared, each where the conversation
-stood then. The checks made in one turn fold into one quiet line at that
-turn's end, such as "3 goal checks · not yet", which opens on each check's
-time and reason; a met check ends it with "met" in green. Where Chord's
-judge runs the goal the line says "Goal check" and how many of the five
-tries in a row it has asked the agent to go on. These lines are the
-window's own: a window that opens later shows the goal as it stands, not
-how it got there.
+stood then. These lines are the window's own: a window that opens later
+shows the goal as it stands, not how it got there.
+
+The checks made after one turn fold into one quiet line at that turn's
+end, such as "3 goal checks · not yet", which opens on each check's time
+and reason; a met check ends it with "met" in green. Where Chord's judge
+runs the goal the line says "Goal check" and how many of the five tries
+in a row it has asked the agent to go on, and opened, after each check,
+what the line Chord sent asked, such as "Chord sent: Keep working towards
+the goal: …", with More showing the whole line as the thread draws a
+message. A goal Codex runs itself has no check line: its Goal met line
+says it.
+
+The store keeps the checks of each conversation's goals, those of a goal
+since set again or cleared too: when each was made, whether it found the
+goal met or why not, who ran the goal then, the tries in a row once work
+went on after it, the text the turn it judged ended with, and the line
+Chord sent after it, whose words are kept for the latest five. It keeps
+the latest forty, fewer where their words come to more than 16 KB, and
+lets them go two weeks after the latest of them once the goal is no
+longer at work. So the check lines come back after a restart and show in
+every window. Each is drawn in the turn it judged: the one before the
+turn Chord's line started, else the one that ended with the text it
+judged, and only where neither is in the thread, the last turn to end
+before it, by time. A core that keeps no checks has those made while the
+window runs drawn where the thread stood as they were made.
 
 A row whose goal is met says Goal met, in green, on its second line in
 place of the agent's note until the session is read. One whose goal
@@ -2575,9 +2837,14 @@ added. A worktree Chord makes for a session gets them too, as
 
 While the machine's Sessions switch is on, a session in a project switched
 on for sync uploads its conversation when its harness provides an export.
-Claude Code provides one. The upload follows each turn and checks again
-every three minutes during a running turn. A partial final JSONL line waits
-for a later check. Exporting runs in the core without asking the agent.
+Claude Code, Codex and Antigravity CLI provide one. An Antigravity CLI
+conversation is its database, sent as a closed copy made from one read of
+it, and the files the CLI keeps beside it, which leave out links and names
+another system cannot hold. Its saved settings, its notes and the
+conversations of any subagent it started are not sent. The upload follows
+each turn and checks again every three minutes during a running turn. A
+partial final JSONL line waits for a later check. Exporting runs in the
+core without asking the agent.
 
 Only the conversation's own files are read. Reads stop at recorded file
 bounds, and symbolic links below the account root are refused. Appends
@@ -2607,15 +2874,32 @@ bound.
 A session that ran on another machine, in a project switched on for sync,
 shows in its project under On other machines. Selecting it shows its card:
 the machine, the agent and its account, when it last ran, its notes and how
-its work stands there. Claude Code is the agent whose sessions can be
-continued today. For any other the card says it cannot carry the
+its work stands there. Sessions of Claude Code, Codex and Antigravity CLI
+can be continued. For any other the card says it cannot carry the
 conversation and offers to go on from its notes instead.
+
+Antigravity CLI keeps a conversation bound to the folder it was started
+in, and runs its commands there wherever it is resumed. So its session is
+continued here only when the folder it would go on in here is that same
+folder, by its absolute path, links resolved: the same project folder on
+both machines. Otherwise the card says the same as for an agent that
+cannot carry a conversation, names the two folders in its tip, and offers
+to go on from its notes.
+
+The card also stops Continue here while Antigravity CLI runs on this
+machine, its sessions in Chord included, and while this machine has a copy
+of the conversation that Antigravity CLI did not close or that has gone
+its own way. Once the conversation is fetched, and before the work is
+taken in, continuing stops when this machine has a copy as new as the
+carried one or newer. Placing checks all of this again, and when it
+refuses, continuing stops there and the work laid is undone. Antigravity
+CLI takes the placed conversation into its own list the next time it
+starts here.
 
 The card checks, before anything moves, and shows each check as a line:
 
-- whether the agent is installed here and its account is here. These are
-  the only checks that stop Continue here, and each offers its way out:
-  installing the agent or adding the account;
+- whether the agent is installed here and its account is here. Each
+  offers its way out: installing the agent or adding the account;
 - whether the session is running on the other machine now, was cut off
   mid-turn, or has work there newer than what reached the account. Each is
   a warning above the button, which then reads Continue anyway, with Tell
@@ -2627,7 +2911,31 @@ The card checks, before anything moves, and shows each check as a line:
   `chord/kept/<branch>-<machine>-<time>`, before anything is laid in, and
   stay there;
 - what the work snapshot left out, by name, and a version of Chord or a
-  system that differs from the one it ran on.
+  system that differs from the one it ran on;
+- what placing the conversation here costs, which the agent can only say
+  once the conversation came. When it costs something, Continue here stops
+  after fetching the conversation, with nothing done, and the card then
+  shows it as a warning, or as a refusal when it cannot be placed. A Codex
+  conversation in which a message was taken back on the other machine,
+  continued on a machine where Codex already keeps it, is one: Codex here
+  deletes its copy and reads the conversation again, so what it kept for it
+  here, such as its name, pins and logs, is lost, even if continuing is
+  undone, and it lists only the turns since the message taken back. The
+  same goes, without the last part, for a conversation whose file Codex
+  here no longer finds. Codex will not delete its copy while another
+  conversation forks from it, and continuing then stops with nothing
+  changed.
+
+A check that fails stops Continue here when the agent is not installed
+here, cannot carry the conversation here, or its account is not here; when
+the agent says a conversation of that version cannot be placed here, or
+that something on this machine stops it taking the conversation or what
+placing it here costs; when the conversation has not reached the account
+or the project is not open here; when the checkout is busy, with a session
+here in a turn in it or git in the middle of something; when there is no
+commit to go on from; and when what Chord keeps of runs left waiting
+cannot be read. Every other check is a warning or a line for your
+information.
 
 Continue here runs the steps in turn, each shown with its state: fetching
 the conversation, taking in the commits, laying the files, placing the

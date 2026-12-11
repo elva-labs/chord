@@ -13,12 +13,15 @@
 //!
 //! A question comes as a form, `elicitation/create`, whose schema is an
 //! object of flat properties. Each property is a question: a string with
-//! `oneOf` or `anyOf` choices of `const` and `title`, or with an `enum`;
-//! an array of such choices for more than one pick; a yes or no; or a
-//! string of the user's own words. A string property named after another
-//! with `_other` added is room for the user's own words beside that one's
-//! choices. A form of any other shape is not read, nor one that requires
-//! an answer, since the window cannot require one, nor one whose choices
+//! `oneOf` or `anyOf` choices of `const` and `title`, or with an `enum`; an
+//! array of such choices for more than one pick; a yes or no; or a string
+//! of the user's own words. A string property named after another with
+//! `_other` added is room for the user's own words beside that one's
+//! choices. A question none of whose properties the schema lists as
+//! required may be left blank, and is then left out of the answer; one that
+//! is listed must be answered. A question whose choice is listed offers its
+//! choices alone, and one whose room for own words alone is listed takes
+//! only words. A form of any other shape is not read, nor one whose choices
 //! for a question share a label, since the window answers by label.
 
 use std::cmp::Ordering;
@@ -153,10 +156,12 @@ enum Field {
     Words { key: String },
 }
 
-/// A form as it is answered.
+/// A form as it is answered: its questions, and the properties the
+/// answer must hold.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Form {
     fields: Vec<Field>,
+    required: Vec<String>,
 }
 
 /// The labels a yes or no question offers.
@@ -173,12 +178,15 @@ pub(super) fn form(params: &Value) -> Result<(Vec<Question>, Form), String> {
         (type_, Value::Object(properties)) if type_ == "object" => properties,
         _ => return Err("its form has no properties".into()),
     };
-    if schema["required"]
+    let required: Vec<String> = schema["required"]
         .as_array()
-        .is_some_and(|required| !required.is_empty())
-    {
-        return Err("its form requires an answer, which Chord cannot require".into());
-    }
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|key| properties.contains_key(*key))
+        .map(str::to_string)
+        .collect();
+    let listed = |key: &str| required.iter().any(|known| known == key);
     let mut keys: Vec<&String> = properties.keys().collect();
     keys.sort_by(|a, b| natural(a, b));
     let mut questions = vec![];
@@ -202,7 +210,23 @@ pub(super) fn form(params: &Value) -> Result<(Vec<Question>, Form), String> {
             .unwrap_or_else(|| key.to_string());
         let other = Some(format!("{key}{OTHER}"))
             .filter(|other| properties.get(other).is_some_and(|p| p["type"] == "string"));
-        let (field, options, many, own) = if chooses(property) {
+        let optional = !listed(key) && !other.as_deref().is_some_and(listed);
+        // The window sends picks or words, never both, so a form that
+        // requires both cannot be answered.
+        if listed(key) && other.as_deref().is_some_and(listed) && chooses(property) {
+            return Err(format!(
+                "the question {key:?} requires both a choice and words of the user's own"
+            ));
+        }
+        // A question whose choice is required takes no words of the user's
+        // own, and one whose own words alone are required takes only those.
+        let other = other.filter(|_| !listed(key));
+        let (field, options, many, own) = if let Some(words) = other
+            .as_ref()
+            .filter(|other| chooses(property) && listed(other))
+        {
+            (Field::Words { key: words.clone() }, vec![], false, true)
+        } else if chooses(property) {
             let many = property["type"] == "array";
             let choices = if many {
                 choices(&property["items"])
@@ -271,20 +295,26 @@ pub(super) fn form(params: &Value) -> Result<(Vec<Question>, Form), String> {
             multiple: many,
             secret: false,
             other: own,
+            optional,
         });
         fields.push(field);
     }
     if fields.is_empty() || fields.len() > QUESTIONS_KEEP {
         return Err("its form holds no questions, or too many".into());
     }
-    Ok((questions, Form { fields }))
+    Ok((questions, Form { fields, required }))
 }
 
 impl Form {
     /// The content that answers the form, each question's answer the
     /// labels picked or the user's own words as typed. A question left
-    /// unanswered, or answered only with blanks, is left out.
-    pub fn content(&self, questions: &[Question], answers: &[Vec<String>]) -> Value {
+    /// unanswered, or answered only with blanks, is left out, and is an
+    /// error where the form requires it.
+    pub fn content(
+        &self,
+        questions: &[Question],
+        answers: &[Vec<String>],
+    ) -> Result<Value, String> {
         let mut content = Map::new();
         for ((field, question), answer) in self.fields.iter().zip(questions).zip(answers) {
             let answer: Vec<&str> = answer
@@ -340,7 +370,13 @@ impl Form {
                 }
             }
         }
-        json!({ "action": "accept", "content": content })
+        for (field, question) in self.fields.iter().zip(questions) {
+            let (Field::Choices { key, .. } | Field::YesNo { key } | Field::Words { key }) = field;
+            if self.required.contains(key) && !content.contains_key(key) {
+                return Err(format!("{:?} has no answer", question.question));
+            }
+        }
+        Ok(json!({ "action": "accept", "content": content }))
     }
 }
 
@@ -550,11 +586,12 @@ mod tests {
         assert_eq!(labels, ["Red", "Blue"]);
         assert!(question.other && !question.multiple && !question.secret);
         assert_eq!(
-            form.content(&questions, &[vec!["Blue".into()]]),
+            form.content(&questions, &[vec!["Blue".into()]]).unwrap(),
             json!({"action": "accept", "content": {"q1": "2"}})
         );
         assert_eq!(
-            form.content(&questions, &[vec!["Green, please".into()]]),
+            form.content(&questions, &[vec!["Green, please".into()]])
+                .unwrap(),
             json!({"action": "accept", "content": {"q1_other": "Green, please"}})
         );
     }
@@ -592,7 +629,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            content,
+            content.unwrap(),
             json!({"action": "accept", "content": {"ok": false, "pick": ["x", "y"], "q1": "b", "q10": "a", "why": "Because"}})
         );
     }
@@ -621,10 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn a_form_that_requires_an_answer_or_offers_choices_that_read_alike_is_not_read() {
-        let mut required = agy_form();
-        required["requestedSchema"]["required"] = json!(["q1"]);
-        assert!(form(&required).is_err());
+    fn a_form_that_offers_choices_that_read_alike_is_not_read() {
         let alike = |a: String, b: String| {
             json!({"mode": "form", "requestedSchema": {"type": "object", "properties": {"q": {
                 "type": "string", "oneOf": [{"const": "1", "title": a}, {"const": "2", "title": b}]
@@ -637,14 +671,87 @@ mod tests {
     }
 
     #[test]
+    fn only_questions_the_form_does_not_require_may_be_left_blank() {
+        let params = json!({"mode": "form", "requestedSchema": {"type": "object",
+        "required": ["name", "ok", "unknown"],
+        "properties": {
+            "name": {"type": "string", "title": "Name"},
+            "ok": {"type": "boolean", "title": "OK?"},
+            "notes": {"type": "string", "title": "Notes"}
+        }}});
+        let (questions, form) = form(&params).unwrap();
+        let optional: Vec<(&str, bool)> = questions
+            .iter()
+            .map(|q| (q.question.as_str(), q.optional))
+            .collect();
+        assert_eq!(optional, [("Name", false), ("Notes", true), ("OK?", false)]);
+        assert_eq!(
+            form.content(&questions, &[vec!["Al".into()], vec![], vec!["Yes".into()]])
+                .unwrap(),
+            json!({"action": "accept", "content": {"name": "Al", "ok": true}})
+        );
+        let error = form
+            .content(&questions, &[vec![" ".into()], vec![], vec!["No".into()]])
+            .unwrap_err();
+        assert!(error.starts_with(r#""Name" has no answer"#), "{error}");
+    }
+
+    #[test]
+    fn a_question_whose_choice_is_required_offers_its_choices_alone() {
+        let mut required = agy_form();
+        required["requestedSchema"]["required"] = json!(["q1"]);
+        let (questions, form) = form(&required).unwrap();
+        assert!(!questions[0].optional && !questions[0].other);
+        assert_eq!(questions[0].options.len(), 2);
+        assert!(form
+            .content(&questions, &[vec![]])
+            .unwrap_err()
+            .contains("has no answer"));
+        assert_eq!(
+            form.content(&questions, &[vec!["Red".into()]]).unwrap(),
+            json!({"action": "accept", "content": {"q1": "1"}})
+        );
+        let (questions, _) = super::form(&agy_form()).unwrap();
+        assert!(questions[0].optional && questions[0].other);
+    }
+
+    #[test]
+    fn a_form_that_requires_both_a_choice_and_own_words_is_not_read() {
+        let mut both = agy_form();
+        both["requestedSchema"]["required"] = json!(["q1", "q1_other"]);
+        assert!(form(&both)
+            .unwrap_err()
+            .contains("requires both a choice and words"));
+    }
+
+    #[test]
+    fn a_question_whose_own_words_alone_are_required_takes_only_words() {
+        let mut required = agy_form();
+        required["requestedSchema"]["required"] = json!(["q1_other"]);
+        let (questions, form) = form(&required).unwrap();
+        let question = &questions[0];
+        assert!(!question.optional && question.other && question.options.is_empty());
+        assert_eq!(question.question, "Which color do you prefer?");
+        assert_eq!(
+            form.content(&questions, &[vec!["Green".into()]]).unwrap(),
+            json!({"action": "accept", "content": {"q1_other": "Green"}})
+        );
+        assert!(form
+            .content(&questions, &[vec![" ".into()]])
+            .unwrap_err()
+            .contains("has no answer"));
+    }
+
+    #[test]
     fn the_user_s_own_words_go_back_as_typed_and_blanks_are_left_out() {
         let (questions, form) = form(&agy_form()).unwrap();
         assert_eq!(
-            form.content(&questions, &[vec!["  Green\n".into(), " ".into()]]),
+            form.content(&questions, &[vec!["  Green\n".into(), " ".into()]])
+                .unwrap(),
             json!({"action": "accept", "content": {"q1_other": "  Green\n"}})
         );
         assert_eq!(
-            form.content(&questions, &[vec!["  ".into()]]),
+            form.content(&questions, &[vec!["  ".into()]]).unwrap(),
             json!({"action": "accept", "content": {}})
         );
     }

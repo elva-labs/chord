@@ -210,8 +210,10 @@ fn one(
     vars: &HashMap<String, String>,
     keychain: &(dyn Fn(&str) -> bool + Sync),
 ) -> Check {
-    let path = find(wanted.binary, vars);
     let harness = registry.adapter_for(wanted.id);
+    let path = find(wanted.binary, vars).filter(|_| {
+        harness.is_none_or(|harness| harness.source().is_none() || harness.detect(vars).is_some())
+    });
     let version = path.as_deref().and_then(|path| match harness {
         Some(harness) => harness.version(path, home, vars),
         None => version_of(path, home, vars),
@@ -277,9 +279,20 @@ pub(crate) fn version_of(
     home: &Path,
     vars: &HashMap<String, String>,
 ) -> Option<String> {
+    version_with(program, &["--version"], home, vars)
+}
+
+/// What `program` run with `args` prints, read for its version, or None
+/// when it fails or outlasts the deadline.
+pub(crate) fn version_with(
+    program: &Path,
+    args: &[&str],
+    home: &Path,
+    vars: &HashMap<String, String>,
+) -> Option<String> {
     let mut command = adapter::process(program, vars);
     adapter::prepare_process(&mut command, home, vars);
-    command.arg("--version").stdout(Stdio::piped());
+    command.args(args).stdout(Stdio::piped());
     let (status, text) = run_until(&mut command, DEADLINE)?;
     status.success().then(|| version_in(&text)).flatten()
 }
@@ -486,6 +499,29 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_manifest_program_that_prints_another_version_form_is_not_found() {
+        let home = Scratch::new("setup-other-home");
+        let bin = Scratch::new("setup-other-bin");
+        let manifest = crate::manifest::parse(crate::manifest::tests::GROK, "grok").unwrap();
+        let mut registry = adapter::Registry::default();
+        registry
+            .register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new("grok.toml", manifest),
+            ))
+            .unwrap();
+        program(&bin, "grok", "echo 1.1.7");
+        let checked = check_with(&registry, &home, &vars(&bin), true, &no_keychain);
+        let other = by_id(&checked, "grok");
+        assert_eq!((other.path.as_ref(), other.version.as_ref()), (None, None));
+        program(&bin, "grok", "echo 'grok 0.2.5 (abc1234) [stable]'");
+        let checked = check_with(&registry, &home, &vars(&bin), true, &no_keychain);
+        let found = by_id(&checked, "grok");
+        assert!(found.path.is_some());
+        assert_eq!(found.version.as_deref(), Some("0.2.5"));
     }
 
     #[cfg(unix)]

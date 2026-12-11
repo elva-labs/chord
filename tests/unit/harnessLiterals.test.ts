@@ -346,6 +346,7 @@ describe("harness-id literals in src/", () => {
     ]);
   });
 
+  // Parsing every file under src/ takes seconds while the whole suite runs at once.
   it("allows no harness-id literals outside the explicit allow-list", () => {
     const hitsByFile: Record<string, Hit[]> = {};
 
@@ -367,5 +368,5 @@ describe("harness-id literals in src/", () => {
     }
 
     expect(mismatches, "harness-id literal count mismatches in src/").toEqual([]);
-  });
+  }, 30_000);
 });

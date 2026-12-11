@@ -1,6 +1,8 @@
 //! The core's git acts on the project it is asked about when the environment
 //! names some other repository. Its own binary, so that setting the
 //! variables here reaches no other test.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::path::Path;
 use std::process::Command;
@@ -138,7 +140,7 @@ fn variables_naming_another_repository_do_not_misdirect_the_core() {
     let mut paths: Vec<_> = changed.iter().map(|change| change.path.as_str()).collect();
     paths.sort();
     assert_eq!(paths, ["found.txt", "project.txt"]);
-    assert!(!chord_core::git::diff(&project, "project.txt", None)
+    assert!(!chord_core::git::diff(&project, "project.txt")
         .unwrap()
         .lines
         .is_empty());
