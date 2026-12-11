@@ -251,7 +251,9 @@ changed there any more, adds its asks to every folder it still judges,
 unless its last verdict there was an approval or its work is merged, so
 moving the work to another folder does not start its rounds again. It
 waits for the user as a whole once every folder it holds in has reached
-its limit. The `gates` tool and the window say which folder waits.
+its limit. The `gates` tool and the window say which folder waits, and
+the `gates` tool names how many times each gate asked for changes of the
+rounds the run allows it, "asked for changes 2 of 5 times".
 
 Rounds bound one review, not the run. They count from the last time the
 gate let the work through, on the plan or in a folder: an approval there,
@@ -527,9 +529,10 @@ offers Another round before it, which allows a round at once and sends the
 lead "I allowed Reviewer another round on the change." as from the user,
 after its turn where it is at work. A gate that holds after asking for
 changes, short of its limit, says under its row the round it is in of its
-rounds, "Round 3 of 5". While the allowed round is read the line says so, the gate's row says "Round 4, allowed by you after it asked
-for changes 3 times", then "Approved in a 4th round you allowed", and its
-record notes when the latest round that counts was allowed. A gate whose
+rounds, "Round 3 of 5". While the allowed round is read the line says so,
+the gate's row says "Round 4, allowed by you after it asked for changes 3
+times", then "Approved in a 4th round you allowed", and its record notes
+when the latest round that counts was allowed. A gate whose
 waiver was for an earlier plan or change reads as its verdicts have it,
 Waiting or Out of date, says under it that it was waived for an earlier
 one, offers Waive again, and its record says the same. A kept gate reads

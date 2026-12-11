@@ -2865,7 +2865,7 @@ pub fn verdict_tool() -> Value {
 pub fn gates_tool() -> Value {
     json!({
         "name": "gates",
-        "description": "Reads the team's run you are in: the plan, its version and hash, the hash of the change in each folder the work is in with the commit it is counted from, and each gate's agent, when it holds, and whether it waits, approved, is kept by the lead, out of date, waived or not needed, with the last verdict's findings and follow-ups, and for an approval out of date, the diff from the tree it approved to the tree now. While a gate on the plan waits, building is held; while any gate waits, handing over is held: no push and no pull request. A gate that asked for changes as many times as its rounds since it last let the work through, on the plan or in one folder, waits for the user there, who may allow it another round or waive it; once it lets the work through there, its rounds there start over; ask for a round by starting its agent again, which Chord puts to the user. A waiver covers the plan and the change in each folder as they were when the user gave it: once either moves on, the gate stands as its verdicts have it and holds again until approved or waived again. A change is the lines taken out and put in since the commit the work counts from, in the folder's files as they are, committed or not, so a rebase that puts the same lines on a newer base keeps an approval. The hash counts from that commit, so after a rebase the same change can have a new hash, and a verdict on the hash read before it is refused: read it again. Only commits go out, so a push or a pull request is held while an approved change is not all committed. Paths are measured from the run's folder.",
+        "description": "Reads the team's run you are in: the plan, its version and hash, the hash of the change in each folder the work is in with the commit it is counted from, and each gate's agent, when it holds, how many times it asked for changes of the rounds the run allows it, and whether it waits, approved, is kept by the lead, out of date, waived or not needed, with the last verdict's findings and follow-ups, and for an approval out of date, the diff from the tree it approved to the tree now. While a gate on the plan waits, building is held; while any gate waits, handing over is held: no push and no pull request. A gate that asked for changes as many times as its rounds since it last let the work through, on the plan or in one folder, waits for the user there, who may allow it another round or waive it; once it lets the work through there, its rounds there start over; ask for a round by starting its agent again, which Chord puts to the user. A waiver covers the plan and the change in each folder as they were when the user gave it: once either moves on, the gate stands as its verdicts have it and holds again until approved or waived again. A change is the lines taken out and put in since the commit the work counts from, in the folder's files as they are, committed or not, so a rebase that puts the same lines on a newer base keeps an approval. The hash counts from that commit, so after a rebase the same change can have a new hash, and a verdict on the hash read before it is refused: read it again. Only commits go out, so a push or a pull request is held while an approved change is not all committed. Paths are measured from the run's folder.",
         "inputSchema": { "type": "object", "properties": {} }
     })
 }
@@ -3253,12 +3253,34 @@ fn gate_line(gate: &crate::run::GateState) -> String {
         None => String::new(),
     };
     format!(
-        "#{} {}, {}{on} · {} · {}",
+        "#{} {}, {}{on} · {} · {} · {}",
         gate.gate.id,
         gate.gate.who,
         gate.gate.when.words(),
         gate.standing.words(),
+        asks_line(gate),
         gate.reason
+    )
+}
+
+/// How many times a gate asked for changes against what the run allows
+/// it: its rounds, fixed when the run began or the gate was added, and
+/// the rounds the user allowed past them.
+fn asks_line(gate: &crate::run::GateState) -> String {
+    let rounds = gate.gate.rounds;
+    let limit = rounds + gate.allowed;
+    let plural = |n: u32| if n == 1 { "" } else { "s" };
+    let allowed = match gate.allowed {
+        0 => String::new(),
+        n => format!(
+            ", its {rounds} round{} and {n} the user allowed",
+            plural(rounds)
+        ),
+    };
+    format!(
+        "asked for changes {} of {limit} time{}{allowed}",
+        gate.asks,
+        plural(limit)
     )
 }
 
@@ -6265,6 +6287,15 @@ mod tests {
     /// A home with a Ship with checks run led by `lead`, begun in a
     /// repository of its own, with a reviewer and a developer in it.
     fn in_a_run(name: &str) -> (Scratch, Scratch) {
+        let team = crate::team::shipped()
+            .into_iter()
+            .find(|team| team.name == crate::team::SHIP_WITH_CHECKS)
+            .unwrap();
+        in_a_run_of(name, &team)
+    }
+
+    /// A home with a run of `team` led by `lead`, as [`in_a_run`] makes.
+    fn in_a_run_of(name: &str, team: &crate::team::Team) -> (Scratch, Scratch) {
         let home = home(name);
         let folder = Scratch::new(&format!("mcp-{name}-folder"));
         std::fs::write(folder.join("README.md"), "A folder.\n").unwrap();
@@ -6287,11 +6318,7 @@ mod tests {
                 .output()
                 .expect("git should be installed");
         }
-        let team = crate::team::shipped()
-            .into_iter()
-            .find(|team| team.name == crate::team::SHIP_WITH_CHECKS)
-            .unwrap();
-        crate::run::test_begin(&home, "lead", &team, &folder).unwrap();
+        crate::run::test_begin(&home, "lead", team, &folder).unwrap();
         crate::run::join(
             &home,
             "lead",
@@ -6545,6 +6572,79 @@ mod tests {
                 "{named}: {given}"
             );
         }
+    }
+
+    #[test]
+    fn the_gates_tool_names_each_gates_rounds_from_the_run() {
+        let mut team = crate::team::shipped()
+            .into_iter()
+            .find(|team| team.name == crate::team::SHIP_WITH_CHECKS)
+            .unwrap();
+        team.rounds = Some(json!(5));
+        let security = team
+            .gates
+            .iter_mut()
+            .find(|gate| gate.who == "Security reviewer" && gate.when == crate::team::When::Plan)
+            .unwrap();
+        security.rounds = Some(json!(1));
+        let (home, _folder) = in_a_run_of("run-gate-rounds", &team);
+        let line_of = |text: &str, who: &str| {
+            text.lines()
+                .find(|line| line.starts_with('#') && line.contains(who))
+                .unwrap_or_else(|| panic!("{text}"))
+                .to_string()
+        };
+
+        let read = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            line_of(&read, "Security reviewer, before building")
+                .contains(" · asked for changes 0 of 1 time · "),
+            "{read}"
+        );
+        assert!(
+            line_of(&read, "Cloud architect").contains(" · asked for changes 0 of 5 times · "),
+            "{read}"
+        );
+
+        called(
+            &home,
+            "lead",
+            "plan",
+            json!({ "text": "Add a page.", "paths": ["src/page.rs"] }),
+        );
+        let asked = called(
+            &home,
+            "sec",
+            "verdict",
+            json!({ "on": "plan", "plan": 1, "approved": false, "findings": "Not yet." }),
+        );
+        assert_ne!(asked["isError"], true, "{asked}");
+
+        let read = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            line_of(&read, "Security reviewer, before building")
+                .contains(" · asked for changes 1 of 1 time · "),
+            "{read}"
+        );
+
+        let seen = crate::run::state(&home, "lead").unwrap().unwrap().seen();
+        let gate = crate::run::state(&home, "lead")
+            .unwrap()
+            .unwrap()
+            .gates
+            .iter()
+            .find(|gate| gate.gate.who == "Security reviewer" && gate.at_limit)
+            .unwrap()
+            .gate
+            .id;
+        crate::run::allow_round(&home, "lead", gate, &seen).unwrap();
+        let read = text_of(&called(&home, "lead", "gates", json!({}))).to_string();
+        assert!(
+            line_of(&read, "Security reviewer, before building").contains(
+                " · asked for changes 1 of 2 times, its 1 round and 1 the user allowed · "
+            ),
+            "{read}"
+        );
     }
 
     #[test]
@@ -6858,7 +6958,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("Security reviewer, before handing over · Approved, kept by the lead · the lead kept Security reviewer's approval of the change: Did the follow-up the review named."),
+            text.contains("Security reviewer, before handing over · Approved, kept by the lead · asked for changes 0 of 3 times · the lead kept Security reviewer's approval of the change: Did the follow-up the review named."),
             "{text}"
         );
         assert!(text.contains("\n    Kept for the change "), "{text}");

@@ -5566,6 +5566,35 @@ fn a_run_takes_each_gates_rounds_from_its_team_as_it_began() {
 }
 
 #[test]
+fn a_team_changed_mid_run_leaves_the_runs_rounds() {
+    let mut ship = team(SHIP_WITH_CHECKS);
+    ship.rounds = Some(serde_json::json!(5));
+    let (home, _dir) = started_with("changed-rounds", &ship, &[]);
+    // The user sets the team to 9 rounds, and its last gate to 2, in the
+    // settings while the run goes on.
+    let mut changed = ship.clone();
+    changed.rounds = Some(serde_json::json!(9));
+    changed.gates[3].rounds = Some(serde_json::json!(2));
+    let path = crate::settings::settings_path(home.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({ "teams": [crate::team::for_file(&changed)] }).to_string(),
+    )
+    .unwrap();
+    let added = test_gate_add(home.path(), "lead", "Tester", When::Change, None).unwrap();
+    assert_eq!(added.rounds, 5, "a gate the lead adds takes the run's team");
+    let rounds: Vec<u32> = state(home.path(), "lead")
+        .unwrap()
+        .unwrap()
+        .gates
+        .iter()
+        .map(|gate| gate.gate.rounds)
+        .collect();
+    assert_eq!(rounds, [5, 5, 5, 5, 5]);
+}
+
+#[test]
 fn a_gate_of_one_round_waits_for_the_user_after_one_ask_and_says_once() {
     let mut quick = team(QUICK_FIX);
     quick.gates[0].rounds = Some(serde_json::json!(1));

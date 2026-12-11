@@ -529,13 +529,13 @@ fn rounds_problems(team: &Team) -> Vec<String> {
     let mut problems = Vec::new();
     if team.rounds.is_some() && rounds_in(&team.rounds).is_none() {
         problems.push(format!(
-            "{name} gives its gates between 1 and {MOST_ROUNDS} rounds"
+            "approvals in {name} wait for you after 1 to {MOST_ROUNDS} rounds"
         ));
     }
     for gate in &team.gates {
         if gate.rounds.is_some() && rounds_in(&gate.rounds).is_none() {
             problems.push(format!(
-                "the gate of {} in {name} has between 1 and {MOST_ROUNDS} rounds",
+                "{}'s approval in {name} waits for you after 1 to {MOST_ROUNDS} rounds",
                 gate.who.trim()
             ));
         }
@@ -1576,7 +1576,7 @@ mod tests {
         // Read as an incoming change: rounds of 0 are refused.
         assert_eq!(
             test_read(&json!([entry])).unwrap_err(),
-            "the gate of Reviewer in Earlier has between 1 and 10 rounds"
+            "Reviewer's approval in Earlier waits for you after 1 to 10 rounds"
         );
         // Without them, the old lead shape stays untouched and unused.
         let mut changed = entry.clone();
@@ -1641,14 +1641,14 @@ mod tests {
         assert!(with(json!(1), Some(json!(10))).is_ok());
         assert_eq!(
             with(json!(0), None).unwrap_err(),
-            "Solo with a review gives its gates between 1 and 10 rounds"
+            "approvals in Solo with a review wait for you after 1 to 10 rounds"
         );
         assert!(with(json!(11), None).is_err());
         assert!(with(json!(2.5), None).is_err());
         assert!(with(json!("3"), None).is_err());
         assert_eq!(
             with(json!(3), Some(json!(11))).unwrap_err(),
-            "the gate of Reviewer in Solo with a review has between 1 and 10 rounds"
+            "Reviewer's approval in Solo with a review waits for you after 1 to 10 rounds"
         );
         // From the file, a value out of range sets nothing aside and is not
         // used; an earlier team without rounds reads as three.
@@ -1677,8 +1677,8 @@ mod tests {
         assert_eq!(
             said,
             [
-                "Mine gives its gates between 1 and 10 rounds.",
-                "The gate of Reviewer in Mine has between 1 and 10 rounds."
+                "Approvals in Mine wait for you after 1 to 10 rounds.",
+                "Reviewer's approval in Mine waits for you after 1 to 10 rounds."
             ]
         );
     }
