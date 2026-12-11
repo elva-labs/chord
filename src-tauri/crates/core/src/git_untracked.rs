@@ -3,9 +3,10 @@
 //!
 //! Git lists an untracked folder's files by walking all of it on every
 //! status. A folder of thousands of new files moves a few at a time, so the
-//! listing of each folder is kept with the folder's modification time,
-//! which changes whenever an entry is added, removed or renamed in it. A
-//! folder whose time is unchanged is not read again; one whose time moved
+//! listing of each folder is kept with the folder's stamp: its modification
+//! time, which changes whenever an entry is added, removed or renamed in it,
+//! and on Unix its change time and inode, which no tool can set back. A
+//! folder whose stamp is unchanged is not read again; one whose stamp moved
 //! is read again, and of its entries only the new ones are asked whether git
 //! ignores them.
 //!
@@ -24,12 +25,80 @@ use std::time::SystemTime;
 
 use git2::{Repository, StatusOptions};
 
+/// What a folder or a file of rules is known by between two reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Stamp {
+    modified: SystemTime,
+    #[cfg(unix)]
+    changed: (i64, i64),
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Some(Self {
+            modified: meta.modified().ok()?,
+            #[cfg(unix)]
+            changed: (meta.ctime(), meta.ctime_nsec()),
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+        })
+    }
+
+    /// The latest time the stamp holds.
+    fn latest(&self) -> SystemTime {
+        #[cfg(unix)]
+        {
+            let (secs, nanos) = self.changed;
+            let changed = u64::try_from(secs).ok().map(|secs| {
+                SystemTime::UNIX_EPOCH
+                    + std::time::Duration::new(secs, u32::try_from(nanos).unwrap_or(0))
+            });
+            if let Some(changed) = changed.filter(|changed| *changed > self.modified) {
+                return changed;
+            }
+        }
+        self.modified
+    }
+}
+
+/// A file of rules as it stood when a listing was made under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Rules {
+    Absent,
+    At(Stamp),
+    /// Changed too lately to be told from a change to come; never the same
+    /// as the file read again.
+    Young,
+}
+
+impl Rules {
+    /// The file at `path` as it stands.
+    fn now(path: &Path) -> Self {
+        Stamp::of(path).map_or(Rules::Absent, Rules::At)
+    }
+
+    /// The file at `path`, kept to be compared with `now` later.
+    fn kept(path: &Path) -> Self {
+        match Rules::now(path) {
+            Rules::At(stamp) if trusted(stamp).is_none() => Rules::Young,
+            rules => rules,
+        }
+    }
+}
+
 /// What one folder held when it was listed.
 #[derive(Clone, Debug)]
 struct Listing {
-    modified: SystemTime,
-    /// The modification time of the folder's own `.gitignore`, if any.
-    rules: Option<SystemTime>,
+    /// None when the folder changed too lately to be trusted, which has it
+    /// read again next time.
+    stamp: Option<Stamp>,
+    /// The folder's own `.gitignore`.
+    rules: Rules,
     /// The names of the files in it git does not ignore.
     files: Vec<String>,
     /// The names of the folders in it git does not ignore, other than
@@ -69,15 +138,15 @@ pub(crate) fn files_under(repo: &Repository, tops: &[&str]) -> Option<Vec<String
             continue;
         }
         let stamp = reader.stamp(top);
-        let warm = (kept.tops.get(top) == Some(&stamp))
+        let warm = (stamp.is_some() && kept.tops.get(top) == stamp.as_ref())
             .then(|| reader.expand(top, &kept.folders, &mut fresh.folders))
             .flatten();
-        match warm {
-            Some(found) => {
+        match (warm, stamp) {
+            (Some(found), Some(stamp)) => {
                 files.extend(found);
                 fresh.tops.insert(top.to_string(), stamp);
             }
-            None => cold.push((top.to_string(), stamp)),
+            _ => cold.push((top.to_string(), stamp)),
         }
     }
     drop(kept);
@@ -86,7 +155,7 @@ pub(crate) fn files_under(repo: &Repository, tops: &[&str]) -> Option<Vec<String
         let (found, listed) = reader.walk(&tops)?;
         files.extend(found);
         for (top, stamp) in cold {
-            if listed.contains_key(&top) {
+            if let Some(stamp) = stamp.filter(|_| listed.contains_key(&top)) {
                 fresh.tops.insert(top, stamp);
             }
         }
@@ -113,27 +182,36 @@ fn put(workdir: PathBuf, fresh: Kept) {
     kept.push((workdir, fresh));
 }
 
-/// How recent a folder's time may be and still be trusted. A folder
-/// changed within one tick of its filesystem's clock of being listed keeps
-/// the time it was listed at, so a listing that young is read again.
-const RACY: std::time::Duration = std::time::Duration::from_secs(2);
+/// How recent a stamp may be and still be trusted. A folder or file
+/// changed within one tick of its filesystem's clock of being read keeps
+/// the stamp it was read at, so one that young is read again. FAT rounds to
+/// two seconds, and a network mount's clock may run a little behind.
+const RACY: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// The time to keep with a listing of a folder changed at `modified`.
-fn trusted(modified: SystemTime) -> SystemTime {
-    let young = SystemTime::now()
-        .duration_since(modified)
+/// The stamp to keep, or None when it is too young to trust.
+fn trusted(stamp: Stamp) -> Option<Stamp> {
+    let young = now()
+        .duration_since(stamp.latest())
         .map_or(true, |age| age < RACY);
-    if young {
-        SystemTime::UNIX_EPOCH
-    } else {
-        modified
-    }
+    (!young).then_some(stamp)
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
+#[cfg(not(test))]
+fn now() -> SystemTime {
+    SystemTime::now()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How far ahead of the clock a test reads, so what it just wrote
+    /// counts as old.
+    static AHEAD: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+#[cfg(test)]
+fn now() -> SystemTime {
+    SystemTime::now() + AHEAD.with(std::cell::Cell::get)
 }
 
 fn join(folder: &str, name: &str) -> String {
@@ -147,8 +225,8 @@ fn join(folder: &str, name: &str) -> String {
 struct Reader<'a> {
     repo: &'a Repository,
     workdir: &'a Path,
-    /// The stamp of the rules every folder shares.
-    shared: Vec<(Option<PathBuf>, Option<SystemTime>)>,
+    /// The rules every folder shares, as they stand.
+    shared: Vec<Rules>,
     /// Whether git spells names in Unicode's composed form, which a folder
     /// read here may not.
     composes: bool,
@@ -163,8 +241,8 @@ impl<'a> Reader<'a> {
             .or_else(default_excludes);
         let exclude = repo.commondir().join("info").join("exclude");
         let shared = vec![
-            (Some(exclude.clone()), modified(&exclude)),
-            (excludes.clone(), excludes.as_deref().and_then(modified)),
+            Rules::kept(&exclude),
+            excludes.as_deref().map_or(Rules::Absent, Rules::kept),
         ];
         let composes = config
             .and_then(|config| config.get_bool("core.precomposeunicode").ok())
@@ -178,16 +256,21 @@ impl<'a> Reader<'a> {
     }
 
     /// The rules a top folder is listed under from outside it: those every
-    /// folder shares, and the `.gitignore` of each folder above it.
-    fn stamp(&self, top: &str) -> u64 {
+    /// folder shares, and the `.gitignore` of each folder above it. None
+    /// when any of them changed too lately to be trusted.
+    fn stamp(&self, top: &str) -> Option<u64> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.shared.hash(&mut hasher);
+        let mut rules = self.shared.clone();
         let mut above = Path::new(top).parent();
         while let Some(folder) = above {
-            modified(&self.workdir.join(folder).join(".gitignore")).hash(&mut hasher);
+            rules.push(Rules::kept(&self.workdir.join(folder).join(".gitignore")));
             above = folder.parent();
         }
-        hasher.finish()
+        if rules.contains(&Rules::Young) {
+            return None;
+        }
+        rules.hash(&mut hasher);
+        Some(hasher.finish())
     }
 
     fn named(&self, name: &std::ffi::OsStr) -> Option<String> {
@@ -216,12 +299,11 @@ impl<'a> Reader<'a> {
         while let Some(folder) = queue.pop_front() {
             let full = self.workdir.join(&folder);
             let before = kept.get(&folder)?;
-            let rules = modified(&full.join(".gitignore"));
-            if before.rules != rules {
+            if before.rules != Rules::now(&full.join(".gitignore")) {
                 return None;
             }
-            let now = modified(&full)?;
-            let listing = if before.modified == now {
+            let now = Stamp::of(&full)?;
+            let listing = if before.stamp == Some(now) {
                 before.clone()
             } else {
                 self.relist(&folder, before, now)?
@@ -239,12 +321,12 @@ impl<'a> Reader<'a> {
     }
 
     /// `folder` read again, the names it held before taken as they were.
-    fn relist(&self, folder: &str, before: &Listing, modified: SystemTime) -> Option<Listing> {
+    fn relist(&self, folder: &str, before: &Listing, stamp: Stamp) -> Option<Listing> {
         let files: HashSet<&str> = before.files.iter().map(String::as_str).collect();
         let folders: HashSet<&str> = before.folders.iter().map(String::as_str).collect();
         let full = self.workdir.join(folder);
         let mut listing = Listing {
-            modified: trusted(modified),
+            stamp: trusted(stamp),
             rules: before.rules,
             files: Vec::new(),
             folders: Vec::new(),
@@ -283,12 +365,12 @@ impl<'a> Reader<'a> {
             let mut queue = VecDeque::from([top.to_string()]);
             while let Some(folder) = queue.pop_front() {
                 let full = self.workdir.join(&folder);
-                let Some(now) = modified(&full) else {
+                let Some(now) = Stamp::of(&full) else {
                     continue;
                 };
                 let mut listing = Listing {
-                    modified: trusted(now),
-                    rules: modified(&full.join(".gitignore")),
+                    stamp: trusted(now),
+                    rules: Rules::kept(&full.join(".gitignore")),
                     files: Vec::new(),
                     folders: Vec::new(),
                 };
@@ -335,6 +417,8 @@ impl<'a> Reader<'a> {
                 continue;
             }
             files.push(path.to_string());
+            // Every top is listed above, so a file directly in one has its
+            // folder here too.
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
             match listed.get_mut(folder) {
                 Some(listing) => listing.files.push(name.to_string()),
@@ -415,6 +499,18 @@ mod tests {
         files
     }
 
+    /// Reads as if everything written so far were old enough to trust.
+    fn ahead() {
+        AHEAD.with(|ahead| ahead.set(std::time::Duration::from_secs(60)));
+    }
+
+    fn kept_tops(workdir: &Path) -> usize {
+        let kept = KEPT.lock().unwrap();
+        kept.iter()
+            .find(|(tree, _)| tree == workdir)
+            .map_or(0, |(_, kept)| kept.tops.len())
+    }
+
     fn kept_folders(workdir: &Path) -> usize {
         let kept = KEPT.lock().unwrap();
         kept.iter()
@@ -487,6 +583,7 @@ mod tests {
     #[test]
     fn a_folder_that_changed_is_read_again() {
         let (dir, repo) = tree("changed");
+        ahead();
         listed(&repo);
         age(&dir);
         assert_eq!(listed(&repo), walked(&repo));
@@ -505,16 +602,43 @@ mod tests {
         std::os::unix::fs::symlink("b", dir.join("v2/a/link")).unwrap();
         assert_eq!(listed(&repo), walked(&repo));
 
-        // A listing kept while its folder's time stands is trusted: a file
-        // made with the time set back is not seen until the folder moves
-        // again. That is the bargain, and why young listings are read again.
+        // A file made with the folder's time set back after it is still
+        // seen: setting the time moves the change time.
         age(&dir);
         listed(&repo);
         write(&dir, "v2/b/hidden.md");
         age(&dir);
-        assert!(!listed(&repo).contains(&"v2/b/hidden.md".to_string()));
-        write(&dir, "v2/b/shown.md");
+        assert!(listed(&repo).contains(&"v2/b/hidden.md".to_string()));
         assert_eq!(listed(&repo), walked(&repo));
+    }
+
+    // A folder replaced by another of the same time is another folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_replaced_by_one_of_the_same_time_is_read_again() {
+        let (dir, repo) = tree("replaced");
+        ahead();
+        write(&dir, "elsewhere/b/other.md");
+        age(&dir);
+        listed(&repo);
+        std::fs::remove_dir_all(dir.join("v2/b")).unwrap();
+        std::fs::rename(dir.join("elsewhere/b"), dir.join("v2/b")).unwrap();
+        age(&dir);
+        assert_eq!(listed(&repo), walked(&repo));
+        assert!(listed(&repo).contains(&"v2/b/other.md".to_string()));
+    }
+
+    // A listing made under a rule file changed a moment ago is not kept,
+    // since a second change within the same tick would look the same.
+    #[test]
+    fn a_listing_under_rules_just_changed_is_not_kept() {
+        let (dir, repo) = tree("young-rules");
+        std::fs::write(dir.join(".gitignore"), "node_modules/\n").unwrap();
+        assert_eq!(listed(&repo), walked(&repo));
+        assert_eq!(kept_tops(repo.workdir().unwrap()), 0);
+        ahead();
+        assert_eq!(listed(&repo), walked(&repo));
+        assert!(kept_tops(repo.workdir().unwrap()) > 0);
     }
 
     // A change to any rule a listing was made under has git walk the
@@ -523,6 +647,7 @@ mod tests {
     #[test]
     fn a_change_to_the_rules_walks_again() {
         let (dir, repo) = tree("rules");
+        ahead();
         listed(&repo);
         age(&dir);
         std::fs::write(dir.join(".gitignore"), "node_modules/\n*.md\n").unwrap();
