@@ -62,7 +62,6 @@ use crate::adapter::{
     prepare_process, process, PermissionMode, CONVERSATION_VIEW, ORCHESTRATOR_ROLE, ROLE_VAR,
     SESSION_VAR, VIEW_VAR,
 };
-use crate::env::find_on_path;
 use crate::integrated::{
     ChangeKind, Choice, CommandInfo, CompactReason, Control, Driver, ErrorKind, Event, FileChange,
     Hunk, Image, Launch, MessageState, ModeInfo, ModelInfo, NoticeLevel, Outcome, PlanStep,
@@ -287,11 +286,23 @@ pub struct Trust {
 /// An agent that speaks ACP, as its profile describes it.
 pub struct Acp {
     profile: &'static Profile,
+    /// What the program's version output must match, for a program
+    /// another of the same name could be.
+    identity: Option<&'static crate::manifest::Identity>,
 }
 
 impl Acp {
     pub const fn new(profile: &'static Profile) -> Self {
-        Self { profile }
+        Self {
+            profile,
+            identity: None,
+        }
+    }
+
+    /// Holds the program to a version output that matches `identity`, where
+    /// one is given.
+    pub const fn identified(self, identity: Option<&'static crate::manifest::Identity>) -> Self {
+        Self { identity, ..self }
     }
 }
 
@@ -302,13 +313,8 @@ impl Protocol for Acp {
 
     fn command(&self, launch: &Launch) -> Result<Prepared, String> {
         let profile = self.profile;
-        let binary = find_on_path(launch.env, profile.binary).ok_or_else(|| {
-            format!(
-                "{} was not found on your PATH. Install {}, or check that it is on the PATH \
-                 your login shell sets up.",
-                profile.binary, profile.label
-            )
-        })?;
+        let binary = crate::manifest::locate(launch.env, profile.binary, self.identity)
+            .program(profile.binary, profile.label)?;
         if launch.resume && launch.session.is_none() {
             return Err(format!(
                 "there is no {} conversation to resume",

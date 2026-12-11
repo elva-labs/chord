@@ -97,13 +97,13 @@ test("puts a change to the user, makes it when allowed, and offers an undo", asy
   await expect(page.locator("html")).not.toHaveAttribute("data-palette", /.+/);
   expect(await answerTo(page, "c-1")).toBeNull();
 
-  // With no conversation on screen, the ask floats low in the window's
-  // middle, in view.
+  // With no conversation on screen, the ask floats low in the agent pane's
+  // middle, inside it.
   const box = (await ask.boundingBox())!;
-  const view = page.viewportSize()!;
-  expect(box.y + box.height).toBeLessThanOrEqual(view.height);
-  expect(box.y + box.height).toBeGreaterThan(view.height - 80);
-  expect(Math.abs(box.x + box.width / 2 - view.width / 2)).toBeLessThan(2);
+  const pane = (await page.locator('section[data-pane="agent"]').boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(pane.y + pane.height);
+  expect(box.y + box.height).toBeGreaterThan(pane.y + pane.height - 80);
+  expect(Math.abs(box.x + box.width / 2 - (pane.x + pane.width / 2))).toBeLessThan(2);
   expect(box.width).toBeGreaterThan(200);
 
   await page.getByTestId("settings-allow").click();
@@ -127,6 +127,29 @@ test("puts a change to the user, makes it when allowed, and offers an undo", asy
   await expect(page.locator("html")).toHaveAttribute("data-look", "modern");
   await expect.poll(async () => (await file(page)).palette).toBe("teal");
   expect((await file(page)).look).toBe("modern");
+});
+
+test("keeps an ask wider than the agent pane from its left edge, not over its neighbour", async ({
+  page,
+}) => {
+  await push(page, {
+    id: "c-3",
+    tool: "settings_change",
+    arguments: { appearance: "dark" },
+  });
+  const ask = page.getByTestId("settings-ask");
+  await expect(ask).toBeVisible();
+  // The agent pane stands away from the window's left edge, narrower than
+  // the card.
+  await page.addStyleTag({
+    content: `section[data-pane='agent'] { max-width: 420px !important; margin-left: 300px !important; }
+      div.over[data-card] { width: 600px !important; max-width: none !important; }`,
+  });
+  const pane = (await page.locator(AGENT).boundingBox())!;
+  expect(pane.width).toBeLessThan(600);
+  await expect
+    .poll(async () => Math.round((await ask.boundingBox())!.x - pane.x))
+    .toBe(24);
 });
 
 test("changes nothing when the user declines, and tells the agent", async ({
