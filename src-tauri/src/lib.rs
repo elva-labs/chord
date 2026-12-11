@@ -7,6 +7,8 @@
 //! blocking pool, since a synchronous Tauri command runs on the main thread,
 //! the one that paints the window, and a `git status` on a large tree or a
 //! slow `.zshrc` would freeze the UI for as long as it took.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 mod account_key;
 mod browser;

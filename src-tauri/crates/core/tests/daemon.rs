@@ -3,6 +3,8 @@
 //! a scratch home, and stops it with `chord-remote stop` when it is done,
 //! whatever happened.
 #![cfg(unix)]
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};

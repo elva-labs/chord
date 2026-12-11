@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
+import { installNoopCore } from "./noopCore";
 
 /**
  * A fake core, installed at the seam `src/lib/core.ts` already checks.
@@ -422,6 +423,7 @@ export async function installFakeCore(
     });
   }
 
+  await installNoopCore(page);
   await page.addInitScript(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
@@ -1386,6 +1388,7 @@ export async function installFakeCore(
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        ...window.__NOOP_CORE__,
         harnesses: async () => integrated().harnesses(),
         detect: async (agent: string) => ({
           id: agent,
