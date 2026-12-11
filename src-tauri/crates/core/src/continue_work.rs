@@ -981,7 +981,7 @@ fn git_path(git: &Git, dir: &Path, name: &str) -> Result<PathBuf, WorkError> {
 }
 
 /// How many times, and how far apart, taking the index's lock is tried.
-const LOCK_TRIES: u32 = 20;
+const LOCK_TRIES: u32 = 100;
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The lock on a checkout's index, held as git holds it while writing
@@ -993,7 +993,7 @@ struct IndexLock {
 }
 
 impl IndexLock {
-    /// Takes the lock, waiting about a second for one held a moment, as
+    /// Takes the lock, waiting about five seconds for one held a moment, as
     /// an editor's git holds it.
     fn take(index: &Path) -> Result<Self, WorkError> {
         let mut lock = index.as_os_str().to_os_string();

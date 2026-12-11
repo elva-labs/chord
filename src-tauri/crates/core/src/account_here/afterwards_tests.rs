@@ -713,8 +713,34 @@ fn the_work_the_new_home_published_is_laid_here() {
     let view = moved.done();
     assert!(
         view.laid && view.laid_there && view.kept.is_none(),
-        "{view:?}"
+        "the move was not laid as published from the other machine: {view:?}"
     );
+    assert_eq!(
+        fs::read_to_string(moved.repo.join("src/there.rs")).unwrap(),
+        "pub fn three() {}\n"
+    );
+}
+
+#[test]
+fn an_index_lock_held_a_moment_does_not_stop_the_work_being_laid() {
+    let scratch = Scratch::new("moved-published-locked-b");
+    let moved = Moved::new("published-locked");
+    moved.hold(vec![moved.row(TOKEN, false, T0 + 10)]);
+    moved.continue_there();
+    moved.publish_there(&scratch);
+    // A git or an editor in the checkout holds the index's lock for longer
+    // than a second while the move is acted on.
+    let lock = moved.repo.join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(2_500));
+        fs::remove_file(lock).unwrap();
+    });
+    moved.see();
+
+    let view = moved.done();
+    release.join().unwrap();
+    assert!(view.laid && view.laid_there, "{view:?}");
     assert_eq!(
         fs::read_to_string(moved.repo.join("src/there.rs")).unwrap(),
         "pub fn three() {}\n"
