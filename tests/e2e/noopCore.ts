@@ -302,6 +302,18 @@ export const noopCore = (): Core => {
     manifestHarnesses: nothing,
     manifestUndo: nothing,
     manifestWrite: nothing,
+    conductAsking: nothing,
+    remoteClient: nothing,
+    remoteDaemons: nothing,
+    remoteRestart: nothing,
+    remoteRetire: nothing,
+    remoteRunning: nothing,
+    onAppEnding: listening,
+    onClients: listening,
+    onConductAsking: listening,
+    onPtySized: listening,
+    onRemoteDaemon: listening,
+    onStarted: listening,
   } satisfies Core;
 };
 
