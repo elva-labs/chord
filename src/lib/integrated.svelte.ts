@@ -39,6 +39,7 @@ import { goesAsCommand, readsAsCommand } from "$lib/slash";
 import { offeredModel, thoughtAnswers } from "$lib/thread";
 import { heardLimits } from "$lib/limits.svelte";
 import { hostOf, pathOn } from "$lib/remote.svelte";
+import { theOtherOn } from "$lib/computers.svelte";
 import {
   core,
   isUntrusted,
@@ -136,6 +137,7 @@ import {
   toldFor,
   compactsAt,
   goesOnAt,
+  aboutOf,
   originOf,
   starterTokenOf,
   NAME_LENGTH,
@@ -960,6 +962,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     profile: starting.profile ?? undefined,
     ...told,
     ...originOf(starting),
+    ...aboutOf(starting, "integrated"),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
     ...(fork === null ? {} : { fork }),
@@ -1706,6 +1709,12 @@ export function keptHandle(key: string): string | null {
   return kept.get(key)?.handle ?? null;
 }
 
+/** Lets go of the handle a row was kept under, for a machine that runs
+    nothing under it any more. */
+export function dropKept(key: string) {
+  kept.delete(key);
+}
+
 /** Tries again to take up each session on `host` that could not be
     taken up while it was out of reach. */
 export function retakeConversations(host: string) {
@@ -1868,6 +1877,18 @@ export async function readAgain(key: string, handle: string, line: string | null
     link.conversation = was;
   }
   return how;
+}
+
+/** A quiet line at the end of a conversation's thread: why it stopped
+    before it was taken up again. */
+export function updateLine(key: string, text: string) {
+  links.get(key)?.conversation.lineAtEnd(text);
+}
+
+/** A quiet line in a conversation's thread under what it said before:
+    why it stopped before this run took it up again. */
+export function lineUnderEarlier(key: string, text: string) {
+  linkFor(key).conversation.lineUnderEarlier(text);
 }
 
 /** A session ended on its machine while the window was away from it. */
@@ -2125,7 +2146,7 @@ export function send(
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
   const missed = (error: unknown) => {
-    link.conversation.sendFailed(id, message(error));
+    link.conversation.sendFailed(id, refusedWhy(link, session.project, message(error)));
     settleNotes(key, link);
     if (briefing !== null) briefingBack(key, briefing);
     if (agent !== null) agentAheadBack(key, agent);
@@ -3268,7 +3289,7 @@ function putBackDraft(link: Link) {
 function wentBack(key: string, link: Link, body: Extract<IntegratedEventBody, { type: "rewound" }>) {
   if (!body.conversation) return;
   const asked = link.goingBack?.message.id === body.message ? link.goingBack : null;
-  const gone = asked?.gone ?? link.conversation.rewound(body.message, clock());
+  const gone = asked?.gone ?? link.conversation.rewound(body.message, clock(), body.by);
   const token = byKey(key)?.token ?? null;
   for (const id of gone) {
     toldBy.get(id)?.();
@@ -3324,7 +3345,7 @@ export function answer(key: string, request: string, choice: PermissionChoice, w
   link.conversation.answering(request, true);
   core()
     .integratedAnswer(link.handle, request, choice, words?.trim() ? words.trim() : undefined)
-    .catch((error) => link.conversation.answering(request, false, message(error)));
+    .catch((error) => answerRefused(link, request, message(error)));
 }
 
 /** Opens the page an MCP server asked the user to open, in the browser,
@@ -3401,7 +3422,41 @@ export function reply(key: string, request: string, answers: string[][] | null) 
   link.conversation.answering(request, true);
   core()
     .integratedReply(link.handle, request, answers)
-    .catch((error) => link.conversation.answering(request, false, message(error)));
+    .catch((error) => answerRefused(link, request, message(error)));
+}
+
+/** What the core answers an answer to a request the agent waits on no
+    longer: another computer's answer, as a rule, which it tells every
+    window of next. */
+const NOT_WAITING = "is not waiting on that";
+/** How long a refusal for an answer that came first elsewhere is held for
+    word of that answer. */
+const ANSWERED_ELSEWHERE_MS = 1000;
+
+/** The core refused this window's answer. One refused for an answer that
+    came first on another computer is held until word of that answer
+    closes the request with no error; where none comes, it shows. */
+function answerRefused(link: Link, request: string, error: string) {
+  if (!error.includes(NOT_WAITING)) {
+    link.conversation.answering(request, false, error);
+    return;
+  }
+  const open = () => link.conversation.requests.find((known) => known.request === request)?.state === "open";
+  if (!open()) return;
+  setTimeout(() => {
+    if (open()) link.conversation.answering(request, false, error);
+  }, ANSWERED_ELSEWHERE_MS);
+}
+
+/** What the core answers a message sent while the session goes back. */
+const GOING_BACK = "the session is going back";
+
+/** Why the core refused a message, as the thread says it: one refused as
+    another computer takes the session back names that computer. */
+function refusedWhy(link: Link, project: string, error: string): string {
+  const host = hostOf(project);
+  if (!error.includes(GOING_BACK) || link.goingBack !== null || host === null) return error;
+  return `${theOtherOn(host)} is taking this session back`;
 }
 
 /** Switches the model, the mode or the effort the session runs on: the

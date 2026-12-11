@@ -2,8 +2,9 @@
   import { capsOf, harnessProfile } from "$lib/harness.svelte";
   import { dirFor } from "$lib/accounts.svelte";
   import { core } from "$lib/core";
+  import { elsewhere } from "$lib/computers.svelte";
   import { hostOf } from "$lib/remote.svelte";
-  import { awayFoot, composerOff, machineName } from "$lib/reconnect.svelte";
+  import { askRestart, awayFoot, blockedFoot, composerOff, machineName } from "$lib/reconnect.svelte";
   import { openSignInTerminal } from "$lib/signInTerminal.svelte";
   import {
     aloneOn,
@@ -35,7 +36,7 @@
   import { actionOf, describe } from "$lib/keys.svelte";
   import { stepsGist, workflows } from "$lib/workflows.svelte";
   import { agentMissing, close, profileGone, resumeWithout, resumeWithoutProfile, type Session } from "$lib/sessions.svelte";
-  import { openSetup } from "$lib/settings.svelte";
+  import { openRemoteMachines, openSetup } from "$lib/settings.svelte";
   import { senderOf } from "$lib/senders.svelte";
   import { spoken } from "$lib/instructions";
   import { agentByTitle } from "$lib/agents.svelte";
@@ -87,6 +88,7 @@
   import { agentHeld, enterReview, layout, overlayHoldsKeyboard } from "$lib/layout.svelte";
   import { switches } from "$lib/switches.svelte";
   import { chats, isChatsFolder, lookAgain } from "$lib/chats.svelte";
+  import { shareCaller } from "$lib/stepCaller";
 
   /**
    * What the agent pane draws for an integrated session in place of a
@@ -106,6 +108,10 @@
   }
 
   let { session, active, covered = false }: Props = $props();
+
+  // The steps of its calls on a conductor's tool say where each was
+  // carried out, which the session's token tells.
+  shareCaller(() => session.token);
 
   let link = $derived(linkFor(session.key));
   let conversation = $derived(link.conversation);
@@ -259,8 +265,10 @@
       !going,
   );
 
-  /** A message of the user's own, rather than another session's. */
-  const own = (message: Message) => senderOf(message) === null;
+  /** A message of the user's own sent from this computer, rather than
+      another session's or one sent from another computer, whose words
+      belong to that computer's composer. */
+  const own = (message: Message) => senderOf(message) === null && elsewhere(message.by) === null;
 
   /** Whether Up in the composer takes a waiting message back: the
       composer holds nothing, and nothing in the dock takes Up first. */
@@ -315,7 +323,7 @@
   /** The newest of the user's own waiting messages, back into the
       composer; false when there is none. */
   function takeNewest(): boolean {
-    const newest = queued.findLast((message) => senderOf(message) === null);
+    const newest = queued.findLast(own);
     if (newest === undefined || !waiting.canTake) return false;
     void takeBack(session.key, newest.id);
     return true;
@@ -492,6 +500,12 @@
   let away = $derived(awayFoot(session.key, session.project));
   /** Its machine is out of reach, and why it takes no message. */
   let offLine = $derived(composerOff(session.project));
+  /** Its machine runs a Chord this app cannot use: why, in place of the
+      composer. */
+  let cannotUse = $derived(over ? null : blockedFoot(session.project));
+
+  /** The other computer that stopped it, where one did. */
+  let stoppedFrom = $derived(elsewhere(conversation.ended?.by));
 
   /** Why the session is over, in a sentence. */
   let why = $derived.by(() => {
@@ -499,6 +513,7 @@
     // The workflow it followed is lost: the error says so, and what to do.
     if (session.workflowLost !== null && session.error !== null) return session.error;
     if (session.status === "failed") return `${agent} could not start: ${session.error ?? "no reason was given"}.`;
+    if (stoppedFrom !== null) return `Stopped from ${stoppedFrom}.`;
     const said = conversation.errors.filter((error) => error.kind !== "notLoggedIn").at(-1);
     if (session.status === "exited") return "The session ended.";
     if (said !== undefined) return `The session stopped: ${said.message}.`;
@@ -722,7 +737,7 @@
       {#if over}
         <div class="ended" data-testid="session-ended">
           <span class="why"
-            ><Plain text={why} />{#if away !== null}<small class="why-more">Resume picks up the conversation where it ended.</small
+            ><Plain text={why} />{#if away !== null || stoppedFrom !== null}<small class="why-more">Resume picks up the conversation where it ended.</small
               >{/if}</span
           >
           {#if session.workflowLost !== null}
@@ -744,6 +759,15 @@
             <button class="primary" tabindex="0" disabled={link.busy} onclick={() => resume(session.key)} data-testid="resume-session"
               >{session.status === "failed" ? "Try again" : "Resume"}</button
             >
+          {/if}
+        </div>
+      {:else if cannotUse !== null}
+        <div class="ended" data-testid="session-blocked">
+          <span class="why">{cannotUse.text}<small class="why-more">{cannotUse.more}</small></span>
+          {#if cannotUse.action === "restart"}
+            <button tabindex="0" onclick={() => askRestart(cannotUse!.host)} data-testid="blocked-restart">Restart…</button>
+          {:else if cannotUse.action === "show"}
+            <button tabindex="0" onclick={openRemoteMachines} data-testid="blocked-show">Show how</button>
           {/if}
         </div>
       {:else}

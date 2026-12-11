@@ -154,6 +154,26 @@ impl Files {
         std::fs::write(self.remotes(), text).map_err(|e| e.to_string())
     }
 
+    /// This app's id as a client of the machines it reaches, made once and
+    /// kept, so a daemon knows the same computer across the app's runs.
+    /// One that cannot be kept lasts for this run.
+    pub fn client_id(&self) -> String {
+        let file = self.dir.join("client-id");
+        if let Some(kept) = std::fs::read_to_string(&file)
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            return kept;
+        }
+        let made = uuid::Uuid::new_v4().to_string();
+        let fresh = file.with_extension("tmp");
+        let _ = std::fs::create_dir_all(&self.dir)
+            .and_then(|()| std::fs::write(&fresh, &made))
+            .and_then(|()| std::fs::rename(&fresh, &file));
+        made
+    }
+
     fn let_go_file(&self) -> PathBuf {
         self.dir.join("disconnected.json")
     }
@@ -652,6 +672,19 @@ mod tests {
         assert!(files.let_go().is_empty());
         files.keep_let_go("box", true).unwrap();
         assert_eq!(files.let_go(), ["box"]);
+    }
+
+    #[test]
+    fn the_client_id_is_made_once_and_kept_and_made_again_when_unreadable() {
+        let home = Scratch::absent("ssh-client-id");
+        let files = Files::new(&home);
+        let first = files.client_id();
+        assert!(uuid::Uuid::parse_str(&first).is_ok());
+        assert_eq!(files.client_id(), first);
+        std::fs::write(files.dir.join("client-id"), "not an id").unwrap();
+        let again = files.client_id();
+        assert_ne!(again, first);
+        assert_eq!(files.client_id(), again);
     }
 
     #[test]

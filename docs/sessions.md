@@ -40,7 +40,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 Under the live sessions sit the ones you ran in the project lately. Click one to resume it. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
 
-When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
+When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
 ## Chats
 

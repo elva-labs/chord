@@ -51,11 +51,17 @@ const PROTOCOL_VERSION: u64 = 1;
 
 pub(crate) struct AcpRecords {
     profile: &'static Profile,
+    /// What the program's version must match, where another program could
+    /// have its name.
+    identity: Option<&'static crate::manifest::Identity>,
 }
 
 impl AcpRecords {
-    pub(crate) fn new(profile: &'static Profile) -> Self {
-        Self { profile }
+    pub(crate) fn new(
+        profile: &'static Profile,
+        identity: Option<&'static crate::manifest::Identity>,
+    ) -> Self {
+        Self { profile, identity }
     }
 }
 
@@ -84,12 +90,13 @@ impl Agent {
     /// names one, is in the harness's own variable.
     fn start(
         profile: &'static Profile,
+        identity: Option<&'static crate::manifest::Identity>,
         ctx: &RecordsCtx,
         folder: &Path,
         deadline: Duration,
     ) -> Result<Agent, String> {
-        let binary = crate::env::find_on_path(ctx.vars, profile.binary)
-            .ok_or_else(|| format!("{} was not found on the PATH", profile.binary))?;
+        let binary = crate::manifest::locate(ctx.vars, profile.binary, identity)
+            .program(profile.binary, profile.label)?;
         let mut command = process(&binary, ctx.vars);
         command.args(profile.args);
         prepare_process(&mut command, folder, ctx.vars);
@@ -263,7 +270,8 @@ impl Records for AcpRecords {
             return Vec::new();
         };
         let until = Instant::now() + LIST_BUDGET;
-        let Ok(mut agent) = Agent::start(self.profile, ctx, first, LIST_DEADLINE) else {
+        let Ok(mut agent) = Agent::start(self.profile, self.identity, ctx, first, LIST_DEADLINE)
+        else {
             return vec![Vec::new(); projects.len()];
         };
         if agent.caps["sessionCapabilities"].get("list").is_none() {
@@ -287,7 +295,7 @@ impl Records for AcpRecords {
         session: &str,
     ) -> Result<History, String> {
         let folder = resolved(cwd.unwrap_or(project));
-        let mut agent = Agent::start(self.profile, ctx, &folder, LOAD_DEADLINE)?;
+        let mut agent = Agent::start(self.profile, self.identity, ctx, &folder, LOAD_DEADLINE)?;
         if agent.caps["loadSession"] != true {
             return Err(format!(
                 "{} cannot send a past conversation again, so its history cannot be read",
@@ -371,6 +379,7 @@ impl Told {
             text: Some(text),
             images: vec![],
             goal: false,
+            by: None,
         });
         self.turn = true;
         self.push(Event::TurnStarted { messages: vec![id] });

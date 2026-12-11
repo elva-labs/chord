@@ -7,6 +7,7 @@
     | "setup"
     | "chordAccount"
     | "accounts"
+    | "machines"
     | "plugins"
     | "keys"
     | "notifications";
@@ -127,6 +128,7 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
+  import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
   import SettingsAccountFoot from "$lib/components/SettingsAccountFoot.svelte";
   import { ACCOUNT_SHOWN, forgetAnswered } from "$lib/chordAccount.svelte";
 
@@ -161,6 +163,7 @@
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
     { name: "accounts", label: "Agent accounts" },
+    { name: "machines", label: "Remote machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
@@ -206,9 +209,11 @@
           ? "chordAccount"
           : settings.accounts
             ? "accounts"
-            : settings.newAgent
-              ? "agents"
-              : remembered,
+            : settings.machines
+              ? "machines"
+              : settings.newAgent
+                ? "agents"
+                : remembered,
     ),
   );
 
@@ -289,6 +294,14 @@
     if (!settings.accounts) return;
     settings.accounts = false;
     remembered = "accounts";
+  });
+
+  /** Opened on the Remote machines tab, from a machine's toast or a
+      session's foot. */
+  onMount(() => {
+    if (!settings.machines) return;
+    settings.machines = false;
+    remembered = "machines";
   });
 
   /** Opened on the Chord account tab, from the status bar's mark. */
@@ -1224,6 +1237,8 @@
             </section>
           {:else if tab === "chordAccount"}
             <ChordAccountTab />
+          {:else if tab === "machines"}
+            <RemoteMachinesTab />
           {:else if tab === "accounts"}
             <section data-testid="settings-accounts">
               <p class="s-lede">Each account keeps its own sign-in.</p>
