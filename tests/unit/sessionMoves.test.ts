@@ -122,6 +122,7 @@ beforeEach(async () => {
     integratedHeld: async (options: Parameters<FakeIntegrated["held"]>[0]) => fake.held(options),
     integratedConfigure: async (id: string, settings: never) => fake.configure(id, settings),
     onIntegratedEvent: async (handler: Parameters<FakeIntegrated["subscribe"]>[0]) => fake.subscribe(handler),
+    conductAsking: async () => {},
     conductAnswer: async (id: string, _cwd: string, content: string | null, error: string | null) => {
       answers.push({ id, content, error });
     },

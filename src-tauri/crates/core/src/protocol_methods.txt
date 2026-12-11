@@ -103,6 +103,7 @@ run_allow_round
 run_end
 run_state
 run_waive
+running
 session_store_get
 session_store_hand_over
 session_store_update

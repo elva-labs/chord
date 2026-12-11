@@ -230,6 +230,7 @@ async fn pty_spawn(
     plugin_start: Option<String>,
     cols: u16,
     rows: u16,
+    about: Option<Value>,
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -273,7 +274,7 @@ async fn pty_spawn(
             let connection = remotes.connection(&host)?;
             let spawned = connection.call(
                 "pty_spawn",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "prompt": prompt, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "bringBack": bring_back.unwrap_or(false), "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = spawned["ptyId"].as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -321,6 +322,7 @@ async fn integrated_start(
     joining: Option<chord_core::run::Joining>,
     wrap_up_at: Option<u64>,
     account: Option<chord_core::account::Dirs>,
+    about: Option<Value>,
     fork: Option<chord_core::api::ForkFrom>,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -371,7 +373,7 @@ async fn integrated_start(
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -1136,6 +1138,7 @@ async fn integrated_stop(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
@@ -1143,6 +1146,7 @@ async fn pty_shell(
     project: String,
     cols: u16,
     rows: u16,
+    about: Option<Value>,
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
@@ -1156,7 +1160,7 @@ async fn pty_shell(
             let connection = remotes.connection(&host)?;
             let id = connection.call(
                 "pty_shell",
-                json!({ "project": rest, "cols": cols, "rows": rows }),
+                json!({ "project": rest, "cols": cols, "rows": rows, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = id.as_str().ok_or("no pty id")?.to_string();
             connection.attach_terminal(
@@ -2357,6 +2361,29 @@ async fn set_selection(
     .await
 }
 
+/// Tells the other computers on the machine a conductor's call this
+/// window carries out put a question to the user, or has it answered, so
+/// they can say the calling session waits here. Nothing for a call on this
+/// computer's own core, which no other computer follows.
+#[tauri::command]
+async fn conduct_asking(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    id: String,
+    cwd: String,
+    asking: bool,
+) -> Result<Value, String> {
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&cwd),
+        chord_core::hub::CONDUCT_ASKING,
+        move |_| json!({ "id": id, "asking": asking }),
+        |_, _| Ok(Value::Null),
+    )
+    .await
+}
+
 /// The window's answer to a call one of its agents made on a conductor's
 /// tool. The tool server waiting for it runs beside the core that took the
 /// call, which is the core on the machine the calling session runs on: the
@@ -2797,19 +2824,20 @@ async fn pty_resize(
     id: String,
     cols: u16,
     rows: u16,
-) -> Result<(), String> {
+    active: Option<bool>,
+) -> Result<Value, String> {
     match route(&id) {
-        Route::Local(id) => core.pty_resize(&id, cols, rows),
+        Route::Local(id) => core.pty_resize(&id, cols, rows).map(|()| Value::Null),
         Route::Remote { host, rest } => {
             let remotes = Arc::clone(&remotes);
+            // A machine other computers' windows reach sizes a terminal to
+            // the window used last: whether this one was is said.
+            let active = active.unwrap_or(true);
             blocking(move || {
-                remotes
-                    .connection(&host)?
-                    .call(
-                        "pty_resize",
-                        json!({ "id": rest, "cols": cols, "rows": rows }),
-                    )
-                    .map(|_| ())
+                remotes.connection(&host)?.call(
+                    "pty_resize",
+                    json!({ "id": rest, "cols": cols, "rows": rows, "active": active }),
+                )
             })
             .await
         }
@@ -3912,6 +3940,67 @@ fn remote_retry(remotes: State<'_, Arc<Remotes>>, host: String) {
     remotes.retry(&host);
 }
 
+/// Restarts the daemon on a host on the newer build the machine has: it
+/// stops every session and terminal there, and the window hears the host
+/// lost and back. Says why where the host is not known here or is still
+/// connecting for the first time.
+#[tauri::command]
+fn remote_restart(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<(), String> {
+    remotes.restart(&host)
+}
+
+/// Asks the daemon on a connected host to step aside for the newer build
+/// there, where it runs nothing. Says whether it did.
+#[tauri::command]
+async fn remote_retire(remotes: State<'_, Arc<Remotes>>, host: String) -> Result<bool, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || remotes.retire(&host)).await
+}
+
+/// What the latest opening of each host heard of its daemon this run, as
+/// `remote_daemon` said it, for a window that starts later.
+#[tauri::command]
+fn remote_daemons(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
+    remotes.daemons()
+}
+
+/// Every session and terminal a connected host runs, each with what its
+/// start said of it, for a window that shows what another computer
+/// started there. None for a host this app is not connected to, or whose
+/// daemon cannot say.
+#[tauri::command]
+async fn remote_running(
+    remotes: State<'_, Arc<Remotes>>,
+    host: String,
+) -> Result<Vec<Value>, String> {
+    let remotes = Arc::clone(&remotes);
+    blocking(move || {
+        let Ok(connection) = remotes.connection(&host) else {
+            return Ok(Vec::new());
+        };
+        let listed = match connection.call("running", json!({})) {
+            Ok(listed) => listed,
+            Err(error) if chord_core::protocol::unknown_method(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        Ok(listed
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| remote::running_homeward(&host, entry))
+            .collect())
+    })
+    .await
+}
+
+/// This app as a client of the machines it reaches: the id it keeps and
+/// this computer's name, which the events of what it does there carry.
+#[tauri::command]
+fn remote_client() -> chord_core::caller::By {
+    remote::client_by()
+}
+
 /// Where each host that is not connected stands, as `remote_state` last
 /// said, for a window that starts while one is away.
 #[tauri::command]
@@ -4319,6 +4408,7 @@ pub fn run() {
             plugin_sent,
             plugin_start_settled,
             conduct_answer,
+            conduct_asking,
             browser_answer,
             settings_answer,
             orchestrator_dir,
@@ -4331,7 +4421,12 @@ pub fn run() {
             remote_connect,
             remote_disconnect,
             remote_retry,
+            remote_restart,
+            remote_retire,
+            remote_daemons,
             remote_states,
+            remote_running,
+            remote_client,
             pty_reattach,
             remote_stop_sessions,
             remote_dirs,

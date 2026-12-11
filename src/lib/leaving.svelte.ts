@@ -27,6 +27,7 @@ import { untrack } from "svelte";
 import { core } from "$lib/core";
 import { hostOf } from "$lib/remote.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
+import { othersOn } from "$lib/computers.svelte";
 import { anyUnsaved, confirmLeave, editor, leaveRequested } from "$lib/editor.svelte";
 import { conducting } from "$lib/orchestrator.svelte";
 import { byKey as sessionByKey, isLive, midTurn, sessions, shownName } from "$lib/sessions.svelte";
@@ -290,6 +291,15 @@ function awayQuestion(
   const awayTotal = awayCount + awayShells;
   const ask = (what: string) => (kind === "quit" ? `Quit with ${what}?` : `Close the window with ${what}?`);
   const pickUp = (total: number) => `and Chord picks ${total === 1 ? "it" : "them"} up when it opens again.`;
+  // Another computer following what runs there, which stopping stops for
+  // it too.
+  const others = [
+    ...new Set(away.filter((one) => one.reachable).flatMap((one) => othersOn(one.host).map((present) => present.label || "another computer"))),
+  ];
+  const followed =
+    others.length === 0
+      ? []
+      : [`${listed(others)} ${others.length === 1 ? "is" : "are"} following ${awayTotal === 1 ? "it" : "them"} too.`];
   if (count === 0 && busy.length === 0) {
     const doing = [
       awayCount - awayWaiting > 0 ? `${awayCount - awayWaiting} ${awayCount - awayWaiting === 1 ? "is" : "are"} working` : null,
@@ -301,7 +311,7 @@ function awayQuestion(
         : awayWaiting > 0
           ? ["It is waiting on you."]
           : [];
-    sentences.push(`${awayTotal === 1 ? "It keeps" : "They keep"} running on ${where}, ${pickUp(awayTotal)}`, ...outSaid);
+    sentences.push(`${awayTotal === 1 ? "It keeps" : "They keep"} running on ${where}, ${pickUp(awayTotal)}`, ...followed, ...outSaid);
     return {
       question: ask(`${things(awayCount, awayShells)} running on ${where}`),
       detail: sentences.join(" "),
@@ -324,6 +334,7 @@ function awayQuestion(
       ...sentences,
       `${hereSaid} and ${here === 1 ? "stops" : "stop"} with the app.`,
       `${awayTotal} on ${where} ${awayTotal === 1 ? "keeps" : "keep"} running there, ${pickUp(awayTotal)}`,
+      ...followed,
       ...outSaid,
     ].join(" "),
     action,
