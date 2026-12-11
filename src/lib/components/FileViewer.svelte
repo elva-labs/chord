@@ -151,16 +151,14 @@
   {/if}
   {#if target?.diff && !files.loading && files.error === null}
     <!-- What the agent asked for, said plainly: the change in a commit, or
-         no change to show, in which case the file shows as it is. -->
+         that there is none to show. -->
     {#if diff !== null && (diff.lines.length > 0 || diff.binary)}
-      {#if target.rev}
-        <p class="said" data-testid="viewer-diff-of">The change to this file in {target.rev}.</p>
+      {#if target.rev && view === "diff"}
+        <p class="said" data-testid="viewer-diff-of">Changes in {target.rev}</p>
       {/if}
     {:else if content !== null}
       <p class="said" data-testid="viewer-unchanged">
-        {target.rev
-          ? `This file did not change in ${target.rev}, so it shows as it is.`
-          : "This file has no uncommitted changes, so it shows as it is."}
+        {target.rev ? `No changes in ${target.rev}.` : "No uncommitted changes."}
       </p>
     {/if}
   {/if}

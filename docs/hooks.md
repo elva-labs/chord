@@ -286,7 +286,8 @@ a note above, for when the agent points at what changed rather than at a
 line: the changes since the last commit, or those of a commit or range it
 names. A file in another session's worktree opens from that worktree. A
 file with no change to show opens as it is, with a line saying so, and the
-tool's answer tells the agent what the viewer shows, as the
+tool's answer tells the agent what the viewer was asked to show, and when
+git ignores the file, that the viewer cannot show it, as the
 [viewer](reference/layout.md#inside-the-viewer) describes.
 
 The third tool, `present`, is for what the agent made or found to look at:

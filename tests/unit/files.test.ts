@@ -13,6 +13,7 @@ import {
   isPicture,
   openAt,
   showDiff,
+  pickFile,
   showRange,
   requestField,
   search,
@@ -432,7 +433,7 @@ describe("the search field", () => {
     expect(files.selected).toBeNull();
     expect(files.unshown).toEqual({
       path: ".claude/worktrees/fix/src/a.rs",
-      why: ".claude/worktrees/fix/src/a.rs is not among the files git lists in repo, so the viewer cannot show it. Git may ignore it.",
+      why: "Git doesn't list this file in repo, so it can't be shown here.",
     });
     // Choosing a file puts the explanation away.
     await select("src/lib.rs");
@@ -479,6 +480,19 @@ describe("the search field", () => {
     // Another file is read against the last commit again.
     await select("src/lib.rs");
     expect(fake.diffRevs.at(-1)).toBeNull();
+  });
+
+  // The user picking the file in the tree wants it as it is now, not the
+  // commit's change the agent asked for.
+  it("lets the commit go when the user picks the file in the tree", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "dac43e15");
+    await pickFile("src/main.rs");
+    expect(files.target).toBeNull();
+    // Unchanged since the last commit, it has no diff to read.
+    expect(fake.diffRevs).toEqual(["dac43e15"]);
+    expect(files.diff).toBeNull();
+    expect(views()).not.toContain("diff");
   });
 
   it("hands the field to a chord in the mode asked for", () => {

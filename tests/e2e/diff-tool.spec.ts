@@ -10,6 +10,19 @@ const OTHER = "/home/ada/dev/other";
 const VIEWER = "[data-testid='viewer']";
 const CHANGES = "section[data-pane='changes']";
 
+/** Has the fake core list a worktree of the project, as git would. */
+async function listWorktree(page: Page, project: string, name: string) {
+  await page.evaluate(
+    ({ project, name }) => {
+      const w = window as unknown as { __worktrees?: Record<string, unknown[]> };
+      (w.__worktrees ??= {})[project] = [
+        { name, path: `${project}/.claude/worktrees/${name}`, branch: name, merged: false, dirty: false },
+      ];
+    },
+    { project, name },
+  );
+}
+
 async function diffRequest(page: Page, request: Record<string, unknown>) {
   await page.evaluate(
     (request) =>
@@ -32,6 +45,7 @@ test.describe("on one project", () => {
   // commit's change to the file.
   test("opens a file in another session's worktree from there", async ({ page }) => {
     const tree = `${PROJECT}/.claude/worktrees/fix`;
+    await listWorktree(page, PROJECT, "fix");
     await diffRequest(page, {
       path: `${tree}/src/main.rs`,
       note: "Pages are followed now.",
@@ -43,14 +57,40 @@ test.describe("on one project", () => {
     await expect(page.locator(`${VIEWER} .bar .path`)).toHaveText("src/main.rs");
     await expect(page.locator(VIEWER)).toHaveAttribute("data-view", "diff");
     await expect(page.locator(`${VIEWER} table.diff tr.add`).first()).toBeVisible();
-    await expect(page.getByTestId("viewer-diff-of")).toHaveText(
-      "The change to this file in dac43e15.",
-    );
-    await expect(page.locator(CHANGES)).toContainText("worktree fix");
+    await expect(page.getByTestId("viewer-diff-of")).toHaveText("Changes in dac43e15");
+    await expect(page.getByTestId("viewing-worktree")).toContainText("Showing worktree fix");
+
+    // The whole file has no commit's change above it.
+    await page.getByTestId("changes-menu").click();
+    await page.getByTestId("menu-view-content").click();
+    await expect(page.locator(VIEWER)).toHaveAttribute("data-view", "content");
+    await expect(page.getByTestId("viewer-diff-of")).toHaveCount(0);
 
     // Closing the viewer gives the pane its own checkout back.
     await page.locator(`${VIEWER} .close`).click();
-    await expect(page.locator(CHANGES)).not.toContainText("worktree fix");
+    await expect(page.getByTestId("viewing-worktree")).toHaveCount(0);
+  });
+
+  // The way back from another session's worktree is on screen.
+  test("goes back to its own checkout from the worktree it shows", async ({ page }) => {
+    const tree = `${PROJECT}/.claude/worktrees/fix`;
+    await listWorktree(page, PROJECT, "fix");
+    await diffRequest(page, { path: `${tree}/src/main.rs`, note: null, cwd: PROJECT, root: tree });
+    await expect(page.locator(`${VIEWER} .bar .path`)).toHaveText("src/main.rs");
+    await page.getByTestId("viewing-back").click();
+    await expect(page.getByTestId("viewing-worktree")).toHaveCount(0);
+    await expect(page.locator(VIEWER)).toContainText("Pick a file to read it.");
+  });
+
+  // A folder that is not a worktree git lists for the project is not
+  // followed: the viewer says so.
+  test("does not follow a folder that is not one of the project's worktrees", async ({ page }) => {
+    const tree = `${PROJECT}/.claude/worktrees/stray`;
+    await diffRequest(page, { path: `${tree}/src/main.rs`, note: null, cwd: PROJECT, root: tree });
+    await expect(page.getByTestId("viewer-unshown")).toHaveText(
+      "stray is not a worktree of demo, so this file can't be shown here.",
+    );
+    await expect(page.getByTestId("viewing-worktree")).toHaveCount(0);
   });
 
   // A file with no uncommitted changes opens as it is, and says so.
@@ -64,9 +104,7 @@ test.describe("on one project", () => {
     await expect(page.locator(`${VIEWER} .bar .path`)).toHaveText("src/main.rs");
     await expect(page.locator(VIEWER)).toHaveAttribute("data-view", "content");
     await expect(page.locator(`${VIEWER} table.lines tr`).first()).toBeVisible();
-    await expect(page.getByTestId("viewer-unchanged")).toHaveText(
-      "This file has no uncommitted changes, so it shows as it is.",
-    );
+    await expect(page.getByTestId("viewer-unchanged")).toHaveText("No uncommitted changes.");
   });
 
   // A file the tree does not list, as an older core sends one from another
@@ -79,9 +117,11 @@ test.describe("on one project", () => {
     });
     await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "reviewing");
     await expect(page.getByTestId("viewer-unshown")).toHaveText(
-      ".claude/worktrees/fix/src/main.rs is not among the files git lists in demo, so the viewer cannot show it. Git may ignore it.",
+      "Git doesn't list this file in demo, so it can't be shown here.",
     );
     await expect(page.locator(VIEWER)).not.toContainText("Pick a file to read it.");
+    // Nothing is chosen, so the keyboard is not put on a row of the tree.
+    await expect(page.locator(`${CHANGES} [data-testid='file-tree']`)).not.toBeFocused();
   });
 });
 

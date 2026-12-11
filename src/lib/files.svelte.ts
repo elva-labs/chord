@@ -528,7 +528,7 @@ async function choose(path: string) {
   if (selectedEntry() !== null) return;
   cannotShow(
     path,
-    `${path} is not among the files git lists in ${lastSegment(watchRoot() ?? "")}, so the viewer cannot show it. Git may ignore it.`,
+    `Git doesn't list this file in ${lastSegment(watchRoot() ?? "")}, so it can't be shown here.`,
   );
 }
 
@@ -542,11 +542,21 @@ export async function settled(): Promise<void> {
 }
 
 /** Says in the viewer that a file the agent asked to open cannot be shown,
-    and why, in place of any file. */
+    and why, in place of any file. The keyboard stays where it was: there
+    is nothing in the tree to put it on. */
 export function cannotShow(path: string, why: string) {
   deselect();
   files.unshown = { path, why };
+  const focus = layout.focus;
   enterReview();
+  layout.focus = focus;
+}
+
+/** The user picked a file in the tree: what an agent asked to show of it,
+    a place or a commit's change, gives way to the file as it is now. */
+export async function pickFile(path: string) {
+  files.target = null;
+  await select(path);
 }
 
 export function changedCount() {

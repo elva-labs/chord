@@ -24,15 +24,19 @@ import {
 import {
   followedWorktree,
   reset as resetWorkspace,
+  viewingLabel,
   watchRoot,
   workspace,
 } from "$lib/workspace.svelte";
+import { exitReview, layout } from "$lib/layout.svelte";
 import { projects, resetProjects } from "$lib/projects.svelte";
 
 const shown: unknown[][] = [];
 const diffed: unknown[][] = [];
 const shells: unknown[][] = [];
 const unshown: unknown[][] = [];
+/** The worktrees git lists for a project, as the core answers. */
+const listed: string[] = [];
 /** The root the pane watched each time the opening waited for its tree. */
 const settledOn: (string | null)[] = [];
 vi.mock("$lib/files.svelte", () => ({
@@ -68,6 +72,9 @@ vi.mock("$lib/core", () => ({
     async ptyCwd() {
       return null;
     },
+    async worktrees() {
+      return listed.map((path) => ({ path, name: path.split("/").pop()! }));
+    },
   }),
 }));
 
@@ -87,6 +94,8 @@ beforeEach(() => {
   shells.length = 0;
   unshown.length = 0;
   settledOn.length = 0;
+  listed.length = 0;
+  layout.mode = "working";
   resetHeld();
   resetWorkspace();
   resetSessions();
@@ -99,6 +108,9 @@ describe("where a place is", () => {
     expect(within("/a/b/c.rs", "/a/b")).toBe(true);
     expect(within("/a/b", "/a/b")).toBe(true);
     expect(within("/a/bc/d.rs", "/a/b")).toBe(false);
+    // A `..` in the text is not under what the text starts with.
+    expect(within("/a/b/../../etc/passwd", "/a/b")).toBe(false);
+    expect(within("/a/b/./c.rs", "/a/b")).toBe(false);
     expect(within("C:\\p\\x.ts", "C:\\p")).toBe(true);
     expect(relativeTo("/a/b/src/c.rs", "/a/b/")).toBe("src/c.rs");
     expect(relativeTo("C:\\p\\src\\x.ts", "C:\\p")).toBe("src/x.ts");
@@ -183,6 +195,7 @@ describe("showing a place", () => {
     workspace.open.push(repo("/one"));
     workspace.active = "/one";
     const tree = "/one/.claude/worktrees/fix";
+    listed.push(tree);
     await diffRequested({
       path: `${tree}/src/a.rs`,
       note: "The fix.",
@@ -192,7 +205,9 @@ describe("showing a place", () => {
       commit: "dac43e15",
     });
     expect(watchRoot()).toBe(tree);
-    expect(followedWorktree()).toBe("fix");
+    // Named as the checkout held for the call, not one the session is in.
+    expect(viewingLabel()).toBe("Showing worktree fix");
+    expect(followedWorktree()).toBeNull();
     expect(settledOn).toEqual([tree]);
     expect(diffed).toEqual([["src/a.rs", "The fix.", "dac43e15"]]);
 
@@ -208,6 +223,7 @@ describe("showing a place", () => {
     const a = create("/one");
     started(a.key, "pty-1", "s1");
     select(a.key);
+    listed.push("/one/.claude/worktrees/fix");
     await diffRequested({
       path: "/one/.claude/worktrees/fix/a.rs",
       note: null,
@@ -237,8 +253,86 @@ describe("showing a place", () => {
     expect(watchRoot()).toBe("/one");
     expect(diffed).toEqual([]);
     expect(unshown).toEqual([
-      ["/elsewhere/a.rs", "/elsewhere/a.rs is outside /one, so the viewer cannot show it."],
+      ["/elsewhere/a.rs", "elsewhere is not a worktree of one, so this file can't be shown here."],
     ]);
+  });
+
+  // Only the project's own checkouts are followed: not a folder above it,
+  // not a path that climbs out with `..`, not a folder under it git does
+  // not list as a worktree.
+  it("follows only the project's repository and its worktrees", async () => {
+    workspace.open.push(repo("/home/ada/one"));
+    workspace.active = "/home/ada/one";
+    for (const root of ["/home/ada", "/home/ada/one/../../elsewhere", "/home/ada/one/vendor/lib"]) {
+      await diffRequested({
+        path: `${root}/a.rs`,
+        note: null,
+        cwd: "/home/ada/one",
+        session: null,
+        root,
+      });
+      expect(watchRoot()).toBe("/home/ada/one");
+    }
+    expect(diffed).toEqual([]);
+    expect(unshown).toHaveLength(3);
+
+    // A session's worktree is the project's, listed by git or not yet.
+    const a = create("/home/ada/one");
+    started(a.key, "pty-1", "s1");
+    const b = create("/home/ada/one");
+    b.worktree = "/home/ada/one/.claude/worktrees/side";
+    select(a.key);
+    await diffRequested({
+      path: "/home/ada/one/.claude/worktrees/side/a.rs",
+      note: null,
+      cwd: "/home/ada/one",
+      session: null,
+      root: "/home/ada/one/.claude/worktrees/side",
+    });
+    expect(watchRoot()).toBe("/home/ada/one/.claude/worktrees/side");
+    expect(diffed).toEqual([["a.rs", null, null]]);
+  });
+
+  // The editor edits the session's own checkout: a file of another
+  // worktree is not opened under it, and the viewer says why.
+  it("does not follow another worktree while editing", async () => {
+    workspace.open.push(repo("/one"));
+    workspace.active = "/one";
+    listed.push("/one/.claude/worktrees/fix");
+    layout.mode = "editing";
+    await diffRequested({
+      path: "/one/.claude/worktrees/fix/a.rs",
+      note: null,
+      cwd: "/one",
+      session: null,
+      root: "/one/.claude/worktrees/fix",
+    });
+    expect(watchRoot()).toBe("/one");
+    expect(workspace.viewing).toBeNull();
+    expect(unshown).toEqual([
+      [
+        "/one/.claude/worktrees/fix/a.rs",
+        "This file is in the worktree fix, and the editor works in this session's checkout. Leave editor mode to see it there.",
+      ],
+    ]);
+  });
+
+  // The held checkout lasts while the viewer is open in agent mode.
+  it("reads its own checkout again once the viewer is left", async () => {
+    workspace.open.push(repo("/one"));
+    workspace.active = "/one";
+    listed.push("/one/.claude/worktrees/fix");
+    await diffRequested({
+      path: "/one/.claude/worktrees/fix/a.rs",
+      note: null,
+      cwd: "/one",
+      session: null,
+      root: "/one/.claude/worktrees/fix",
+    });
+    expect(watchRoot()).toBe("/one/.claude/worktrees/fix");
+    exitReview();
+    expect(watchRoot()).toBe("/one");
+    expect(viewingLabel()).toBeNull();
   });
 
   it("does nothing for a file outside every open project", async () => {

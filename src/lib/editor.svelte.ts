@@ -75,7 +75,7 @@ import { lineEdits } from "$lib/lineDiff";
 import { lastSegment } from "$lib/paths";
 import { pathOn } from "$lib/remote.svelte";
 import { onOwnerGone, sessions } from "$lib/sessions.svelte";
-import { watchRoot, workspace } from "$lib/workspace.svelte";
+import { ownRoot, watchRoot, workspace } from "$lib/workspace.svelte";
 import { MAX_SIZE, MIN_SIZE, DEFAULT_SIZE } from "$lib/zoom.svelte";
 
 /** How a tab shows its file: to edit, its diff against HEAD, or rendered.
@@ -95,6 +95,10 @@ export interface Tab {
   /** What a tool said about the place it opened the file at, until the
       file is edited or the tab is shown another way. */
   note: string | null;
+  /** The change an agent's diff tool asked to show in the Diff view: the
+      file's uncommitted changes, or those in a commit or range. Absent for
+      a tab no diff tool opened. */
+  change?: { rev: string | null } | null;
 }
 
 export interface Buffer {
@@ -482,6 +486,8 @@ export interface OpenOptions {
   view?: TabView;
   /** What a tool said about the place. */
   note?: string | null;
+  /** The change the agent's diff tool asked to show. */
+  change?: { rev: string | null } | null;
   /** Give the editor the keyboard. */
   focus?: boolean;
 }
@@ -500,6 +506,7 @@ export async function openFile(path: string, options: OpenOptions = {}) {
     if (options.keep) existing.preview = false;
     if (options.view !== undefined) existing.view = options.view;
     if (options.note !== undefined) existing.note = options.note;
+    existing.change = options.change ?? null;
   } else {
     const tab: Tab = {
       root,
@@ -507,6 +514,7 @@ export async function openFile(path: string, options: OpenOptions = {}) {
       preview: !options.keep,
       view: options.view ?? "edit",
       note: options.note ?? null,
+      change: options.change ?? null,
     };
     const preview = editor.tabs.findIndex((candidate) => candidate.preview);
     if (tab.preview && preview !== -1) {
@@ -1503,7 +1511,14 @@ async function showInViewer() {
   }
   files.view = VIEWER[tab.view];
   files.renderedFor = tab.view === "preview" ? tab.path : null;
-  if (files.selected !== tab.path || otherKindShown()) await select(tab.path);
+  // The change a diff tool asked for goes to the viewer as its target,
+  // which is what it reads the diff for and says there is none by.
+  const change = tab.view === "diff" ? (tab.change ?? null) : null;
+  const before = files.target?.path === tab.path ? (files.target.rev ?? null) : null;
+  if (change !== null) files.target = { path: tab.path, line: 0, diff: true, rev: change.rev };
+  else if (files.target?.path === tab.path && files.target.diff) files.target = null;
+  const reread = (change?.rev ?? null) !== before;
+  if (files.selected !== tab.path || otherKindShown() || reread) await select(tab.path);
 }
 
 /** What took the editor's place is put away, and the tab in front comes
@@ -1528,7 +1543,13 @@ export function focusFiles(target: "editor" | "tree") {
     presented, a plugin's page or the browser. In editor mode these take
     the editor's place. */
 export function otherKindShown(): boolean {
-  return files.media !== null || files.picture !== null || files.pluginView !== null || browser.showing;
+  return (
+    files.media !== null ||
+    files.picture !== null ||
+    files.pluginView !== null ||
+    files.unshown !== null ||
+    browser.showing
+  );
 }
 
 /** The tree's scope in agent mode, given back on leaving editor mode. */
@@ -1538,18 +1559,25 @@ let editingScope: Scope = "all";
 
 /** Into editor mode, in one step, so the agent is told one new size. A
     file the viewer showed opens in the editor at the place it was shown;
-    `then` runs once the window has flipped. */
+    `then` runs once the window has flipped. A file of another session's
+    worktree, held for an agent's call, is not carried: the editor works in
+    the session's own checkout, which the pane goes back to. */
 export function enterEditor(then?: () => void) {
   if (layout.mode === "editing") {
     then?.();
     return;
   }
+  const target = files.target?.path === files.selected ? files.target : null;
   const carried =
-    layout.mode === "reviewing" && files.selected !== null && !otherKindShown()
+    layout.mode === "reviewing" &&
+    files.selected !== null &&
+    !otherKindShown() &&
+    watchRoot() === ownRoot()
       ? {
           path: files.selected,
-          line: files.target?.path === files.selected ? files.target.line : undefined,
+          line: target?.line,
           view: files.view === "diff" ? ("diff" as const) : ("edit" as const),
+          change: target?.diff ? { rev: target.rev ?? null } : null,
         }
       : null;
   agentScope = files.scope;
@@ -1559,6 +1587,7 @@ export function enterEditor(then?: () => void) {
     void openFile(carried.path, {
       line: carried.line !== undefined && carried.line > 0 ? carried.line : undefined,
       view: carried.view,
+      change: carried.change,
     });
   } else if (!otherKindShown()) {
     void showInViewer();

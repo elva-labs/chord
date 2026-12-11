@@ -5,7 +5,7 @@ import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
 import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
-import { focusPane } from "$lib/layout.svelte";
+import { focusPane, layout } from "$lib/layout.svelte";
 import {
   activeSession,
   byKey,
@@ -15,6 +15,7 @@ import {
   create,
   select,
   sessions,
+  shownName,
   type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
@@ -48,8 +49,8 @@ export const workspace = $state({
   opening: false,
   /** A checkout the changes pane reads in place of its own, for a file an
       agent asked to open from another session's worktree: held for the
-      project and the session on screen when it was asked, and let go once
-      either changes or the viewer closes. */
+      project and the session on screen when it was asked, while the viewer
+      is open in agent mode, and let go once any of that changes. */
   viewing: null as { project: string; session: string | null; root: string } | null,
 });
 
@@ -69,16 +70,35 @@ export function projectName(): string {
     worktree is followed there: its changes are the ones to review. So is
     a checkout an agent asked to open a file from, while it is held. */
 export function watchRoot(): string | null {
+  return viewed() ?? ownRoot();
+}
+
+/** The checkout held in place of the pane's own, while it holds: for the
+    project and session on screen, with the viewer open in agent mode. */
+function viewed(): string | null {
   const project = activeProject();
-  if (project === null) return null;
   const viewing = workspace.viewing;
   if (
-    viewing !== null &&
-    viewing.project === project.path &&
-    viewing.session === sessions.active
+    project === null ||
+    viewing === null ||
+    layout.mode !== "reviewing" ||
+    viewing.project !== project.path ||
+    viewing.session !== sessions.active
   )
-    return viewing.root;
-  return ownRoot();
+    return null;
+  return viewing.root;
+}
+
+/** What the pane says while it reads another session's worktree for a
+    file an agent asked to open: whose worktree it is. Null while it reads
+    its own. */
+export function viewingLabel(): string | null {
+  const root = viewed();
+  if (root === null || root === ownRoot()) return null;
+  const owner = sessions.all.find(
+    (session) => session.project === workspace.active && session.worktree === root,
+  );
+  return owner === undefined ? `Showing worktree ${lastSegment(root)}` : `Showing ${shownName(owner)}'s worktree`;
 }
 
 /** The directory the changes pane watches for the project and session on
@@ -115,11 +135,13 @@ export function sessionRoot(session: Session): string | null {
   return project.repository ?? project.path;
 }
 
-/** The worktree the changes pane is following instead of the project's own,
-    as a name to show, or null while it is the project's own. */
+/** The worktree the session on screen moved into, which the changes pane
+    follows instead of the project's own, as a name to show, or null while
+    it is the project's own. A checkout held for a file an agent asked to
+    open is named by `viewingLabel`. */
 export function followedWorktree(): string | null {
   const project = activeProject();
-  const root = watchRoot();
+  const root = ownRoot();
   if (project === null || root === null) return null;
   const own = project.repository ?? project.path;
   if (root === own) return null;
