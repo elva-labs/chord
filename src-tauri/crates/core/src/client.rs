@@ -16,7 +16,7 @@
 //! truncated, and the pty's reset is run before them with the terminal
 //! modes they start in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -171,6 +171,11 @@ struct Outputs {
     /// For each pty, the offset of the next byte not yet had, where the
     /// far end numbers them.
     next: HashMap<String, u64>,
+    /// The ptys taken up again from the start whose bytes from there have
+    /// not begun to come. Bytes sent live before the far end took the
+    /// attach are still on their way, and the bytes from the start send
+    /// them again, so until those begin such bytes go no further.
+    rewound: HashSet<String>,
 }
 
 impl Outputs {
@@ -180,6 +185,14 @@ impl Outputs {
     /// further.
     fn deliver(&mut self, id: &str, bytes: &[u8], offset: Option<u64>, reset: Option<&str>) {
         let mut bytes = bytes;
+        if self.rewound.contains(id) {
+            // The bytes from the start begin at the first byte, or where
+            // they jump past what the far end no longer holds.
+            if offset.is_some_and(|offset| offset > 0) && reset.is_none() {
+                return;
+            }
+            self.rewound.remove(id);
+        }
         if let Some(offset) = offset {
             let end = offset + bytes.len() as u64;
             if reset.is_none() {
@@ -227,11 +240,20 @@ impl Outputs {
             .insert(id.to_string(), Terminal { output, reset });
     }
 
+    /// Attaches `output` in place of what a pty had, to be sent its bytes
+    /// from the start: what this end had of it goes.
+    fn rewind(&mut self, id: &str, output: Output, reset: Option<OnReset>) {
+        self.detach(id);
+        self.attach(id, output, reset);
+        self.rewound.insert(id.to_string());
+    }
+
     fn detach(&mut self, id: &str) {
         self.attached.remove(id);
         self.early.remove(id);
         self.early_reset.remove(id);
         self.next.remove(id);
+        self.rewound.remove(id);
     }
 }
 
@@ -611,10 +633,21 @@ impl Connection {
         output: Output,
         reset: Option<OnReset>,
     ) -> Result<Option<Value>, String> {
-        self.detach_terminal(id);
-        self.attach_terminal(id, output, reset);
+        self.outputs
+            .lock()
+            .expect("outputs lock")
+            .rewind(id, output, reset);
         match self.call("pty_attach", json!({ "id": id, "from": 0 })) {
-            Ok(answer) => Ok(answer.get("ended").filter(|e| !e.is_null()).cloned()),
+            Ok(answer) => {
+                // A far end that held none of its bytes sent none from the
+                // start, and what comes from here is live.
+                self.outputs
+                    .lock()
+                    .expect("outputs lock")
+                    .rewound
+                    .remove(id);
+                Ok(answer.get("ended").filter(|e| !e.is_null()).cloned())
+            }
             Err(error) => {
                 self.detach_terminal(id);
                 Err(error)
@@ -767,6 +800,32 @@ mod tests {
         outputs.deliver("pty-1", b"!", Some(11), None);
         assert_eq!(seen.lock().unwrap().as_slice(), b"hello world!");
         assert_eq!(outputs.next["pty-1"], 12);
+    }
+
+    #[test]
+    fn a_pty_taken_up_again_is_sent_from_the_start_past_bytes_still_on_their_way() {
+        let mut outputs = Outputs::default();
+        let old = Arc::new(Mutex::new(Vec::new()));
+        outputs.attach("pty-1", kept(&old), None);
+        outputs.deliver("pty-1", b"one-2\n", Some(0), None);
+        let new = Arc::new(Mutex::new(Vec::new()));
+        outputs.rewind("pty-1", kept(&new), None);
+        // Sent live before the far end took the attach.
+        outputs.deliver("pty-1", b"$ ", Some(6), None);
+        outputs.deliver("pty-1", b"one-2\n$ ", Some(0), None);
+        outputs.deliver("pty-1", b"two", Some(8), None);
+        assert_eq!(new.lock().unwrap().as_slice(), b"one-2\n$ two");
+    }
+
+    #[test]
+    fn a_pty_taken_up_again_past_what_the_far_end_holds_starts_at_the_jump() {
+        let mut outputs = Outputs::default();
+        let new = Arc::new(Mutex::new(Vec::new()));
+        outputs.rewind("pty-1", kept(&new), None);
+        outputs.deliver("pty-1", b"stale", Some(700), None);
+        outputs.deliver("pty-1", b"kept", Some(500), Some(""));
+        assert_eq!(new.lock().unwrap().as_slice(), b"kept");
+        assert_eq!(outputs.next["pty-1"], 504);
     }
 
     #[test]
