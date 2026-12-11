@@ -122,8 +122,13 @@ fn a_full_manifest_describes_every_part_it_fills_in() {
     assert_eq!(described.id, "kestrel");
     assert_eq!(described.product, "Kestrel Code");
     assert_eq!(described.setup.oldest, Some((0, 9, 0)));
+    let one_word = if cfg!(windows) {
+        "kestrel login \"--device code\""
+    } else {
+        "kestrel login '--device code'"
+    };
     assert_eq!(
-        described.sign_in.terminal, "kestrel login '--device code'",
+        described.sign_in.terminal, one_word,
         "the sign-in terminal types each argument as one word"
     );
     assert_eq!(described.sign_in.setup_command, described.sign_in.terminal);
@@ -241,11 +246,48 @@ fn a_sign_in_terminal_is_a_list_of_arguments_never_a_shell_line() {
     assert!(error(&quoted, "kestrel").contains("has a quote in `it's`"));
     let newline = FULL.replace("\"--device code\"", "\"x\\nrm -rf ~\"");
     assert!(error(&newline, "kestrel").contains("`sign_in.terminal` has a hidden character"));
-    let odd = FULL.replace("\"--device code\"", "\"$(id) `id` ; | & > *\"");
+    let double = FULL.replace("\"--device code\"", "'say \"hi\"'");
+    assert!(error(&double, "kestrel").contains("has a quote in `say \"hi\"`"));
+    for expanded in ["100%", "%PATH%", "wow!"] {
+        let text = FULL.replace("\"--device code\"", &format!("\"{expanded}\""));
+        assert!(
+            error(&text, "kestrel").contains("which the Windows command interpreter would read"),
+            "{expanded}"
+        );
+    }
+    let odd = "$(id) `id` ; | & > < ^ ( ) , = *";
+    let text = FULL.replace("\"--device code\"", &format!("\"{odd}\""));
+    let manifest = parse(&text, "kestrel").unwrap();
+    let args = manifest.sign_in.terminal.as_deref();
     assert_eq!(
-        parse(&odd, "kestrel").unwrap().sign_in_line(),
-        "kestrel login '$(id) `id` ; | & > *'",
-        "an argument a shell would read is typed in single quotes"
+        crate::manifest::sign_in_line_for("kestrel", args, false),
+        format!("kestrel login '{odd}'"),
+        "an argument a POSIX shell would read is typed in single quotes"
+    );
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", args, true),
+        format!("kestrel login \"{odd}\""),
+        "an argument the command interpreter would read is typed in double quotes"
+    );
+    assert_eq!(
+        manifest.sign_in_line(),
+        crate::manifest::sign_in_line_for("kestrel", args, cfg!(windows)),
+        "the line is for the shell of the platform the core runs on"
+    );
+    let windows_plain = ["login", "--device-code", "a@b", "x:y/z.w", "+1"];
+    let plain: Vec<String> = windows_plain.iter().map(|arg| arg.to_string()).collect();
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", Some(&plain), true),
+        "kestrel login --device-code a@b x:y/z.w +1"
+    );
+    let split: Vec<String> = ["a,b", "a=b", "a;b"]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    assert_eq!(
+        crate::manifest::sign_in_line_for("kestrel", Some(&split), true),
+        "kestrel \"a,b\" \"a=b\" \"a;b\"",
+        "what the command interpreter splits on is quoted"
     );
 }
 

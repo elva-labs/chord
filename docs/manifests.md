@@ -178,7 +178,7 @@ arguments given.
 
 | Key | What it does |
 | --- | --- |
-| `terminal` | The arguments after the program that sign in at the program's own prompt, such as `["login"]`. Chord types the command into a terminal's shell when the user asks to sign in there. It is a list, never a shell line, and no argument may hold a single quote. Where left out, the command is the program alone. |
+| `terminal` | The arguments after the program that sign in at the program's own prompt, such as `["login"]`. Chord types the command into a terminal's shell when the user asks to sign in there. It is a list, never a shell line, and no argument may hold a quote, `%` or `!`. Each argument that holds more than plain characters is typed in single quotes for a POSIX shell, and in double quotes on Windows, where the terminal's shell is the command interpreter. Where left out, the command is the program alone. |
 | `browser` | The arguments that sign in through the browser with no terminal, which signing an account in runs with the account's folder in `dir_var`. It runs until the user has signed in or given up, ten minutes at most. Where left out, the harness offers no such sign-in. |
 | `status` | The arguments of a command that ends with success when the account is signed in, which Chord runs after a sign-in through the browser ends. |
 | `page` | The words for the page a sign-in opens, such as "an xAI sign-in page". "a sign-in page" where left out. |
