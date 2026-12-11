@@ -460,11 +460,30 @@ fn a_real_interpreter_hands_a_script_every_argument_as_given_and_runs_none() {
         .unwrap();
     let mut child = pair.slave.spawn_command(command).unwrap();
     drop(pair.slave);
-    // The pseudo console stalls a program whose output nobody reads.
+    // The pseudo console stalls a program whose output nobody reads, and
+    // portable-pty opens it to take the terminal's cursor, so it asks where
+    // the cursor is and runs nothing until a terminal answers, as the
+    // app's does.
     let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
     std::thread::spawn(move || {
+        use std::io::Write;
+        const ASKED: &[u8] = b"\x1b[6n";
         let mut sink = [0u8; 4096];
-        while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+        let mut tail: Vec<u8> = Vec::new();
+        while let Ok(n) = reader.read(&mut sink) {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&sink[..n]);
+            let asks = tail.windows(ASKED.len()).filter(|w| *w == ASKED).count();
+            for _ in 0..asks {
+                let _ = writer.write_all(b"\x1b[1;1R");
+                let _ = writer.flush();
+            }
+            let keep = tail.len().saturating_sub(ASKED.len() - 1);
+            tail.drain(..keep);
+        }
     });
     let until = Instant::now() + Duration::from_secs(120);
     while !out.is_file() {
