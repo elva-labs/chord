@@ -5912,6 +5912,7 @@ pub(crate) mod tests {
     }
 
     /// A driver that answers as [`Minting`]'s does.
+    #[cfg(unix)]
     pub(crate) fn fake_driver() -> Box<dyn Driver> {
         fake()
     }
