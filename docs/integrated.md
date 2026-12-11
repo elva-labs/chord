@@ -590,7 +590,7 @@ the same way.
 
 | Command | What it does |
 | --- | --- |
-| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions. Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
+| Start | Starts or resumes a session in a project, with a model, a mode, an effort, an account and, for a session that follows a workflow, its instructions, or forks a running session's conversation as described under [forking](#forking). Answers with the session's id and the conversation's id where Chord knows it then, or fails because the folder is not trusted or no tool server can reach a session under a workflow. |
 | Trust | Records that the user trusts the folder a session would run in. |
 | Send | Sends the user's message, with any images, under an id the window chose: a UUID it has not used in the session. It may name questions the harness waits on that the message answers instead. Each one still open is settled with no answer in the same step as the message is written, and the harness reads the message as the user's reply in the same turn. Claude Code takes a message so. Codex takes it while its running turn waits on those questions and nothing else: the waiting messages are steered into the turn, and once Codex says it took the message, each question is declined with no answers, so the turn goes on and reads the message at its next step. A steer Codex refuses leaves the questions open and the message waiting for the turn to end. Otherwise the questions stay open, as they do when the message is held to go later, behind a command of the user's or its record. A question already answered or withdrawn is left as it is, and the message goes as any other. |
 | Interrupt | Stops the running turn. Messages already queued stay queued, and so does the record of a command the agent offered, which starts its turn after. |
@@ -599,6 +599,7 @@ the same way.
 | Stop command | Stops the user's command that runs. Fails when it does not run. |
 | Withdraw | Takes back a message, or a command of the user's, the harness has not taken yet, which then ends as withdrawn. Fails once the harness has taken it, or once the command runs. |
 | Compact | Compacts the conversation, the way the harness does it, with what the summary should keep where the harness takes that. Claude Code is sent a compact command as a message of its own, with those words after it, and Codex is asked to compact its thread, refusing words since it takes none; either way the turn it starts names no message of the window's. Antigravity CLI is sent its own compact command alone, between turns and once the conversation has a turn done behind it, refusing words since it takes none; the turn is told as it is sent, so a message sent meanwhile waits for it. |
+| Review | Asks the harness to review code, for a harness that reviews: the changes not committed, the branch against a base branch, one commit, or the user's own words saying what to look at. Codex is asked to review in its thread, and the turn the review runs in names no message of the window's; it is told as it is sent, so a message sent meanwhile waits for it. Fails while a turn runs, before the harness is ready, for a harness that does not review, and with no branch, commit or words where the target needs them. |
 | Answer | Answers a permission request with one of the choices it offered. |
 | Reply | Answers a question the harness asked: for each question, the options picked or, where the question takes them, the user's own words. It can also decline to answer. |
 | Configure | Switches the model, the mode or the effort, each that is given, all within 45 seconds, which is less than a call to another machine waits. A change that would be asked for once that time is up is not asked for at all. Answers with what the session now runs on. Codex takes the change with the next message. |
@@ -676,15 +677,20 @@ runs without asking, whatever the reason, is not seen (see
 A question the harness asks the user is a request of its own, answered with
 a reply rather than a permission: each question with its options, whether
 more than one may be picked, whether the user may answer in words of their
-own, and whether the answer is a secret, such as a password, that is not
-to be shown. A reply to a question that takes no words of the user's own
-names only its options. Claude Code's questions all take the user's own
-words, and none is secret. Codex's may be secret, and may offer options
-alone; none lets more than one option be picked, and one with no options
-takes the user's own words. Declining a Codex question answers none of it,
-and Codex may stop waiting for an answer after a while, which arrives as
-withdrawn. Asking to go ahead with a plan is a permission, which allowing
-grants; the plan itself arrives as a plan event first.
+own, whether the answer is a secret, such as a password, that is not to be
+shown, and whether the question may be left blank. A reply to a question
+that takes no words of the user's own names only its options, and one left
+blank is an empty list. Claude Code's questions all take the user's own
+words, none is secret, and each wants an answer. Codex's may be secret, and
+may offer options alone; none lets more than one option be picked, one with
+no options takes the user's own words, and each wants an answer. An
+Antigravity question comes as a form. A field the form does not list as
+required may be left blank and is then left out of what goes back; a listed
+field must be answered, a listed field with choices by one of them.
+Declining a Codex question answers none of it, and Codex may stop waiting
+for an answer after a while, which arrives as withdrawn. Asking to go ahead
+with a plan is a permission, which allowing grants; the plan itself arrives
+as a plan event first.
 
 ## Events
 
@@ -712,7 +718,16 @@ naming the session and its kind:
   calls it by, `mcp__`, the server and the prompt joined by two
   underscores, each with what is not a letter, a digit, an underscore or a
   dash made an underscore; it counts as a command with the server as its
-  source, and goes once a turn's start does not name it. Codex lists none.
+  source, and goes once a turn's start does not name it. Codex's
+  app-server takes no slash commands, so the core lists the three of its
+  terminal's that it has a method for, compact, rename and review, then the skills
+  Codex lists for the project, those turned off left out, and lists them
+  again whenever Codex says its skills changed. A message that starts with
+  a slash and a skill's name goes as it was written, with the skill's file
+  named beside it, so that Codex reads the skill. Compact goes as the
+  core's own compaction, rename names Codex's thread as a turn of its
+  own in which no model is asked, and review goes as the core's own review
+  of the target the window picks.
 - **configured**: the model, the mode or the effort changed. Claude Code
   says nothing in its stream of a model or an effort that a slash command
   such as `/model` or `/effort` sets, so after a turn that ran a command
@@ -720,8 +735,7 @@ naming the session and its kind:
   changed. Codex says when a thread's settings change; an effort it sets
   to none is the model's own default, and the chip shows that one.
 - **titled**: the user named the conversation through the harness's own
-  rename command, with the name. Codex, which takes no slash commands
-  here, never says it.
+  rename command, with the name.
 - **message**: a sent message went to the harness with nothing ahead of it,
   is queued behind a running turn, was taken into the running turn, was
   dropped and will not be answered, because the harness refused, discarded
@@ -773,6 +787,13 @@ naming the session and its kind:
   the context window was full, or **compact failed**, with the harness's
   reason where it gives one, when the conversation is left as it was. A
   compaction is over with the turn it runs in either way.
+- **review started**, with the harness's words for what it reviews, just
+  after the start of the turn the review runs in; and **reviewed**, with
+  the review the harness wrote, just before that turn's end, for a turn
+  that ended done and for none that ended any other way. Codex follows the
+  end of a review with an agent message that says the review again, or
+  that it was interrupted; that message is not told, live or read back,
+  since the review is told on its own.
 - **context**: how much of the model's context window the conversation
   takes, and how big the window is, where the harness says.
 - **limits**: the usage limits of the account the session runs under,
@@ -1165,6 +1186,73 @@ For a session on another machine, the files a preview names and those put
 back have the host on their paths, and a session started again has the
 host on its id.
 
+## Forking
+
+A session at rest, as going back means it, can be forked: a new session
+goes on from its conversation, from the end or from before a message of the
+user's, and the conversation forked is left as it was. A fork is a start
+that names the running session to fork, by the id its start answered, and
+the message, if any. It runs on the model, the effort and the mode that
+session runs on now, under its account and in its folder. The start
+answers once the fork is ready, so a harness that refuses fails the start
+saying why, in Chord's words around any of the harness's own, and nothing
+is left running. A session not at rest, a harness that cannot fork, a
+message for a harness that forks only at the end, a conversation the
+harness keeps nothing of yet, and the first message are refused before
+anything starts. The harness description says whether
+it forks, whether at a message too, and the command its own terminal forks
+with, `/branch` for Claude Code and `/fork` for Codex and Antigravity CLI.
+Chord forks only the conversations it runs.
+
+Claude Code forks by starting a run that resumes the conversation with
+`--fork-session` and an id of the core's choosing, so the fork writes a
+transcript of its own. From before a message it resumes at the entry going
+back to that message would start again from. A conversation held at a point
+it went back to forks from that point.
+
+Codex forks in the fork's own run: its app-server, started for the fork,
+is asked with `thread/fork` to fork the original's thread, and answers the
+new thread, which the run takes up. From before a
+message it keeps the turns up to the one before the turn the message began,
+what going back there would keep. Codex will not forget a thread whose
+forks still hold its history. Where Chord has it forget one, as placing a
+conversation carried from another machine can, the failure says why, and
+Chord deletes none of the forks on its own.
+
+Antigravity CLI forks with ACP's `session/fork`, which names no point in
+the conversation, so it forks only from the end. Its fork takes the
+original's name, and like any new conversation it is listed by the harness
+once it has a turn.
+
+Where each fork came from is kept in the session store: the conversation
+it goes on from, when, and the message it was forked before, if any. The
+core alone writes it, with the fork's first message, command or review, so
+both ends know of the fork after a restart. Claude Code and Antigravity
+CLI keep nothing of a fork before then, Claude Code no transcript and
+Antigravity CLI no listed conversation, so a fork closed before anything
+is said in it leaves no trace in the original. Codex writes the fork's
+thread as it forks.
+
+Until something is said in it, the fork's row keeps where it came from in
+the window's record of the sessions open, and a start of that row says so.
+For Claude Code that includes the entry of the original's transcript the
+fork goes on from, also for a fork from the end. The core then looks for
+the fork in the harness's records. Where the harness keeps it, as Codex
+does, the run resumes it. Where it keeps nothing, the run forks the
+original again from the same point, however the original went on since,
+under the fork's own id for Claude Code; Antigravity CLI, which names no
+point, forks from the original's end as it stands then and names a new
+id. So a fork that is open with nothing said in it when Chord quits comes
+back as the same fork, and its thread shows the original as far as the
+point forked. Once something is said in it the session store holds it and
+the row keeps nothing.
+
+Where the fork cannot be made again, as where the original no longer
+holds that point, or the fork fails to start, the session goes on as a
+fresh conversation under a new id. Its row is no longer a fork, and its
+thread says the fork could not be made again, why, and that it goes on as
+a fresh conversation.
+
 ## Account limits
 
 An account's usage is metered over spans of time, called limit windows
@@ -1486,8 +1574,8 @@ in a turn's start or as dropped, is dropped, and the next one goes.
 
 A Codex permission request or question still waiting when its turn ends is
 answered no, so Codex is not left holding it, and withdrawn with no
-answered event before it. A form an MCP server asks Codex to show is
-declined, with a notice that says so. A request on a line too long to read
+answered event before it; a form from an MCP server is answered as put
+away unanswered instead. A request on a line too long to read
 is answered no from what the start of the line says. What Codex says of a
 thread other than the session's own is left out, except what its
 subagents' threads say of their runs and requests, as [Codex's
@@ -1578,11 +1666,49 @@ is never taken for the thread a session just started.
 
 ## What has no event
 
-Two things another harness offers have no event: the words and calls of
-Codex's own subagents, which it keeps as threads of their own and which the
-window reads from Codex's records, and forms an MCP server asks the user
-to fill in from a schema. A question the harness
-asks covers options and words of the user's own, not such a form.
+The words and calls of Codex's own subagents, which it keeps as threads of
+their own and which the window reads from Codex's records, have no event.
+
+A form an MCP server asks a Codex session to show is a question event,
+one question per field, in the order the server lists them. A field of
+text or a number takes the user's own words, a yes or no field offers Yes
+and No, and a field with a list of values offers their titles, one or
+more picked. Every question opens with the MCP server that asks, and says
+what its field takes where the form sets it: a number's range, the length
+of text, how many picks, or the format of a date, a date and time, an
+email address or a web address. A field the form does not list as
+required may be left blank, and is then left out of what goes back; every
+field may be when the form lists none. A required field that takes several
+picks and may hold none may be left blank too, and goes back as an empty
+list. A form with no fields offers only Continue. Answers the form does not take, a word where it wants a number,
+text too long, a whole number too large to send exactly, or text plainly
+not in the format asked for, are turned back with why, and the question
+stays open. Declining the question
+declines the form, and a message sent while it waits, or the turn ending,
+puts it away unanswered. A form with a field of another kind, more than
+16 fields or 64 choices, or choices that read alike, is declined with a
+notice that says so.
+
+A request to open a page is a `permissionAsked` event with the page's
+address under `page` and the server's name as `tool`, offering allow and
+deny. The window opens the page in the browser and then allows it, which
+accepts; deny declines, and a message sent while it waits, or the turn
+ending, cancels. The message settles it as it does a question, told as
+`answered` with `deny` and the message under `inChat`. A page that is not
+plain `http` or `https` with a host is declined unasked, with a notice.
+
+An MCP server that needs signing in again is an `mcpSignIn` event in state
+`needed`. The window asks for the sign-in with `integrated_sign_in`, whose
+answer is the page to open in the browser, and the events go on to
+`signingIn`, then `done`, or `failed` with Codex's words why. Each event
+carries under `login` the command that signs in from a terminal, `codex
+mcp login` with the name quoted where a shell needs it, which the window
+shows for a session on another machine. Only the end of the latest
+sign-in to a server is told, matched by the login id Codex gives, or by
+the server's name where it gives none, so a sign-in tried again never
+hears that the one before it failed. Codex refreshes the MCP servers of
+its loaded threads once a sign-in succeeds, so the server's tools are
+there from the next message without a reload.
 
 ## History
 

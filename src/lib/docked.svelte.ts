@@ -5,6 +5,7 @@ import { agentVisible } from "$lib/layout.svelte";
 import { lastSegment } from "$lib/paths";
 import { byKey, byToken, isLive, sessions, toldName, type Session } from "$lib/sessions.svelte";
 import { projectLabel } from "$lib/workspace.svelte";
+import { secrets, type SecretAsk } from "$lib/secrets.svelte";
 
 /**
  * What waits on the user in an integrated session's dock.
@@ -39,7 +40,9 @@ export type Docked =
       at: number;
     }
   | { kind: "terminal"; id: string; key: string; own: false; at: number }
-  | { kind: "conduct"; id: string; key: string; own: true; ask: Ask; at: number };
+  | { kind: "conduct"; id: string; key: string; own: true; ask: Ask; at: number }
+  /** The session's agent asks the user for a secret. */
+  | { kind: "secret"; id: string; key: string; own: true; ask: SecretAsk; at: number };
 
 /** The session whose dock holds the question to start a session, or for a
     round of review past its limit, that waits on the user: its caller,
@@ -49,6 +52,18 @@ export function askDockedIn(): string | null {
   const ask = conductor.asking;
   if (ask === null) return null;
   const row = byToken(ask.request.caller);
+  if (row === null || row.kind !== "integrated" || row.status !== "running") return null;
+  if (row.key !== sessions.active || !agentVisible()) return null;
+  const link = linkOf(row.key);
+  if (link === null || link.untrusted || link.conversation.notLoggedIn) return null;
+  return row.key;
+}
+
+/** The session whose dock holds an ask for a secret: the asking session,
+    while that is an integrated session on screen with its dock drawn.
+    Null while the ask goes over the window instead. */
+export function secretDockedIn(ask: SecretAsk): string | null {
+  const row = byToken(ask.request.session);
   if (row === null || row.kind !== "integrated" || row.status !== "running") return null;
   if (row.key !== sessions.active || !agentVisible()) return null;
   const link = linkOf(row.key);
@@ -69,6 +84,9 @@ export function dockedFor(key: string): Docked[] {
   const ask = conductor.asking;
   if (ask !== null && askDockedIn() === key)
     out.push({ kind: "conduct", id: `conduct\n${ask.request.id}`, key, own: true, ask, at: 0 });
+  for (const secret of secrets.asks)
+    if (secretDockedIn(secret) === key)
+      out.push({ kind: "secret", id: `secret\n${secret.request.id}`, key, own: true, ask: secret, at: secret.at });
   return [...out, ...theirs(session)];
 }
 

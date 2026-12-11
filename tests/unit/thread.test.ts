@@ -25,6 +25,7 @@ import {
   place,
   phraseText,
   replyMarkdown,
+  secretsNamed,
   address,
   drawnPart,
   nowDoing,
@@ -34,6 +35,7 @@ import {
   span,
   speaker,
   startedIds,
+  stepInput,
   stepTitle,
   tokens,
   toHear,
@@ -1062,6 +1064,11 @@ describe("Chord's own tools in a step's title", () => {
     expect(own("settings_change", {}, { done: false })).toBe("Changing Chord's settings");
     expect(own("theme_save", { name: "dusk", label: "Dusk" })).toBe("Saved the theme “Dusk”");
     expect(own("styles_write", { css: "" })).toBe("Wrote Chord's stylesheet");
+    expect(own("harness_save", { manifest: { id: "kestrel" } }, { done: false })).toBe("Adding the harness “kestrel”");
+    expect(own("harness_save", { manifest: { id: "kestrel" }, replaces: "kestrel.toml" })).toBe(
+      "Changed the harness “kestrel”",
+    );
+    expect(own("harness_save", {})).toBe("Added a harness");
     expect(own("git_status", {}, { done: false })).toBe("Checking the git status");
     expect(own("git_log", {})).toBe("Read the git log");
     expect(own("git_commit", { message: "fix: a" })).toBe("Committed “fix: a”");
@@ -1468,5 +1475,47 @@ describe("what a screen reader hears of what comes", () => {
     c.apply({ type: "text", block: "after", parent: null, text: "And then", done: true });
     expect(toHear(c, told, 500, words)).toEqual(["And then"]);
     expect(made).toBe(2);
+  });
+});
+
+describe("Chord's secret tools as steps", () => {
+  const run = (input: unknown, done = true) => call({ tool: "mcp", name: "mcp__chord__secret_run", input, done });
+
+  it("says how a run used each secret, by name", () => {
+    const env = stepTitle(run({ command: "npm run db:migrate -- --env staging", env: ["DB_PASSWORD"] }));
+    expect(env.lead).toEqual(["Ran"]);
+    expect(env.object).toBe("npm run db:migrate -- --env staging");
+    expect(phraseText(env)).toBe("Ran npm run db:migrate -- --env staging with DB_PASSWORD in its environment");
+    expect(phraseText(stepTitle(run({ command: "gh secret set DB_PASSWORD", stdin: "DB_PASSWORD" })))).toBe(
+      "Ran gh secret set DB_PASSWORD with DB_PASSWORD on stdin",
+    );
+    expect(phraseText(stepTitle(run({ command: "ssh box true", askpass: "BOX" }, false)))).toBe(
+      "Running ssh box true with BOX for the SSH password",
+    );
+    expect(phraseText(stepTitle(run({ command: "x", env: ["A", "B"], stdin: "C" })))).toBe(
+      "Ran x with A and B in its environment and C on stdin",
+    );
+  });
+
+  it("says what an ask asked for", () => {
+    const ask = call({ tool: "mcp", name: "mcp__chord__secret_ask", input: { name: "DB_PASSWORD", why: "the migration" } });
+    expect(phraseText(stepTitle(ask))).toBe("Asked for DB_PASSWORD");
+    expect(secretsNamed(ask)).toEqual(["DB_PASSWORD"]);
+    expect(phraseText(stepTitle(call({ tool: "mcp", name: "mcp__chord__secret_ask", input: {} })))).toBe("Asked for a secret");
+  });
+
+  it("leaves out of the step's input the names its row already says", () => {
+    const env = run({ command: "npm run db:migrate", env: ["DB_PASSWORD"] });
+    expect(stepInput(env, stepTitle(env))).toBeNull();
+    const more = run({ command: "x", env: ["A", "B"], stdin: "C", timeout_s: 30 });
+    expect(stepInput(more, stepTitle(more))).toEqual({ fields: [{ name: "timeout s", value: "30" }] });
+    const ask = call({ tool: "mcp", name: "mcp__chord__secret_ask", input: { name: "DB_PASSWORD", why: "the migration" } });
+    expect(stepInput(ask, stepTitle(ask))).toEqual({ fields: [{ name: "why", value: "the migration" }] });
+  });
+
+  it("names the secrets of Chord's own calls only", () => {
+    expect(secretsNamed(run({ command: "x", env: ["A"], askpass: "B" }))).toEqual(["A", "B"]);
+    expect(secretsNamed(call({ tool: "mcp", name: "mcp__other__secret_run", input: { env: ["A"] } }))).toEqual([]);
+    expect(secretsNamed(call())).toEqual([]);
   });
 });

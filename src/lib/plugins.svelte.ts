@@ -12,6 +12,7 @@ import {
   type PluginStateEvent,
   type ProjectInfo,
 } from "$lib/core";
+import { forgetHeardOf } from "$lib/pluginHeard.svelte";
 import { workspace } from "$lib/workspace.svelte";
 
 export const plugins = $state({
@@ -121,6 +122,7 @@ export async function removeSource(id: string) {
   });
   if (!done) return;
   plugins.sources = plugins.sources.filter((s) => s.id !== id);
+  forgetHeardOf(id);
   // A source the app offers is listed again, unfetched, once its clone
   // is gone, so the core is asked what it lists now.
   if (known) await loadPlugins();
@@ -178,26 +180,33 @@ export function stateChanged(event: PluginStateEvent) {
   plugin.hello = event.hello;
 }
 
+/** What the trust in a plugin is kept under: its source and name, and for
+    one that tells sessions, a mark of its own, so a plugin that comes to
+    tell is asked again. */
+const trustKeys = (id: string, name: string, tells: boolean) =>
+  tells ? [`${id}/${name}`, `${id}/${name}#tells`] : [`${id}/${name}`];
+
 /** Whether the question that comes with turning a plugin on has been
-    answered for it. Asked once, and remembered by the window. */
-export function trusted(id: string, name: string): boolean {
+    answered for it, as it is now: with telling sessions, for one that
+    does. Asked once, and remembered by the window. */
+export function trusted(id: string, name: string, tells = false): boolean {
   try {
     const raw = localStorage.getItem(TRUSTED_KEY);
     const list: unknown = raw === null ? [] : JSON.parse(raw);
-    return Array.isArray(list) && list.includes(`${id}/${name}`);
+    return Array.isArray(list) && trustKeys(id, name, tells).every((key) => list.includes(key));
   } catch {
     return false;
   }
 }
 
-export function trust(id: string, name: string) {
+export function trust(id: string, name: string, tells = false) {
   try {
     const raw = localStorage.getItem(TRUSTED_KEY);
     const list: unknown = raw === null ? [] : JSON.parse(raw);
     const kept = Array.isArray(list)
       ? list.filter((x) => typeof x === "string")
       : [];
-    if (!kept.includes(`${id}/${name}`)) kept.push(`${id}/${name}`);
+    for (const key of trustKeys(id, name, tells)) if (!kept.includes(key)) kept.push(key);
     localStorage.setItem(TRUSTED_KEY, JSON.stringify(kept));
   } catch {
     // Non-fatal: the question is asked again after a restart.
@@ -228,6 +237,13 @@ export function summary(plugin: PluginInfo): string {
 export function listensFor(plugin: PluginInfo): string | null {
   const commands = plugin.commands ?? [];
   return commands.length === 0 ? null : `Hears when a session runs ${commands.join(", ")}`;
+}
+
+/** What the plugin writes to sessions it heard from, as its row says it,
+    or null when it writes to none. */
+export function tellsFor(plugin: PluginInfo): string | null {
+  if ((plugin.tells ?? null) === null) return null;
+  return plugin.tellsWhy ?? "Writes to sessions it heard from";
 }
 
 /** The state as the row reads it. */

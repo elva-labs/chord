@@ -7,6 +7,7 @@
     | "setup"
     | "chordAccount"
     | "accounts"
+    | "machines"
     | "plugins"
     | "keys"
     | "notifications";
@@ -53,6 +54,7 @@
     stateLabel,
     summary,
     listensFor,
+    tellsFor,
     trust,
     trusted,
     updateSource,
@@ -60,6 +62,7 @@
   import { lastSegment } from "$lib/paths";
   import { core, type AccountDirs, type HarnessId, type PluginInfo, type PluginSource } from "$lib/core";
   import { checkSetup, setup } from "$lib/setup.svelte";
+  import { readManifests } from "$lib/manifests.svelte";
   import { blocked, unsure } from "$lib/setupRows";
   import { hook, overrideOf, reapply, setEverywhere, setOverride } from "$lib/hook.svelte";
   import {
@@ -126,6 +129,7 @@
   import AgentsTab from "$lib/components/AgentsTab.svelte";
   import SetupChecks from "$lib/components/SetupChecks.svelte";
   import ChordAccountTab from "$lib/components/ChordAccountTab.svelte";
+  import RemoteMachinesTab from "$lib/components/RemoteMachinesTab.svelte";
   import SettingsAccountFoot from "$lib/components/SettingsAccountFoot.svelte";
   import { ACCOUNT_SHOWN, forgetAnswered } from "$lib/chordAccount.svelte";
 
@@ -160,6 +164,7 @@
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
     { name: "accounts", label: "Agent accounts" },
+    { name: "machines", label: "Remote machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
     { name: "notifications", label: "Notifications" },
@@ -205,9 +210,11 @@
           ? "chordAccount"
           : settings.accounts
             ? "accounts"
-            : settings.newAgent
-              ? "agents"
-              : remembered,
+            : settings.machines
+              ? "machines"
+              : settings.newAgent
+                ? "agents"
+                : remembered,
     ),
   );
 
@@ -290,6 +297,14 @@
     remembered = "accounts";
   });
 
+  /** Opened on the Remote machines tab, from a machine's toast or a
+      session's foot. */
+  onMount(() => {
+    if (!settings.machines) return;
+    settings.machines = false;
+    remembered = "machines";
+  });
+
   /** Opened on the Chord account tab, from the status bar's mark. */
   onMount(() => {
     if (!settings.chordAccount) return;
@@ -340,15 +355,31 @@
       void enablePlugin(id, name, false);
       return;
     }
-    if (trusted(id, name)) {
+    if (answered(id, name)) {
       void start(id, name);
       return;
     }
     asking = { id, name };
   }
 
+  /** Whether the plugin's manifest declares that it tells sessions. */
+  function tells(id: string, name: string): boolean {
+    const plugin = plugins.sources.find((s) => s.id === id)?.plugins.find((p) => p.name === name);
+    return (plugin?.tells ?? null) !== null;
+  }
+
+  /** Whether the question that turns a plugin on was answered for it as it
+      is now. For one that tells sessions, the core must hold the user's
+      leave as well as the window: a plugin that dropped `tells` and took it
+      back, or whose leave an older build wrote away, is asked again. */
+  function answered(id: string, name: string): boolean {
+    if (!tells(id, name)) return trusted(id, name);
+    const plugin = plugins.sources.find((s) => s.id === id)?.plugins.find((p) => p.name === name);
+    return trusted(id, name, true) && plugin?.tellsAllowed === true;
+  }
+
   function agree(id: string, name: string) {
-    trust(id, name);
+    trust(id, name, tells(id, name));
     asking = null;
     void start(id, name);
   }
@@ -359,6 +390,12 @@
     const source = plugins.sources.find((s) => s.id === id);
     if (source !== undefined && !fetched(source) && !(await fetchSource(id)))
       return;
+    // A plugin whose manifest, read only now, says it tells sessions is
+    // asked about with that before it is turned on.
+    if (tells(id, name) && !trusted(id, name, true)) {
+      asking = { id, name };
+      return;
+    }
     await enablePlugin(id, name, true);
   }
 
@@ -704,7 +741,10 @@
           >
           <button
             class="s-btn ground"
-            onclick={() => void checkSetup(true)}
+            onclick={() => {
+              void checkSetup(true);
+              void readManifests();
+            }}
             disabled={setup.busy}
             data-testid="setup-check">{setup.busy ? "Checking" : "Check again"}</button
           >
@@ -1213,13 +1253,15 @@
             <AgentsTab bind:this={agentsTab} />
           {:else if tab === "setup"}
             <section data-testid="settings-setup">
-              <SetupChecks />
+              <SetupChecks added />
               {#if setupDemand}
                 <p class="s-after" role="status" data-testid="setup-demand">{setupDemand}</p>
               {/if}
             </section>
           {:else if tab === "chordAccount"}
             <ChordAccountTab />
+          {:else if tab === "machines"}
+            <RemoteMachinesTab />
           {:else if tab === "accounts"}
             <section data-testid="settings-accounts">
               <p class="s-lede">Each account keeps its own sign-in.</p>
@@ -1452,6 +1494,7 @@
                     {#each source.plugins as plugin (plugin.name)}
                       {@const state = rowState(source, plugin)}
                       {@const hears = listensFor(plugin)}
+                      {@const writes = tellsFor(plugin)}
                       <div class="s-row top plugin" data-testid="plugin-row" data-plugin={plugin.name}>
                         <div class="s-name">
                           <span class="plugin-name" id="plugin-{source.id}-{plugin.name}"
@@ -1461,6 +1504,9 @@
                           {#if plugin.description}<span class="plugin-desc">{plugin.description}</span>{/if}
                           {#if hears !== null}
                             <span class="plugin-meta" data-testid="plugin-listens">{hears}</span>
+                          {/if}
+                          {#if writes !== null}
+                            <span class="plugin-meta" data-testid="plugin-tells">{writes}</span>
                           {/if}
                           {#if state}
                             <span class="plugin-meta" data-testid="plugin-state">{state}</span>
@@ -1482,15 +1528,24 @@
                             {#if fetched(source)}
                               {plugin.name} runs <code>{plugin.run[0]}</code> with your privileges: {summary(
                                 plugin,
-                              )}.{#if hears !== null}
-                                {hears}, and is told that command's own words, its folder and whether it worked; its
+                              )}.{#if hears !== null}{" "}{hears}, and is told that command's own words, its folder and whether it worked; its
                                 output too, unless another command in the same line prints.{/if}
                             {:else}
                               {plugin.name} is fetched from <code>{lastSegment(source.location)}</code> and runs with
                               your privileges: {plugin.description}
                             {/if}
-                            Turn it on?
+                            {#if writes === null || !fetched(source)}Turn it on?{/if}
                           </p>
+                          {#if writes !== null && fetched(source)}
+                            <p data-testid="plugin-ask-tells">
+                              <strong>It may also write to the sessions it heard from.</strong> Those are the ones that
+                              ran one of the commands it hears, called one of its tools, or whose section you ran one of
+                              its actions on. It can put a line in such a session's conversation, shown as the
+                              {plugin.name} plugin's and sent to the agent as your message would be, and a session put
+                              away is resumed with it. It never starts a session or brings one on screen this way. Turn
+                              it on?
+                            </p>
+                          {/if}
                           <div class="s-line">
                             <button
                               class="s-btn pri"

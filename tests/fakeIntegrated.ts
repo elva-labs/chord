@@ -1,9 +1,11 @@
 import type {
+  By,
   HarnessDescriptor,
   HarnessCaps,
   HarnessId,
   HarnessMode,
   IntegratedCommand,
+  ReviewTarget,
   IntegratedEvent,
   IntegratedEventBody,
   IntegratedFileChange,
@@ -37,6 +39,7 @@ export type IntegratedCall =
   | { method: "trust"; options: IntegratedTrustOptions }
   | { method: "signIn"; options: SignInOptions }
   | { method: "signInCancel"; id: string }
+  | { method: "serverSignIn"; id: string; server: string }
   | {
       method: "send";
       id: string;
@@ -51,6 +54,7 @@ export type IntegratedCall =
   | { method: "run"; id: string; command: string; text: string; offered: boolean }
   | { method: "stopCommand"; id: string; command: string }
   | { method: "compact"; id: string; instructions: string | null }
+  | { method: "review"; id: string; target: ReviewTarget }
   | {
       method: "answer";
       id: string;
@@ -140,7 +144,27 @@ export interface FakeIntegrated {
   holdReady: boolean;
   /** A compaction asked for is refused with this, while it is set. */
   compactRefusal: string | null;
+  /** The computer the machine names behind what is done while this is
+      set, as another computer's client: on a message's first event and on
+      its withdrawal, on an answer and on an end. */
+  by: By | null;
+  /** The page a sign-in to an MCP server hands the window, and the refusal
+      it fails with instead, while that is set. */
+  serverSignInPage: string;
+  serverSignInRefusal: string | null;
+  /** A fork asked for is refused with this, in the harness's words, while
+      it is set. */
+  forkRefusal: string | null;
+  /** Each conversation a fork started, with the conversation it went on
+      from and the message it was forked before, null for the end. */
+  forked: Map<string, { from: string; message: string | null }>;
 
+  /** Starts a session, or with `fork` forks the conversation of a running
+      one, refused as the core refuses it: one not at rest, a harness that
+      cannot fork, or cannot at a message, and a message not in its
+      transcript. The fork's transcript is the original's as far as the
+      message, or whole; the original is left as it was. With `forked` it
+      starts a fork nothing was said in again, under the id it names. */
   start(options: IntegratedStartOptions): IntegratedStarted;
   trust(options: IntegratedTrustOptions): void;
   /** A sign-in runs until the test ends it through `signedIn`, or the
@@ -150,15 +174,15 @@ export interface FakeIntegrated {
   /** Ends the sign-in running under `id` the way given, by default signed
       in. False when none runs. */
   signedIn(id?: string, outcome?: SignInOutcome): boolean;
-  /** With `answering`, each question named that is open in a session
-      whose harness takes a message in place of an answer and interrupts to
-      send now, and that is not holding, is settled by the message right
-      after it is sent, as the core does for Claude Code. In one whose
-      harness steers instead, with a running turn that waits on those
-      questions alone, no command of the user's waiting or running and no
-      record of one on its way, the waiting messages are steered into the
-      turn, and the questions are settled once they are taken, as the core
-      does for Codex. */
+  /** With `answering`, each question or page offered to open that is
+      named and open in a session whose harness takes a message in place
+      of an answer and interrupts to send now, and that is not holding, is
+      settled by the message right after it is sent, as the core does for
+      Claude Code. In one whose harness steers instead, with a running
+      turn that waits on those questions alone, no command of the user's
+      waiting or running and no record of one on its way, the waiting
+      messages are steered into the turn, and the questions are settled
+      once they are taken, as the core does for Codex. */
   send(
     id: string,
     message: string,
@@ -170,6 +194,14 @@ export interface FakeIntegrated {
   /** Asks the agent to compact: once no turn runs, it compacts in a turn
       that names no message. Codex takes no instructions for it. */
   compact(id: string, instructions?: string): void;
+  /** Asks the agent to review code, refused as the core refuses it: an
+      agent that does not review, or while a turn runs. The review starts
+      a turn at once, saying what it reviews as Codex words it; a test
+      ends it with `reviewed` and `endTurn`. */
+  review(id: string, target: ReviewTarget): void;
+  /** Starts signing in again to an MCP server, as Codex does: the page to
+      open, with the note turned to signing in. */
+  serverSignIn(id: string, server: string): string;
   /** Sends the waiting messages now, refused as the core refuses it: a
       holding agent, or one shaped as Codex, has them steered into its
       turn and taken, in order, saying it delivers them; another has its
@@ -345,7 +377,7 @@ export interface FakeIntegrated {
   ): string;
   /** Asks questions, from within the subagent call `parent` where one is
       given; returns the request's id. A question takes the user's own
-      words and is not secret unless it says otherwise. */
+      words, is not secret and must be answered unless it says otherwise. */
   question(
     id: string,
     questions: (Omit<IntegratedQuestion, "secret" | "other"> &
@@ -525,6 +557,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: true,
     goesBack: true,
     filesBack: true,
+    forks: true,
+    forksAtMessage: true,
+    forkCommand: "/branch",
     restartsOnGoingBack: true,
     goesOnAfterLimit: true,
     goesOnFromNotes: true,
@@ -536,6 +571,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: true,
     commands: true,
     compactsWhenAsked: true,
+    reviews: false,
     compactsAtFigure: true,
     messageClosesQuestions: true,
     turnModels: true,
@@ -561,6 +597,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: false,
     goesBack: true,
     filesBack: false,
+    forks: true,
+    forksAtMessage: true,
+    forkCommand: "/fork",
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
     goesOnFromNotes: true,
@@ -570,8 +609,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     knowsSubagents: true,
     subagentThreads: true,
     titleFromTerminal: false,
-    commands: false,
+    commands: true,
     compactsWhenAsked: true,
+    reviews: true,
     compactsAtFigure: false,
     messageClosesQuestions: true,
     turnModels: false,
@@ -602,6 +642,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     reportsMode: false,
     goesBack: false,
     filesBack: false,
+    forks: true,
+    forksAtMessage: false,
+    forkCommand: "/fork",
     restartsOnGoingBack: false,
     goesOnAfterLimit: false,
     goesOnFromNotes: true,
@@ -613,6 +656,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     titleFromTerminal: false,
     commands: true,
     compactsWhenAsked: true,
+    reviews: false,
     compactsAtFigure: false,
     messageClosesQuestions: false,
     turnModels: true,
@@ -626,7 +670,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     asksBeforeStart: false,
     coldAfterMinutes: null,
     startedColdAfterMinutes: null,
-    carries: false,
+    carries: true,
     goals: "chord",
     goalBudget: false,
   };
@@ -689,6 +733,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "", file: "", base: "" },
       agentAlias: true,
       goalCheck: "{product} checks at each stop",
+      goalMetChecked: true,
       caps: CLAUDE_CODE_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -734,6 +779,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "Codex profile", file: "{name}.config.toml", base: "config.toml" },
       agentAlias: true,
       goalCheck: "{product} checks its own work",
+      goalMetChecked: false,
       caps: CODEX_CAPS,
       modes: [
         described("read-only", "Read only", 1, {
@@ -784,6 +830,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       profiles: { noun: "", file: "", base: "" },
       agentAlias: false,
       goalCheck: "",
+      goalMetChecked: false,
       caps: ANTIGRAVITY_CAPS,
       modes: [
         described("default", "Default", 1, { asksFirst: true }),
@@ -843,6 +890,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
   const ANTIGRAVITY_COMMANDS = [
     { ...command("goal", "Set a goal for the conversation", null), builtin: false },
     { ...command("compact", "Compact the conversation", null), builtin: false },
+  ];
+  /** Codex's commands that have a method of their own, then the skills
+      it lists for the project. */
+  const CODEX_COMMANDS = [
+    command("compact", "Summarize the conversation to free context", null),
+    command("rename", "Name the conversation", "<name>"),
+    command("review", "Review code changes with Codex", "[instructions]"),
+    command("release", "Cut a release", null, "project", true),
+    command("skill-creator", "Make a skill", null, null, true),
   ];
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   // Why the core says a conversation cannot go back.
@@ -964,6 +1020,11 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     handed: [],
     holdReady: false,
     compactRefusal: null,
+    by: null,
+    serverSignInPage: "https://linear.app/oauth/authorize?client_id=8f2c",
+    serverSignInRefusal: null,
+    forkRefusal: null,
+    forked: new Map(),
     holdSteers: false,
     withdrawAnswer: null,
 
@@ -973,6 +1034,8 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         throw new Error(`untrusted: ${folder} has not been trusted in claude yet`);
       if (fake.everyStart.has(folder) && !passes.delete(folder))
         throw new Error(`untrusted: ${folder} holds files Chord did not write, which every chat reads`);
+      if (startOptions.fork !== undefined) return forkOf(startOptions);
+      if (startOptions.forked !== undefined && startOptions.session !== undefined) return forkedAgain(startOptions);
       const started = open(startOptions);
       fake.calls.push({ method: "start", options: startOptions, id: started.id });
       announce(started.id);
@@ -1034,9 +1097,16 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       };
       session.told.set(message, told);
       fake.emit(id, told);
-      // A message settles a question at once, or once it is steered into a
-      // turn that waits on nothing else.
-      const settles = (request: string) => session.asked.get(request)?.kind === "question";
+      // A message settles a question, or leaves a page offered to open
+      // unopened, at once, or once it is steered into a turn that waits on
+      // nothing else.
+      const settles = (request: string) => {
+        const asked = session.asked.get(request);
+        return (
+          asked?.kind === "question" ||
+          (asked?.kind === "permission" && asked.event.type === "permissionAsked" && asked.event.page !== undefined)
+        );
+      };
       const steers =
         session.caps.messageClosesQuestions &&
         session.caps.sendNow === "steers" &&
@@ -1052,7 +1122,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
             fake.emit(id, {
               type: "answered",
               request,
-              choice: "allow",
+              choice: session.asked.get(request)?.kind === "question" ? "allow" : "deny",
               answers: null,
               message: null,
               inChat: message,
@@ -1202,6 +1272,35 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       });
     },
 
+    review(id, target) {
+      const session = live(id);
+      if (!session.caps.reviews)
+        throw new Error(`Chord does not ask ${harnessOf(session.agent).product} to review`);
+      if (session.turn) throw new Error("a turn runs");
+      fake.calls.push({ method: "review", id, target });
+      const said =
+        target.type === "uncommittedChanges"
+          ? "uncommitted changes"
+          : target.type === "baseBranch"
+            ? `changes against '${target.branch}'`
+            : target.type === "commit"
+              ? `commit ${target.sha.slice(0, 7)}${target.title ? `: ${target.title}` : ""}`
+              : target.instructions;
+      fake.emit(id, { type: "turnStarted", messages: [] });
+      later(() => fake.emit(id, { type: "reviewStarted", target: said }));
+    },
+
+    serverSignIn(id, server) {
+      live(id);
+      fake.calls.push({ method: "serverSignIn", id, server });
+      if (fake.serverSignInRefusal !== null) {
+        fake.emit(id, { type: "mcpSignIn", server, state: "failed", error: fake.serverSignInRefusal });
+        throw new Error(fake.serverSignInRefusal);
+      }
+      fake.emit(id, { type: "mcpSignIn", server, state: "signingIn" });
+      return fake.serverSignInPage;
+    },
+
     answer(id, request, choice, message) {
       const session = live(id);
       const asked = session.asked.get(request);
@@ -1229,7 +1328,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       if (answers) {
         if (answers.length !== asked.questions.length)
           throw new Error(`${answers.length} answers for ${asked.questions.length} questions`);
-        if (answers.some((answer) => !answer.some((part) => part.trim())))
+        if (answers.some((answer, at) => !asked.questions[at].optional && !answer.some((part) => part.trim())))
           throw new Error("a question has no answer");
         asked.questions.forEach((question, at) => {
           if (question.other) return;
@@ -1627,8 +1726,15 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
           session.ended = true;
           break;
       }
-      remember(session, body, told);
-      const event = { ...body, id } as IntegratedEvent;
+      const named =
+        fake.by !== null &&
+        (body.type === "answered" ||
+          body.type === "ended" ||
+          (body.type === "message" && (body.text !== null || body.state === "withdrawn")))
+          ? { ...body, by: fake.by }
+          : body;
+      remember(session, named, told);
+      const event = { ...named, id } as IntegratedEvent;
       fake.events.push(event);
       for (const handler of handlers) handler(event);
       if (body.type === "turnEnded") afterTurn(id);
@@ -1933,7 +2039,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       undo: null,
     });
     // Before the caller has the id, as the core's own may arrive. An
-    // agent that makes its own id says it here. Codex lists no commands.
+    // agent that makes its own id says it here.
     const ready: Extract<IntegratedEventBody, { type: "ready" }> = {
       type: "ready",
       sessionId: sessionId ?? `agent-thread-${count}`,
@@ -1942,10 +2048,87 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       models: antigravity ? ANTIGRAVITY_MODELS : harness.caps.listsModels ? CODEX_MODELS : MODELS,
       modes: menu(harness),
       efforts: efforts(settings.model),
-      commands: !harness.caps.commands ? [] : antigravity ? ANTIGRAVITY_COMMANDS : COMMANDS,
+      commands: !harness.caps.commands
+        ? []
+        : antigravity
+          ? ANTIGRAVITY_COMMANDS
+          : codex
+            ? CODEX_COMMANDS
+            : COMMANDS,
     };
     sessions.get(id)!.heldReady = ready;
     return { id, sessionId, ...compactionOf(startOptions) };
+  }
+
+  /** Forks the conversation of the running session a start names, as the
+      core does: at rest only, where its harness forks, at a message only
+      where it forks there; the fork's transcript goes as far as the
+      message, and the start answers the fork's conversation. */
+  function forkOf(startOptions: IntegratedStartOptions): IntegratedStarted {
+    const from = startOptions.fork!;
+    const parent = live(from.run);
+    const why = unrested(parent);
+    if (why !== null) throw new Error(`it cannot fork now: ${why}`);
+    const product = harnessOf(parent.agent).product;
+    if (!parent.caps.forks) throw new Error(`${product} cannot fork a conversation`);
+    if (from.message !== undefined && !parent.caps.forksAtMessage)
+      throw new Error(`${product} forks a conversation only from its end`);
+    if (fake.forkRefusal !== null) throw new Error(fake.forkRefusal);
+    const conversation = conversationOf(parent);
+    if (conversation === null) throw new Error("there is nothing to fork yet");
+    const written = transcripts.get(conversation) ?? [];
+    const at =
+      from.message === undefined
+        ? written.length
+        : written.findIndex((item) => item.event.type === "message" && item.event.message === from.message);
+    if (at < 0) throw new Error(`No message found with message.uuid of: ${from.message}`);
+    const started = open({
+      ...startOptions,
+      agent: parent.agent,
+      project: parent.started.project,
+      cwd: parent.started.cwd,
+      session: undefined,
+      model: parent.settings.model ?? undefined,
+      mode: parent.settings.mode ?? undefined,
+      effort: parent.settings.effort ?? undefined,
+    });
+    const id = started.sessionId ?? sessions.get(started.id)!.heldReady!.sessionId;
+    transcripts.set(id, JSON.parse(JSON.stringify(written.slice(0, at))) as Written[]);
+    fake.forked.set(id, { from: conversation, message: from.message ?? null });
+    fake.calls.push({ method: "start", options: startOptions, id: started.id });
+    announce(started.id);
+    // Claude Code names the entry a fork goes on from, also from the end.
+    const entry = parent.agent === "claude-code" ? { entry: `${conversation}@${at}` } : {};
+    const message = from.message === undefined ? {} : { message: from.message };
+    const fork = { from: conversation, at: Date.now(), ...message, ...entry };
+    return { ...started, sessionId: id, fork };
+  }
+
+  /** A fork nothing was said in, started again: it goes on as the fork it
+      was, under its own id, or a new one for an agent that makes its own.
+      Where the original no longer holds the message it was forked before,
+      or forks are refused, it goes on as a fresh conversation, and says
+      why. */
+  function forkedAgain(startOptions: IntegratedStartOptions): IntegratedStarted {
+    const again = startOptions.forked!;
+    const held =
+      again.message === undefined ||
+      (transcripts.get(again.from) ?? []).some(
+        (item) => item.event.type === "message" && item.event.message === again.message,
+      );
+    const why = fake.forkRefusal ?? (held ? null : `No message found with message.uuid of: ${again.message}`);
+    const mints = options.mints === true || harnessOf(startOptions.agent).caps.mintsOwnId;
+    const started = open({ ...startOptions, session: why !== null || mints ? undefined : startOptions.session });
+    fake.calls.push({ method: "start", options: startOptions, id: started.id });
+    announce(started.id);
+    if (why !== null) return { ...started, unforked: why };
+    const readied = fake.events.findLast((event) => event.id === started.id && event.type === "ready");
+    const conversation =
+      started.sessionId ??
+      sessions.get(started.id)!.heldReady?.sessionId ??
+      (readied?.type === "ready" ? readied.sessionId : null);
+    if (conversation !== null) fake.forked.set(conversation, { from: again.from, message: again.message ?? null });
+    return { ...started, sessionId: conversation, fork: again };
   }
 
   /** Where a start was given to compact, as the core answers it. */
@@ -2096,6 +2279,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       case "toolFinished":
       case "turnEnded":
       case "compacted":
+      // A review's start and the review are read back as they came.
+      case "reviewStarted":
+      case "reviewed":
       // The transcript keeps the limit's refusal, which its history reads
       // back as the limit ahead of the turn's end.
       case "limitReached":

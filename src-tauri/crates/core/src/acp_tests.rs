@@ -22,6 +22,7 @@ fn launch(env: &HashMap<String, String>) -> Launch<'_> {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &NO_START,
@@ -507,6 +508,7 @@ static LOAD_ONLY: Profile = Profile {
         resume: false,
         load: true,
         close: false,
+        fork: false,
     },
     ..crate::antigravity_acp::ANTIGRAVITY
 };
@@ -1381,4 +1383,67 @@ fn a_conversation_under_an_account_s_home_needs_its_login_and_runs_under_it() {
             .get_envs()
             .any(|(key, _)| key == "CHORD_HOME" || key == "ZDOTDIR"));
     }
+}
+
+static NO_MODES: Profile = Profile {
+    reads_only: ReadsOnly::RefusingEdits,
+    ..crate::antigravity_acp::ANTIGRAVITY
+};
+
+static MODELESS: Profile = Profile {
+    modeless: true,
+    ..NO_MODES
+};
+
+/// What an agent that offers no mode gives back as it opens a session to
+/// be in `wanted`: the mode it says it is in, and whether a notice came,
+/// or the error that ended the start.
+fn opened_without_modes(
+    profile: &'static Profile,
+    wanted: &str,
+) -> Result<(Option<String>, bool), String> {
+    let mut driver = driver_on(profile);
+    driver.wanted_mode = Some(wanted.into());
+    driver.opening();
+    driver.read(&handshake_of(None));
+    let out = driver.read(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#);
+    if let Some((_, message)) = out.fatal {
+        return Err(message);
+    }
+    assert!(out.writes.is_empty());
+    let mode = out.events.iter().find_map(|event| match event {
+        Event::Ready { mode, .. } => Some(mode.clone()),
+        _ => None,
+    });
+    let noticed = out
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Notice { .. }));
+    Ok((mode.expect("ready"), noticed))
+}
+
+#[test]
+fn an_agent_that_offers_no_mode_goes_on_only_where_its_arguments_hold_it() {
+    // It is in a mode it does not say, which may allow more than any.
+    let asks_first = opened_without_modes(&NO_MODES, "default").unwrap_err();
+    assert!(
+        asks_first.starts_with("Antigravity CLI could not be put in Default mode"),
+        "{asks_first}"
+    );
+    let wider = opened_without_modes(&NO_MODES, "auto").unwrap_err();
+    assert!(
+        wider.starts_with("Antigravity CLI could not be put in Auto mode"),
+        "{wider}"
+    );
+    // One whose arguments hold it in the asks-first mode is in it, which
+    // allows less than any other it is to be in.
+    assert_eq!(
+        opened_without_modes(&MODELESS, "default"),
+        Ok((Some("default".to_string()), false))
+    );
+    assert_eq!(
+        opened_without_modes(&MODELESS, "auto"),
+        Ok((Some("default".to_string()), true))
+    );
+    assert!(opened_without_modes(&MODELESS, "plan").is_err());
 }

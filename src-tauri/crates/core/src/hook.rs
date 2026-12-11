@@ -1155,8 +1155,19 @@ pub(crate) fn write_whole(path: &Path, text: &str) -> Result<(), String> {
 /// new text is moved over it, and is left as it is, with false returned,
 /// when its text is no longer `read`. A file that is not there reads as
 /// empty.
-fn write_whole_over(path: &Path, text: &str, read: Option<&str>) -> Result<bool, String> {
+pub(crate) fn write_whole_over(
+    path: &Path,
+    text: &str,
+    read: Option<&str>,
+) -> Result<bool, String> {
     let path = dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    write_whole_at(&path, text, read)
+}
+
+/// Writes a file whole, as [`write_whole_over`] does, at `path` itself:
+/// a link there is replaced by the file, and what it pointed at is left
+/// as it is.
+pub(crate) fn write_whole_at(path: &Path, text: &str, read: Option<&str>) -> Result<bool, String> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -1174,13 +1185,13 @@ fn write_whole_over(path: &Path, text: &str, read: Option<&str>) -> Result<bool,
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        if let Ok(old) = std::fs::metadata(&path) {
+        if let Ok(old) = std::fs::metadata(path) {
             file.set_permissions(old.permissions())?;
         }
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         if let Some(read) = read {
-            let now = match std::fs::read_to_string(&path) {
+            let now = match std::fs::read_to_string(path) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
                 now => now?,
             };
@@ -1189,7 +1200,7 @@ fn write_whole_over(path: &Path, text: &str, read: Option<&str>) -> Result<bool,
                 return Ok(false);
             }
         }
-        std::fs::rename(&temporary, &path)?;
+        std::fs::rename(&temporary, path)?;
         Ok(true)
     })();
     written.map_err(|e| {
@@ -2774,6 +2785,7 @@ pub(crate) mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
     static STAGED: Staged = Staged;
     const STAGED_HOOKS: &str = ".staged/hooks";
@@ -2983,6 +2995,7 @@ pub(crate) mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
 
     impl crate::adapter::Harness for Bare {
@@ -3042,6 +3055,7 @@ pub(crate) mod tests {
         profiles: crate::adapter::ProfileWords::NONE,
         agent_alias: false,
         goal_check: Cow::Borrowed(""),
+        goal_met_checked: false,
     };
     static SHORT: Short = Short;
 

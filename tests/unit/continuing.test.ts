@@ -199,6 +199,21 @@ describe("the card's checks", () => {
     });
   });
 
+  it("says what placing the conversation costs, read once it came", () => {
+    const shown = checkLines(
+      checks([
+        { kind: "placing", harness: "codex", level: "warn", text: "Codex here deletes its copy.", id: "x" },
+        { kind: "placing", harness: "codex", level: "refuse", text: "Codex here cannot.", id: "y" },
+      ]),
+      "/u/sam/chord",
+      false,
+    );
+    expect(shown.map((one) => one.title)).toEqual([
+      `Continuing loses what ${harnessName("codex")} here kept of it`,
+      `${harnessName("codex")} here cannot take it in`,
+    ]);
+  });
+
   it("names the branch this checkout's changes go to on its line", () => {
     const shown = checkLines(
       checks([{ kind: "keepsChanges", name: "chord/kept/main-studio-20261207-1412", level: "info", text: "Kept.", id: "x" }]),
@@ -210,6 +225,21 @@ describe("the card's checks", () => {
         title: "This checkout's own changes go to ",
         code: "chord/kept/main-studio-20261207-1412",
         after: " first",
+      }),
+    ]);
+  });
+
+  it("titles what stops its agent taking the conversation here", () => {
+    const text = "Quit Antigravity CLI on this machine first.";
+    const shown = checkLines(
+      checks([{ kind: "notReadyHere", harness: "antigravity", level: "refuse", text, id: "x" }]),
+      "/u/sam/chord",
+      false,
+    );
+    expect(shown).toEqual([
+      expect.objectContaining({
+        title: `${harnessName("antigravity")} cannot take its conversation here yet`,
+        line: expect.objectContaining({ text }),
       }),
     ]);
   });

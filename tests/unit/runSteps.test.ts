@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunGateState, RunState } from "$lib/core";
-import { approvals, memberWords, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
+import { allowedRound, approvals, forYou, inAllowedRound, memberWords, ordinal, roundLine, rowStep, saying, stepOf, type Working } from "$lib/runSteps";
+import reasons from "../../src-tauri/crates/core/fixtures/gate-reasons.json";
 
 const gate = (id: number, who: string, when: "plan" | "change", over: Partial<RunGateState> = {}): RunGateState => ({
   gate: { id, who, when, touches: null, rounds: 3, added: false },
@@ -182,5 +183,78 @@ describe("memberWords", () => {
     expect(memberWords(now, "build", "d", true)).toBe("building");
     expect(memberWords(now, "changeGates", "d", false)).toBe("built");
     expect(memberWords(now, "planGates", "other", true)).toBeNull();
+  });
+});
+
+describe("a round the user allowed", () => {
+  const asked = { token: "Reviewer-token", approved: false, at: 4 } as RunGateState["verdict"];
+  const limit =
+    "Reviewer asked for changes to the change 3 times; the gate waits for the user, who may allow another round or waive it";
+
+  it("counts places in a series", () => {
+    expect([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal)).toEqual([
+      "1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th",
+    ]);
+  });
+
+  it("is the gate's rounds and those allowed past them, and none where none was allowed", () => {
+    expect(allowedRound(gate(3, "Reviewer", "change", { asks: 3 }))).toBeNull();
+    const allowed = gate(3, "Reviewer", "change", { asks: 3, allowed: 1 });
+    expect(allowedRound(allowed)).toBe(4);
+    expect(inAllowedRound(allowed)).toBe(true);
+    expect(inAllowedRound({ ...allowed, atLimit: true, asks: 4 })).toBe(false);
+    // A core from before allowances sends none.
+    expect(allowedRound({ ...allowed, allowed: undefined })).toBeNull();
+  });
+
+  it("is said in the user's words", () => {
+    expect(forYou(limit)).toBe(
+      "Reviewer asked for changes to the change 3 times; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou("the user allowed Reviewer a 4th round on the change")).toBe(
+      "you allowed Reviewer a 4th round on the change",
+    );
+    expect(roundLine(gate(3, "Reviewer", "change"))).toBe("I allowed Reviewer another round on the change.");
+  });
+
+  it("rewords each reason the core gives, as the core's fixture pins them, into the user's words alone", () => {
+    expect(forYou(reasons.atLimit)).toBe(
+      "Reviewer asked for changes to the change 3 times; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.allowedNext)).toBe("you allowed Reviewer a 4th round on the change");
+    expect(forYou(reasons.raisedOnce)).toBe(
+      "Reviewer asked for changes to the change 4 times, once in a round you allowed; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.raisedTwice)).toBe(
+      "Reviewer asked for changes to the change 5 times, twice in rounds you allowed; the gate waits for you: allow another round or waive it",
+    );
+    expect(forYou(reasons.raisedThrice)).toBe(
+      "Reviewer asked for changes to the change 6 times, 3 times in rounds you allowed; the gate waits for you: allow another round or waive it",
+    );
+    for (const said of Object.values(reasons)) expect(forYou(said)).not.toContain("the user");
+  });
+
+  it("is said on the line while its reviewer reads, and as the user's own while none does", () => {
+    const allowed = gate(3, "Reviewer", "change", {
+      asks: 3,
+      allowed: 1,
+      verdict: asked,
+      reason: "the user allowed Reviewer a 4th round on the change",
+    });
+    const now = run({ plan, places: [place(["a.ts"])], gates: [...passed, allowed] });
+    expect(saying(now, "changeGates", at("Reviewer"))).toEqual({
+      who: "Reviewer",
+      what: "is reading the change in a 4th round you allowed",
+    });
+    expect(saying(now, "changeGates", at("lead"))).toEqual({
+      who: "",
+      what: "You allowed Reviewer a 4th round on the change",
+    });
+    const waits = run({
+      plan,
+      places: [place(["a.ts"])],
+      gates: [...passed, { ...allowed, asks: 4, atLimit: true, reason: limit }],
+    });
+    expect(saying(waits, "changeGates", at())).toEqual({ who: "Reviewer", what: "asked for changes 4 times" });
   });
 });

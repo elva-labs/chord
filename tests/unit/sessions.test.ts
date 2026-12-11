@@ -141,6 +141,17 @@ function hold(host: string): () => void {
   });
   return release;
 }
+/** Requests to an agent's own directory wait for the promise held here,
+    and answer what is kept for that agent, where something is. */
+let agentHolds: Record<string, Promise<void>> = {};
+let agentAnswers: Record<string, Transcript[]> = {};
+function holdAgent(agent: string): () => void {
+  let release = () => {};
+  agentHolds[agent] = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return release;
+}
 const LAB = "ssh://ada@lab/srv/one";
 let cwdAnswer: string | null = null;
 let cwdAsks = 0;
@@ -237,6 +248,8 @@ vi.mock("$lib/core", () => ({
       if (agent === "claude-code" && dir === undefined) historyReads += 1;
       const hold = holds[projects[0]?.split("/")[2] ?? ""];
       if (hold !== undefined) await hold;
+      if (dir === undefined && agentHolds[agent] !== undefined) await agentHolds[agent];
+      if (dir === undefined && agentAnswers[agent] !== undefined) return projects.map(() => agentAnswers[agent]);
       return projects.map(() => answer);
     },
   }),
@@ -259,6 +272,8 @@ beforeEach(() => {
   historyReads = 0;
   manyCalls.length = 0;
   holds = {};
+  agentHolds = {};
+  agentAnswers = {};
   historyAnswer = [];
   historyByDir = {};
   cwdAnswer = null;
@@ -816,6 +831,34 @@ describe("history", () => {
     release();
     await pending;
     expect(sessions.history[LAB]).toBeDefined();
+  });
+
+  it("puts each agent's sessions in as they arrive, keeping a slow one's last list meanwhile", async () => {
+    historyAnswer = [{ id: "claude", title: "claude", modified: 1000, size: 1, cwd: null }];
+    agentAnswers.codex = [{ id: "codex", title: "codex", modified: 2000, size: 1, cwd: null }];
+    await loadHistory(A);
+    expect(sessions.history[A].map((entry) => entry.id)).toEqual(["codex", "claude"]);
+
+    historyAnswer = [{ id: "claude-new", title: "new", modified: 3000, size: 1, cwd: null }];
+    agentAnswers.codex = [{ id: "codex-new", title: "new", modified: 4000, size: 1, cwd: null }];
+    const release = holdAgent("codex");
+    const pending = loadHistory(A);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Claude Code's answer is in; Codex's last list stays until it answers.
+    expect(sessions.history[A].map((entry) => entry.id)).toEqual(["claude-new", "codex"]);
+    release();
+    await pending;
+    expect(sessions.history[A].map((entry) => entry.id)).toEqual(["codex-new", "claude-new"]);
+  });
+
+  it("lists the sessions of the sources that answered while another has not", async () => {
+    historyAnswer = [{ id: "claude", title: "claude", modified: 1000, size: 1, cwd: null }];
+    const release = holdAgent("codex");
+    const pending = loadHistory(A);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sessions.history[A].map((entry) => entry.id)).toEqual(["claude"]);
+    release();
+    await pending;
   });
 
   it("reads again the projects it is told to watch, in one request each per machine", async () => {

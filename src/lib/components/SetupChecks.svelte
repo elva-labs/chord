@@ -5,7 +5,10 @@
    * every row says it is checking; while a later read runs, the last
    * answers stay in place, dimmed. With `needs`, as above the account's
    * ask in the welcome, they are one card of only what is missing or
-   * wants something done, and nothing before the first answer.
+   * wants something done, and nothing before the first answer. With
+   * `added`, as in the Setup tab, a third group lists the harness files in
+   * `~/.chord/harnesses`, each with its switch, and a harness one of them
+   * adds is listed there rather than among the agents.
    */
   import { SvelteSet } from "svelte/reactivity";
   import { risen } from "$lib/blade";
@@ -13,10 +16,27 @@
   import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
   import { setup } from "$lib/setup.svelte";
   import { groups, needsALook, type Icon, type SetupRow } from "$lib/setupRows";
+  import { addedIds, codeSpans, manifestRow, type ManifestRow } from "$lib/manifestRows";
+  import { manifests, readManifests, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
   import CopyButton from "./CopyButton.svelte";
+  import Switch from "./Switch.svelte";
 
   /** How far each group has come in, from 0 to 1. */
-  let { arrived = [1, 1], needs = false }: { arrived?: number[]; needs?: boolean } = $props();
+  let {
+    arrived = [1, 1],
+    needs = false,
+    added = false,
+  }: { arrived?: number[]; needs?: boolean; added?: boolean } = $props();
+
+  $effect(() => {
+    if (added) void readManifests();
+  });
+
+  /** The harnesses an added file gives, which the agents leave out. */
+  const fromFiles = $derived(added ? addedIds(manifests.list) : new Set<string>());
+  const files = $derived(
+    added && manifests.list ? manifests.list.map((harness) => manifestRow(harness, setup.found)) : null,
+  );
 
   const PATHS: Record<Icon, string> = {
     ok: "M4.9 8.3l2.1 2.1 4.1-4.6",
@@ -46,10 +66,13 @@
   };
 
   const shown = $derived.by(() => {
-    if (setup.found) return groups(setup.found);
-    if (setup.busy) return PENDING;
-    const failed = (row: SetupRow): SetupRow => ({ ...row, icon: "need", status: "Could not check" });
-    return { agents: PENDING.agents.map(failed), tools: PENDING.tools.map(failed) };
+    const all = (() => {
+      if (setup.found) return groups(setup.found);
+      if (setup.busy) return PENDING;
+      const failed = (row: SetupRow): SetupRow => ({ ...row, icon: "need", status: "Could not check" });
+      return { agents: PENDING.agents.map(failed), tools: PENDING.tools.map(failed) };
+    })();
+    return { ...all, agents: all.agents.filter((row) => !fromFiles.has(row.id)) };
   });
   const stale = $derived(setup.found !== null && setup.busy);
   const looks = $derived(setup.found ? needsALook(setup.found) : []);
@@ -108,6 +131,69 @@
   </div>
 {/snippet}
 
+{#snippet command(text: string)}
+  {#each text.split(/(\{\w+\})/) as part, at (at)}{#if at % 2 === 1}<span class="ph">{part}</span
+      >{:else}{part}{/if}{/each}
+{/snippet}
+
+{#snippet spans(text: string)}
+  {#each codeSpans(text) as part, at (at)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}
+{/snippet}
+
+{#snippet file(row: ManifestRow)}
+  {#if row.kind === "error"}
+    <div class="row added" data-manifest={row.file} data-testid="manifest-row">
+      {@render icon(row.icon)}
+      <span class="name file-name">{row.file}</span>
+      <span class="meta"
+        ><span class={row.still ? "w" : "q"} data-testid="manifest-status">{row.status}</span></span
+      >
+      <div class="do under">
+        <p class="bad" data-testid="manifest-problem">{@render spans(row.problem)}</p>
+        {#if row.still}<p class="still" data-testid="manifest-still">{row.still}</p>{/if}
+      </div>
+    </div>
+  {:else}
+    <div class="row added" data-manifest={row.file} data-testid="manifest-row">
+      {@render icon(row.icon)}
+      <span class="name"><span id="manifest-{row.id}-name">{row.name}</span><code>{row.binary}</code></span>
+      <span class="meta">
+        <span class="file">{row.file}</span>
+        {#if row.version}<i class="dotsep"></i><span class="v">{row.version}</span>{/if}
+        {#if row.status}
+          <i class="dotsep"></i><span class={row.status.tone === "warn" ? "w" : "q"} data-testid="manifest-status"
+            >{row.status.text}</span
+          >
+        {/if}
+        <span class="turn">
+          <Switch
+            on={row.on}
+            labelledby="manifest-{row.id}-name"
+            busy={manifests.turning === row.file}
+            disabled={manifests.turning !== null}
+            onchange={(next) => void turnManifest(row.file, next, row.hash)}
+            testid="manifest-switch"
+          />
+        </span>
+      </span>
+      <div class="do under">
+        {#if row.say}
+          <p class="say">
+            {row.say.before}{#if row.say.code}<code>{row.say.code}</code>{/if}{row.say.after ?? ""}
+          </p>
+        {/if}
+        <div class="cmds">
+          {#each row.commands as item (item.label)}
+            <span class="k">{item.label}</span>
+            <div class="cmd {item.kind}"><code data-testid="manifest-command">{@render command(item.text)}</code></div>
+          {/each}
+        </div>
+        <p class="can">{row.can}</p>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 {#if needs}
   {#if looks.length > 0}
     <div class="group" style={risen(arrived[0] ?? 1)} data-testid="setup-needs">
@@ -129,6 +215,41 @@
     {#each shown.tools as row (row.id)}{@render line(row)}{/each}
   </div>
 </div>
+{#if files}
+  <div class="group" data-testid="setup-manifests">
+    <div class="label">Added harnesses<span>From <code class="path">~/.chord/harnesses</code></span></div>
+    <div class="card">
+      {#each files as row (row.file)}
+        {@render file(row)}
+      {:else}
+        <div class="row added" data-testid="manifest-empty">
+          {@render icon("none")}
+          <span class="name">None added</span>
+          <span class="meta">
+            <button type="button" class="more" onclick={() => void showManifestFolder()} data-testid="manifest-folder"
+              >Show folder</button
+            >
+          </span>
+          <div class="do under">
+            <p class="can">
+              Put a TOML file for each harness in <code>~/.chord/harnesses</code>, named after its id, such as
+              <code>grok.toml</code>. It shows here, off until you turn it on.
+            </p>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </div>
+  {#if manifests.error}
+    <p class="s-after bad" role="alert" data-testid="manifest-error">{@render spans(manifests.error)}</p>
+  {/if}
+  {#if files.length > 0}
+    <p class="s-after" data-testid="manifest-note">
+      A harness runs its program with your rights, so each one is off until you turn it on. One that is off is not
+      offered anywhere in Chord. A change takes effect when Chord starts again.
+    </p>
+  {/if}
+{/if}
 {/if}
 
 <style>
@@ -403,6 +524,103 @@
     to {
       transform: rotate(360deg);
     }
+  }
+
+  /* An added harness: the switch ends the meta, and the details sit under
+     the name, not under the icon. */
+  .turn {
+    display: flex;
+    margin-left: 5px;
+  }
+
+  .file {
+    font: 11.5px var(--mono);
+    color: var(--ink-3);
+  }
+
+  .path {
+    font: 11px var(--mono);
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .do.under {
+    grid-column: 2 / 4;
+    margin: 4px 0 3px;
+  }
+
+  .cmds {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 4px;
+    align-items: center;
+  }
+
+  .cmds .cmd code {
+    padding-right: 9px;
+  }
+
+  /* Arguments added to a start read as added, and a path or an
+     environment is no command. */
+  .cmds .cmd.add code::before {
+    content: "+ ";
+  }
+
+  .cmds .cmd.path code::before,
+  .cmds .cmd.env code::before {
+    content: none;
+  }
+
+  .k {
+    font-size: var(--meta-size);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .ph {
+    color: var(--accent);
+  }
+
+  .do.under p {
+    margin: 0;
+    font-size: var(--meta-size);
+    line-height: 1.45;
+  }
+
+  .do.under p.can {
+    margin-top: 6px;
+    color: var(--ink-2);
+  }
+
+  .do.under p.say {
+    margin-bottom: 6px;
+    color: var(--ink-2);
+  }
+
+  .do.under p.bad {
+    color: var(--del);
+  }
+
+  .do.under p.still {
+    margin-top: 4px;
+    color: var(--ink-2);
+  }
+
+  [data-testid="manifest-empty"] .do.under p.can {
+    margin-top: 0;
+  }
+
+  .do.under p code,
+  .s-after code {
+    font: 11px var(--mono);
+    color: inherit;
+  }
+
+  .file-name {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 400;
   }
 
   .row.stale .name,

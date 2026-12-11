@@ -48,6 +48,7 @@
   import { startup } from "$lib/reopen.svelte";
   import { byKey as sessionByKey, shownName } from "$lib/sessions.svelte";
   import { projectLabel } from "$lib/workspace.svelte";
+  import { shellClosedNote } from "$lib/reconnect.svelte";
   import { sizeOf } from "$lib/zoom.svelte";
 
   let current = $derived(activeShell());
@@ -348,7 +349,7 @@
         </div>
       {:else if current.status !== "running"}
         <div class="overlay" data-testid="terminal-status">
-          <p class="message">{statusMessage(current)}</p>
+          <p class="message">{shellClosedNote(current.key, current.project) ?? statusMessage(current)}</p>
           {#if current.status !== "starting" && current.status !== "reconnecting"}
             <button onclick={another} data-testid="start-terminal">New shell</button>
           {/if}

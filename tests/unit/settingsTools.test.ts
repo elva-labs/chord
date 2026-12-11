@@ -13,6 +13,13 @@ let refuseSheet: string | null = null;
 let refuseSettings: string | null = null;
 /** A setting the core refuses to save, and why. */
 let refuseField: [string, string] | null = null;
+/** The manifest calls the core was given, and what its check refuses. */
+const manifestCalls: { call: string; args: unknown[] }[] = [];
+let refuseManifest: string | null = null;
+/** The file a change finds in the folder, and whether it is on. */
+let manifestThere: { text: string; on: boolean } | null = null;
+/** The commands past the three a session starts with, none of them set. */
+const NO_OTHERS = { model: null, effort: null, mode: null, prompt: null, version: null, signIn: null, signInBrowser: null, status: null, hooksFile: null, env: null };
 
 vi.mock("$lib/core", () => ({
   core: () => ({
@@ -30,6 +37,38 @@ vi.mock("$lib/core", () => ({
       sets.push(change);
       return change as Settings;
     },
+    manifestCheck: async (fields: Record<string, unknown>, replaces: string | null, today: string) => {
+      manifestCalls.push({ call: "check", args: [fields, replaces, today] });
+      if (refuseManifest !== null) throw new Error(refuseManifest);
+      const verb = replaces === null ? "Added" : "Changed";
+      const text = `# ${verb} by an agent in Chord on ${today}, allowed by you.\nid = "${String(fields.id)}"\nresume = "${String(fields.resume ?? "--resume")}"\n`;
+      return {
+        file: `${String(fields.id)}.toml`,
+        folder: "/home/me/.chord/harnesses",
+        path: `/home/me/.chord/harnesses/${String(fields.id)}.toml`,
+        text,
+        hash: `h-${text.length}`,
+        product: "Kestrel Code",
+        binary: "kestrel",
+        commands: { ...NO_OTHERS, conversation: "kestrel acp", terminal: "kestrel", resume: `kestrel ${String(fields.resume ?? "--resume")} {session}` },
+        previous:
+          replaces === null || manifestThere === null
+            ? null
+            : {
+                text: manifestThere.text,
+                hash: "h-old",
+                commands: { ...NO_OTHERS, conversation: "kestrel acp", terminal: "kestrel", resume: "kestrel --resume {session}" },
+                on: manifestThere.on,
+              },
+      };
+    },
+    manifestWrite: async (...args: unknown[]) => {
+      manifestCalls.push({ call: "write", args });
+    },
+    manifestUndo: async (...args: unknown[]) => {
+      manifestCalls.push({ call: "undo", args });
+    },
+    manifestHarnesses: async () => [],
     stylesSet: async (css: string) => {
       if (refuseSheet !== null) throw new Error(refuseSheet);
       sheets.push(css);
@@ -50,8 +89,10 @@ import {
   dismissUndo,
   handle,
   plan,
+  planHarness,
   planStyles,
   planTheme,
+  TURNING_ON,
   resetSettingsTools,
   settingsAsk,
   undoChange,
@@ -90,6 +131,9 @@ beforeEach(() => {
   refuseSheet = null;
   refuseSettings = null;
   refuseField = null;
+  manifestCalls.length = 0;
+  refuseManifest = null;
+  manifestThere = null;
   resetUserStyles();
   answers.length = 0;
   sets.length = 0;
@@ -632,6 +676,108 @@ describe("the user's stylesheet", () => {
     userStyles.css = "";
     userStyles.problem = "the stylesheet imports another";
     expect(describeSettings()).toContain("is not used: the stylesheet imports another");
+  });
+});
+
+describe("a harness manifest", () => {
+  const kestrel = { id: "kestrel", product: "Kestrel Code", binary: "kestrel" };
+  const calls = (call: string) => manifestCalls.filter((made) => made.call === call);
+
+  it("asked to be turned on is refused before the core is asked anything", async () => {
+    for (const args of [
+      { manifest: kestrel, on: true },
+      { manifest: kestrel, enabled: true },
+      { manifest: { ...kestrel, on: true } },
+    ]) {
+      await expect(planHarness(args)).rejects.toThrow(TURNING_ON);
+    }
+    await expect(planHarness({ manifest: kestrel, path: "/etc" })).rejects.toThrow(/not path/);
+    await expect(planHarness({ manifest: "id = 1" })).rejects.toThrow(/an object of its keys/);
+    await expect(planHarness({ manifest: kestrel, replaces: 3 })).rejects.toThrow(/file name/);
+    expect(manifestCalls).toEqual([]);
+    await handle(request("harness_save", { manifest: kestrel, on: true }));
+    expect(answers[0].error).toBe(TURNING_ON);
+    expect(settingsAsk.asking).toBeNull();
+  });
+
+  it("that the loader refuses is answered with its reason, and the user sees nothing", async () => {
+    refuseManifest = "the id `Kestrel` is not lowercase letters and digits in words joined by dashes";
+    await handle(request("harness_save", { manifest: kestrel }));
+    expect(answers[0].error).toBe(
+      "The id `Kestrel` is not lowercase letters and digits in words joined by dashes.",
+    );
+    expect(settingsAsk.asking).toBeNull();
+    expect(calls("write")).toEqual([]);
+  });
+
+  it("is shown whole with its commands, and written off once when allowed", async () => {
+    const done = handle(request("harness_save", { manifest: kestrel, reason: "You asked for Kestrel." }));
+    await settle();
+    const shown = settingsAsk.asking?.harness;
+    expect(shown?.checked.file).toBe("kestrel.toml");
+    expect(shown?.checked.commands.conversation).toBe("kestrel acp");
+    expect(shown?.lines.every((line) => line.kind === "ctx")).toBe(true);
+    expect(shown?.lines.map((line) => line.text).join("\n")).toContain('id = "kestrel"');
+    expect(calls("check")[0].args[1]).toBeNull();
+    expect(calls("check")[0].args[2]).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    allowChange();
+    await done;
+    expect(calls("write")).toEqual([
+      { call: "write", args: ["kestrel.toml", shown!.checked.text, shown!.checked.hash, null] },
+    ]);
+    expect(answers[0].content).toContain("/home/me/.chord/harnesses/kestrel.toml is written, and off.");
+    expect(answers[0].content).toContain("Do not ask to turn it on through a tool.");
+    expect(settingsAsk.undo?.did).toBe("added the harness Kestrel Code");
+  });
+
+  it("declined writes nothing", async () => {
+    const done = handle(request("harness_save", { manifest: kestrel }));
+    await settle();
+    declineChange();
+    await done;
+    expect(calls("write")).toEqual([]);
+    expect(answers[0].error).toMatch(/declined/);
+  });
+
+  it("changed shows the lines it moves, and undo puts back the old file", async () => {
+    manifestThere = { text: '# Added\nid = "kestrel"\nresume = "--resume"\n', on: true };
+    const done = handle(
+      request("harness_save", { manifest: { ...kestrel, resume: "--continue" }, replaces: "kestrel.toml" }),
+    );
+    await settle();
+    const shown = settingsAsk.asking!.harness!;
+    expect(shown.checked.previous?.on).toBe(true);
+    const moved = shown.lines.filter((line) => line.kind !== "ctx").map((line) => `${line.kind} ${line.text}`);
+    expect(moved).toContain('del resume = "--resume"');
+    expect(moved).toContain('add resume = "--continue"');
+    expect(moved).not.toContain('del id = "kestrel"');
+    allowChange();
+    await done;
+    expect(calls("write")[0].args[3]).toBe("h-old");
+    expect(answers[0].content).toContain("is changed. It is off until the user turns it on again");
+    expect(settingsAsk.undo?.did).toBe("changed the harness Kestrel Code");
+    undoChange();
+    await settle();
+    expect(calls("undo")).toEqual([
+      { call: "undo", args: ["kestrel.toml", shown.checked.hash, manifestThere.text] },
+    ]);
+  });
+
+  it("added is removed by undo", async () => {
+    const done = handle(request("harness_save", { manifest: kestrel }));
+    await settle();
+    const hash = settingsAsk.asking!.harness!.checked.hash;
+    allowChange();
+    await done;
+    undoChange();
+    await settle();
+    expect(calls("undo")).toEqual([{ call: "undo", args: ["kestrel.toml", hash, null] }]);
+  });
+
+  it("switches and files are the user's, through settings_change", () => {
+    for (const field of ["harnesses", "manifests", "harnessSwitches"]) {
+      expect(() => plan({ [field]: {} })).toThrow(/the user's to change/);
+    }
   });
 });
 

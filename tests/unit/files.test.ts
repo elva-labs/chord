@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   absolute,
@@ -12,13 +13,20 @@ import {
   filtering,
   isPicture,
   openAt,
+  leaveRange,
+  pickFile,
+  rangeOfRev,
+  rangeSaid,
+  showDiff,
   showRange,
+  showRangeChanges,
   requestField,
   search,
   searchingLines,
   setMode,
   setQuery,
   SEARCH_DELAY,
+  SUPERSEDED,
   visible,
   files,
   isOpen,
@@ -48,7 +56,7 @@ import { enterReview, layout } from "$lib/layout.svelte";
 const ROOT = "/repo";
 
 /** What the core would report. Reassigned per test to stand in for git. */
-import type { BrowserOwner } from "$lib/core";
+import type { BrowserOwner, ChangedFile, TreePart, TreeRead } from "$lib/core";
 
 const HERE: BrowserOwner = { kind: "project", path: ROOT };
 
@@ -73,12 +81,27 @@ const fake = {
   grepFail: null as string | null,
   grepTruncated: false,
   diffCalls: 0,
+  inRange: [] as { path: string; status: string; add: number; del: number; binary: boolean }[],
+  rangeCalls: [] as { method: string; range: unknown; file?: string }[],
+  rangeFail: null as string | null,
   fail: null as string | null,
   browserOpenCalls: [] as { url: string | null; owner: unknown }[],
+  /** The core's tree read, when the test stands one in. */
+  tree: undefined as
+    | ((
+        root: string,
+        statusSince: number | null,
+        filesSince: number | null,
+        all: boolean,
+      ) => Promise<TreeRead>)
+    | undefined,
 };
 
 vi.mock("$lib/core", () => ({
   core: () => ({
+    get gitTree() {
+      return fake.tree;
+    },
     async gitStatus() {
       fake.statusCalls += 1;
       if (fake.fail !== null) throw new Error(fake.fail);
@@ -95,6 +118,15 @@ vi.mock("$lib/core", () => ({
     async gitDiff() {
       fake.diffCalls += 1;
       return fake.diff;
+    },
+    async gitRangeStatus(_root: string, range: unknown) {
+      fake.rangeCalls.push({ method: "status", range });
+      if (fake.rangeFail !== null) throw new Error(fake.rangeFail);
+      return fake.inRange;
+    },
+    async gitRangeDiff(_root: string, range: unknown, file: string) {
+      fake.rangeCalls.push({ method: "diff", range, file });
+      return { lines: [{ kind: "add", text: `+ ${file}`, old: null, new: 1 }], binary: false, truncated: false };
     },
     async gitContent() {
       return fake.content;
@@ -146,6 +178,7 @@ const changed = (path: string, status = "M", add = 2, del = 1) => ({
 });
 
 beforeEach(() => {
+  fake.tree = undefined;
   localStorage.clear();
   clear();
   files.view = "diff";
@@ -172,6 +205,9 @@ beforeEach(() => {
   ];
   fake.statusCalls = 0;
   fake.diffCalls = 0;
+  fake.inRange = [changed("src/export/csv.ts", "M", 42, 3), changed("src/export/download.ts", "A", 18, 0)];
+  fake.rangeCalls = [];
+  fake.rangeFail = null;
   fake.fail = null;
   fake.hits = [];
   fake.grepCalls = [];
@@ -181,6 +217,101 @@ beforeEach(() => {
 });
 
 describe("refresh", () => {
+  const change = (path: string, add = 1): ChangedFile => ({
+    path,
+    status: "A",
+    add,
+    del: 0,
+    binary: false,
+  });
+  const part = <T>(version: number, over: Partial<TreePart<T>> = {}): TreePart<T> => ({
+    version,
+    full: null,
+    added: [],
+    removed: [],
+    ...over,
+  });
+
+  it("asks for what changed since the versions it holds, and a tree that did not move changes nothing", async () => {
+    const asked: [number | null, number | null, boolean][] = [];
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      { status: part(1), files: part(2) },
+    ];
+    fake.tree = async (_root, statusSince, filesSince, all) => {
+      asked.push([statusSince, filesSince, all]);
+      return answers.shift()!;
+    };
+    await setScope("all");
+    const everything = files.everything;
+    const changed = files.changed;
+    expect(everything.map((file) => file.path)).toEqual(["README.md", "shots/a.png", "shots/b.png"]);
+
+    await refresh();
+    expect(asked).toEqual([
+      [null, null, true],
+      [1, 2, true],
+    ]);
+    // Nothing was put in place, so nothing that draws the list runs again.
+    expect(files.everything).toBe(everything);
+    expect(files.changed).toBe(changed);
+  });
+
+  it("puts what changed in place of what the window held", async () => {
+    const answers: TreeRead[] = [
+      {
+        status: part(1, { full: [change("shots/a.png"), change("shots/b.png")] }),
+        files: part(2, { full: ["README.md", "shots/a.png", "shots/b.png"] }),
+      },
+      {
+        status: part(3, { added: [change("shots/a.png", 7), change("shots/c.png")], removed: ["shots/b.png"] }),
+        files: part(4, { added: ["shots/c.png"], removed: ["shots/b.png"] }),
+      },
+    ];
+    fake.tree = async () => answers.shift()!;
+    await setScope("all");
+    await refresh();
+    expect(files.changed.map((file) => [file.path, file.add])).toEqual([
+      ["shots/a.png", 7],
+      ["shots/c.png", 1],
+    ]);
+    expect(files.everything.map((file) => [file.path, file.status])).toEqual([
+      ["README.md", null],
+      ["shots/a.png", "A"],
+      ["shots/c.png", "A"],
+    ]);
+  });
+
+  it("asks once more when a read from elsewhere stopped its own", async () => {
+    let asked = 0;
+    fake.tree = async () => {
+      asked += 1;
+      if (asked === 1) throw new Error(SUPERSEDED);
+      return { status: part(1, { full: [change("a.txt")] }), files: null };
+    };
+    await refresh();
+    expect(asked).toBe(2);
+    expect(files.changed.map((file) => file.path)).toEqual(["a.txt"]);
+    expect(files.error).toBeNull();
+  });
+
+  it("drops a read stopped twice, without an error", async () => {
+    fake.tree = async () => {
+      throw new Error(SUPERSEDED);
+    };
+    await refresh();
+    expect(files.error).toBeNull();
+  });
+
+  // The window knows the core's error by its words.
+  it("knows the core's words for a read a newer one stopped", () => {
+    const git = readFileSync(`${process.cwd()}/src-tauri/crates/core/src/git.rs`, "utf8");
+    expect(git).toContain(`pub const SUPERSEDED: &str = "${SUPERSEDED}";`);
+  });
+
   it("reads the changed files from the core", async () => {
     await refresh();
     expect(changedCount()).toBe(3);
@@ -418,6 +549,92 @@ describe("the search field", () => {
     });
   });
 
+  // The diff tool on a file the listing lacks, such as one in another
+  // checkout taken relative to this one: the viewer says why it shows
+  // nothing rather than standing empty.
+  it("says plainly when the file the agent named is not in the tree", async () => {
+    await refresh();
+    await showDiff(".claude/worktrees/fix/src/a.rs", "The fix.");
+    expect(layout.mode).toBe("reviewing");
+    expect(files.selected).toBeNull();
+    expect(files.unshown).toEqual({
+      path: ".claude/worktrees/fix/src/a.rs",
+      why: "Git doesn't list this file in repo, so it can't be shown here.",
+    });
+    // Choosing a file puts the explanation away.
+    await select("src/lib.rs");
+    expect(files.unshown).toBeNull();
+  });
+
+  // A file made after the tree was last read is looked for in a fresh read.
+  it("finds a file made since the tree was read", async () => {
+    await refresh();
+    await setScope("all");
+    fake.fileList = [...fake.fileList, "src/new.rs"];
+    await showDiff("src/new.rs", null);
+    expect(files.selected).toBe("src/new.rs");
+    expect(files.unshown).toBeNull();
+    expect(files.target).toMatchObject({ path: "src/new.rs", diff: true });
+  });
+
+  // A committed file has no uncommitted diff: it opens as it is, marked as
+  // asked for as a diff so the viewer says so.
+  it("opens an unchanged file as it is when its diff is asked for", async () => {
+    await refresh();
+    await showDiff("src/main.rs", "The entry point.");
+    expect(files.selected).toBe("src/main.rs");
+    expect(effectiveView()).toBe("content");
+    expect(fake.diffCalls).toBe(0);
+    expect(files.target).toEqual({
+      path: "src/main.rs",
+      line: 0,
+      note: "The entry point.",
+      diff: true,
+      rev: null,
+    });
+  });
+
+  // With a commit named, the file's change in it is the diff shown, though
+  // git sees no uncommitted change to it.
+  it("shows the file's change in the commit the agent named", async () => {
+    await refresh();
+    const before = fake.diffCalls;
+    await showDiff("src/main.rs", null, "dac43e15");
+    const commit = { type: "commit", sha: "dac43e15" };
+    expect(fake.rangeCalls).toEqual([{ method: "diff", range: commit, file: "src/main.rs" }]);
+    expect(fake.diffCalls).toBe(before);
+    expect(views()).toContain("diff");
+    expect(effectiveView()).toBe("diff");
+    expect(files.diff?.lines.map((line) => line.text)).toEqual(["+ src/main.rs"]);
+    // Another file is read against the last commit again.
+    await select("src/lib.rs");
+    expect(fake.rangeCalls).toHaveLength(1);
+    expect(fake.diffCalls).toBe(before + 1);
+  });
+
+  it("reads a range the agent named between its two ends", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "main..dac43e15");
+    expect(fake.rangeCalls).toEqual([
+      { method: "diff", range: { type: "between", from: "main", to: "dac43e15" }, file: "src/main.rs" },
+    ]);
+    expect(rangeOfRev("main..")).toEqual({ type: "between", from: "main", to: "HEAD" });
+    expect(rangeOfRev(null)).toBeNull();
+  });
+
+  // The user picking the file in the tree wants it as it is now, not the
+  // commit's change the agent asked for.
+  it("lets the commit go when the user picks the file in the tree", async () => {
+    await refresh();
+    await showDiff("src/main.rs", null, "dac43e15");
+    await pickFile("src/main.rs");
+    expect(files.target).toBeNull();
+    // Unchanged since the last commit, it has no diff to read.
+    expect(fake.rangeCalls).toHaveLength(1);
+    expect(files.diff).toBeNull();
+    expect(views()).not.toContain("diff");
+  });
+
   it("hands the field to a chord in the mode asked for", () => {
     const before = files.fieldRequests;
     requestField("lines");
@@ -597,6 +814,127 @@ describe("openBrowser", () => {
 
     expect(fake.browserOpenCalls).toEqual([]);
     expect(browser.showing).toBe(true);
+  });
+});
+
+describe("a range of commits", () => {
+  const BASE = { type: "base", branch: "main" } as const;
+  const COMMIT = { type: "commit", sha: "4e1a9c2b7d0f" } as const;
+
+  it("lists its files in place of the working tree's and opens the first as its diff", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    expect(files.range).toEqual(BASE);
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+    expect(files.selected).toBe("src/export/csv.ts");
+    expect(layout.mode).toBe("reviewing");
+    expect(effectiveView()).toBe("diff");
+    expect(views()).toEqual(["diff"]);
+    expect(files.diff?.lines[0].text).toBe("+ src/export/csv.ts");
+    expect(files.content).toBeNull();
+    expect(fake.rangeCalls).toEqual([
+      { method: "status", range: BASE },
+      { method: "diff", range: BASE, file: "src/export/csv.ts" },
+    ]);
+  });
+
+  it("says what it lists", () => {
+    expect(rangeSaid(BASE)).toBe("Changes against main");
+    expect(rangeSaid(COMMIT)).toBe("Commit 4e1a9c2");
+    expect(rangeSaid({ type: "between", from: "main", to: "HEAD" })).toBe("Changes in main..HEAD");
+  });
+
+  it("against a branch is read again with the working tree, which does not take its place", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    fake.inRange = [changed("src/export/csv.ts")];
+    await refresh();
+    expect(files.changed.map((file) => file.path)).toContain("src/lib.rs");
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts"]);
+    expect(files.diff?.lines[0].text).toBe("+ src/export/csv.ts");
+    expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(2);
+  });
+
+  it("of a commit is not read again when the working tree moves", async () => {
+    await refresh();
+    await showRangeChanges(COMMIT);
+    await refresh();
+    expect(listed().map((file) => file.path)).toEqual(["src/export/csv.ts", "src/export/download.ts"]);
+    expect(fake.rangeCalls.filter((call) => call.method === "status")).toHaveLength(1);
+  });
+
+  it("gives way to a lines search, and a range shown during one lists paths", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    setMode("lines");
+    await Promise.resolve();
+    expect(files.range).toBeNull();
+    expect(files.mode).toBe("lines");
+
+    await showRangeChanges(COMMIT);
+    expect(files.range).toEqual(COMMIT);
+    expect(files.mode).toBe("files");
+  });
+
+  it("drops the lines search's text when a range is shown during one", async () => {
+    await refresh();
+    fake.inRange = [changed("src/lib.rs")];
+    setMode("lines");
+    setQuery("fn main");
+    await showRangeChanges(COMMIT);
+    expect(files.mode).toBe("files");
+    expect(files.query).toBe("");
+    expect(filtering()).toBe(false);
+    expect(files.selected).toBe("src/lib.rs");
+  });
+
+  it("goes back to the working tree's changes, keeping a file they list too", async () => {
+    await refresh();
+    fake.inRange = [changed("src/lib.rs"), changed("src/export/csv.ts")];
+    await showRangeChanges(BASE);
+    expect(files.selected).toBe("src/lib.rs");
+    const diffs = fake.diffCalls;
+    await leaveRange();
+    expect(files.range).toBeNull();
+    expect(listed().map((file) => file.path)).toContain("src/lib.rs");
+    expect(files.selected).toBe("src/lib.rs");
+    expect(fake.diffCalls).toBe(diffs + 1);
+    expect(views()).toContain("content");
+
+    await showRangeChanges(COMMIT);
+    await select("src/export/csv.ts");
+    await leaveRange();
+    expect(files.selected).toBeNull();
+    expect(files.diff).toBeNull();
+  });
+
+  it("gives way to the scope, a file shown from elsewhere, and a new project", async () => {
+    await refresh();
+    await showRangeChanges(BASE);
+    await setScope("all");
+    expect(files.range).toBeNull();
+
+    await showRangeChanges(BASE);
+    await showDiff("src/lib.rs", null);
+    expect(files.range).toBeNull();
+    expect(files.selected).toBe("src/lib.rs");
+
+    await showRangeChanges(BASE);
+    clear();
+    expect(files.range).toBeNull();
+    expect(files.inRange).toEqual([]);
+  });
+
+  it("says why it could not be read, and the way back clears that", async () => {
+    await refresh();
+    fake.rangeFail = "main is not a commit here";
+    await showRangeChanges(BASE);
+    expect(files.error).toContain("main is not a commit here");
+    expect(listed()).toEqual([]);
+    expect(files.selected).toBeNull();
+    await leaveRange();
+    expect(files.error).toBeNull();
+    expect(listed()).toHaveLength(3);
   });
 });
 

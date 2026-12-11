@@ -29,7 +29,8 @@ use crate::integrated::{
 };
 use crate::scratch::Scratch;
 
-const STAND_IN: &str = r#"#!/bin/sh
+pub(crate) const STAND_IN: &str = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "$(basename "$0") 0.2.5"; exit 0; fi
 dir=$(dirname "$FAKE_ACP_SCENARIO")
 printf '%s\n' "$@" > "$dir/args"
 env > "$dir/env"
@@ -90,6 +91,7 @@ static ABORTING: Profile = Profile {
         resume: true,
         load: true,
         close: true,
+        fork: true,
     },
     meta: Meta {
         system_prompt_append: None,
@@ -204,6 +206,26 @@ pub(crate) fn one_turn(
     binary: &str,
     given: &crate::harness_conformance::Given,
 ) -> HashMap<String, String> {
+    played(dir, binary, given, true)
+}
+
+/// The same conversation, played by an agent that offers no mode at all,
+/// as Grok Build's ACP agent offers none: it says no modes and no mode
+/// option, and is put in no mode, whatever it was given.
+pub(crate) fn one_turn_without_modes(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+) -> HashMap<String, String> {
+    played(dir, binary, given, false)
+}
+
+fn played(
+    dir: &std::path::Path,
+    binary: &str,
+    given: &crate::harness_conformance::Given,
+    modes: bool,
+) -> HashMap<String, String> {
     let opens = match given.resume {
         None => r#"expect "method":"session/new""#.to_string(),
         Some(_) => [
@@ -241,7 +263,13 @@ pub(crate) fn one_turn(
                 ),
             );
         }
-        options
+        if modes {
+            return options;
+        }
+        let at = options
+            .find(r#",{"id":"mode""#)
+            .expect("the mode option follows the others");
+        format!("{}]", &options[..at])
     };
     let set = |id: &str, value: &str, then: String| {
         [
@@ -253,11 +281,18 @@ pub(crate) fn one_turn(
         ]
         .join("\n")
     };
+    let said_modes = if modes {
+        format!(
+            r#""modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"#
+        )
+    } else {
+        String::new()
+    };
     let mut scenario = vec![
         handshake(LOAD_ONLY_CAPS),
         opens,
         format!(
-            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}","modes":{{"currentModeId":"{opening_mode}","availableModes":[{{"id":"default","name":"Default"}},{{"id":"plan","name":"Plan"}}]}},"configOptions":{}}}}}"#,
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{{"sessionId":"{SESSION}",{said_modes}"configOptions":{}}}}}"#,
             offering(opening_model, opening_mode)
         ),
     ];
@@ -266,7 +301,7 @@ pub(crate) fn one_turn(
         now_model = model;
         scenario.push(set("model", model, offering(model, opening_mode)));
     }
-    if given.mode.is_some() {
+    if given.mode.is_some() && modes {
         scenario.push(set("mode", mode, offering(now_model, mode)));
     }
     scenario.extend([
@@ -382,6 +417,7 @@ fn start_heard(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2747,6 +2783,7 @@ fn real_agy_takes_a_turn_and_closes() {
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
@@ -2848,3 +2885,48 @@ fn a_message_sent_while_a_compaction_goes_waits_for_it_and_goes_after() {
 
 #[path = "acp_goal_stand_in.rs"]
 mod goals;
+
+/// What `agy acp` 1.5.25 advertises, which forks a conversation.
+const FORKING_CAPS: &str = r#"{"loadSession":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"auth":{"logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true}}}}"#;
+
+const FORKED_FROM: &str = "0b7c1d2e-3f40-4a5b-8c6d-7e8f9a0b1c2d";
+
+/// A fork is a conversation of its own, which the agent names, made from
+/// the end of the one forked with `session/fork`.
+#[test]
+fn a_fork_is_a_conversation_the_agent_makes_from_the_one_forked() {
+    let scenario = [
+        handshake(FORKING_CAPS),
+        r#"expect "method":"session/fork""#.to_string(),
+        format!(
+            r#"reply {{"jsonrpc":"2.0","id":@ID@,"result":{}}}"#,
+            session_result()
+        ),
+        closed(),
+    ]
+    .join("\n");
+    let mut h = start_on("fork", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+    });
+    h.off_protocol = true;
+    let ready = h.until_type("ready").pop().unwrap();
+    assert_eq!(ready["sessionId"], SESSION);
+    let forked = &h.sent("session/fork")[0];
+    assert_eq!(forked["params"]["sessionId"], FORKED_FROM);
+    assert_eq!(forked["params"]["mcpServers"], json!([]));
+    assert!(h.sent("session/new").is_empty());
+    h.stop();
+}
+
+/// An agent that does not offer forks is not asked to fork, and the
+/// session ends saying it cannot.
+#[test]
+fn an_agent_that_offers_no_fork_ends_the_fork_saying_so() {
+    let scenario = [handshake(AGY_CAPS), "drain".to_string()].join("\n");
+    let h = start_on("no-fork", &ANTIGRAVITY_ACP, &scenario, |launch| {
+        launch.fork = Some(FORKED_FROM);
+    });
+    let why = crate::integrated::ready(&h.sessions, &h.id).unwrap_err();
+    assert!(why.contains("cannot fork a conversation"), "{why}");
+    assert!(h.sent("session/new").is_empty());
+}

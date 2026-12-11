@@ -1,6 +1,6 @@
 <script lang="ts">
   import OffWord from "$lib/components/OffWord.svelte";
-  import { offFor, offWord } from "$lib/reconnect.svelte";
+  import { offFor, offTurns, offWord } from "$lib/reconnect.svelte";
   import HooksNotice from "$lib/components/HooksNotice.svelte";
   import AccountOffer from "$lib/components/AccountOffer.svelte";
   import WorkflowTagButton from "$lib/components/WorkflowTagButton.svelte";
@@ -49,6 +49,7 @@
     handleOf,
     launch as launchIntegrated,
     linkOf,
+    reviewingOf,
     unspoken,
   } from "$lib/integrated.svelte";
   import { conductor, dismissRefusal, runStanding, workflowTag } from "$lib/conductor.svelte";
@@ -160,7 +161,8 @@
 
   /** The model a terminal session runs on, by its full display name: the
       header is the only place a terminal session says it, a chat's aside.
-      A conversation says its model on the composer. */
+      A conversation says its model on the composer, and says here that it
+      reviews while a review runs. */
   let model = $derived(
     subThread !== null && current !== null
       ? `${harnessLabel(current.agent)} subagent`
@@ -168,6 +170,8 @@
       ? away.session.harness === null
         ? null
         : harnessLabel(away.session.harness)
+      : current !== null && integrated && reviewingOf(current.key) !== null
+        ? `${harnessLabel(current.agent)} · Reviewing`
       : current === null || integrated || chat
         ? null
         : sessionModelName(current),
@@ -277,8 +281,8 @@
   {#if off !== null}
     <!-- Its machine is out of reach: said beside the title, not over the
          conversation. -->
-    <span class="off-head"
-      ><OffWord turning={off === "reconnecting"} text={offWord(off)} testid="pane-off" /></span
+    <span class="off-head" data-keep
+      ><OffWord turning={offTurns(off, current?.project)} text={offWord(off, current?.project)} testid="pane-off" /></span
     >
   {/if}
 {/snippet}
@@ -695,7 +699,11 @@
     outline-offset: 2px;
   }
 
+  /* Kept beside the title while there is room, and cut short at the
+     header's end rather than drawn over the next pane's. */
   .off-head {
+    min-width: 0;
+    overflow: hidden;
     font-size: var(--label-size);
     color: var(--ink-3);
   }

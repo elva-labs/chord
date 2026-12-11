@@ -251,9 +251,11 @@ fn parts(registry: &Registry) -> Vec<String> {
         check(!caps.acp || conversation, "speaks ACP with no conversation");
         for (cap, name) in [
             (caps.goes_back, "goes_back"),
+            (caps.forks, "forks"),
             (caps.goes_on_after_limit, "goes_on_after_limit"),
             (caps.commands, "commands"),
             (caps.compacts_when_asked, "compacts_when_asked"),
+            (caps.reviews, "reviews"),
             (caps.message_closes_questions, "message_closes_questions"),
             (caps.knows_subagents, "knows_subagents"),
             (caps.subagent_threads, "subagent_threads"),
@@ -277,6 +279,10 @@ fn parts(registry: &Registry) -> Vec<String> {
         check(
             !caps.files_back || caps.goes_back,
             "puts files back with no going back",
+        );
+        check(
+            !caps.forks_at_message || (caps.forks && caps.goes_back),
+            "forks at a message it cannot go back to, or forks at a message and not at the end",
         );
         check(
             !caps.restarts_on_going_back || caps.goes_back || caps.goes_on_after_limit,
@@ -364,7 +370,11 @@ fn commands(registry: &Registry) -> Vec<String> {
             std::fs::create_dir_all(folder).unwrap();
         }
         let binary = bin.join(description.binary.as_ref());
-        crate::executable::write(&binary, "#!/bin/sh\n").unwrap();
+        crate::executable::write(
+            &binary,
+            format!("#!/bin/sh\necho \"{} 0.2.5\"\n", description.binary),
+        )
+        .unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
         if harness.detect(&vars).as_deref() != Some(binary.as_path()) {
             complaints.push(format!(
@@ -386,6 +396,7 @@ fn commands(registry: &Registry) -> Vec<String> {
                 wrap_up_at: None,
             })
         };
+        conversation_on_disk(harness, &home);
         let start = match start_on(None) {
             Ok(start) => start,
             Err(e) => {
@@ -571,6 +582,15 @@ fn stand_in(harness: &dyn Harness) -> Option<StandIn> {
     }
 }
 
+/// Lays the session's conversation under `home` for a harness that refuses
+/// to resume a conversation it does not have on disk.
+#[cfg(unix)]
+fn conversation_on_disk(harness: &dyn Harness, home: &std::path::Path) {
+    if harness.id() == crate::antigravity::ANTIGRAVITY_HARNESS.id {
+        crate::antigravity::store_conversation(home, SESSION);
+    }
+}
+
 /// How long a conversation of the suite is waited on for each thing it
 /// does, long enough for a stand-in on a loaded machine.
 #[cfg(unix)]
@@ -707,6 +727,7 @@ fn conversation(
         instructions: None,
         start_only: false,
         resume_at: None,
+        fork: None,
         reads_only: false,
         home: None,
         start: &own,
@@ -1110,4 +1131,54 @@ fn a_harness_added_later_is_held_to_the_contract_with_no_test_of_its_own() {
             "{never:#?}"
         );
     }
+}
+
+/// The manifest harnesses the suite holds to the contract: one with every
+/// part a manifest can fill in, one that runs only in a terminal, and the
+/// Grok Build example Chord gives.
+fn with_manifests() -> Registry {
+    use crate::manifest::{parse, tests};
+    let mut registry = Registry::default();
+    for (id, text) in [
+        ("kestrel", tests::FULL),
+        ("wren", tests::TERMINAL_ONLY),
+        ("grok", tests::GROK),
+    ] {
+        let manifest = parse(text, id).unwrap();
+        registry
+            .register(std::sync::Arc::new(
+                crate::manifest_harness::ManifestHarness::new(&format!("{id}.toml"), manifest),
+            ))
+            .unwrap();
+    }
+    registry
+}
+
+#[test]
+fn a_manifest_harness_keeps_the_contract() {
+    let registry = with_manifests();
+    let mut complaints = Vec::new();
+    for id in ["kestrel", "wren", "grok"] {
+        complaints.extend(about(id, descriptions(&registry)));
+        complaints.extend(about(id, parts(&registry)));
+        #[cfg(unix)]
+        {
+            complaints.extend(about(id, commands(&registry)));
+            // The built-in harnesses' conversations are played by the test
+            // above; only the manifest's is played here. Grok's is played
+            // by an agent that offers no mode, as Grok's offers none.
+            complaints.extend(about(
+                id,
+                conversations(
+                    &registry,
+                    |harness| match harness.id() {
+                        "grok" => Some(crate::acp::stand_in::one_turn_without_modes as StandIn),
+                        _ => harness.source().and_then(|_| stand_in(harness)),
+                    },
+                    PATIENCE,
+                ),
+            ));
+        }
+    }
+    report(&complaints);
 }

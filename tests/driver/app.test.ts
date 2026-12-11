@@ -24,6 +24,7 @@ import {
   killRemoteFronts,
   launch,
   openProjects,
+  otherComputer,
   screenText,
   textOf,
   type,
@@ -43,17 +44,24 @@ function located(driver: WebDriver, selector: string, ms = 10_000) {
 
 /** Clicks a control once it takes clicks: one disabled while the store is
     busy, as the plugin controls are until the core has answered, takes
-    none, and a click on it does nothing. */
+    none, and a click on it does nothing. A control the page re-renders
+    between the lookup and the click is looked up again. */
 async function clickEnabled(driver: WebDriver, selector: string, ms = 10_000) {
   await driver.wait(
     async () => {
-      const found = await driver.findElements(By.css(selector));
-      return found.length > 0 && (await found[0].isEnabled());
+      try {
+        const found = await driver.findElements(By.css(selector));
+        if (found.length === 0 || !(await found[0].isEnabled())) return false;
+        await found[0].click();
+        return true;
+      } catch (e) {
+        if (e instanceof error.StaleElementReferenceError) return false;
+        throw e;
+      }
     },
     ms,
     `${selector} never took a click`,
   );
-  await driver.findElement(By.css(selector)).click();
 }
 
 /** Closes the viewer once its close button takes clicks. The button is in the
@@ -683,7 +691,7 @@ describe("the real app", () => {
       input:
         messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
     }).toString();
-    expect(said).toContain("Shown:");
+    expect(said).toContain("Asked the viewer to show ");
     await driver.wait(
       until.elementLocated(By.css("[data-testid='viewer-note']")),
       10_000,
@@ -855,7 +863,7 @@ describe("the real app", () => {
       input:
         messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
     }).toString();
-    expect(said).toContain("Opened the diff of");
+    expect(said).toContain("Asked the viewer to open the diff of");
     await driver.wait(
       until.elementLocated(By.css("[data-testid='viewer'][data-view='diff']")),
       10_000,
@@ -1478,9 +1486,26 @@ describe("the real app", () => {
       } finally {
         rmSync(down, { force: true });
       }
-      // Try now, rather than the wait the tries have grown to.
-      await driver.wait(until.elementLocated(By.css("[data-testid='reach-action']")), 15_000);
-      await driver.findElement(By.css("[data-testid='reach-action']")).click();
+      // Try now, rather than the wait the tries have grown to. Try now rests
+      // while a try runs, and a click on it then does nothing; a try that
+      // runs as the network comes back may reconnect first, and the line
+      // goes, Try now with it.
+      await driver.wait(
+        async () => {
+          try {
+            const [action] = await driver.findElements(By.css("[data-testid='reach-action']"));
+            if (action === undefined) return (await offs()) === 0;
+            if (!(await action.isEnabled())) return false;
+            await action.click();
+            return true;
+          } catch (e) {
+            if (e instanceof error.StaleElementReferenceError) return false;
+            throw e;
+          }
+        },
+        15_000,
+        "Try now never took a click, and the machine was not back",
+      );
       await waitForText(driver, "later: done", 30_000);
       await driver.wait(async () => (await offs()) === 0, 30_000, "the window stayed off once the machine was back");
       const caught = await screenText(driver);
@@ -1488,6 +1513,80 @@ describe("the real app", () => {
       expect(times(caught, "echo: before the drop")).toBe(1);
       await type(driver, "after the drop\n");
       await waitForText(driver, "echo: after the drop");
+    },
+    120_000,
+  );
+
+  // Another computer on the same machine: a script says hello to the
+  // daemon the app reaches, as a second Chord app would over ssh. Both
+  // write into one terminal and read one ring; the terminal runs at the
+  // size of the window used last, which the app says where it is the
+  // other's; the host's menu names the other computer. Linux only, as the
+  // reconnect above is.
+  it.skipIf(process.platform !== "linux")(
+    "shares a remote terminal with another computer connected to the machine",
+    async () => {
+      const { driver, home } = app;
+      const remote = `ssh://test${repo}`;
+      await openProjects(driver, [remote]);
+      await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
+      await startHere(driver, "Claude Code");
+      await waitForText(driver, "FAKE CLAUDE --session-id");
+      const studio = await otherComputer(home, "studio");
+      try {
+        // The terminal started last is the one on screen.
+        const number = (id: string) => Number(id.split("-").pop());
+        const ptys: string[] = (studio.hello.sessions?.ptys ?? []).map((one: { id: string }) => one.id);
+        const pty = ptys.sort((a, b) => number(a) - number(b)).at(-1)!;
+        expect(pty).toBeDefined();
+        await studio.call("pty_attach", { id: pty, from: 0 });
+        await studio.call("pty_write", { id: pty, data: "from studio\n" });
+        await waitForText(driver, "echo: from studio");
+
+        // Studio types in it at a size of its own: the app draws it at
+        // that size and says whose it is.
+        await studio.call("pty_resize", { id: pty, cols: 60, rows: 12, active: true });
+        // The strip re-renders as the sizes arrive, so it is read and
+        // clicked by selector each time, never held as an element.
+        const sizedStrip = "[data-testid='terminal-sized']";
+        await driver.wait(
+          async () => (await textOf(driver, sizedStrip)).includes("Sized for the window on studio."),
+          15_000,
+          "the strip never said whose size the terminal had",
+        );
+        await studio.call("pty_write", { id: pty, data: "size\n" });
+        await waitForText(driver, "12 60");
+
+        // Fit here gives it the app's size, and studio is told whose.
+        await clickEnabled(driver, sizedStrip);
+        const sized = await studio.heard(
+          (event, payload) => event === "pty_sized" && payload.id === pty && payload.by?.label !== "studio",
+        );
+        await driver.wait(
+          async () =>
+            (await driver.executeScript(
+              (selector: string) => document.querySelectorAll(selector).length,
+              sizedStrip,
+            )) === 0,
+          10_000,
+          "the strip stayed once the terminal was sized here",
+        );
+        await studio.call("pty_write", { id: pty, data: "size\n" });
+        await waitForText(driver, `${sized.rows} ${sized.cols}`);
+
+        // The host's menu names the other computer at its top.
+        const row = await located(driver, "[data-row^='project:ssh://'] .project-row");
+        await driver.actions().contextClick(row).perform();
+        await driver.wait(
+          async () =>
+            (await textOf(driver, "[data-testid='project-menu-also']")).includes("Also connected from studio"),
+          10_000,
+          "the menu never named the other computer",
+        );
+        await driver.actions().sendKeys(Key.ESCAPE).perform();
+      } finally {
+        await studio.close();
+      }
     },
     120_000,
   );

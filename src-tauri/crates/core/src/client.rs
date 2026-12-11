@@ -16,7 +16,7 @@
 //! truncated, and the pty's reset is run before them with the terminal
 //! modes they start in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -66,6 +66,15 @@ impl Stderr {
 
 pub type OnEvent = Box<dyn Fn(&str, Value) + Send + Sync>;
 
+/// The `about` beside an answer on its line, where it has one.
+fn about_of(line: &str) -> Option<Value> {
+    let mut answer = serde_json::from_str::<Value>(line).ok()?;
+    answer
+        .get_mut("about")
+        .map(Value::take)
+        .filter(Value::is_object)
+}
+
 /// Run when a pty's bytes jump past the ones sent before: the terminal is
 /// to be reset and put in the modes given, as escape sequences, before the
 /// bytes that follow.
@@ -113,8 +122,36 @@ pub struct Connection {
     outputs: Mutex<Outputs>,
     alive: AtomicBool,
     peer: Mutex<Option<Peer>>,
+    /// What the answer to the latest opening's hello said of the far end's
+    /// daemon besides the answer, accepted or refused.
+    about: Mutex<Option<Value>>,
     place: Mutex<Place>,
     on_event: Arc<OnEvent>,
+    /// The methods the far end said it does not have, so a caller with a
+    /// way around one stops asking. Forgotten at each opening, which may
+    /// reach a newer build.
+    pub lacking: Lacking,
+}
+
+/// Methods a far end does not have, as its callers found.
+#[derive(Default)]
+pub struct Lacking(Mutex<std::collections::HashSet<String>>);
+
+impl Lacking {
+    pub fn has(&self, method: &str) -> bool {
+        self.0.lock().expect("lacking lock").contains(method)
+    }
+
+    pub fn note(&self, method: &str) {
+        self.0
+            .lock()
+            .expect("lacking lock")
+            .insert(method.to_string());
+    }
+
+    fn forget(&self) {
+        self.0.lock().expect("lacking lock").clear();
+    }
 }
 
 /// A pty's bytes on their way to whoever shows them.
@@ -134,6 +171,11 @@ struct Outputs {
     /// For each pty, the offset of the next byte not yet had, where the
     /// far end numbers them.
     next: HashMap<String, u64>,
+    /// The ptys taken up again from the start whose bytes from there have
+    /// not begun to come. Bytes sent live before the far end took the
+    /// attach are still on their way, and the bytes from the start send
+    /// them again, so until those begin such bytes go no further.
+    rewound: HashSet<String>,
 }
 
 impl Outputs {
@@ -143,6 +185,14 @@ impl Outputs {
     /// further.
     fn deliver(&mut self, id: &str, bytes: &[u8], offset: Option<u64>, reset: Option<&str>) {
         let mut bytes = bytes;
+        if self.rewound.contains(id) {
+            // The bytes from the start begin at the first byte, or where
+            // they jump past what the far end no longer holds.
+            if offset.is_some_and(|offset| offset > 0) && reset.is_none() {
+                return;
+            }
+            self.rewound.remove(id);
+        }
         if let Some(offset) = offset {
             let end = offset + bytes.len() as u64;
             if reset.is_none() {
@@ -190,11 +240,20 @@ impl Outputs {
             .insert(id.to_string(), Terminal { output, reset });
     }
 
+    /// Attaches `output` in place of what a pty had, to be sent its bytes
+    /// from the start: what this end had of it goes.
+    fn rewind(&mut self, id: &str, output: Output, reset: Option<OnReset>) {
+        self.detach(id);
+        self.attach(id, output, reset);
+        self.rewound.insert(id.to_string());
+    }
+
     fn detach(&mut self, id: &str) {
         self.attached.remove(id);
         self.early.remove(id);
         self.early_reset.remove(id);
         self.next.remove(id);
+        self.rewound.remove(id);
     }
 }
 
@@ -218,8 +277,10 @@ impl Connection {
             outputs: Mutex::new(Outputs::default()),
             alive: AtomicBool::new(false),
             peer: Mutex::new(None),
+            about: Mutex::new(None),
             place: Mutex::new(Place::default()),
             on_event: Arc::new(on_event),
+            lacking: Lacking::default(),
         })
     }
 
@@ -227,6 +288,7 @@ impl Connection {
     /// has gone. Calls made from here go to it; nothing is said to the far
     /// end until the caller's hello.
     pub fn reopen(self: &Arc<Self>, command: &mut Command) -> Result<(), String> {
+        self.lacking.forget();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -250,6 +312,7 @@ impl Connection {
             });
             let opening = self.opening.fetch_add(1, Ordering::SeqCst) + 1;
             self.place.lock().expect("place lock").hello = None;
+            *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
             opening
         };
@@ -269,14 +332,24 @@ impl Connection {
             };
             match message {
                 Message::Response { id, result, error } => {
-                    {
+                    let present = {
                         let mut place = self.place.lock().expect("place lock");
+                        let mut present = None;
                         if place.hello == Some(id) {
                             place.hello = None;
+                            *self.about.lock().expect("about lock") = about_of(&line);
                             if let Some(answer) = result.as_ref().filter(|_| error.is_none()) {
                                 place.settle(answer);
+                                present = answer.get("clients").filter(|c| c.is_array()).cloned();
                             }
                         }
+                        present
+                    };
+                    // The clients there as the far end took this one in,
+                    // told ahead of any event that follows its hello, so a
+                    // change missed while away is not missed here.
+                    if let Some(clients) = present {
+                        (self.on_event)(crate::hub::CLIENTS, json!({ "clients": clients }));
                     }
                     let sender = self.pending.lock().expect("pending lock").remove(&id);
                     if let Some((_, sender)) = sender {
@@ -468,6 +541,15 @@ impl Connection {
         self.peer.lock().expect("peer lock").clone()
     }
 
+    /// What the far end's answer to the latest opening's hello said of its
+    /// daemon besides the answer, accepted or refused: `waiting`, a newer
+    /// build there that runs once this daemon ends; `running`, what the
+    /// daemon runs, said with `waiting`; `installed`, how its build was put
+    /// there.
+    pub fn about(&self) -> Option<Value> {
+        self.about.lock().expect("about lock").clone()
+    }
+
     /// Whether the far end keeps its sessions when the connection goes: it
     /// named an instance in its hello.
     pub fn keeps_sessions(&self) -> bool {
@@ -551,10 +633,21 @@ impl Connection {
         output: Output,
         reset: Option<OnReset>,
     ) -> Result<Option<Value>, String> {
-        self.detach_terminal(id);
-        self.attach_terminal(id, output, reset);
+        self.outputs
+            .lock()
+            .expect("outputs lock")
+            .rewind(id, output, reset);
         match self.call("pty_attach", json!({ "id": id, "from": 0 })) {
-            Ok(answer) => Ok(answer.get("ended").filter(|e| !e.is_null()).cloned()),
+            Ok(answer) => {
+                // A far end that held none of its bytes sent none from the
+                // start, and what comes from here is live.
+                self.outputs
+                    .lock()
+                    .expect("outputs lock")
+                    .rewound
+                    .remove(id);
+                Ok(answer.get("ended").filter(|e| !e.is_null()).cloned())
+            }
             Err(error) => {
                 self.detach_terminal(id);
                 Err(error)
@@ -707,6 +800,32 @@ mod tests {
         outputs.deliver("pty-1", b"!", Some(11), None);
         assert_eq!(seen.lock().unwrap().as_slice(), b"hello world!");
         assert_eq!(outputs.next["pty-1"], 12);
+    }
+
+    #[test]
+    fn a_pty_taken_up_again_is_sent_from_the_start_past_bytes_still_on_their_way() {
+        let mut outputs = Outputs::default();
+        let old = Arc::new(Mutex::new(Vec::new()));
+        outputs.attach("pty-1", kept(&old), None);
+        outputs.deliver("pty-1", b"one-2\n", Some(0), None);
+        let new = Arc::new(Mutex::new(Vec::new()));
+        outputs.rewind("pty-1", kept(&new), None);
+        // Sent live before the far end took the attach.
+        outputs.deliver("pty-1", b"$ ", Some(6), None);
+        outputs.deliver("pty-1", b"one-2\n$ ", Some(0), None);
+        outputs.deliver("pty-1", b"two", Some(8), None);
+        assert_eq!(new.lock().unwrap().as_slice(), b"one-2\n$ two");
+    }
+
+    #[test]
+    fn a_pty_taken_up_again_past_what_the_far_end_holds_starts_at_the_jump() {
+        let mut outputs = Outputs::default();
+        let new = Arc::new(Mutex::new(Vec::new()));
+        outputs.rewind("pty-1", kept(&new), None);
+        outputs.deliver("pty-1", b"stale", Some(700), None);
+        outputs.deliver("pty-1", b"kept", Some(500), Some(""));
+        assert_eq!(new.lock().unwrap().as_slice(), b"kept");
+        assert_eq!(outputs.next["pty-1"], 504);
     }
 
     #[test]
@@ -863,5 +982,58 @@ mod tests {
             Some(json!({ "instance": "i1", "seq": 5 }))
         );
         connection.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_clients_a_hello_answer_lists_are_told_ahead_of_the_events_after_it() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let connection = Connection::open(
+            &mut once(
+                r#"sleep 0.3; echo '{"id":1,"result":{"protocol":1,"instance":"i1","seq":4,"resumed":false,"clients":[{"client":"c-s","label":"studio","since":1}]}}'; echo '{"event":"tick","payload":{},"seq":5}'; sleep 5"#,
+            ),
+            Box::new({
+                let heard = Arc::clone(&heard);
+                move |event, payload| heard.lock().unwrap().push((event.to_string(), payload))
+            }),
+        )
+        .unwrap();
+        connection.hello(json!({}), Duration::from_secs(5)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while heard.lock().unwrap().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let heard = heard.lock().unwrap().clone();
+        assert_eq!(heard[0].0, crate::hub::CLIENTS);
+        assert_eq!(heard[0].1["clients"][0]["label"], "studio");
+        assert_eq!(heard[1].0, "tick");
+        connection.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_hello_answer_says_of_the_daemon_is_kept_accepted_or_refused() {
+        let connection = Connection::open(
+            &mut once(
+                r#"sleep 0.3; echo '{"id":1,"error":"too old","about":{"waiting":"0.9.4","running":{"integrated":2,"ptys":1}}}'; sleep 5"#,
+            ),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        assert!(connection.about().is_none());
+        assert!(connection.hello(json!({}), Duration::from_secs(5)).is_err());
+        let about = connection.about().unwrap();
+        assert_eq!(about["waiting"], "0.9.4");
+        assert_eq!(about["running"]["integrated"], 2);
+        connection.close();
+
+        let plain = Connection::open(
+            &mut once(r#"sleep 0.3; echo '{"id":1,"result":{"protocol":1}}'; sleep 5"#),
+            Box::new(|_, _| {}),
+        )
+        .unwrap();
+        plain.hello(json!({}), Duration::from_secs(5)).unwrap();
+        assert!(plain.about().is_none());
+        plain.close();
     }
 }

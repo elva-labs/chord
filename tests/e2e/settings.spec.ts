@@ -437,6 +437,67 @@ test.describe("the hooks notice", () => {
 // Plugin sources: the ones the app offers, and the ones added by URL,
 // listed with their plugins off, turned on after the question, and removed.
 test.describe("plugins", () => {
+  test("says a plugin writes to sessions, in its row and in the question that turns it on", async ({ page }) => {
+    await page.keyboard.press(`${MOD}+,`);
+    await page.getByTestId("settings-tab-plugins").click();
+    await page.getByTestId("plugin-add-source").click();
+    await page.getByTestId("plugin-location").fill("https://example.com/good-tells.git");
+    await page.getByTestId("plugin-add").click();
+    const source = page.locator('[data-testid="plugin-source"][data-source="src-1"]');
+    const row = source.getByTestId("plugin-row");
+    await expect(source.getByTestId("plugin-tells")).toHaveText(
+      "Writes to those sessions when a pull request they watch changes",
+    );
+    // Under what it hears, one line each, inside the row.
+    const hears = (await source.getByTestId("plugin-listens").boundingBox())!;
+    const tells = (await source.getByTestId("plugin-tells").boundingBox())!;
+    const box = (await row.boundingBox())!;
+    expect(tells.y).toBeGreaterThanOrEqual(hears.y + hears.height - 1);
+    expect(tells.y + tells.height).toBeLessThanOrEqual(box.y + box.height + 1);
+
+    await row.getByTestId("plugin").click();
+    const ask = source.getByTestId("plugin-ask");
+    // Each sentence is whole, with a space after its full stop.
+    const said = (text: string | null) => (text ?? "").replace(/\s+/g, " ").trim();
+    expect(said(await ask.locator("p").first().textContent())).toBe(
+      "github runs node with your privileges: 2 tools, 1 section, a wide view, runs node. Hears when a session runs gh pr create, gh pr merge, and is told that command's own words, its folder and whether it worked; its output too, unless another command in the same line prints.",
+    );
+    expect(said(await ask.getByTestId("plugin-ask-tells").textContent())).toBe(
+      "It may also write to the sessions it heard from. Those are the ones that ran one of the commands it hears, called one of its tools, or whose section you ran one of its actions on. It can put a line in such a session's conversation, shown as the github plugin's and sent to the agent as your message would be, and a session put away is resumed with it. It never starts a session or brings one on screen this way. Turn it on?",
+    );
+    await expect(ask.getByTestId("plugin-ask-tells").locator("strong")).toHaveText(
+      "It may also write to the sessions it heard from.",
+    );
+    // The question is asked once, at its end.
+    expect(said(await ask.textContent()).match(/Turn it on\?/g)).toHaveLength(1);
+    await page.getByTestId("plugin-agree").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "true");
+
+    // Turned off and on, its leave holds and nothing is asked.
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "false");
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "true");
+    await expect(ask).toHaveCount(0);
+
+    // Leave the core no longer holds is asked for again, whatever the
+    // window remembers.
+    await page.evaluate(() => {
+      const w = window as unknown as { __pluginSources: { id: string; plugins: { tellsAllowed?: boolean }[] }[] };
+      w.__pluginSources.find((s) => s.id === "src-1")!.plugins[0].tellsAllowed = false;
+    });
+    await row.getByTestId("plugin").click();
+    await expect(row.getByTestId("plugin")).toHaveAttribute("aria-checked", "false");
+    await row.getByTestId("plugin").click();
+    await expect(ask.getByTestId("plugin-ask-tells")).toBeVisible();
+    await ask.getByTestId("plugin-cancel").click();
+
+    // Trusted before it came to write, it is asked again.
+    await page.evaluate(() => localStorage.setItem("chord.plugins.trusted", JSON.stringify(["src-1/github"])));
+    await row.getByTestId("plugin").click();
+    await expect(ask.getByTestId("plugin-ask-tells")).toBeVisible();
+  });
+
   test("adds a source, turns a plugin on after the question, and removes it", async ({
     page,
   }) => {

@@ -31,6 +31,7 @@ import {
   reply,
   resetIntegrated,
   resume,
+  updateLine,
   resumeWhole,
   run,
   send,
@@ -159,6 +160,8 @@ async function install(options: FakeIntegratedOptions = {}) {
       fake.run(id, command, text, offered),
     integratedStopCommand: async (id: string, command: string) => fake.stopCommand(id, command),
     integratedCompact: async (id: string, instructions?: string) => fake.compact(id, instructions),
+    integratedReview: async (id: string, target: Parameters<FakeIntegrated["review"]>[1]) => fake.review(id, target),
+    integratedSignIn: async (id: string, server: string) => fake.serverSignIn(id, server),
     integratedAnswer: async (id: string, request: string, choice: never, message?: string) =>
       fake.answer(id, request, choice, message),
     integratedReply: async (id: string, request: string, answers: string[][] | null) =>
@@ -594,7 +597,7 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(JSON.parse(localStorage.getItem("chord.briefings") ?? "{}")).toEqual({});
   });
 
-  it("puts the briefing ahead of a slash-led message to a Codex run, which takes no commands", async () => {
+  it("sends a command Codex lists to its run alone, ahead of the briefing", async () => {
     const judged = judging();
     const row = create(PROJECT, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(row.key);
@@ -605,8 +608,8 @@ describe("a row at rest whose conversation went cold and large", () => {
     expect(await going).toBe(true);
     send(row.key, "/rename ARM64 Containers");
     const sent = fake.calls.filter((call) => call.method === "send").at(-1) as { text: string };
-    expect(sent.text).toBe("BRIEFING\n\n/rename ARM64 Containers");
-    expect(wentOn(row.key)).toMatchObject({ briefing: null, spoken: true });
+    expect(sent.text).toBe("/rename ARM64 Containers");
+    expect(wentOn(row.key)).toMatchObject({ briefing: "BRIEFING", spoken: false });
   });
 
   it("starts a lead that goes on from its notes again as its team's lead", async () => {
@@ -2127,7 +2130,7 @@ describe("an integrated session behind its row", () => {
     expect(link.compactError).toBeNull();
   });
 
-  it("says why an answer was refused and lets it be tried again", async () => {
+  it("says why an answer was refused, once no other answer came, and lets it be tried again", async () => {
     const { session, handle } = await started();
     send(session.key, "go");
     fake.startTurn(handle);
@@ -2145,8 +2148,10 @@ describe("an integrated session behind its row", () => {
     answer(session.key, "no-such-request", "allow");
     await settled();
     const refused = conversationOf(session.key).requests.find((known) => known.request === "no-such-request")!;
+    // Held a moment for word of an answer from another computer.
+    expect(refused.error).toBeNull();
+    await vi.waitFor(() => expect(refused.error).toBe("the agent is not waiting on that request"), { timeout: 3000 });
     expect(refused.answering).toBe(false);
-    expect(refused.error).toBe("the agent is not waiting on that request");
   });
 
   it("is stopped when its row is closed, and its last words are let go", async () => {
@@ -2904,6 +2909,37 @@ describe("a session read again when its machine is back", () => {
     expect(conversationOf(key).working).toBe(false);
     expect(byKey(key)!.working).toBe(false);
     expect(handleOf(key)).toBeNull();
+  });
+});
+
+describe("conversations taken up after their machine restarted", () => {
+  it("one whose start fails shows its error under the update line, and the other resumes", async () => {
+    const one = await started({ prompt: "Count the files" });
+    const two = await started({ prompt: "List the tests" });
+    const line = "Stopped for the update · restarted on lab with Chord 0.9.4";
+    for (const key of [one.key, two.key]) {
+      endedAway(key);
+      updateLine(key, line);
+    }
+    const seam = (window as unknown as { __CHORD_CORE__: { integratedStart: (options: never) => Promise<unknown> } })
+      .__CHORD_CORE__;
+    const plain = seam.integratedStart;
+    let starts = 0;
+    seam.integratedStart = async (options: never) => {
+      starts += 1;
+      if (starts === 1) throw "claude was not found on the PATH there";
+      return plain(options);
+    };
+    await resume(one.key);
+    await resume(two.key);
+    await settled();
+    const failed = byKey(one.key)!;
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("claude was not found on the PATH there");
+    const lines = conversationOf(one.key).entries.filter((entry) => entry.kind === "reread");
+    expect(lines.map((entry) => (entry as { text: string }).text)).toContain(line);
+    expect(byKey(two.key)!.status).toBe("running");
+    expect(handleOf(two.key)).not.toBeNull();
   });
 });
 

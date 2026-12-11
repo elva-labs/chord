@@ -8,6 +8,7 @@
   import {
     agentEffort,
     compact,
+    review,
     configure,
     follow,
     goOnIfCold,
@@ -67,6 +68,7 @@
   import { pieces } from "$lib/completion";
   import {
     asksToCompact,
+    asksToReview,
     complete,
     goesAsCommand,
     named,
@@ -98,9 +100,14 @@
     resumesWords,
   } from "$lib/autoResume.svelte";
   import { byKey } from "$lib/sessions.svelte";
+  import { heldBy, swapSecrets, type Swapped } from "$lib/secrets.svelte";
+  import { cutLeft, hasPlaceholder, keptWhole, placeholderPieces, placeholderSpans, swappedWords } from "$lib/secretText";
   import { profileOf } from "$lib/codexProfiles.svelte";
   import ChoiceMenu from "../ChoiceMenu.svelte";
   import CompletionMenu, { rowId } from "./CompletionMenu.svelte";
+  import ReviewPicker from "./ReviewPicker.svelte";
+  import { customTarget } from "$lib/review";
+  import type { ReviewTarget } from "$lib/core";
   import Icon from "./Icon.svelte";
   import Plain from "./Plain.svelte";
   import { shown } from "$lib/unseen";
@@ -142,6 +149,11 @@
    * typed. Escape puts the menu away and stops nothing. A message that is
    * the compact command asks the agent to compact, for an agent Chord can
    * ask; another agent's own compact command goes to it as any command.
+   * For an agent Chord can ask to review code, the review command, taken
+   * from the menu or sent alone, opens the picker of what to review in the
+   * menu's place, and Escape there goes back to the commands; sent with
+   * words after it, it reviews by those words. The plus offers the same
+   * picker.
    *
    * An `@` typed at the start or after a space opens the project's files in
    * the same menu: what changed first, then the top of the project, and,
@@ -237,6 +249,8 @@
     /** Its machine is out of reach: why it takes no message, in place of
         its prompt. */
     offLine?: string | null;
+    /** The session is a fork on its way: it takes nothing until it is. */
+    forking?: boolean;
   }
 
   let {
@@ -264,6 +278,7 @@
     backable = false,
     goal = null,
     offLine = null,
+    forking = false,
   }: Props = $props();
 
   // ---- going back to an earlier message ----
@@ -272,6 +287,8 @@
   let leads = $derived(runs.of[sessionKey] != null && runs.of[sessionKey]?.run.lead === byKey(sessionKey)?.token);
   let back = $derived(backOf(sessionKey));
   let backChoices = $derived(back.phase === "choices" ? choicesOf(sessionKey) : []);
+  /** One of the choices forks a new session from before the message. */
+  let backForks = $derived(backChoices.some((choice) => choice.way === "fork"));
   let backId = $derived(`back-${sessionKey.replace(/[^\w-]/g, "_")}`);
   let backRow = $derived(back.rows[back.marked]);
   /** How long a second Escape has to come to make a pair with the first. */
@@ -343,7 +360,8 @@
 
   /** What the list holds, for a screen reader, as it opens and turns. */
   let backAnnounced = $derived.by(() => {
-    if (back.phase === "choices") return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back`;
+    if (back.phase === "choices")
+      return `${backChoices.length === 1 ? "One way" : `${backChoices.length} ways`} to go back${backForks ? " or fork" : ""}`;
     if (back.reading) return "Reading where the conversation can go back to";
     if (back.rows.length === 0) return back.why ?? "";
     return `${back.rows.length === 1 ? "One message" : `${back.rows.length} messages`} to go back to before`;
@@ -440,6 +458,10 @@
       a new word marks its best match. */
   let marked = $state({ query: "", index: 0 });
 
+  /** The picker of what to review, while it is open, and what opened it:
+      the review command, or the plus. */
+  let reviewing = $state<"slash" | "plus" | null>(null);
+
   /** Chord's own `/goal`, in place of any the agent lists. */
   const GOAL_COMMAND: IntegratedCommand = {
     name: "goal",
@@ -457,7 +479,9 @@
   /** A slash opens the menu: the agent lists commands, or Chord's `/goal`
       is offered. */
   let menus = $derived(slash || goal !== null);
-  let word = $derived(menus && focused && dismissed !== link.draft ? slashWord(link.draft, caret) : null);
+  let word = $derived(
+    menus && focused && reviewing === null && dismissed !== link.draft ? slashWord(link.draft, caret) : null,
+  );
   let groups = $derived(
     word === null || (slash && conversation.ready === null) ? [] : slashGroups(commands, word.query),
   );
@@ -525,6 +549,75 @@
   /** Something about a file that did not go in: said under the field until
       the message is sent or something else is said. */
   let notice = $state<string | null>(null);
+
+  /** The session holds secrets: a value of one pasted or written here is
+      swapped for its name before it goes. */
+  let holdsSecrets = $derived(heldBy(byKey(sessionKey)?.token ?? null).length > 0);
+  /** The names whose values were swapped out of the message, said under
+      it while it holds their placeholders. */
+  let swapped = $state<string[] | null>(null);
+  /** The message as last checked for held values, which goes as it is. */
+  let checked: string | null = null;
+  /** A check of the message is out to the core: Enter waits on it. */
+  let checking = false;
+  /** The check has been out long enough to say so under the field. */
+  let checkingSlow = $state(false);
+  /** How long a check is out before the field says it is checking. */
+  const CHECKING_SAID_AFTER = 300;
+  $effect(() => {
+    if (swapped !== null && !hasPlaceholder(link.draft)) swapped = null;
+  });
+
+  /** Asks the core for the text with every value the session holds put
+      as its name. */
+  async function swapOut(text: string): Promise<Swapped> {
+    const row = byKey(sessionKey);
+    if (row === null) return { text, names: [] };
+    return swapSecrets(row, text);
+  }
+
+  function sawSwapped(names: string[]) {
+    if (names.length > 0) swapped = [...new Set([...(swapped ?? []), ...names])].sort();
+  }
+
+  /** Text pasted while the session holds secrets goes in as the core gives
+      it back: any value it holds as its name. */
+  async function pasteChecked(text: string, from: number, to: number, before: string) {
+    const result = await swapOut(text);
+    if (typeof result === "string") {
+      notice = "Chord could not check what you pasted for a secret it holds, so it was not pasted.";
+      return;
+    }
+    if (link.draft === before) edit(from, to, result.text);
+    else if (field !== null) edit(field.selectionStart, field.selectionEnd, result.text);
+    else link.draft += result.text;
+    sawSwapped(result.names);
+  }
+
+  /**
+   * The message is checked for held values before it goes. Gives the
+   * message to send, as the core gave it back, and what was written after
+   * it while the core checked, which stays as the next message; null where
+   * nothing goes, with the reason said under the field. A message whose
+   * core does not have the check goes unchecked only to a session the
+   * window knows holds no secret, as one on a machine older than secrets.
+   */
+  async function checkDraft(draft: string): Promise<{ text: string; rest: string } | null> {
+    const result = await swapOut(draft);
+    if (result === "failed" || (result === "unknown" && holdsSecrets)) {
+      notice = "Chord could not check the message for secrets, so it was not sent.";
+      return null;
+    }
+    if (!link.draft.startsWith(draft)) {
+      notice = "The message changed while Chord checked it for a secret, so it was not sent.";
+      return null;
+    }
+    const rest = link.draft.slice(draft.length);
+    if (result === "unknown") return { text: draft, rest };
+    sawSwapped(result.names);
+    return { text: result.text, rest };
+  }
+
   let mword = $derived.by(() => {
     if (root === null || !focused || composing || word !== null || dismissed === link.draft || shell !== null)
       return null;
@@ -635,6 +728,60 @@
     });
   }
 
+  /** Backspace right after a secret's placeholder, or Delete right before
+      it, takes all of it out, as does the word-wise key: it is one thing. */
+  function takeSecret(e: KeyboardEvent): boolean {
+    const back = e.key === "Backspace";
+    if ((!back && e.key !== "Delete") || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey) return false;
+    if (field === null || field.selectionStart !== field.selectionEnd) return false;
+    const at = field.selectionStart;
+    const span = placeholderSpans(link.draft).find((known) => (back ? known.end : known.start) === at);
+    if (span === undefined) return false;
+    e.preventDefault();
+    edit(span.start, span.end, "");
+    return true;
+  }
+
+  /** The selection as last kept out of a placeholder, and whether the
+      pointer rather than a key moved it last. */
+  let selected = { start: 0, end: 0 };
+  let selectedByPointer = false;
+
+  /** Keeps the field's caret and selection out of the inside of a secret's
+      placeholder, which is one thing however many letters it has. */
+  function keepWhole() {
+    if (field === null || composing || document.activeElement !== field) return;
+    const now = { start: field.selectionStart, end: field.selectionEnd };
+    const kept = keptWhole(field.value, selected, now, selectedByPointer);
+    selected = kept;
+    if (kept.start !== now.start || kept.end !== now.end)
+      field.setSelectionRange(kept.start, kept.end, field.selectionDirection);
+  }
+
+  $effect(() => {
+    const changed = () => keepWhole();
+    document.addEventListener("selectionchange", changed);
+    return () => document.removeEventListener("selectionchange", changed);
+  });
+
+  /** The message before a deletion the browser makes itself, so what it
+      cut of a placeholder goes too. */
+  let beforeCut: string | null = null;
+
+  function onbeforeinput(e: InputEvent) {
+    beforeCut = e.inputType.startsWith("delete") && field !== null ? field.value : null;
+  }
+
+  function oninput() {
+    const before = beforeCut;
+    beforeCut = null;
+    if (before !== null && field !== null) {
+      const left = cutLeft(before, field.value);
+      if (left !== null) edit(left.start, left.end, "");
+    }
+    seen();
+  }
+
   /** Backspace right after a mention takes all of it out. */
   function takeOut(e: KeyboardEvent): boolean {
     if (e.key !== "Backspace" || e.isComposing || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return false;
@@ -651,7 +798,9 @@
       command: then the text is drawn behind it, the mentions or the
       command's `!` in the accent, and the field's own is clear. While an
       input method composes, the field draws. */
-  let drawn = $derived((spans.length > 0 || mword !== null || shell !== null) && !composing);
+  let drawn = $derived(
+    (spans.length > 0 || mword !== null || shell !== null || hasPlaceholder(link.draft)) && !composing,
+  );
   /** What the text behind the field draws in the accent: the picked
       mentions, and the `@` word being typed. */
   let accented = $derived(
@@ -667,6 +816,7 @@
   }
 
   function seen() {
+    keepWhole();
     if (field !== null) caret = field.selectionStart;
   }
 
@@ -679,12 +829,59 @@
   function completeAt(index: number) {
     const command = matches[index]?.item;
     if (command === undefined || word === null) return;
+    if (asksToReview(command.name, harness)) {
+      openReview("slash");
+      return;
+    }
     const done = complete(link.draft, word, command.name);
     link.draft = done.text;
     caret = done.caret;
     void tick().then(() => {
       field?.focus();
       field?.setSelectionRange(done.caret, done.caret);
+    });
+  }
+
+  /** Opens the picker of what to review. From the review command, the
+      message is the command alone while it is open. */
+  function openReview(from: "slash" | "plus") {
+    menu = null;
+    link.reviewError = null;
+    if (from === "slash") link.draft = "/review";
+    reviewing = from;
+  }
+
+  /** Puts the picker away and gives the keyboard back to the field: from
+      the review command, on Escape, back to the commands with the command
+      still written. */
+  function closeReview(back: boolean) {
+    const from = reviewing;
+    reviewing = null;
+    const at = from === "slash" && back ? link.draft.length : null;
+    if (at !== null) dismissed = null;
+    void tick().then(() => {
+      field?.focus();
+      if (at !== null) {
+        field?.setSelectionRange(at, at);
+        caret = at;
+      }
+    });
+  }
+
+  /** Asks the agent to review the target picked. The review command goes
+      from the field, and comes back if the review could not be asked for. */
+  function startReview(target: ReviewTarget) {
+    const from = reviewing;
+    reviewing = null;
+    const typed = link.draft;
+    const held = link;
+    if (from === "slash") link.draft = "";
+    void tick().then(() => {
+      grow();
+      field?.focus();
+    });
+    void review(sessionKey, target).then((done) => {
+      if (!done && from === "slash" && held.draft === "") held.draft = typed;
     });
   }
 
@@ -827,10 +1024,48 @@
     if (digit !== null && link.draft.trim() !== digit) digit = null;
   });
 
-  /** Sends what is written, or holds it to send once the session can take
-      it, as while it starts again or goes back; says whether a message
-      goes. A command, such as compact, is no message. */
-  function submit(again = false): boolean {
+  /**
+   * Sends what is written, or holds it to send once the session can take
+   * it, as while it starts again or goes back; says whether a message
+   * goes. A command, such as compact, is no message. `after` hears
+   * whether one went once that is known.
+   *
+   * The core checks every message for a value the session holds before it
+   * goes, whatever the window knows the session holds, since that can be
+   * behind the core: a value never goes as it is, typed or pasted.
+   */
+  function submit(again = false, after?: (went: boolean) => void): boolean {
+    if (checking) return true;
+    if (ready && hasWords && !unlisted && checked !== link.draft) {
+      checking = true;
+      const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
+      void checkDraft(link.draft).then((ok) => {
+        checking = false;
+        clearTimeout(slow);
+        checkingSlow = false;
+        if (ok === null) {
+          after?.(false);
+          return;
+        }
+        link.draft = ok.text;
+        checked = ok.text;
+        const went = sendWritten(again);
+        // What was written meanwhile stays: alone where the message went,
+        // after it where the message is still in the field.
+        if (ok.rest !== "") {
+          link.draft += ok.rest;
+          void tick().then(grow);
+        }
+        after?.(went);
+      });
+      return true;
+    }
+    const went = sendWritten(again);
+    after?.(went);
+    return went;
+  }
+
+  function sendWritten(again: boolean): boolean {
     const judged = again && heldJudged;
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
@@ -869,6 +1104,15 @@
     digit = null;
     const asked =
       slash && link.images.length === 0 && link.files.length === 0 ? named(link.draft, commands) : null;
+    if (asked !== null && asksToReview(asked.command.name, harness)) {
+      const target = customTarget(asked.rest);
+      if (target === null) openReview("slash");
+      else {
+        reviewing = "slash";
+        startReview(target);
+      }
+      return false;
+    }
     if (asked !== null && asksToCompact(asked.command.name, harness)) {
       // The words come back if the compaction could not be asked for.
       const typed = link.draft;
@@ -935,7 +1179,9 @@
       // Sent as Enter sends it, to go now as soon as it waits. What sends
       // no message, such as a command, leaves nothing to go now.
       const now = onSendNow?.(true) ?? false;
-      if (!submit() && now) link.nowOnQueue = false;
+      submit(false, (went) => {
+        if (!went && now) link.nowOnQueue = false;
+      });
     } else onSendNow?.(false);
     return true;
   }
@@ -952,8 +1198,10 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    selectedByPointer = false;
     if (menuKey(e)) return;
     if (takeOut(e)) return;
+    if (takeSecret(e)) return;
     if (nowKey(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing) {
       e.preventDefault();
@@ -1027,9 +1275,18 @@
 
   function onpaste(e: ClipboardEvent) {
     const files = [...(e.clipboardData?.files ?? [])].filter((file) => IMAGES.includes(file.type));
-    if (files.length === 0) return;
+    if (files.length > 0) {
+      e.preventDefault();
+      void attach(files);
+      return;
+    }
+    // While the session holds secrets, text goes in only once checked, so
+    // a value it holds never stands in the field.
+    if (!holdsSecrets || field === null) return;
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (text === "") return;
     e.preventDefault();
-    void attach(files);
+    void pasteChecked(text, field.selectionStart, field.selectionEnd, link.draft);
   }
 
   /** Files from this machine that an agent on another cannot read: said
@@ -1460,13 +1717,15 @@
   /** What the plus offers: the settings the agent and the session take that
       are not shown. */
   let more = $derived.by(() => {
-    const list: { value: Setting | "goal"; name: string; about: string }[] = [];
+    const list: { value: Setting | "goal" | "review"; name: string; about: string }[] = [];
     if (workflow === null && !showAgent && switches.agents)
       list.push({ value: "agent", name: "Agent", about: "Who the session works as" });
     if (modes.length > 0 && mode !== null && !showMode)
       list.push({ value: "mode", name: "Mode", about: "What the session may do without asking" });
     if (goal !== null && !goal.has)
       list.push({ value: "goal", name: "Goal", about: `One thing ${agent} keeps working on across turns` });
+    if (capsOf(harness).reviews)
+      list.push({ value: "review", name: "Review", about: `${agent} reviews changes, a branch or a commit` });
     if (choosable && !showWorkflow && working === null && !switches.agents)
       list.push({ value: "workflow", name: "Workflow", about: "Who directs, works and reviews" });
     if (resumable && resumeFollows === null && !showResume)
@@ -1478,6 +1737,10 @@
     if (value === "goal") {
       menu = null;
       goal?.open("");
+      return;
+    }
+    if (value === "review") {
+      openReview("plus");
       return;
     }
     const which = value as Setting;
@@ -1521,8 +1784,18 @@
   });
 </script>
 
-<div class="composer" class:sh={shell !== null} bind:this={box} data-drop={sessionKey} data-testid="composer">
-  {#if back.phase === "list"}
+<div class="composer" class:sh={shell !== null} class:forking bind:this={box} data-drop={sessionKey} data-testid="composer">
+  {#if reviewing !== null}
+    <ReviewPicker
+      id="review-{sessionKey.replace(/[^\w-]/g, '_')}"
+      {agent}
+      {root}
+      backTo={reviewing === "slash" ? "back to the commands" : "close"}
+      onstart={startReview}
+      onback={() => closeReview(true)}
+      onclose={() => closeReview(false)}
+    />
+  {:else if back.phase === "list"}
     <CompletionMenu
       id={backId}
       label="Go back to before"
@@ -1572,7 +1845,10 @@
       testid="back-choices"
     >
       {#snippet head()}
-        <p class="back-head">Go back to before {backRow.at === null ? "this message" : clock(backRow.at)}</p>
+        <p class="back-head">
+          {backForks ? "Go back or fork, before" : "Go back to before"}
+          {backRow.at === null ? "this message" : clock(backRow.at)}
+        </p>
         <p class="back-quote">“<Plain text={backRow.line} />”</p>
       {/snippet}
       {#snippet row(choice)}
@@ -1596,7 +1872,11 @@
         {/if}
       {/snippet}
       {#snippet keys()}
-        {#if backChoices.every((choice) => choice.undoable)}
+        {#if backForks && backChoices.every((choice) => choice.undoable)}
+          <span
+            >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{` ${choice.way === "fork" ? "fork" : "go back"} `}{/each}</span
+          >
+        {:else if backChoices.every((choice) => choice.undoable)}
           <span
             >{#each backChoices as choice, at (choice.way)}<kbd>{at + 1}</kbd>{" "}{/each}or <kbd>↵</kbd> go back</span
           >
@@ -1740,7 +2020,12 @@
         >{#if shell !== null}<span class="bang" data-testid="composer-bang">!</span>{link.draft.slice(1)}{:else}{#each parts(link.draft, accented) as part, at (at)}{#if part.path !== undefined}<span
               class="mention"
               data-testid={part.path === "" ? "composer-typing" : "composer-mention"}>{part.text}</span
-            >{:else}{part.text}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
+            >{:else}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<span
+                  class="secret"
+                  data-testid="composer-secret"
+                  ><span class="brace open">{"{{"}<Icon name="lock" size={11} /></span><span class="kind">secret:</span
+                  ><span class="name">{piece.secret}</span><span class="brace">{"}}"}</span></span
+                >{:else}{piece.text}{/if}{/each}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
       >
     {/if}
     <textarea
@@ -1755,8 +2040,10 @@
         composing = false;
         seen();
       }}
-      oninput={seen}
+      {onbeforeinput}
+      {oninput}
       onkeyup={seen}
+      onpointerdown={() => (selectedByPointer = true)}
       onpointerup={seen}
       onselect={seen}
       onfocus={() => {
@@ -1765,9 +2052,11 @@
       }}
       onblur={() => (focused = false)}
       rows="1"
-      readonly={offLine !== null}
+      readonly={offLine !== null || forking}
       placeholder={offLine !== null
         ? offLine
+        : forking
+        ? "Forking…"
         : answers
         ? "↑ to answer, or write a message"
         : leads
@@ -1825,8 +2114,14 @@
           ? "Sends once the images are read."
           : `Sends once ${agent} is ready.`}
     </p>
+  {:else if checkingSlow}
+    <p class="hint" data-testid="composer-checking">Checking the message for secrets before it goes.</p>
   {:else if notice !== null}
     <p class="hint" data-testid="composer-notice"><Plain text={notice} /></p>
+  {:else if swapped !== null}
+    <p class="hint swapped" data-testid="composer-secret-swapped">
+      <Icon name="lock" size={11} /><span>{swappedWords(swapped, agent)}</span>
+    </p>
   {:else if link.compactAsked && running && !conversation.compacting}
     <p class="hint" data-testid="composer-compact">Compacts once {agent} is done with this turn.</p>
   {:else if nowHint !== null}
@@ -2099,6 +2394,11 @@
     {#if link.configureError !== null}
       <span class="error" title={shown(link.configureError)}>Not changed: <Plain text={link.configureError} /></span>
     {/if}
+    {#if link.reviewError !== null}
+      <span class="error" title={shown(link.reviewError)} data-testid="review-error"
+        >Not reviewed: <Plain text={link.reviewError} /></span
+      >
+    {/if}
     {#if link.compactError !== null}
       <span class="error" title={shown(link.compactError)} data-testid="compact-error"
         >Not compacted: <Plain text={link.compactError} /></span
@@ -2150,6 +2450,11 @@
     border-radius: calc(var(--radius) * 2);
     background: var(--surface-2);
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
+  }
+
+  /* A fork on its way takes nothing yet. */
+  .composer.forking {
+    opacity: 0.6;
   }
 
   .composer:focus-within {
@@ -2244,6 +2549,57 @@
   }
 
   .mention {
+    color: var(--accent);
+  }
+
+  /* A secret's placeholder, drawn as a pill in the letters the field has,
+     so the caret stays where the text is: the lock over its opening
+     braces, which with the closing ones are not drawn. The pill's tint
+     ends with the name, leaving the closing braces bare. */
+  .backdrop .secret {
+    color: var(--accent);
+  }
+
+  .backdrop .open,
+  .backdrop .kind,
+  .backdrop .name {
+    background: var(--accent-soft);
+  }
+
+  .backdrop .open {
+    border-radius: 3px 0 0 3px;
+  }
+
+  .backdrop .name {
+    border-radius: 0 3px 3px 0;
+  }
+
+  .backdrop .brace {
+    position: relative;
+    color: transparent;
+  }
+
+  .backdrop .brace :global(svg) {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    color: var(--accent);
+  }
+
+  .backdrop .kind {
+    color: color-mix(in srgb, var(--accent) 72%, var(--ink-3));
+  }
+
+  .hint.swapped {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-3);
+  }
+
+  .hint.swapped :global(svg) {
+    flex: none;
     color: var(--accent);
   }
 

@@ -11,6 +11,9 @@ import { conversationOfToken, sessions, shownName } from "$lib/sessions.svelte";
 const KEY = "chord.senders";
 /** How many messages from other sessions are remembered. */
 const KEEP = 1000;
+/** How many messages from plugins are remembered, apart from the others,
+    so a plugin's lines never push a session's out. */
+const PLUGINS_KEEP = 1000;
 
 /** The session that sent each message another session sent, by the id
     the message was sent under: the token the sending session's tools name
@@ -46,12 +49,22 @@ export function sentBy(message: string, from: string) {
   load();
   senders.byMessage[message] = from;
   const kept = Object.entries(senders.byMessage);
-  if (kept.length > KEEP) senders.byMessage = Object.fromEntries(kept.slice(-KEEP));
+  if (kept.length > KEEP) senders.byMessage = Object.fromEntries(trimmed(kept));
   try {
     localStorage.setItem(KEY, JSON.stringify(senders.byMessage));
   } catch {
     // Non-fatal: it is known until the window closes.
   }
+}
+
+/** The senders kept, in their order: the last `KEEP` of the sessions' and
+    the workbench's, and the last `PLUGINS_KEEP` of the plugins'. */
+function trimmed(kept: [string, string][]): [string, string][] {
+  const fromPlugin = kept.map(([, from]) => pluginOfMark(from) !== null);
+  // How many of each to pass over, oldest first.
+  let plugins = fromPlugin.filter(Boolean).length - PLUGINS_KEEP;
+  let others = fromPlugin.length - fromPlugin.filter(Boolean).length - KEEP;
+  return kept.filter((_, at) => (fromPlugin[at] ? plugins-- <= 0 : others-- <= 0));
 }
 
 /** Who started a session, for the prompt it is started with: told by the

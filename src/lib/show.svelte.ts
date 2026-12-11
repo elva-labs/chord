@@ -27,25 +27,41 @@ import type {
   TerminalRequest,
 } from "$lib/core";
 import { openFile } from "$lib/editor.svelte";
-import { showDiff, showRange } from "$lib/files.svelte";
-import { focusPane, layout, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
+import { cannotShow, settled, showDiff, showRange } from "$lib/files.svelte";
+import { core } from "$lib/core";
+import { enterReview, focusPane, layout, terminalVisible, toggleTerminal } from "$lib/layout.svelte";
+import { lastSegment } from "$lib/paths";
 import {
   agentNamed,
   byKey,
   noted,
   runningByToken,
   sessions,
+  shownName,
   type Session,
 } from "$lib/sessions.svelte";
 import { create as createShell, ownerOnScreen as shellOwner } from "$lib/terminals.svelte";
-import { activate, watchRoot, workspace } from "$lib/workspace.svelte";
+import {
+  activate,
+  follow,
+  ownRoot,
+  unfollow,
+  watchRoot,
+  workspace,
+} from "$lib/workspace.svelte";
 import { chats, isChatsFolder } from "$lib/chats.svelte";
 
-/** Whether `path` is `root` or under it. */
+/** Whether `path` is `root` or under it. A path with a `.` or `..` folder
+    in it is under nothing: what it names is not what its text starts with. */
 export function within(path: string, root: string): boolean {
+  if (dotted(path)) return false;
   if (path === root) return true;
   const base = root.replace(/[\\/]+$/, "");
   return path.startsWith(`${base}/`) || path.startsWith(`${base}\\`);
+}
+
+function dotted(path: string): boolean {
+  return path.split(/[\\/]/).some((part) => part === "." || part === "..");
 }
 
 /** `path` relative to `root`, or null when it is not under it. */
@@ -88,10 +104,7 @@ export async function showRequested(request: ShowRequest) {
 }
 
 async function openPlace(request: ShowRequest, project: string) {
-  if (workspace.active !== project) activate(project);
-  const root = watchRoot() ?? project;
-  const relative =
-    relativeTo(request.path, root) ?? relativeTo(request.path, project);
+  const relative = await placed(request, project);
   if (relative === null) return;
   if (layout.mode === "editing") {
     await openFile(relative, { line: request.from, to: request.to, note: request.note });
@@ -100,25 +113,101 @@ async function openPlace(request: ShowRequest, project: string) {
   await showRange(relative, request.from, request.to, request.note);
 }
 
-/** The agent asked to open the file's diff: the same way, or not at all
-    for a file outside every open project. */
+/** The agent asked to open the file's diff, against the last commit or in
+    the commit or range it named: the same way, or not at all for a file
+    outside every open project. */
 export async function diffRequested(request: DiffRequest) {
   const project = projectFor({ ...request, from: 1, to: 1 });
   if (project === null) return;
   const open = async () => {
-    if (workspace.active !== project) activate(project);
-    const root = watchRoot() ?? project;
-    const relative =
-      relativeTo(request.path, root) ?? relativeTo(request.path, project);
+    const relative = await placed(request, project);
     if (relative === null) return;
     if (layout.mode === "editing") {
-      await openFile(relative, { view: "diff", note: request.note });
+      await openFile(relative, {
+        view: "diff",
+        note: request.note,
+        change: { rev: request.commit ?? null },
+      });
       return;
     }
-    await showDiff(relative, request.note);
+    await showDiff(relative, request.note, request.commit ?? null);
   };
   if (held(request, open)) return;
   await open();
+}
+
+/** Brings the request's project forward, and the checkout the file is in
+    when the request names one other than the pane's own: the project's
+    main checkout or a worktree of it is read from there, in agent mode.
+    Waits for the tree of that root to be read, then gives the file
+    relative to it, or null when the viewer cannot show it, which the
+    viewer then says. */
+async function placed(
+  request: { path: string; root?: string | null },
+  project: string,
+): Promise<string | null> {
+  if (workspace.active !== project) activate(project);
+  const wanted = request.root ?? null;
+  if (wanted !== null && wanted === ownRoot()) unfollow();
+  else if (wanted !== null) {
+    if (!(await checkoutOf(project, wanted))) {
+      cannotShow(
+        request.path,
+        `${lastSegment(wanted)} is not a worktree of ${lastSegment(project)}, so this file can't be shown here.`,
+      );
+      return null;
+    }
+    // The editor edits the session's own checkout: another session's
+    // worktree is not opened under it.
+    if (layout.mode === "editing") {
+      cannotShow(
+        request.path,
+        `This file is in ${ownerOf(project, wanted)}, and the editor works in this session's checkout. Leave editor mode to see it there.`,
+      );
+      return null;
+    }
+    // The checkout is held only while the viewer is open in agent mode.
+    enterReview();
+    follow(wanted);
+  }
+  await settled();
+  const root = watchRoot() ?? project;
+  const relative = relativeTo(request.path, root) ?? relativeTo(request.path, project);
+  if (relative === null) {
+    cannotShow(
+      request.path,
+      `This file is outside ${lastSegment(project)}, so it can't be shown here.`,
+    );
+  }
+  return relative;
+}
+
+/** Whether `root` is one of the project's checkouts: its repository, the
+    worktree a session of it runs in, or a worktree the workbench made for
+    it, as git lists them. */
+async function checkoutOf(project: string, root: string): Promise<boolean> {
+  const info = workspace.open.find((open) => open.path === project);
+  if (info === undefined) return false;
+  if (root === (info.repository ?? info.path)) return true;
+  if (sessions.all.some((session) => session.project === project && session.worktree === root))
+    return true;
+  try {
+    const trees = await core().worktrees(info.repository ?? project);
+    return trees.some((tree) => tree.path === root);
+  } catch {
+    return false;
+  }
+}
+
+/** Whose checkout `root` is, as the viewer says it: a session's worktree
+    by the session's name, else the worktree by its folder's. */
+function ownerOf(project: string, root: string): string {
+  const owner = sessions.all.find(
+    (session) => session.project === project && session.worktree === root,
+  );
+  return owner === undefined
+    ? `the worktree ${lastSegment(root)}`
+    : `${shownName(owner)}'s worktree`;
 }
 
 /** The open project a request with only a directory is for. */

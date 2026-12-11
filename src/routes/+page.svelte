@@ -20,6 +20,8 @@
   import ConductAsk from "$lib/components/ConductAsk.svelte";
   import LeaveAsk from "$lib/components/LeaveAsk.svelte";
   import StopSessionsAsk from "$lib/components/StopSessionsAsk.svelte";
+  import RestartAsk from "$lib/components/RestartAsk.svelte";
+  import MachineToasts from "$lib/components/MachineToasts.svelte";
   import JoinAccount from "$lib/components/JoinAccount.svelte";
   import AccountSetUp from "$lib/components/AccountSetUp.svelte";
   import AccountDelete from "$lib/components/AccountDelete.svelte";
@@ -28,6 +30,9 @@
   import RefusalBanner from "$lib/components/RefusalBanner.svelte";
   import ChatsNotice from "$lib/components/ChatsNotice.svelte";
   import SettingsAsk from "$lib/components/SettingsAsk.svelte";
+  import SecretAsk from "$lib/components/SecretAsk.svelte";
+  import { followSecrets, secrets } from "$lib/secrets.svelte";
+  import { secretDockedIn } from "$lib/docked.svelte";
   import UserStyles from "$lib/components/UserStyles.svelte";
   import ImageMenu from "$lib/components/ImageMenu.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
@@ -36,10 +41,12 @@
   import { toggleWrap } from "$lib/wrap.svelte";
   import {
     cancelled as conductCancelled,
+    handedOver as conductHandedOver,
     conductor,
     handle as conductRequested,
   } from "$lib/conductor.svelte";
   import { handle as browserRequested } from "$lib/browserTools.svelte";
+  import { callSettled, conductsHere, heardAsking, heardConductedThere } from "$lib/computers.svelte";
   import { handle as settingsRequested, settingsAsk } from "$lib/settingsTools.svelte";
   import { folderToRead, load as loadOrchestratorFolder } from "$lib/orchestratorFolder.svelte";
   import { chats, isChatsFolder, load as loadChats } from "$lib/chats.svelte";
@@ -86,7 +93,8 @@
   import { paletteChanged as pluginPaletteChanged } from "$lib/pluginPalette.svelte";
   import { markChanged } from "$lib/pluginMarks.svelte";
   import { dataArrived as pluginViewData, pluginNotified, viewChanged as pluginViewChanged } from "$lib/pluginView.svelte";
-  import { pluginSendAsked, pluginStartAsked, takeDownCardsOf } from "$lib/pluginSessions.svelte";
+  import { pluginSendAsked, pluginStartAsked, pluginTellAsked, takeDownCardsOf } from "$lib/pluginSessions.svelte";
+  import { heardFrom } from "$lib/pluginHeard.svelte";
   import { loadMedia, presented } from "$lib/media.svelte";
   import {
     activeTab as browserTab,
@@ -154,7 +162,8 @@
   import { PANE_MOTION, reduced } from "$lib/motion";
   import { startup } from "$lib/reopen.svelte";
   import { hearRuns } from "$lib/runs.svelte";
-  import { followReconnect } from "$lib/reconnect.svelte";
+  import { followReconnect, idleOn } from "$lib/reconnect.svelte";
+  import { followMachines } from "$lib/machines.svelte";
   import {
     activeShell,
     closeAsking as closeShell,
@@ -285,16 +294,36 @@
       .onNameRequest((request) => nameRequested(request))
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductRequest((request) => void conductRequested(request))
+      .onConductRequest((request) => {
+        // Another computer on the machine carries it out, this window's
+        // own handling of it included where it was handed over.
+        if (!conductsHere(request)) {
+          conductHandedOver(request.id);
+          heardConductedThere(request);
+          return;
+        }
+        callSettled(request.id);
+        void conductRequested(request);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onConductCancel((request) => conductCancelled(request.id))
+      .onConductCancel((request) => {
+        callSettled(request.id);
+        conductCancelled(request.id);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onBrowserRequest((request) => void browserRequested(request))
+      .onBrowserRequest((request) => {
+        if (conductsHere(request)) void browserRequested(request);
+      })
       .then((unlisten) => offs.push(unlisten));
     core()
-      .onSettingsRequest((request) => void settingsRequested(request))
+      .onSettingsRequest((request) => {
+        if (conductsHere(request)) void settingsRequested(request);
+      })
+      .then((unlisten) => offs.push(unlisten));
+    core()
+      .onConductAsking(heardAsking)
       .then((unlisten) => offs.push(unlisten));
     core()
       .onBrowserFocused(() => {
@@ -335,6 +364,16 @@
       .then((unlisten) => offs.push(unlisten));
     core()
       .onPluginSend((event) => void pluginSendAsked(event))
+      .then((unlisten) => offs.push(unlisten));
+    // A tell the core passes only from a plugin the user allowed to, to a
+    // session it heard from.
+    core()
+      .onPluginTell((event) => void pluginTellAsked(event))
+      .then((unlisten) => offs.push(unlisten));
+    // The window's own record of whom each such plugin heard from, which a
+    // tell must be in as well as the core's.
+    core()
+      .onPluginHeard((event) => heardFrom(event))
       .then((unlisten) => offs.push(unlisten));
     core()
       .onPluginHears(() => void hearsChanged(hookedProjects()))
@@ -387,6 +426,10 @@
     // A machine's connection going away ends nothing there: its rows wait
     // dimmed for it to come back.
     void followReconnect().then((unlisten) => offs.push(unlisten));
+    // An agent's ask for a secret, and the names each session holds.
+    void followSecrets().then((unlisten) => offs.push(unlisten));
+    // What each machine runs of Chord, and an update waiting there.
+    void followMachines(idleOn).then((unlisten) => offs.push(unlisten));
     void loadOrchestratorFolder().then(settleFolder);
     void loadChats().then((dir) => {
       if (dir !== null) void loadHistory(dir);
@@ -801,7 +844,8 @@
       resume.open ||
       pluginSections.pending !== null ||
       conductor.asking !== null ||
-      settingsAsk.asking !== null
+      settingsAsk.asking !== null ||
+      secrets.asks.some((ask) => secretDockedIn(ask) === null)
     );
   }
 
@@ -1349,6 +1393,9 @@
 {#if conductor.asking !== null}
   <ConductAsk />
 {/if}
+{#if secrets.asks.length > 0}
+  <SecretAsk />
+{/if}
 {#if joiningShown(chordAccount.overview)}
   <JoinAccount />
 {/if}
@@ -1362,6 +1409,8 @@
 <AsksSaid />
 <LeaveAsk />
 <StopSessionsAsk />
+<RestartAsk />
+<MachineToasts />
 <RefusalBanner />
 <ChatsNotice />
 <UserStyles />

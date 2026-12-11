@@ -40,7 +40,7 @@ A project you have not used for a week folds under Inactive at the foot of the p
 
 Under the live sessions sit the ones you ran in the project lately. Click one to resume it. A session not active for more than 14 days folds there at once, unless it is unread or running, or one it started is. Once a project has more than three rows with nothing running, the rest fold into a quiet line at its end, such as `Earlier · 8`, which counts the older sessions too, including ones run from a plain terminal. A row that is unread stays out of the fold until you read it. Opened, it shows the folded rows and a row that opens a searchable list of the older ones. See [past sessions](reference/sessions.md#past-sessions).
 
-When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
+When the app starts again, the sessions that were open come back as rows with the time they had, and the one on screen resumes. Each session on this machine that was running when the app quit or stopped unexpectedly resumes by itself, with a line in its thread saying it was stopped for the restart. A session another session started comes back under its starter, and a line sent to it starts it. See [after a restart](reference/sessions.md#after-a-restart).
 
 ## Chats
 
@@ -59,6 +59,8 @@ The changes pane follows the session on screen. When the agent moves into a git 
 A session runs either in a terminal, with the harness's own interface, or in Chord, as a conversation the window draws itself. Which one is a setting for each harness, [sessions](settings.md#sessions), in a terminal to begin with. Either way the harness's own login, settings, skills and MCP servers apply, and the conversation is the same one: a session started one way resumes the other.
 
 In Chord, the agent's questions dock over the composer. A permission offers Allow once, Allow for this session and Don't allow, each answered by its number key, with more behind More. A message you send while Claude Code or Codex waits on a question of its own is your reply to it, and the question closes. With Antigravity the question stays open and the message waits for the turn to end. Its slash commands work, and images and files can go with a message. A turn stopped at the usage limit says when the limit resets, and a Claude Code conversation can Continue when it resets. When it goes on, by itself or because you wrote to it, the agent is given the message the limit cut short and the messages you sent after it that went unanswered, word for word and in order, with their images, also once the app was quit and opened again. Codex conversations are not carried for, since Codex does not say a limit ended its turn. The [reference](reference/sessions.md#sessions-in-chord) has the detail, and [sessions in Chord](integrated.md) how the harnesses are driven. The + on the composer picks an [agent](settings.md#agents) for the session to work as.
+
+A conversation at rest can be forked into a new session that goes on from it while the original stays as it was: from its end with Fork in the row's menu or the palette, and for Claude Code and Codex from before one of your messages with Fork from here. The fork opens at the top of the project under the same name with a fork glyph, and each thread says where the other goes on. See [the reference](reference/sessions.md#sessions-in-chord) and [forking](integrated.md#forking).
 
 ### When the setting is switched
 
@@ -84,6 +86,10 @@ Each session keeps short notes of its conversation through the app: a brief of w
 
 A Claude Code, Codex or Antigravity CLI conversation that is large and has gone cold, past its prompt cache, goes on from its notes in a fresh conversation rather than being read again whole. So does a Claude Code conversation another session started, once its context reaches the figure started sessions compact at, in place of compacting. Resume whole, in the row's menu, reads it all again instead, and with notes switched off in the settings every stored conversation is resumed whole. A row whose conversation was never stored, as a fresh one that nothing was said to, goes on with the last one before it that was, or fresh, and a conversation row says so in its thread. See [going on from the notes](reference/sessions.md#going-on-from-the-notes).
 
+## Secrets
+
+An agent that needs a password, a token or a key asks Chord for it by name, and the session shows a card with a masked field. The value the user types there goes to the core and stays in its memory for that session; the agent gets only the name, and runs commands with it through Chord, which hides the value in what they print. The row shows a lock while the session holds one, and Secrets in the row's menu forgets it. See [secrets](reference/sessions.md#secrets).
+
 ## Goals
 
 A conversation can have a goal it works towards until it is met, kept by Chord with the conversation so it survives a resume and a restart. It is set, cleared, paused and resumed through Chord, and run by the harness's own goals or by Chord's judge, as the harness's description says. A Codex goal is Codex's own, set in a session running in Chord, and one set in Codex's own terminal shows once the conversation is resumed in Chord. Chord's judge checks after each turn with a small model on a harness the user is signed in to, and sends the session on until the goal is met, up to five tries in a row; it runs every Antigravity CLI goal, and a `/goal` typed in `agy`'s own terminal is `agy`'s and not one Chord keeps. See [goals](reference/sessions.md#goals).
@@ -95,14 +101,17 @@ Once a conversation has begun, Goal under the composer's plus, or `/goal` with t
 A file dropped on a terminal types its path there. Dropped on a session in Chord, an image goes with the next message and any other file is its path. See [dropping files](reference/sessions.md#dropping-files).
 
 For projects switched on for sync, the machine's Sessions switch also
-uploads Claude Code conversations, encrypted, alongside work snapshots.
+uploads Claude Code, Codex and Antigravity CLI conversations, encrypted,
+alongside work snapshots.
 See [conversations in the account](reference/sessions.md#conversations-in-the-account).
 
-A Claude Code session from another machine shows in its project under On
-other machines, and its card continues it here: the conversation and its
-work are placed in this checkout or a new worktree, and it opens in Chord
-with one line told to the agent ahead of your first message. A run of
-continuing that waits on you and has no project in use to show under sits
-in a fold named Waits on you at the foot of the sessions pane, above the
-chats. See
+A Claude Code, Codex or Antigravity CLI session from another machine
+shows in its project under On other machines, and its card continues it
+here, an Antigravity CLI one only where the project is in the same
+folder on both machines: the conversation and its work are placed in
+this checkout or a new worktree, and it opens in Chord with one line
+told to the agent ahead of your first message. A run of continuing that
+waits on you and has no project in use to show under sits in a fold
+named Waits on you at the foot of the sessions pane, above the chats.
+See
 [continuing a session here](reference/sessions.md#continuing-a-session-here).

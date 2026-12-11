@@ -16,6 +16,7 @@ import {
   stateChanged,
   stateLabel,
   summary,
+  tellsFor,
   trust,
   trusted,
   updateSource,
@@ -311,5 +312,25 @@ describe("what a plugin listens for", () => {
     expect(listensFor({ ...github(), commands: ["gh pr create", "gh pr merge"] })).toBe(
       "Hears when a session runs gh pr create, gh pr merge",
     );
+  });
+});
+
+describe("what a plugin writes to sessions", () => {
+  it("is said in its row in its own words, or plainly, and nothing for one that writes to none", () => {
+    expect(tellsFor(github())).toBeNull();
+    expect(tellsFor({ ...github(), tells: null })).toBeNull();
+    expect(tellsFor({ ...github(), tells: "heard" })).toBe("Writes to sessions it heard from");
+    expect(
+      tellsFor({ ...github(), tells: "heard", tellsWhy: "Writes to those sessions when a pull request they watch changes" }),
+    ).toBe("Writes to those sessions when a pull request they watch changes");
+  });
+
+  it("is asked about again for a plugin trusted before it came to write", () => {
+    trust("src-1", "github");
+    expect(trusted("src-1", "github", true)).toBe(false);
+    trust("src-1", "github", true);
+    expect(trusted("src-1", "github", true)).toBe(true);
+    expect(trusted("src-1", "github")).toBe(true);
+    expect(trusted("src-1", "linear", true)).toBe(false);
   });
 });

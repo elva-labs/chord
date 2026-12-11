@@ -65,7 +65,7 @@ A team names who leads, who plans, who builds, the agents a lead may call and th
 
 ## Setup
 
-What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of which it needs, and git, each looked for on the login shell's PATH with its version, and whether each agent is signed in. An Antigravity CLI too old for Chord's conversations says so. What is missing shows how to install it, and Check again reads the shell afresh, so a program installed meanwhile is found. A session that cannot start for want of its agent links here. The same checks open in the welcome at the first launch, and at a later one that finds no agent; Show welcome opens it again, and About opens from the app menu, or the menu button on Windows and Linux. Nothing the checks do spends usage or reaches the network. See [setup](reference/settings.md#setup).
+What Chord found on the machine: Claude Code, Codex and Antigravity CLI, one of which it needs, and git, each looked for on the login shell's PATH with its version, and whether each agent is signed in. An Antigravity CLI too old for Chord's conversations says so. What is missing shows how to install it, and Check again reads the shell afresh, so a program installed meanwhile is found. A session that cannot start for want of its agent links here. The same checks open in the welcome at the first launch, and at a later one that finds no agent; Show welcome opens it again, and About opens from the app menu, or the menu button on Windows and Linux. Nothing the checks do spends usage or reaches the network. Added harnesses lists the manifest files in `~/.chord/harnesses`, each with the commands it runs and a switch that is off until you turn it on and takes effect when Chord next starts, as [adding a harness by manifest](manifests.md) explains. See [setup](reference/settings.md#setup).
 
 ## Chord account
 
@@ -89,7 +89,7 @@ While the window is in the background, a system notification says when a session
 
 ## An agent changing them
 
-An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
+An agent can ask to change the settings when you ask it to, such as a darker look or a shortcut of your own. Each change is put to you over the window first, from what it is to what it would be, and nothing changes unless you choose Allow. It can also add or change a harness manifest you ask for, shown to you whole with the commands it runs, and written off: turning it on stays your step. The hooks, plugins, accounts, notifications, what is asked before a session starts and the notes and agents switches are yours alone to change. See [an agent changing them](reference/settings.md#an-agent-changing-them).
 
 ## Where they are kept
 

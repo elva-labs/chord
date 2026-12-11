@@ -59,7 +59,9 @@ mod tests {
         let mut child = Command::new("sh")
             .arg("-c")
             .arg(format!("cd '{}' && sleep 30", dir.display()))
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         // The shell needs a moment to run the cd, longer on a loaded machine.

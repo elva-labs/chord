@@ -19,6 +19,11 @@ export interface TreeNode {
   entry?: FileEntry;
   /** True if this file changed, or if any file beneath this folder did. */
   hasChange: boolean;
+  /** Folders only: how many changed files are beneath. */
+  changes?: number;
+  /** Folders only: whether the folder opens of itself, with no choice of
+      the user's kept for it: see `OPEN_AT_MOST`. */
+  opens?: boolean;
   /** Folders only, when a chain was compressed into this row: the path of
       every folder in it, outermost first, ending with `path`. A fold kept
       for any of them holds for the row, whichever shape the tree takes. */
@@ -28,6 +33,11 @@ export interface TreeNode {
 export interface Row {
   node: TreeNode;
   depth: number;
+  /** Where the row stands among the rows of its folder, from 1, and how
+      many those are: what a screen reader announces of a tree it is shown
+      only part of. */
+  pos: number;
+  size: number;
 }
 
 function emptyDir(name: string, path: string): TreeNode {
@@ -43,13 +53,33 @@ function sortNodes(nodes: TreeNode[]) {
   for (const node of nodes) if (node.dir) sortNodes(node.children);
 }
 
-function markChanges(node: TreeNode): boolean {
+/** More changed files than this beneath a folder, and the folder stays
+    closed until opened, and so does every folder in it: a folder of
+    thousands of new files is one row, not thousands, and opening it shows
+    its own entries. A folder decides by what it holds only when no folder
+    around it holds more than this. */
+export const OPEN_AT_MOST = 200;
+
+/** Counts the changes beneath each folder and settles which open of
+    themselves: those holding a change, with no more than `OPEN_AT_MOST`
+    beneath them or beneath any folder they are in. */
+function markChanges(node: TreeNode): number {
   if (!node.dir) {
     node.hasChange = node.entry?.status != null;
-    return node.hasChange;
+    return node.hasChange ? 1 : 0;
   }
-  node.hasChange = node.children.map(markChanges).some(Boolean);
-  return node.hasChange;
+  let count = 0;
+  for (const child of node.children) count += markChanges(child);
+  node.changes = count;
+  node.hasChange = count > 0;
+  return count;
+}
+
+function markOpens(node: TreeNode, flooded: boolean) {
+  if (!node.dir) return;
+  const over = flooded || (node.changes ?? 0) > OPEN_AT_MOST;
+  node.opens = node.hasChange && !over;
+  for (const child of node.children) markOpens(child, over);
 }
 
 /**
@@ -107,7 +137,10 @@ export function buildTree(entries: FileEntry[]): TreeNode[] {
   }
 
   sortNodes(roots);
-  for (const root of roots) markChanges(root);
+  for (const root of roots) {
+    markChanges(root);
+    markOpens(root, false);
+  }
   return compress(roots);
 }
 
@@ -118,10 +151,13 @@ export function flatten(
   depth = 0,
 ): Row[] {
   const rows: Row[] = [];
-  for (const node of nodes) {
-    rows.push({ node, depth });
-    if (node.dir && isOpen(node)) rows.push(...flatten(node.children, isOpen, depth + 1));
-  }
+  const walk = (level: TreeNode[], at: number) => {
+    level.forEach((node, index) => {
+      rows.push({ node, depth: at, pos: index + 1, size: level.length });
+      if (node.dir && isOpen(node)) walk(node.children, at + 1);
+    });
+  };
+  walk(nodes, depth);
   return rows;
 }
 

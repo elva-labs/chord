@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore } from "./fake";
+import { installFakeCore, openEveryFolder, scrollToRow } from "./fake";
 
 /**
- * A tree of a few thousand changed files stays cheap to lay out. The tree
+ * A tree of a few thousand changed files, every folder open, stays cheap to
+ * lay out. It draws the rows in view and spacers for the rest. The tree
  * is a flex column, and WebKit walks one in its children once for every
  * distinct order they hold, in each layout and each paint: an order of its
  * own on every row made each walk millions of steps and froze the window
@@ -44,6 +45,9 @@ function walks(page: Page) {
     );
 }
 
+/** How many rows the tree draws. */
+const drawn = (page: Page) => page.locator(`${TREE} [role='treeitem']`).count();
+
 const row = (page: Page, name: string) =>
   page.locator(TREE).getByText(name, { exact: true });
 
@@ -62,9 +66,8 @@ async function open(page: Page, tree = FILES) {
     },
   });
   await page.goto("/");
-  await expect
-    .poll(() => page.locator(`${TREE} [role='treeitem']`).count())
-    .toBeGreaterThan(tree.length);
+  await openEveryFolder(page, tree, "src");
+  await expect(page.locator(`${TREE} [id='tree-${tree[0]}']`)).toBeVisible();
 }
 
 type Took = { time: number; measured: number; read: number };
@@ -138,12 +141,20 @@ async function six(page: Page, act: "fold" | "relayout"): Promise<Took> {
 }
 
 /** The most a fold may take against a relayout of the same tree, which
-    scales with the machine as the fold does. In WebKit a fold takes under
-    half a relayout, and a chevron turning over several frames puts it at
-    one to two; in Chromium a fold takes about twice one either way, so the
-    bound there only catches a fold grown several times slower. */
+    scales with the machine as the fold does. With only the rows in view
+    drawn, both take about two frames in WebKit and one or two in Chromium,
+    so a frame or two more on a busy machine is a large share of either:
+    the bound allows that much over the ratio, and still catches a fold
+    grown several frames slower. */
 function slowest(browser: string): number {
-  return browser === "webkit" ? 0.8 : 4;
+  return browser === "webkit" ? 2 : 4;
+}
+
+/** Two frames, the slack a fold has over its bound. */
+const SLACK = 34;
+
+function withinBound(fold: number, relayout: number, browser: string) {
+  expect(fold).toBeLessThan(relayout * slowest(browser) + SLACK);
 }
 
 test("walks the rows of a large tree once", async ({ page }) => {
@@ -160,6 +171,7 @@ test("walks them at most three times with the name field among them, which stays
     "data-mode",
     "editing",
   );
+  await scrollToRow(page, "file734.ts");
   await row(page, "file734.ts").click();
   await page.getByTestId("tree-new-file").click();
   const field = page.getByTestId("name-field");
@@ -179,8 +191,8 @@ test("walks them at most three times with the name field among them, which stays
   expect(placed.y).toBeGreaterThan(around.last);
   expect(placed.y).toBeLessThan(around.next);
 
-  // The agent adds a file while the field is open: the field is the one
-  // being typed in, never made again.
+  // The agent adds a file beside the field while it is open: the field is
+  // the one being typed in, never made again.
   await page.keyboard.type("new");
   await field.evaluate(
     (input) => ((input as HTMLInputElement & { kept?: boolean }).kept = true),
@@ -190,7 +202,7 @@ test("walks them at most three times with the name field among them, which stays
       window as unknown as {
         __disk: { write: (file: string, text: string) => void };
       }
-    ).__disk.write("src/area0/part0/added.ts", ""),
+    ).__disk.write("src/area7/part3/added.ts", ""),
   );
   await expect(row(page, "added.ts")).toBeVisible();
   expect(
@@ -219,12 +231,16 @@ test("folds a folder in a large tree within a few frames", async ({
     true,
   );
 
-  // No name is too long for its row, so none is measured again.
+  // No name is too long for its row. A fold brings rows never drawn into
+  // view, whose names are measured once each; none already drawn is
+  // measured again, and only the first row's boxes are read.
   const folded = await six(page, "fold");
-  expect(folded.measured).toBe(0);
+  expect(folded.measured).toBeLessThanOrEqual(await drawn(page));
   expect(folded.read).toBeLessThanOrEqual(2);
-  expect(folded.time / (await six(page, "relayout")).time).toBeLessThan(
-    slowest(testInfo.project.name),
+  withinBound(
+    folded.time,
+    (await six(page, "relayout")).time,
+    testInfo.project.name,
   );
 });
 
@@ -235,14 +251,18 @@ test("folds a folder within a few frames when nearly every name is cut", async (
   await open(page, tree);
   await expect(page.locator(`${TREE} [aria-label]`).first()).toBeAttached();
 
-  // A fold keeps the cut of every row whose name and room are unchanged,
-  // which after the first cut is all of them: nothing is measured and only
-  // the first row's boxes are read, where cutting every name afresh makes
-  // thousands of each.
+  // A fold keeps the cut of every drawn row whose name and room are
+  // unchanged, and cuts only the rows it brings into view: what is measured
+  // and read is bounded by the rows drawn, never by the thousands in the
+  // tree.
   const folded = await six(page, "fold");
-  expect(folded.measured).toBe(0);
-  expect(folded.read).toBeLessThanOrEqual(2);
-  expect(folded.time / (await six(page, "relayout")).time).toBeLessThan(
-    slowest(testInfo.project.name),
+  const shown = await drawn(page);
+  expect(shown).toBeLessThan(200);
+  expect(folded.measured).toBeLessThanOrEqual(shown * 12);
+  expect(folded.read).toBeLessThanOrEqual(shown + 2);
+  withinBound(
+    folded.time,
+    (await six(page, "relayout")).time,
+    testInfo.project.name,
   );
 });

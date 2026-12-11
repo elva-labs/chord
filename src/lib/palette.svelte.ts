@@ -3,6 +3,7 @@ import { ACTIONS, chordFor, describe, type ActionKey } from "$lib/keys.svelte";
 import { actionFor, type Action } from "$lib/keymap";
 import {
   canPreview,
+  collapseAll,
   effectiveView,
   files,
   matches,
@@ -55,6 +56,7 @@ import {
   lastActive,
   lastChanged,
   activeShown,
+  byKey,
   turnAt,
   otherWay,
   create,
@@ -66,6 +68,7 @@ import {
   type HistoryEntry,
   type Session,
 } from "$lib/sessions.svelte";
+import { forgetSecret, heldBy } from "$lib/secrets.svelte";
 import {
   bringForward,
   goTo,
@@ -74,6 +77,7 @@ import {
   projectLabel,
   resumeChat,
   startSession,
+  watchRoot,
   workspace,
 } from "$lib/workspace.svelte";
 import { liveUnder, touch } from "$lib/projects.svelte";
@@ -83,6 +87,7 @@ import { unfoldSessions } from "$lib/viewers.svelte";
 import { reduced } from "$lib/motion";
 import { chatRows, chats, isChat, isChatsFolder, pastChats } from "$lib/chats.svelte";
 import { canGoBack, openBack } from "$lib/rewind.svelte";
+import { canFork, fork } from "$lib/forks.svelte";
 import { compact } from "$lib/compact.svelte";
 import { browser } from "$lib/browser.svelte";
 import { paletteCommands, pickPluginCommand, type PluginCommand } from "$lib/pluginPalette.svelte";
@@ -145,11 +150,14 @@ export type CommandId =
   | "open"
   | "remote"
   | "goBack"
+  | "fork"
   | "preview"
   | "source"
   | "wrap"
+  | "collapseFolders"
   | "setup"
-  | "welcome";
+  | "welcome"
+  | "forgetSecret";
 
 /** An answer to one of the questions a new session asks. */
 export type Step =
@@ -212,6 +220,11 @@ export type PaletteItem =
       group: null;
       command: CommandId;
       chord: string;
+      /** The secret Forget forgets, by its name. */
+      secret?: string;
+      /** A line beside the label, such as the harness a session's command
+          acts through. */
+      detail?: string;
     }
   | {
       kind: "choice";
@@ -449,15 +462,39 @@ function standing(path: string): string {
 const COMMAND_LABELS = {
   new: "New session",
   goBack: "Go back to an earlier message",
+  fork: "Fork this conversation",
   preview: "Preview file",
   source: "Show source",
   wrapOn: "Turn word wrap on",
   wrapOff: "Turn word wrap off",
+  collapseFolders: "Collapse all folders",
   open: "Open project",
   remote: "Open remote project",
   setup: "Check setup",
   welcome: "Show welcome",
 };
+
+/** Forget, for each secret the session on screen holds. */
+function forgetCommands(): PaletteItem[] {
+  const session = sessions.active === null ? null : byKey(sessions.active);
+  if (session === null) return [];
+  return heldBy(session.token).map((name) => ({
+    kind: "command",
+    id: `command:forgetSecret:${name}`,
+    label: `Forget ${name}`,
+    group: null,
+    command: "forgetSecret",
+    chord: "",
+    secret: name,
+  }));
+}
+
+/** The product of the harness a row runs, which the palette names beside
+    forking it. */
+function forkHarness(key: string): string | undefined {
+  const session = byKey(key);
+  return session === null ? undefined : harnessLabel(session.agent);
+}
 
 /** The command that shows the file open in the viewer the other way, when
     it is one the app renders: Preview file while its source is shown, Show
@@ -655,13 +692,14 @@ export function commandItems(query: string): PaletteItem[] {
       .length,
     chord: describe(chordFor("session.attention")),
   };
-  const command = (id: CommandId, label: string, chord = ""): PaletteItem => ({
+  const command = (id: CommandId, label: string, chord = "", detail?: string): PaletteItem => ({
     kind: "command",
     id: `command:${id}`,
     label,
     group: null,
     command: id,
     chord,
+    ...(detail === undefined ? {} : { detail }),
   });
   // Nothing new starts in the orchestrator folder, so with it on screen
   // only New session is offered, which asks for the project.
@@ -691,8 +729,16 @@ export function commandItems(query: string): PaletteItem[] {
     ...(sessions.active !== null && canGoBack(sessions.active)
       ? [command("goBack", COMMAND_LABELS.goBack)]
       : []),
+    // So is forking it, from its end.
+    ...(sessions.active !== null && canFork(sessions.active)
+      ? [command("fork", COMMAND_LABELS.fork, "", forkHarness(sessions.active))]
+      : []),
     ...(view === null ? [] : [view]),
     ...(wrapping === null ? [] : [wrapping]),
+    // The file tree's, while a project's files are listed.
+    ...(watchRoot() === null ? [] : [command("collapseFolders", COMMAND_LABELS.collapseFolders)]),
+    // Each secret the session on screen holds, forgotten on its own.
+    ...forgetCommands(),
     command("open", COMMAND_LABELS.open),
     command("remote", COMMAND_LABELS.remote),
     command("setup", COMMAND_LABELS.setup),
@@ -1589,10 +1635,28 @@ export function pickItem(item: PaletteItem, alone = false): Outcome {
           return { type: "close", then: () => setView("content") };
         case "wrap":
           return wrapApplies() ? { type: "close", then: toggleWrap } : { type: "stay" };
+        case "collapseFolders":
+          return { type: "close", then: collapseAll };
         case "setup":
           return { type: "close", then: openSetup };
         case "welcome":
           return { type: "close", then: () => void core().welcomeShow() };
+        case "forgetSecret": {
+          const session = sessions.active === null ? null : byKey(sessions.active);
+          const name = item.secret;
+          if (session === null || name === undefined) return { type: "stay" };
+          return { type: "close", then: () => void forgetSecret(session, name) };
+        }
+        case "fork": {
+          const key = sessions.active;
+          if (key === null || !canFork(key)) return { type: "stay" };
+          return {
+            type: "close",
+            then: () => {
+              if (fork(key) !== null) focusPane("agent");
+            },
+          };
+        }
         case "goBack": {
           const key = sessions.active;
           if (key === null) return { type: "stay" };

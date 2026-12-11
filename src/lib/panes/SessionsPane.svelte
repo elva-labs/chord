@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { othersNamed, waitsThere } from "$lib/computers.svelte";
   import Pane from "$lib/components/Pane.svelte";
   import ConfirmStrip from "$lib/components/ConfirmStrip.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -17,7 +18,9 @@
   import { hasOpenInfoTip } from "$lib/infoTip";
   import { stopsIn } from "$lib/tabStops";
   import { putAway } from "$lib/popover";
-  import { hangMenu } from "$lib/hangMenu";
+  import { hangBeside, hangMenu } from "$lib/hangMenu";
+  import { forgetSecret, heldBy, secretWaits } from "$lib/secrets.svelte";
+  import { holdsWords } from "$lib/secretText";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
     closeAsking,
@@ -29,6 +32,7 @@
     ownerSettled,
   } from "$lib/editor.svelte";
   import { capsOf, harnessLabel, isReady } from "$lib/harness.svelte";
+  import { fork, forkGlyphTitle, forkOffer, isFork } from "$lib/forks.svelte";
   import { accountLabel, accountOf, accountToStart, hasAccounts } from "$lib/accounts.svelte";
   import type { ProjectInfo } from "$lib/core";
   import { busyGoing, closingAside, closingQuestion, type BusyShell, type Closed } from "$lib/leaving.svelte";
@@ -114,10 +118,12 @@
     disconnect,
     machineName,
     offFor,
+    offTurns,
     offWord,
     reachOf,
     stopLine,
     tryNow,
+    updateNote,
   } from "$lib/reconnect.svelte";
   import OffWord from "$lib/components/OffWord.svelte";
   import { openResume } from "$lib/resume.svelte";
@@ -153,7 +159,7 @@
   import { tick, untrack } from "svelte";
   import { flip } from "svelte/animate";
   import { rowFade, rowMove } from "$lib/motion";
-  import { linkOf } from "$lib/integrated.svelte";
+  import { linkOf, reviewingOf } from "$lib/integrated.svelte";
   import type { SessionKind } from "$lib/sessionKind.svelte";
   import { subagentNote, subagentSaid, subagentWords, subagentsOf, type Subagent } from "$lib/subagents";
   import { showCall } from "$lib/callShown.svelte";
@@ -176,6 +182,7 @@
   import type { ElsewhereSession } from "$lib/core";
   import MachineTag from "$lib/components/MachineTag.svelte";
   import { goalOf, rowGoalNote, sawGoal } from "$lib/goals.svelte";
+  import { reviewingSaid } from "$lib/review";
 
   /** New session from a project's own button or menu: the palette's new
       session, on the line of the defaults Enter starts. */
@@ -399,6 +406,8 @@
     apart?: boolean;
     /** Kept with the item above it, destructive or not. */
     joined?: boolean;
+    /** Opens a submenu of these beside it, in place of running. */
+    children?: MenuItem[];
     disabled: boolean;
     run: () => void;
   }
@@ -604,6 +613,13 @@
     ];
   }
 
+  /** The other computers connected to a project's machine, as a sentence
+      names them: null for a project here, or with nobody else there. */
+  function alsoHereOn(path: string): string | null {
+    const host = hostOf(path);
+    return host === null ? null : othersNamed(host);
+  }
+
   /** Whether the project's menu offers filing it under Inactive: only a
       project in the list that nothing running or waiting holds there. The
       orchestrator folder is listed by its own rule and is never filed. */
@@ -664,6 +680,10 @@
       open. */
   let sessionMenu = $state<{ key: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
+  /** The submenu of the item the cursor is on is open, and the item its
+      keyboard cursor is on: -1 while the keyboard is still in the menu. */
+  let sessionSubOpen = $state(false);
+  let sessionSubAt = $state(-1);
   /** The row whose menu offers its notes: one that keeps any, found as
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
@@ -676,6 +696,7 @@
     const live = isLive(session);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
+    const held = heldBy(session.token);
     return [
       session.unread
         ? {
@@ -704,6 +725,20 @@
                   : "Stop it, and go on with the same conversation in the agent's own terminal",
               disabled: false,
               run: () => void reopenAsking(session, other),
+            },
+          ]),
+      ...(forkOffer(session.key) === null
+        ? []
+        : [
+            {
+              id: "session-menu-fork",
+              label: "Fork",
+              title: forkOffer(session.key)!.title,
+              ...(forkOffer(session.key)!.why === null ? {} : { detail: forkOffer(session.key)!.why! }),
+              disabled: !forkOffer(session.key)!.can,
+              run: () => {
+                if (fork(session.key) !== null) focusPane("agent");
+              },
             },
           ]),
       ...(wentOnNow === null
@@ -745,6 +780,25 @@
               run: () => choose(byChat.key),
             },
           ]),
+      // The secrets it holds, each forgotten on its own from a submenu.
+      ...(held.length === 0
+        ? []
+        : [
+            {
+              id: "session-menu-secrets",
+              label: "Secrets",
+              title: holdsWords(held),
+              disabled: false,
+              children: held.map((name) => ({
+                id: `session-menu-forget-${name}`,
+                label: `Forget ${name}`,
+                title: "Chord drops the value; the agent can no longer use it",
+                disabled: false,
+                run: () => void forgetSecret(session, name),
+              })),
+              run: () => {},
+            },
+          ]),
       {
         id: "session-menu-stop",
         label: live ? "Stop" : "Close",
@@ -770,6 +824,8 @@
     projectMenu = null;
     sessionMenu = { key, up };
     sessionMenuAt = 0;
+    sessionSubOpen = false;
+    sessionSubAt = -1;
     sessionMenuNotes = null;
     const session = byKey(key);
     if (session !== null)
@@ -780,11 +836,34 @@
     nav?.focus();
   }
 
-  /** An item of the session's menu runs and the menu closes behind it. */
-  function fromSessionMenu(item: MenuItem) {
-    if (item.disabled) return;
+  /** An item of the session's menu runs and the menu closes behind it;
+      one with a submenu opens it instead, with the keyboard in it when
+      `keys` says so. */
+  function fromSessionMenu(item: MenuItem | undefined, keys = false) {
+    if (item === undefined || item.disabled) return;
+    if (item.children !== undefined) {
+      const at = sessionItems.indexOf(item);
+      if (at !== -1) sessionMenuAt = at;
+      sessionSubOpen = true;
+      sessionSubAt = keys ? 0 : -1;
+      return;
+    }
     sessionMenu = null;
+    sessionSubOpen = false;
     item.run();
+  }
+
+  /** The pointer came onto an item of the session's menu: one with a
+      submenu opens it, and any other closes the one open. */
+  function pointSessionItem(item: MenuItem, index: number) {
+    if (item.children === undefined) {
+      sessionSubOpen = false;
+      sessionSubAt = -1;
+      return;
+    }
+    sessionMenuAt = index;
+    if (!sessionSubOpen) sessionSubAt = -1;
+    sessionSubOpen = true;
   }
 
   /** Reopening a session the other way stops it, so while a turn runs,
@@ -1848,19 +1927,56 @@
   /** While a session's menu is open the arrows walk its items, Enter runs
       one and Escape closes it. False for a key the menu leaves alone. */
   function onSessionMenuKeys(e: KeyboardEvent): boolean {
+    const item = sessionItems[sessionMenuAt];
+    const children = item?.children;
+    // Inside a submenu the arrows walk its items, Enter runs one, and Left
+    // or Escape go back to the item it opens from.
+    if (sessionSubOpen && sessionSubAt >= 0 && children !== undefined) {
+      switch (e.key) {
+        case "ArrowDown":
+          sessionSubAt = Math.min(sessionSubAt + 1, children.length - 1);
+          return true;
+        case "ArrowUp":
+          sessionSubAt = Math.max(sessionSubAt - 1, 0);
+          return true;
+        case "Enter":
+        case " ":
+          fromSessionMenu(children[sessionSubAt]);
+          return true;
+        case "ArrowLeft":
+        case "Escape":
+          sessionSubOpen = false;
+          sessionSubAt = -1;
+          e.stopPropagation();
+          return true;
+        default:
+          return false;
+      }
+    }
     switch (e.key) {
       case "ArrowDown":
         sessionMenuAt = Math.min(sessionMenuAt + 1, sessionItems.length - 1);
+        sessionSubOpen = false;
         return true;
       case "ArrowUp":
         sessionMenuAt = Math.max(sessionMenuAt - 1, 0);
+        sessionSubOpen = false;
+        return true;
+      case "ArrowRight":
+        if (children === undefined) return false;
+        fromSessionMenu(item, true);
+        return true;
+      case "ArrowLeft":
+        if (!sessionSubOpen) return false;
+        sessionSubOpen = false;
         return true;
       case "Enter":
       case " ":
-        fromSessionMenu(sessionItems[sessionMenuAt]);
+        fromSessionMenu(item, true);
         return true;
       case "Escape":
-        sessionMenu = null;
+        if (sessionSubOpen) sessionSubOpen = false;
+        else sessionMenu = null;
         e.stopPropagation();
         return true;
       default:
@@ -1969,6 +2085,9 @@
       ],
       close: closeMenus,
       control: () => nav,
+      // Escape in an open submenu goes back to its menu, which the menu's
+      // own keys do.
+      takesEscape: () => !sessionSubOpen,
     });
     return () => {
       window.removeEventListener("focusin", left);
@@ -2126,6 +2245,8 @@
 {#snippet sessionRow(session: Session, tucked: boolean)}
   {@const kids = childrenOf(session)}
   {@const news = unheard(session)}
+  <!-- The names of the secrets it holds, which its lock says. -->
+  {@const held = heldBy(session.token)}
   {@const woken = wokenBy(session)}
   {@const folded = kids.length > 0 && isCollapsed(session)}
   {@const drawnSubs = subGroups.get(session.key) ?? []}
@@ -2149,7 +2270,12 @@
   {@const chatSaid = isChat(session) && session.note === null && news.length === 0 ? chatLine(session) : null}
   <!-- The chat that started a session drawn in its own project. -->
   {@const byChat = chatOf(session)}
-  {@const line = folded
+  <!-- A call of its that another computer carries out waits on the user
+       there, which says so in place of its note. -->
+  {@const there = waitsThere(session.token)}
+  {@const line = there !== null
+    ? `Waiting for you on ${there}`
+    : folded
     ? startedWords(kids)
     : (session.note ??
       chatSaid ??
@@ -2189,7 +2315,10 @@
        its own line, its dot as it last was. One that ended while the
        window was away says how. -->
   {@const off = offFor(session.project)}
-  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : null}
+  {@const away = session.status === "exited" || session.status === "crashed" ? awayNote(session.key) : updateNote(session.key)}
+  <!-- A review running, and what it reviews. -->
+  {@const reviewNow = reviewingOf(session.key)}
+  {@const reviewSaid = reviewNow === null || folded ? null : reviewingSaid(reviewNow)}
   {#if session.team !== null && switches.agents}<RunFollow sessionKey={session.key} />{/if}
   <div
     class="session"
@@ -2208,7 +2337,8 @@
         step !== null ||
         line !== null ||
         marks.length > 0 ||
-        goalSaid !== null}
+        goalSaid !== null ||
+        reviewSaid !== null}
       tabindex="-1"
       onclick={(e) =>
         choose(byChat !== null && (e.target as Element).closest(".chat-tag") !== null ? byChat.key : session.key)}
@@ -2224,11 +2354,14 @@
         class:stale={dotAge(session, now) === "stale"}
         class:working={conducting(session)}
         class:unread={session.unread}
-        class:permission={session.needs === "permission"}
+        class:permission={session.needs === "permission" || secretWaits(session.token)}
         class:moved={moved !== null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
       <span class="first">
+        {#if isFork(session)}
+          <span class="fork-glyph" title={forkGlyphTitle(session)} data-testid="fork-glyph"><Icon name="fork" size={11} /></span>
+        {/if}
         <span
           class="label"
           class:strong={session.status !== "dormant"}
@@ -2241,12 +2374,15 @@
             ><Icon name="chat" size={11} /></span
           >
         {/if}
+        {#if held.length > 0}
+          <span class="secrets" title={holdsWords(held)} data-testid="session-secrets"><Icon name="lock" size={12} /></span>
+        {/if}
         <span class="when" data-testid="session-when">{since(moved?.at ?? activeShown(session, now), now)}</span>
       </span>
       {#if off !== null}
         <span class="second">
           <span class="note" data-testid="session-off"
-            ><OffWord turning={off === "reconnecting"} text={offWord(off)} /></span
+            ><OffWord turning={offTurns(off, session.project)} text={offWord(off, session.project)} /></span
           >
         </span>
       {:else if away !== null}
@@ -2258,10 +2394,12 @@
           <span class="tag moved" data-testid="session-moved">on {movedMachine(moved)}</span>
           <span class="note" data-testid="session-moved-note">{movedNote(moved)}</span>
         </span>
-      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null}
+      {:else if step !== null || line !== null || marks.length > 0 || goalSaid !== null || reviewSaid !== null}
         <span class="second">
           {#if goalSaid !== null}
             <span class="note goal {goalSaid.tone}" data-testid="session-goal-note">{goalSaid.text}</span>
+          {:else if reviewSaid !== null}
+            <span class="note" title={reviewSaid} data-testid="session-review">{reviewSaid}</span>
           {:else if step !== null}
             <span class="note run-step" class:asking={due} data-testid="session-step"
               >{due ? "Waits for you" : step.name}{#if !due && step.approvals !== null}{" · "}<Icon name="shield" size={11} />{` ${step.approvals}`}{/if}</span
@@ -2271,19 +2409,22 @@
           {:else}
           <span
             class="note"
-            class:asking={owned
+            class:asking={there !== null ||
+              (owned
               ? session.needs === "permission"
               : chatSaid !== null
                 ? chatStarted(session).some(isAsking)
                 : subsSaid !== null
                 ? drawnSubs.some((one) => one.state === "asking")
-                : kids.some(isAsking)}
+                : kids.some(isAsking))}
             class:first-say={news.length > 0}
             class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
               : line}
-            data-testid={owned
+            data-testid={there !== null
+              ? "session-waits-there"
+              : owned
               ? "session-note"
               : resumesSaid
                 ? "session-resumes"
@@ -2301,9 +2442,9 @@
               data-plugin={mark.plugin}
               title={markLabel(mark)}
               data-testid="plugin-mark"
-              ><Icon name={mark.icon} size={12} />{#if mark.count !== null}<span class="plugin-mark-count"
-                  >{mark.count}</span
-                >{/if}</span
+              ><Icon name={mark.icon} size={12} />{#if mark.word !== null}<span class="plugin-mark-word"
+                  data-testid="plugin-mark-word">{mark.word}</span
+                >{:else if mark.count !== null}<span class="plugin-mark-count">{mark.count}</span>{/if}</span
             >
           {/each}
           {#if news.length > 0}
@@ -2430,18 +2571,54 @@
     >
       {#each sessionItems as item, index (item.id)}
         {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
+        {@const opened = item.children !== undefined && sessionSubOpen && sessionMenuAt === index}
         <button
           role="menuitem"
           tabindex="-1"
-          class:at={sessionMenuAt === index}
+          class:at={sessionMenuAt === index && (item.children === undefined || sessionSubAt < 0)}
+          class:open={opened}
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
+          onpointerenter={() => pointSessionItem(item, index)}
           disabled={item.disabled}
+          class:told={item.detail !== undefined}
           title={item.title}
+          aria-haspopup={item.children === undefined ? undefined : "menu"}
+          aria-expanded={item.children === undefined ? undefined : opened}
           data-testid={item.id}
         >
           <span>{item.label}</span>
+          {#if item.children !== undefined}<span class="sub-chev" aria-hidden="true"><Icon name="chev" size={11} /></span>{/if}
+          {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
+        {#if opened && item.children !== undefined}
+          <!-- Beside the item, the items it opens. -->
+          <div
+            class="menu sub"
+            data-card
+            class:up={sessionMenu?.up === true}
+            use:hangBeside
+            use:coversBrowser
+            role="menu"
+            aria-label={item.label}
+            data-testid="session-submenu"
+          >
+            {#each item.children as child, at (child.id)}
+              <button
+                role="menuitem"
+                tabindex="-1"
+                class:at={sessionSubAt === at}
+                onclick={() => fromSessionMenu(child)}
+                onpointerenter={() => (sessionSubAt = at)}
+                disabled={child.disabled}
+                title={child.title}
+                data-testid={child.id}
+              >
+                <span>{child.label}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -2725,6 +2902,12 @@
       role="menu"
       data-testid="project-menu"
     >
+      {#if alsoHereOn(path) !== null}
+        {@const alsoHere = alsoHereOn(path)}
+        <!-- The one place that says another computer is connected. -->
+        <p class="who-here" data-testid="project-menu-also"><span class="pc"></span>Also connected from {alsoHere}</p>
+        <div class="separator" role="separator"></div>
+      {/if}
       {#each projectItems as item, index (item.id)}
         {#if item.syncRow}
           {@const syncState = projectSyncMenuState(path)}
@@ -3486,6 +3669,7 @@
   .nav.folded .head,
   .nav.folded .label,
   .nav.folded .when,
+  .nav.folded .secrets,
   .nav.folded .second,
   .nav.folded .model,
   .nav.folded .where,
@@ -3947,6 +4131,34 @@
     min-width: 190px;
   }
 
+  /* An item that opens a submenu ends in a chevron, and stays lit while
+     its submenu is open. */
+  .menu > button.open:not(:disabled) {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .sub-chev {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--ink-3);
+  }
+
+  .menu.sub {
+    min-width: 160px;
+  }
+
+  /* The secrets a session holds: a quiet lock before its time. */
+  .secrets {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    margin-left: 6px;
+    color: var(--ink-3);
+  }
+
   .menu .chord {
     flex: none;
     margin-left: auto;
@@ -4041,12 +4253,39 @@
     cursor: default;
   }
 
-  .project-menu button.told {
+  .project-menu button.told,
+  .session-menu button.told {
     flex-direction: column;
     align-items: flex-start;
     gap: 1px;
   }
 
+  /* Another computer on the project's machine, said quietly at the menu's
+     top, with the dot a connected computer wears. */
+  .project-menu .who-here {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0;
+    padding: 5px 12px 4px;
+    font-size: var(--label-size);
+    color: var(--ink-3);
+  }
+
+  .project-menu .who-here .pc {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--add);
+  }
+
+  .session-menu button.told {
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .session-menu .detail,
   .project-menu .detail {
     max-width: 260px;
     font-size: var(--label-size);
@@ -4162,6 +4401,16 @@
   .first .label,
   .second .note {
     flex: 1;
+  }
+
+  /* A fork's glyph, one icon's width before its name. */
+  .fork-glyph {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    margin-right: 4px;
+    color: var(--ink-3);
   }
 
   /* The chat a session drawn in its project was started by: a small

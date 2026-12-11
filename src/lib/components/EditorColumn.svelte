@@ -202,7 +202,7 @@
       {:else if buffer.error !== null}
         <span>Read only</span>
       {:else if tab.view === "diff"}
-        <span>Against HEAD, read only</span>
+        <span>{tab.change?.rev ? `Changes in ${tab.change.rev}` : "Against HEAD"}, read only</span>
         {#if buffer.dirty}<span class="saved-version" data-testid="saved-version">The saved version</span>{/if}
         {#if entry !== null}
           <span class="end num">

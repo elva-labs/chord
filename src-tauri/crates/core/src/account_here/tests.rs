@@ -372,6 +372,7 @@ fn plugin(name: &str, enabled: bool) -> PluginInfo {
     PluginInfo {
         declared: Declared::listed(name, ""),
         enabled,
+        tells_allowed: false,
         state: PluginState::Off,
         detail: None,
         hello: None,
@@ -935,6 +936,43 @@ fn a_sign_in_that_ran_out_stops_the_sync_and_says_so() {
     );
     // The runner lets go of the settings on a thread of its own once it
     // is no longer held.
+    until("the settings let go", || world.settings.listening() == 0);
+}
+
+#[test]
+fn a_removal_another_call_heard_first_stops_the_sync_and_says_so() {
+    let world = World::new(true);
+    world.running();
+    world.server.state().removed.insert(id(2));
+    // The runner's read of the feed is answered only once the version
+    // announcement has heard the refusal and dropped the session, so the
+    // runner hears that the session changed under its call.
+    let store = world.store.clone();
+    world.server.hook(move |sent| {
+        if sent.path().starts_with("/v1/changes") {
+            for _ in 0..3_000 {
+                if store
+                    .load()
+                    .unwrap()
+                    .is_none_or(|record| record.tokens().is_none())
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+    world.clock.advance(60_000);
+    world.here.focused();
+    world.here.inner().watch();
+    until("stopped", || world.here.inner().runner().is_none());
+    assert_eq!(
+        world.here.overview().sync,
+        SyncView::Stopped {
+            reason: Some(Reason::Removed),
+            error: Some("this machine was removed from the account".into()),
+        }
+    );
     until("the settings let go", || world.settings.listening() == 0);
 }
 
@@ -1717,6 +1755,28 @@ fn a_sign_in_to_another_account_deletes_nothing() {
 
     assert!(!world.server.state().deleted);
     assert!(world.store.load().unwrap().unwrap().tokens().is_some());
+}
+
+#[test]
+fn deleting_names_the_account_and_a_github_user_with_none_deletes_nothing() {
+    let world = World::new(true);
+    world.register(2);
+    world.running();
+    world.server.state().issuer.no_account = true;
+
+    assert_eq!(
+        delete_as(&world, "ada", false).unwrap(),
+        Deleted::OtherLogin { login: None }
+    );
+
+    let state = world.server.state();
+    assert!(!state.deleted);
+    let account = world.store.load().unwrap().unwrap().id().to_string();
+    assert_eq!(state.issuer.pushed[0]["only_account"], account);
+    drop(state);
+    let record = world.store.load().unwrap().unwrap();
+    assert!(record.tokens().is_some() && record.key().is_some());
+    assert!(world.here.inner().runner().is_some(), "still syncing");
 }
 
 #[test]

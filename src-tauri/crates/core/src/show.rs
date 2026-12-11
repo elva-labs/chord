@@ -84,6 +84,10 @@ pub struct ShowRequest {
     /// The session the agent runs as, when its environment named one.
     #[serde(default)]
     pub session: Option<String>,
+    /// The checkout or worktree the file is in, which the viewer reads it
+    /// from: another session's worktree as well as the agent's own.
+    #[serde(default)]
+    pub root: Option<String>,
 }
 
 /// Media the agent wants the user to see, one or several files, the first
@@ -115,6 +119,13 @@ pub struct DiffRequest {
     pub cwd: String,
     #[serde(default)]
     pub session: Option<String>,
+    /// The checkout or worktree the file is in, as for a show request.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The commit or range `from..to` whose change to the file is shown,
+    /// in place of its uncommitted changes.
+    #[serde(default)]
+    pub commit: Option<String>,
 }
 
 /// A command the agent wants typed into a new terminal for the user to
@@ -263,7 +274,13 @@ pub struct BrowserRequest {
 /// The tools an agent reads and changes the workbench's own settings with.
 /// The window answers each of these: a change is put to the user first, and
 /// the settings it changes are the ones of the machine the window runs on.
-pub const SETTINGS_TOOLS: &[&str] = &["settings", "settings_change", "theme_save", "styles_write"];
+pub const SETTINGS_TOOLS: &[&str] = &[
+    "settings",
+    "settings_change",
+    "theme_save",
+    "styles_write",
+    "harness_save",
+];
 
 /// The workbench's own tools that change no file of the project and reach
 /// nothing outside the workbench: they read the project or the workbench,
@@ -351,6 +368,27 @@ pub struct SettingsRequest {
     pub session: Option<String>,
 }
 
+/// The tools a session asks the user for a secret with and runs a command
+/// with one. Their calls go over the core's own channel (see
+/// [`crate::secret_channel`]), never through this log.
+pub const SECRET_TOOLS: &[&str] = &["secret_ask", "secret_run"];
+
+/// A secret call written to the log, which the core refuses: the log does
+/// not say which process wrote a line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRequest {
+    /// What the answer file is named after, unique to this call.
+    pub id: String,
+    /// One of [`SECRET_TOOLS`].
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    pub cwd: String,
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
 /// The agent gave up on a conductor call, so the window need not answer it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -387,6 +425,7 @@ pub enum Request {
     Browser(BrowserRequest),
     Settings(SettingsRequest),
     Run(RunChanged),
+    Secret(SecretRequest),
 }
 
 /// What a plugin answered a tool call with: the text for the agent, or
@@ -623,6 +662,15 @@ pub fn classify(line: &str) -> Option<Request> {
             }
             Some(Request::Run(changed))
         }
+        Request::Secret(secret) => {
+            if !valid_id(&secret.id)
+                || !SECRET_TOOLS.contains(&secret.tool.as_str())
+                || secret.cwd.is_empty()
+            {
+                return None;
+            }
+            Some(Request::Secret(secret))
+        }
     }
 }
 
@@ -645,17 +693,20 @@ pub fn append(home: &Path, request: &Request) -> Result<(), String> {
     file.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Watches the request log for the life of the core. Three kinds are not
+/// Watches the request log for the life of the core. Four kinds are not
 /// plain events: a plugin's tool call goes to `on_tool`, which hands it to
 /// the plugin that owns the tool, a call on a conductor's tool goes to
-/// `on_conduct`, which asks whoever owns the sessions, and a call on a
-/// browser tool goes to `on_browser`, which asks whoever owns the browser.
+/// `on_conduct`, which asks whoever owns the sessions, a call on a
+/// browser tool goes to `on_browser`, which asks whoever owns the browser,
+/// and a secret call or its end goes to `on_secret`, which the core that
+/// holds the secrets answers.
 pub fn watch(
     sink: Arc<dyn Sink>,
     path: PathBuf,
     on_tool: impl Fn(ToolRequest) + Send + Sync + 'static,
     on_conduct: impl Fn(ConductRequest) + Send + Sync + 'static,
     on_browser: impl Fn(BrowserRequest) + Send + Sync + 'static,
+    on_secret: impl Fn(SecretRequest) + Send + Sync + 'static,
 ) -> Result<(), String> {
     activity::watch_log(sink, path, ROTATE_AT, move |line| {
         classify(line).and_then(|request| match request {
@@ -698,6 +749,10 @@ pub fn watch(
             Request::Run(changed) => serde_json::to_value(changed)
                 .ok()
                 .map(|value| (RUN_CHANGED.to_string(), value)),
+            Request::Secret(secret) => {
+                on_secret(secret);
+                None
+            }
         })
     })
 }
@@ -817,7 +872,8 @@ mod tests {
             | Request::ConductCancel(_)
             | Request::Browser(_)
             | Request::Settings(_)
-            | Request::Run(_) => None,
+            | Request::Run(_)
+            | Request::Secret(_) => None,
         }
     }
 
@@ -867,6 +923,7 @@ mod tests {
             note: None,
             cwd: "/p".into(),
             session: Some("s-1".into()),
+            root: None,
         });
         let media = Request::Present(PresentRequest {
             files: vec!["/p/shot.png".into(), "/p/plan.pdf".into()],
@@ -1101,6 +1158,7 @@ mod tests {
             |_| {},
             |_| {},
             |_| {},
+            |_| {},
         )
         .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1129,6 +1187,60 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_call_is_read_with_its_names_only_and_a_bad_one_is_dropped() {
+        let Some(Request::Secret(request)) = classify(
+            r#"{"kind":"secret","id":"k-1","tool":"secret_ask","arguments":{"name":"DB_PASSWORD","why":"x"},"cwd":"/p","session":"a-1"}"#,
+        ) else {
+            panic!("not a secret call");
+        };
+        assert_eq!(request.tool, "secret_ask");
+        assert_eq!(request.arguments["name"], "DB_PASSWORD");
+        assert_eq!(request.session.as_deref(), Some("a-1"));
+        assert!(
+            classify(r#"{"kind":"secret","id":"k-1","tool":"secret_run","cwd":"/p"}"#).is_some()
+        );
+        assert!(classify(r#"{"kind":"secret","id":"k-1","tool":"show","cwd":"/p"}"#).is_none());
+        assert!(
+            classify(r#"{"kind":"secret","id":"../k","tool":"secret_ask","cwd":"/p"}"#).is_none()
+        );
+        assert!(classify(r#"{"kind":"secret","id":"k-1","tool":"secret_ask","cwd":""}"#).is_none());
+    }
+
+    #[test]
+    fn a_secret_call_in_the_log_goes_to_the_core_to_refuse_and_never_to_the_window() {
+        use crate::events::testing::Recorder;
+        let home = Scratch::absent("show-secret-call");
+        let recorder = Arc::new(Recorder::default());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&calls);
+        watch(
+            recorder.clone(),
+            requests_path(&home),
+            |_| {},
+            |_| {},
+            |_| {},
+            move |call| heard.lock().unwrap().push(call),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let request = SecretRequest {
+            id: "k-1".into(),
+            tool: "secret_run".into(),
+            arguments: serde_json::json!({ "command": "printenv DB_PASSWORD", "env": ["DB_PASSWORD"] }),
+            cwd: "/p".into(),
+            session: Some("a-1".into()),
+        };
+        append(&home, &Request::Secret(request.clone())).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while calls.lock().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < until, "no secret call");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(*calls.lock().unwrap(), [request]);
+        assert!(recorder.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_cancelled_conduct_call_reaches_the_window_as_an_event() {
         use crate::events::testing::Recorder;
         let home = Scratch::absent("show-cancel-event");
@@ -1136,6 +1248,7 @@ mod tests {
         watch(
             recorder.clone(),
             requests_path(&home),
+            |_| {},
             |_| {},
             |_| {},
             |_| {},

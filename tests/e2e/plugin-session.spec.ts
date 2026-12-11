@@ -291,6 +291,43 @@ for (const look of ["modern", "terminal"] as const) {
       await actionsKeepClear(page);
     });
 
+    test("marks a watched session's row with an eye and a word, inside the row however narrow", async ({ page }) => {
+      const [first] = await two(page, look);
+      await pushMark(page, first, {
+        icon: "watch",
+        count: 1,
+        state: "failed",
+        word: "check failed",
+        label: "Watching #42: a check failed, test",
+      });
+      const mark = row(page, "session 1").getByTestId("plugin-mark");
+      await expect(mark).toHaveText("check failed");
+      await expect(mark.getByTestId("plugin-mark-word")).toBeVisible();
+      await expect(mark.locator("svg")).toBeVisible();
+      await expect(mark).toHaveAttribute("title", "Watching #42: a check failed, test");
+      await expect(mark).toHaveAttribute("data-state", "failed");
+      // The word follows the icon on one line, and the mark stays inside the
+      // row, below its name, at the sessions pane's least width as well.
+      const inside = async () => {
+        const box = (await row(page, "session 1").boundingBox())!;
+        const label = (await row(page, "session 1").locator(".label").boundingBox())!;
+        const icon = (await mark.locator("svg").boundingBox())!;
+        const word = (await mark.getByTestId("plugin-mark-word").boundingBox())!;
+        expect(word.x).toBeGreaterThanOrEqual(icon.x + icon.width);
+        expect(Math.abs(word.y + word.height / 2 - (icon.y + icon.height / 2))).toBeLessThan(3);
+        const whole = (await mark.boundingBox())!;
+        expect(whole.y).toBeGreaterThanOrEqual(label.y + label.height - 1);
+        expect(whole.x).toBeGreaterThanOrEqual(box.x);
+        expect(whole.x + whole.width).toBeLessThanOrEqual(box.x + box.width + 1);
+        expect(whole.y + whole.height).toBeLessThanOrEqual(box.y + box.height + 1);
+      };
+      await inside();
+      await page.setViewportSize({ width: 640, height: 800 });
+      await columnsAtRest(page);
+      await inside();
+      if (SHOTS !== undefined) await page.locator("section[data-pane='sessions']").screenshot({ path: `${SHOTS}/watch-mark-${look}.png` });
+    });
+
     test("marks a session's row quietly, on its second line", async ({ page }) => {
       const [first, second] = await two(page, look);
       await pushMark(page, first, { icon: "pull-request", count: 2, state: "failed", label: "2 pull requests, 1 failing" });

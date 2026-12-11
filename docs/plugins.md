@@ -138,7 +138,7 @@ hear it; one of its commands picked in the palette; an action taken, with its ro
 whose section it is on; a tool called, with its arguments and the session that
 called it, by the harness's own id as the session events give it, or none
 where that is not known yet; a message from the plugin's view; what came
-of a line it sent a session; a request to stop.
+of a line it sent or told a session; a request to stop.
 
 From the plugin to the app: a greeting with its name and version and the
 full shape of what the manifest declared, the tools with their
@@ -148,7 +148,8 @@ of detail and whether it starts folded, sent whenever they change, for the
 project or for one session in it; its commands for the palette in a
 project; a mark on a session's row; a web
 address to open in the user's browser, a session to start or a line for a
-session it started, each in answer to the user; the result of a tool call,
+session it started, each in answer to the user; a line for a session it
+heard from, unasked, for a plugin allowed to; the result of a tool call,
 an action or a pick; a place to open in the viewer, a
 file's diff, files to present, or a line for a session's row, the same
 means the agent has; the view's page and the data the view shows. The app
@@ -437,6 +438,109 @@ A command is not heard, and nothing is sent, when:
 - more than 256 commands are running in conversations at once, when the
   app lets go of the ones it was waiting on.
 
+## Telling sessions
+
+A plugin can be allowed to write to the sessions it heard from, unasked:
+to say a check failed or a review came in on the pull request a session
+opened. The manifest says so, with the line the user is asked with:
+
+```toml
+[[plugin]]
+name = "github"
+commands = ["gh pr create"]
+tells = "heard"
+tells_why = "Tells a session when its pull request needs it"
+```
+
+`heard` is the one value `tells` takes. `tells_why` is one line of 80
+characters at most, with no character that shows nothing, and is there
+only with `tells`; a manifest that breaks either does not validate. The
+settings row of such a plugin says what it says, and turning it on asks
+the question with it: that the plugin may write to the sessions it heard
+from, those that ran one of the commands it hears, called one of its
+tools, or whose section the user ran one of its actions on, and that it
+never starts a session or brings one on screen this way. A plugin turned
+on before it declared `tells` is turned off when an update brings it, and
+its row says it asks to write to sessions now, until it is turned on and
+the question answered again. So is one that dropped `tells` and took it
+back, and one whose leave an older version of the app wrote away. Turned
+off and on again, a plugin keeps the leave it had.
+
+The core keeps a record per plugin of the sessions it heard from: one
+that ran a command it hears, one that called one of its tools, and one
+whose section the user ran one of its actions on. Only a plugin allowed
+to tell keeps one. It holds the 300 heard from last, is kept across
+starts of the app, and is cleared when the source is removed or added
+again. The window keeps a record of its own, as the core tells it of each
+session heard from, and a line goes only to a session in both, in the
+project it was heard in: both are files on the machine, which a plugin
+running as the user could write. Nothing is told when the record begins;
+a session learns of the plugin only from a line it is told.
+
+```json
+{
+  "type": "tell",
+  "id": "t1",
+  "session": "6f2a…",
+  "text": "The checks on #42 failed: lint."
+}
+```
+
+`session` is the harness's id for the session, as the session events give
+it, and `id` is the plugin's own, at most 128 characters, which the answer
+names. `text` is at most 4 KiB, and a line that begins with `/` or `!` is
+a command, not words, and goes nowhere. Neither does a line that holds a
+line of the note the app tells a session its agent with, or of the note on
+the user's unanswered messages, or that holds "From the … plugin, not the
+user:" anywhere, which would read to the agent as another plugin's line.
+A plugin tells one session 12 lines an hour at most, at least 10 seconds
+apart, counted by the session's id and again by the session, so a
+conversation named by the id it went on from as well as its own has one
+budget. A line past either goes nowhere.
+
+The session is told the text as the plugin's, behind "From the github
+plugin, not the user:", which tells the agent who wrote it. A conversation
+shows it as the plugin's words, without the lead. The window stays where
+it is: the session is not brought on screen. A conversation at rest takes
+the line as its next turn, and one at work has it queued, as a message of
+the user's would be. A terminal is typed it as one line while it is idle,
+as a sent line is; while it is not, the window holds the plugin's newest
+line for that session and types it once the terminal is idle, for an hour
+at most. A newer line takes the place of one held. A session put away to
+rest is resumed with the line, as a line of the user's would resume it,
+but a plugin resumes 3 sessions an hour at most, however many it heard
+from: each is an agent at work on the user's account. A conversation shows
+a line waiting under a running turn as the plugin's, with Send now and
+Take back; taken back, it is let go of, and nothing of it comes to the
+composer. Nothing is told while the app is closed; a plugin that wants a
+session to know what happened meanwhile tells it once it is back.
+
+The plugin hears what came of the line, under its `id`:
+
+```json
+{
+  "type": "told",
+  "id": "t1",
+  "session": "6f2a…",
+  "outcome": "delivered"
+}
+```
+
+- `delivered`: the session has the line, or was resumed with it.
+- `held`: the terminal is busy and the line waits for it. A second `told`
+  follows with `delivered` or `dropped`.
+- `dropped`: a held line was not typed: a newer one took its place, or
+  the terminal was not idle within the hour.
+- `away`: the session is there but cannot take a line now. It is being
+  reopened, is starting and did not come up, is held on another machine,
+  or is put away while the plugin has resumed its 3 for the hour. The
+  plugin may tell it again later.
+- `gone`: the session is not one the plugin heard from, in the core's
+  record and the window's, or will not come back. It ended, its row was closed, or the worktree it ran in is gone.
+- `refused`: the line was not put to the session. It is empty, over its
+  size, or begins as a command, it is past the plugin's rate, or the
+  session could not be written to.
+
 ## Sessions' own sections
 
 A section can be for one session instead of the whole project. It names
@@ -511,7 +615,8 @@ plugin sends it again. An unknown state is drawn as none.
 
 ## Marks
 
-A plugin can put one mark on a session's row: an icon, a count and a state.
+A plugin can put one mark on a session's row: an icon, a count or a word,
+and a state.
 
 ```json
 {
@@ -525,12 +630,15 @@ A plugin can put one mark on a session's row: an icon, a count and a state.
 }
 ```
 
-The icon is one of `pull-request`, `branch`, `issue`, `check`, `comment` or
-`dot`; any other is drawn as `dot`. The count is left out below 1. The
+The icon is one of `pull-request`, `branch`, `issue`, `check`, `comment`,
+`watch` or `dot`; any other is drawn as `dot`. `watch` is an eye, for a
+plugin that keeps an eye on something for the session. The count is left
+out below 1. A `word` of 16 characters at most, "watching" say, is drawn
+beside the icon in place of the count; a longer one is left out. The
 state tints the mark: ok and none stay the quiet colour of the row's
 second line, busy a little darker, waiting the accent and failed the
 colour of a deletion. The label is what hovering it says, the plugin's
-name and the count without one.
+name and the word or count without one.
 
 A mark sits at the end of the row's second line, and a row with a mark and
 nothing else to say grows that line for it. A row draws two marks at most:
@@ -743,7 +851,11 @@ far it stands from its remote, say. A row has a label, a line of detail, a
 state, ok, busy, waiting or failed, drawn as the session dot is, and
 actions. An action either runs at once or asks first: the plugin declares
 the fields it needs, one or two, a line of text or a choice among named
-options, and the app asks in a small dialog of its own. A section can
+options, and the app asks in a small dialog of its own. The dialog is
+titled with the action's label and its button says Run, unless the
+action gives `title`, 60 characters at most, and `run`, 24 at most; a
+`help` line of 200 characters at most is said under the title. One over
+its size is left out. A section can
 carry actions of its own too, "Commit", "Pull". A folded header shows
 nothing but View, which opens the plugin's page; the actions appear once it
 is open, and a group's appear once the group is. The title and the detail

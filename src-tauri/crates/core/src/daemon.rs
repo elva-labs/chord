@@ -51,8 +51,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
+use crate::caller::By;
 use crate::events::{Output, Sink};
-use crate::hub::{ClientId, Closer, Hub, Replay};
+use crate::hub::{ClientId, Closer, Hello, Hub, Replay};
 use crate::protocol::{agreed, dispatch, Message, Request, PROTOCOL, PROTOCOL_OLDEST};
 use crate::Core;
 
@@ -92,7 +93,7 @@ const FRONT_TRIES: usize = 3;
 
 /// The longest a socket's path may be here: macOS allows 104 bytes with
 /// the closing nul, Linux 108.
-const SOCKET_PATH_MOST: usize = 100;
+pub(crate) const SOCKET_PATH_MOST: usize = 100;
 
 /// The log is moved aside once it passes this, keeping one earlier log.
 const LOG_MOST: u64 = 1024 * 1024;
@@ -176,6 +177,37 @@ impl Place {
     }
 }
 
+/// The answer to a hello as its line, with `about.installed` saying how
+/// this build was put where it runs from, so the desktop offers the one
+/// command that updates it.
+fn answer_line(message: Message) -> Option<String> {
+    let mut line = serde_json::to_value(message).ok()?;
+    if let Some(how) = installed() {
+        line["about"] = json!({ "installed": how });
+    }
+    serde_json::to_string(&line).ok()
+}
+
+/// How this build was put where it runs from, where its path is known:
+/// `brew` for Homebrew's, `script` for anything else, as the install
+/// script's, the desktop's or a build from source.
+fn installed() -> Option<&'static str> {
+    static HOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *HOW.get_or_init(|| {
+        let exe = std::env::current_exe().ok()?;
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        Some(if by_homebrew(&real) { "brew" } else { "script" })
+    })
+}
+
+/// Whether a build's own path is one Homebrew keeps: in its cellar, or
+/// under one of its prefixes.
+fn by_homebrew(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == "Cellar")
+        || path.starts_with("/opt/homebrew")
+        || path.starts_with("/home/linuxbrew/.linuxbrew")
+}
+
 /// What the running daemon writes about itself once it listens.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Record {
@@ -193,7 +225,7 @@ impl Record {
     }
 }
 
-fn own_uid() -> u32 {
+pub(crate) fn own_uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
@@ -201,7 +233,7 @@ fn own_uid() -> u32 {
 /// Makes `path` a folder only the user can enter, or checks that it is
 /// one: a folder, not a symlink, owned by the user. Its mode is narrowed to
 /// `0700` where it is wider.
-fn private_folder(path: &Path) -> Result<(), String> {
+pub(crate) fn private_folder(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("could not make {}: {e}", parent.display()))?;
@@ -341,6 +373,66 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     }
 }
 
+/// The process id of the process at the other end of a socket, as it was
+/// when it connected: `SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS.
+pub fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
+    let fd = stream.as_raw_fd();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `cred` and `len` are valid for the size given.
+        let done = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&mut cred as *mut libc::ucred).cast(),
+                &mut len,
+            )
+        };
+        if done != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        u32::try_from(cred.pid).map_err(|_| io::Error::other("no peer process"))
+    }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let mut pid: libc::pid_t = 0;
+        let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        // SAFETY: `pid` and `len` are valid for the size given.
+        let done = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&mut pid as *mut libc::pid_t).cast(),
+                &mut len,
+            )
+        };
+        if done != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        u32::try_from(pid).map_err(|_| io::Error::other("no peer process"))
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )))]
+    {
+        let _ = fd;
+        Err(io::Error::other(
+            "the peer's process is not known on this system",
+        ))
+    }
+}
+
 /// Whether a peer of uid `peer` may talk to a daemon running as `own`.
 fn admits(peer: io::Result<u32>, own: u32) -> bool {
     matches!(peer, Ok(uid) if uid == own)
@@ -389,6 +481,11 @@ struct HelloParams {
     /// The idle limit the client asks for, in seconds.
     #[serde(default)]
     idle_limit: Option<u64>,
+    /// Whether the client carries out only the conductor's, browser's and
+    /// settings calls that name it conductor. One that does not say so is
+    /// never named, and is not told of a call that names another.
+    #[serde(default)]
+    conducts: bool,
 }
 
 #[derive(Deserialize)]
@@ -508,12 +605,16 @@ impl Served {
             *idle = (*idle).max(Duration::from_secs(seconds));
         }
         let no_output = |_: &str| -> Output { Box::new(|_: &[u8]| true) };
+        let who = By::from_hello(&hello.params);
         let result = dispatch(&self.core, "hello", hello.params, no_output);
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
-                let line = serde_json::to_string(&Message::err(hello.id, error)).ok();
-                return Err(self.hub.join(writer, closer, None, 0, |_| line).0);
+                let line = answer_line(Message::err(hello.id, error));
+                return Err(self
+                    .hub
+                    .join(writer, closer, None, Hello::default(), |_| line)
+                    .0);
             }
         };
         let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
@@ -523,11 +624,15 @@ impl Served {
             .map(|resume| resume.seq);
         let after = wanted.or_else(|| self.fresh_start());
         // Read before joining: the core is not called under the hub's lock.
-        let integrated: Vec<Value> = self
-            .core
-            .integrated_standings()
+        let running = self.core.running();
+        let integrated: Vec<Value> = running
+            .iter()
+            .filter(|entry| entry["kind"] == "integrated")
+            .cloned()
+            .collect();
+        let pty_entries: Vec<Value> = running
             .into_iter()
-            .map(|session| json!({ "id": session.id, "sessionId": session.conversation }))
+            .filter(|entry| entry["kind"] == "pty")
             .collect();
         let stopped: Vec<Value> = self
             .stopped
@@ -538,21 +643,49 @@ impl Served {
             .collect();
         let id = hello.id;
         let instance = self.instance.clone();
-        let (client, _) = self.hub.join(writer, closer, after, protocol, |joined| {
-            let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
-            let replayed = matches!(joined.replay, Replay::Tail { .. });
-            answer["instance"] = json!(instance);
-            answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
-            answer["resumed"] = json!(resumed);
-            if !resumed {
-                answer["sessions"] = json!({
-                    "integrated": integrated,
-                    "ptys": joined.ptys,
-                    "stopped": stopped,
-                });
-            }
-            serde_json::to_string(&Message::ok(id, answer)).ok()
-        });
+        let (client, _) = self.hub.join(
+            writer,
+            closer,
+            after,
+            Hello {
+                protocol,
+                who,
+                conducts: params.conducts,
+            },
+            |joined| {
+                let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
+                let replayed = matches!(joined.replay, Replay::Tail { .. });
+                answer["instance"] = json!(instance);
+                answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
+                answer["resumed"] = json!(resumed);
+                answer["clients"] = json!(joined.clients);
+                if !resumed {
+                    // Each pty with the offsets its ring holds and what its
+                    // start said of it.
+                    let ptys: Vec<Value> = joined
+                        .ptys
+                        .iter()
+                        .map(|at| {
+                            let mut pty = json!(at);
+                            if let Some(entry) = pty_entries.iter().find(|e| e["id"] == at.id) {
+                                for field in ["about", "startedBy", "startedAt", "shell"] {
+                                    if let Some(value) = entry.get(field) {
+                                        pty[field] = value.clone();
+                                    }
+                                }
+                            }
+                            pty
+                        })
+                        .collect();
+                    answer["sessions"] = json!({
+                        "integrated": integrated,
+                        "ptys": ptys,
+                        "stopped": stopped,
+                    });
+                }
+                answer_line(Message::ok(id, answer))
+            },
+        );
         Ok(client)
     }
 
@@ -929,6 +1062,7 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
 
     let hub = Hub::new(crate::hub::Limits::default());
     let core = Arc::new(Core::with_registry(hub.clone(), registry));
+    hub.know_core(&core);
     if let Err(error) = core.start() {
         eprintln!("session log: {error}");
     }
@@ -1049,21 +1183,39 @@ pub fn asks_for_daemon(first: &str) -> bool {
 /// `chord-remote serve` with a hello that asks for the daemon: reaches the
 /// daemon for `home`, starting it with `exe` where none answers and
 /// replacing an older one where it runs nothing, and sends it `hello`.
-/// Hands back the connection and the first of what the daemon said.
+/// Hands back the connection and the first of what the daemon said, its
+/// answer to the hello whole.
+///
+/// Where the daemon it reaches is older than this build, which is the one
+/// on the disk, the answer is given an `about.waiting` with this build's
+/// version and an `about.running` with what that daemon runs, so the
+/// desktop can say an update waits there and what a restart stops. A
+/// hello with `restart: true` stops such an older daemon and every session
+/// it runs first, as `chord-remote stop` does, and the hello goes to this
+/// build's daemon in its place. A daemon of this build or a newer one is
+/// never stopped for it.
 pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8>), String> {
     let place = Place::of(home)?;
     link_agent(&place);
+    let request = serde_json::from_str::<Request>(hello).ok();
+    if request
+        .as_ref()
+        .is_some_and(|request| request.params["restart"] == true)
+        && kept_older(&place)
+    {
+        place.note("a hello asked for a restart: stopping the older daemon");
+        if ask(&place, STOP)?.is_some() {
+            wait_gone_within(&place, START_PATIENCE)?;
+        }
+    }
+    let id = request.map(|request| request.id);
     for _ in 0..FRONT_TRIES {
         let mut stream = connect(exe, &place)?;
         if writeln!(stream, "{}", hello.trim_end()).is_err() {
             continue;
         }
-        let mut heard = vec![0u8; 64 * 1024];
-        match io::Read::read(&mut stream, &mut heard) {
-            Ok(read) if read > 0 => {
-                heard.truncate(read);
-                return Ok((stream, heard));
-            }
+        match first_line(&mut stream) {
+            Ok(heard) if !heard.is_empty() => return Ok((stream, told_waiting(&place, id, heard))),
             // Closed unanswered: the daemon is ending.
             _ => place.note("the daemon closed a connection unanswered; trying again"),
         }
@@ -1072,6 +1224,68 @@ pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8
         "the daemon closed the connection unanswered {FRONT_TRIES} times; {} may say why",
         place.log().display()
     ))
+}
+
+/// What a connection says until its first line ends, that line whole and
+/// whatever came with it; less only where the connection ends first.
+fn first_line(stream: &mut UnixStream) -> io::Result<Vec<u8>> {
+    let mut heard = Vec::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = match io::Read::read(stream, &mut buffer) {
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            return Ok(heard);
+        }
+        heard.extend_from_slice(&buffer[..read]);
+        if buffer[..read].contains(&b'\n') {
+            return Ok(heard);
+        }
+    }
+}
+
+/// Whether the running daemon is older than this build: one this build
+/// did not replace, since it runs something or knows no retiring.
+fn kept_older(place: &Place) -> bool {
+    Record::read(place).is_some_and(|record| older(&record.version, env!("CARGO_PKG_VERSION")))
+}
+
+/// `heard` with the answer to the hello `id` told that this build waits,
+/// where the daemon is older than it. Anything else is handed back as it
+/// came.
+fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
+    if !kept_older(place) {
+        return heard;
+    }
+    let Some(end) = heard.iter().position(|&byte| byte == b'\n') else {
+        return heard;
+    };
+    let Ok(mut answer) = serde_json::from_slice::<Value>(&heard[..end]) else {
+        return heard;
+    };
+    if id.is_none() || answer["id"].as_u64() != id {
+        return heard;
+    }
+    let mut about = match answer.get("about") {
+        Some(Value::Object(about)) => Value::Object(about.clone()),
+        _ => json!({}),
+    };
+    about["waiting"] = json!(env!("CARGO_PKG_VERSION"));
+    if let Ok(Some(status)) = ask(place, STATUS) {
+        about["running"] = json!({
+            "integrated": status["integrated"].as_u64().unwrap_or(0),
+            "ptys": status["ptys"].as_u64().unwrap_or(0),
+        });
+    }
+    answer["about"] = about;
+    let Ok(mut told) = serde_json::to_vec(&answer) else {
+        return heard;
+    };
+    told.extend_from_slice(&heard[end..]);
+    told
 }
 
 /// A connection to the running daemon, started where none answers.
@@ -1382,6 +1596,21 @@ mod tests {
     }
 
     #[test]
+    fn a_build_homebrew_keeps_is_known_by_its_path() {
+        assert!(by_homebrew(Path::new(
+            "/opt/homebrew/Cellar/chord-remote/0.9.4/bin/chord-remote"
+        )));
+        assert!(by_homebrew(Path::new(
+            "/usr/local/Cellar/chord-remote/0.9.4/bin/chord-remote"
+        )));
+        assert!(by_homebrew(Path::new(
+            "/home/linuxbrew/.linuxbrew/bin/chord-remote"
+        )));
+        assert!(!by_homebrew(Path::new("/home/dev/.chord/bin/chord-remote")));
+        assert!(!by_homebrew(Path::new("/usr/local/bin/chord-remote")));
+    }
+
+    #[test]
     fn a_socket_too_long_for_the_run_folder_is_under_tmp_whatever_tmpdir_says() {
         let home = Scratch::new(&"daemon-long-".repeat(10));
         let place = Place::of(&home).unwrap();
@@ -1501,6 +1730,40 @@ mod tests {
         assert_eq!(heard[0]["result"]["resumed"], false);
         assert_eq!(heard[0]["result"]["seq"], 2);
         assert!(heard[0]["result"]["sessions"].is_object());
+    }
+
+    #[test]
+    fn the_hub_knows_each_client_as_its_hello_named_it() {
+        let served = served();
+        let ours = [PROTOCOL_OLDEST, PROTOCOL];
+        let named = Lines::default();
+        let hello_named = json!({ "client": "c-1", "label": "studio", "protocol": ours });
+        let studio = served
+            .client(
+                io::Cursor::new(hello(hello_named)),
+                Box::new(named.clone()),
+                None,
+            )
+            .unwrap();
+        named.until(|lines| !lines.is_empty());
+        assert_eq!(
+            served.hub.who(studio),
+            By {
+                client: "c-1".into(),
+                label: "studio".into()
+            }
+        );
+        // An older desktop's hello names neither.
+        let unnamed = Lines::default();
+        let old = served
+            .client(
+                io::Cursor::new(hello(json!({ "protocol": ours }))),
+                Box::new(unnamed.clone()),
+                None,
+            )
+            .unwrap();
+        unnamed.until(|lines| !lines.is_empty());
+        assert_eq!(served.hub.who(old), By::default());
     }
 
     #[test]

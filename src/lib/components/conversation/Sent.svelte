@@ -3,6 +3,8 @@
   import { sentHtml } from "$lib/media.svelte";
   import { sentParts, type Sent } from "$lib/mention";
   import Plain from "./Plain.svelte";
+  import SecretPill from "../SecretPill.svelte";
+  import { placeholderPieces } from "$lib/secretText";
 
   interface Props {
     /** The message's words as they went, its mentions in their sent form. */
@@ -18,7 +20,18 @@
   let { text, mentions, find, opener }: Props = $props();
 
   const parts = $derived(sentParts(text, mentions));
-  const html = $derived(sentHtml(parts, (path) => (opener?.(path) ?? null) !== null));
+  const html = $derived(secretsDrawn(sentHtml(parts, (path) => (opener?.(path) ?? null) !== null)));
+
+  /** The `{{secret:NAME}}` placeholders in drawn Markdown as the pill a
+      secret is drawn as everywhere. */
+  function secretsDrawn(drawn: string | null): string | null {
+    if (drawn === null) return null;
+    return drawn.replace(
+      /\{\{secret:([A-Z_][A-Z0-9_]{0,63})\}\}/g,
+      (_, name: string) =>
+        `<span class="secret-pill" title="A secret Chord holds; the agent sees only its name" data-testid="message-secret"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"/></svg>${name}</span>`,
+    );
+  }
 
   /** A mention opens its file, and a link opens in the browser. */
   function onclick(e: MouseEvent) {
@@ -40,7 +53,7 @@
 <!-- What the user typed: drawn as typed when it is plain text, and with
      its quotes, lists, code, emphasis and links drawn when it is not. -->
 {#if html === null}<p class="typed" data-find={find}
-    >{#each parts as part, at (at)}{#if part.path === undefined}<Plain text={part.text} />{:else}{@const open =
+    >{#each parts as part, at (at)}{#if part.path === undefined}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<SecretPill name={piece.secret} testid="message-secret" />{:else}<Plain text={piece.text} />{/if}{/each}{:else}{@const open =
           opener?.(part.path) ?? null}{#if open === null}<span class="mention" data-testid="message-mention"
             ><Plain text={part.text} /></span
           >{:else}<button
@@ -56,6 +69,20 @@
   <div class="sent" data-find={find} {onclick} data-testid="sent-markdown">{@html html}</div>{/if}
 
 <style>
+  .sent :global(.secret-pill) {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 5px 0 4px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 0.88em;
+    line-height: 1.55;
+    white-space: nowrap;
+  }
+
   .typed {
     margin: 0;
     white-space: pre-wrap;
