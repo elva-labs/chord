@@ -319,6 +319,9 @@ export type Entry =
   | { kind: "reread"; key: string; text: string }
   /** Where the session took up a team, left one or switched, in `text`. */
   | { kind: "team"; key: string; at: number; text: string }
+  /** Where the user forgot a secret the session held, by its name, and
+      the agent that would have to ask for it again. */
+  | { kind: "forgot"; key: string; at: number; name: string; agent: string }
   /** A review began, above the run of its turn: what it reviews in the
       agent's words, and the target the window asked for where it did. `review` is what the agent wrote, once the review is done. */
   | {
@@ -869,6 +872,13 @@ export class Conversation {
   teamLine(text: string, at: number) {
     this.#changed();
     this.#push({ kind: "team", key: "", at, text });
+  }
+
+  /** The user forgot the secret `name` at `at`; `agent` would have to ask
+      for it again. */
+  forgotLine(name: string, agent: string, at: number) {
+    this.#changed();
+    this.#push({ kind: "forgot", key: "", at, name, agent });
   }
 
   /**

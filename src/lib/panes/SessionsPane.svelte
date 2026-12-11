@@ -18,7 +18,9 @@
   import { hasOpenInfoTip } from "$lib/infoTip";
   import { stopsIn } from "$lib/tabStops";
   import { putAway } from "$lib/popover";
-  import { hangMenu } from "$lib/hangMenu";
+  import { hangBeside, hangMenu } from "$lib/hangMenu";
+  import { forgetSecret, heldBy, secretWaits } from "$lib/secrets.svelte";
+  import { holdsWords } from "$lib/secretText";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
     closeAsking,
@@ -402,6 +404,8 @@
     apart?: boolean;
     /** Kept with the item above it, destructive or not. */
     joined?: boolean;
+    /** Opens a submenu of these beside it, in place of running. */
+    children?: MenuItem[];
     disabled: boolean;
     run: () => void;
   }
@@ -674,6 +678,10 @@
       open. */
   let sessionMenu = $state<{ key: string; up: boolean } | null>(null);
   let sessionMenuAt = $state(0);
+  /** The submenu of the item the cursor is on is open, and the item its
+      keyboard cursor is on: -1 while the keyboard is still in the menu. */
+  let sessionSubOpen = $state(false);
+  let sessionSubAt = $state(-1);
   /** The row whose menu offers its notes: one that keeps any, found as
       the menu opens. */
   let sessionMenuNotes = $state<string | null>(null);
@@ -686,6 +694,7 @@
     const live = isLive(session);
     const wentOnNow = wholeOf(session);
     const byChat = chatOf(session);
+    const held = heldBy(session.token);
     return [
       session.unread
         ? {
@@ -769,6 +778,25 @@
               run: () => choose(byChat.key),
             },
           ]),
+      // The secrets it holds, each forgotten on its own from a submenu.
+      ...(held.length === 0
+        ? []
+        : [
+            {
+              id: "session-menu-secrets",
+              label: "Secrets",
+              title: holdsWords(held),
+              disabled: false,
+              children: held.map((name) => ({
+                id: `session-menu-forget-${name}`,
+                label: `Forget ${name}`,
+                title: "Chord drops the value; the agent can no longer use it",
+                disabled: false,
+                run: () => void forgetSecret(session, name),
+              })),
+              run: () => {},
+            },
+          ]),
       {
         id: "session-menu-stop",
         label: live ? "Stop" : "Close",
@@ -794,6 +822,8 @@
     projectMenu = null;
     sessionMenu = { key, up };
     sessionMenuAt = 0;
+    sessionSubOpen = false;
+    sessionSubAt = -1;
     sessionMenuNotes = null;
     const session = byKey(key);
     if (session !== null)
@@ -804,11 +834,34 @@
     nav?.focus();
   }
 
-  /** An item of the session's menu runs and the menu closes behind it. */
-  function fromSessionMenu(item: MenuItem) {
-    if (item.disabled) return;
+  /** An item of the session's menu runs and the menu closes behind it;
+      one with a submenu opens it instead, with the keyboard in it when
+      `keys` says so. */
+  function fromSessionMenu(item: MenuItem | undefined, keys = false) {
+    if (item === undefined || item.disabled) return;
+    if (item.children !== undefined) {
+      const at = sessionItems.indexOf(item);
+      if (at !== -1) sessionMenuAt = at;
+      sessionSubOpen = true;
+      sessionSubAt = keys ? 0 : -1;
+      return;
+    }
     sessionMenu = null;
+    sessionSubOpen = false;
     item.run();
+  }
+
+  /** The pointer came onto an item of the session's menu: one with a
+      submenu opens it, and any other closes the one open. */
+  function pointSessionItem(item: MenuItem, index: number) {
+    if (item.children === undefined) {
+      sessionSubOpen = false;
+      sessionSubAt = -1;
+      return;
+    }
+    sessionMenuAt = index;
+    if (!sessionSubOpen) sessionSubAt = -1;
+    sessionSubOpen = true;
   }
 
   /** Reopening a session the other way stops it, so while a turn runs,
@@ -1837,19 +1890,56 @@
   /** While a session's menu is open the arrows walk its items, Enter runs
       one and Escape closes it. False for a key the menu leaves alone. */
   function onSessionMenuKeys(e: KeyboardEvent): boolean {
+    const item = sessionItems[sessionMenuAt];
+    const children = item?.children;
+    // Inside a submenu the arrows walk its items, Enter runs one, and Left
+    // or Escape go back to the item it opens from.
+    if (sessionSubOpen && sessionSubAt >= 0 && children !== undefined) {
+      switch (e.key) {
+        case "ArrowDown":
+          sessionSubAt = Math.min(sessionSubAt + 1, children.length - 1);
+          return true;
+        case "ArrowUp":
+          sessionSubAt = Math.max(sessionSubAt - 1, 0);
+          return true;
+        case "Enter":
+        case " ":
+          fromSessionMenu(children[sessionSubAt]);
+          return true;
+        case "ArrowLeft":
+        case "Escape":
+          sessionSubOpen = false;
+          sessionSubAt = -1;
+          e.stopPropagation();
+          return true;
+        default:
+          return false;
+      }
+    }
     switch (e.key) {
       case "ArrowDown":
         sessionMenuAt = Math.min(sessionMenuAt + 1, sessionItems.length - 1);
+        sessionSubOpen = false;
         return true;
       case "ArrowUp":
         sessionMenuAt = Math.max(sessionMenuAt - 1, 0);
+        sessionSubOpen = false;
+        return true;
+      case "ArrowRight":
+        if (children === undefined) return false;
+        fromSessionMenu(item, true);
+        return true;
+      case "ArrowLeft":
+        if (!sessionSubOpen) return false;
+        sessionSubOpen = false;
         return true;
       case "Enter":
       case " ":
-        fromSessionMenu(sessionItems[sessionMenuAt]);
+        fromSessionMenu(item, true);
         return true;
       case "Escape":
-        sessionMenu = null;
+        if (sessionSubOpen) sessionSubOpen = false;
+        else sessionMenu = null;
         e.stopPropagation();
         return true;
       default:
@@ -1958,6 +2048,9 @@
       ],
       close: closeMenus,
       control: () => nav,
+      // Escape in an open submenu goes back to its menu, which the menu's
+      // own keys do.
+      takesEscape: () => !sessionSubOpen,
     });
     return () => {
       window.removeEventListener("focusin", left);
@@ -2115,6 +2208,8 @@
 {#snippet sessionRow(session: Session)}
   {@const kids = childrenOf(session)}
   {@const news = unheard(session)}
+  <!-- The names of the secrets it holds, which its lock says. -->
+  {@const held = heldBy(session.token)}
   {@const woken = wokenBy(session)}
   {@const folded = kids.length > 0 && isCollapsed(session)}
   {@const drawnSubs = subGroups.get(session.key) ?? []}
@@ -2222,7 +2317,7 @@
         class:stale={dotAge(session, now) === "stale"}
         class:working={conducting(session)}
         class:unread={session.unread}
-        class:permission={session.needs === "permission"}
+        class:permission={session.needs === "permission" || secretWaits(session.token)}
         class:moved={moved !== null}
         title={stays === null ? stateWord(session) : `${stateWord(session)}, ${stays.line}`}
       ></span>
@@ -2241,6 +2336,9 @@
           <span class="chat-tag" title="Started by the chat {shownName(byChat)}" data-testid="chat-tag"
             ><Icon name="chat" size={11} /></span
           >
+        {/if}
+        {#if held.length > 0}
+          <span class="secrets" title={holdsWords(held)} data-testid="session-secrets"><Icon name="lock" size={12} /></span>
         {/if}
         <span class="when" data-testid="session-when">{since(moved?.at ?? activeShown(session, now), now)}</span>
       </span>
@@ -2423,20 +2521,54 @@
     >
       {#each sessionItems as item, index (item.id)}
         {#if item.destructive && index > 0}<div class="separator" role="separator"></div>{/if}
+        {@const opened = item.children !== undefined && sessionSubOpen && sessionMenuAt === index}
         <button
           role="menuitem"
           tabindex="-1"
-          class:at={sessionMenuAt === index}
+          class:at={sessionMenuAt === index && (item.children === undefined || sessionSubAt < 0)}
+          class:open={opened}
           class:destructive={item.destructive}
           onclick={() => fromSessionMenu(item)}
+          onpointerenter={() => pointSessionItem(item, index)}
           disabled={item.disabled}
           class:told={item.detail !== undefined}
           title={item.title}
+          aria-haspopup={item.children === undefined ? undefined : "menu"}
+          aria-expanded={item.children === undefined ? undefined : opened}
           data-testid={item.id}
         >
           <span>{item.label}</span>
+          {#if item.children !== undefined}<span class="sub-chev" aria-hidden="true"><Icon name="chev" size={11} /></span>{/if}
           {#if item.detail !== undefined}<small class="detail" data-testid="{item.id}-detail">{item.detail}</small>{/if}
         </button>
+        {#if opened && item.children !== undefined}
+          <!-- Beside the item, the items it opens. -->
+          <div
+            class="menu sub"
+            data-card
+            class:up={sessionMenu?.up === true}
+            use:hangBeside
+            use:coversBrowser
+            role="menu"
+            aria-label={item.label}
+            data-testid="session-submenu"
+          >
+            {#each item.children as child, at (child.id)}
+              <button
+                role="menuitem"
+                tabindex="-1"
+                class:at={sessionSubAt === at}
+                onclick={() => fromSessionMenu(child)}
+                onpointerenter={() => (sessionSubAt = at)}
+                disabled={child.disabled}
+                title={child.title}
+                data-testid={child.id}
+              >
+                <span>{child.label}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -3487,6 +3619,7 @@
   .nav.folded .head,
   .nav.folded .label,
   .nav.folded .when,
+  .nav.folded .secrets,
   .nav.folded .second,
   .nav.folded .model,
   .nav.folded .where,
@@ -3946,6 +4079,34 @@
 
   .session-menu {
     min-width: 190px;
+  }
+
+  /* An item that opens a submenu ends in a chevron, and stays lit while
+     its submenu is open. */
+  .menu > button.open:not(:disabled) {
+    background: var(--surface-2);
+    color: var(--ink);
+  }
+
+  .sub-chev {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    margin-left: auto;
+    color: var(--ink-3);
+  }
+
+  .menu.sub {
+    min-width: 160px;
+  }
+
+  /* The secrets a session holds: a quiet lock before its time. */
+  .secrets {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    margin-left: 6px;
+    color: var(--ink-3);
   }
 
   .menu .chord {

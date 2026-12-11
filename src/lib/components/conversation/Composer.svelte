@@ -100,6 +100,8 @@
     resumesWords,
   } from "$lib/autoResume.svelte";
   import { byKey } from "$lib/sessions.svelte";
+  import { heldBy, swapSecrets, type Swapped } from "$lib/secrets.svelte";
+  import { cutLeft, hasPlaceholder, keptWhole, placeholderPieces, placeholderSpans, swappedWords } from "$lib/secretText";
   import { profileOf } from "$lib/codexProfiles.svelte";
   import ChoiceMenu from "../ChoiceMenu.svelte";
   import CompletionMenu, { rowId } from "./CompletionMenu.svelte";
@@ -547,6 +549,75 @@
   /** Something about a file that did not go in: said under the field until
       the message is sent or something else is said. */
   let notice = $state<string | null>(null);
+
+  /** The session holds secrets: a value of one pasted or written here is
+      swapped for its name before it goes. */
+  let holdsSecrets = $derived(heldBy(byKey(sessionKey)?.token ?? null).length > 0);
+  /** The names whose values were swapped out of the message, said under
+      it while it holds their placeholders. */
+  let swapped = $state<string[] | null>(null);
+  /** The message as last checked for held values, which goes as it is. */
+  let checked: string | null = null;
+  /** A check of the message is out to the core: Enter waits on it. */
+  let checking = false;
+  /** The check has been out long enough to say so under the field. */
+  let checkingSlow = $state(false);
+  /** How long a check is out before the field says it is checking. */
+  const CHECKING_SAID_AFTER = 300;
+  $effect(() => {
+    if (swapped !== null && !hasPlaceholder(link.draft)) swapped = null;
+  });
+
+  /** Asks the core for the text with every value the session holds put
+      as its name. */
+  async function swapOut(text: string): Promise<Swapped> {
+    const row = byKey(sessionKey);
+    if (row === null) return { text, names: [] };
+    return swapSecrets(row, text);
+  }
+
+  function sawSwapped(names: string[]) {
+    if (names.length > 0) swapped = [...new Set([...(swapped ?? []), ...names])].sort();
+  }
+
+  /** Text pasted while the session holds secrets goes in as the core gives
+      it back: any value it holds as its name. */
+  async function pasteChecked(text: string, from: number, to: number, before: string) {
+    const result = await swapOut(text);
+    if (typeof result === "string") {
+      notice = "Chord could not check what you pasted for a secret it holds, so it was not pasted.";
+      return;
+    }
+    if (link.draft === before) edit(from, to, result.text);
+    else if (field !== null) edit(field.selectionStart, field.selectionEnd, result.text);
+    else link.draft += result.text;
+    sawSwapped(result.names);
+  }
+
+  /**
+   * The message is checked for held values before it goes. Gives the
+   * message to send, as the core gave it back, and what was written after
+   * it while the core checked, which stays as the next message; null where
+   * nothing goes, with the reason said under the field. A message whose
+   * core does not have the check goes unchecked only to a session the
+   * window knows holds no secret, as one on a machine older than secrets.
+   */
+  async function checkDraft(draft: string): Promise<{ text: string; rest: string } | null> {
+    const result = await swapOut(draft);
+    if (result === "failed" || (result === "unknown" && holdsSecrets)) {
+      notice = "Chord could not check the message for secrets, so it was not sent.";
+      return null;
+    }
+    if (!link.draft.startsWith(draft)) {
+      notice = "The message changed while Chord checked it for a secret, so it was not sent.";
+      return null;
+    }
+    const rest = link.draft.slice(draft.length);
+    if (result === "unknown") return { text: draft, rest };
+    sawSwapped(result.names);
+    return { text: result.text, rest };
+  }
+
   let mword = $derived.by(() => {
     if (root === null || !focused || composing || word !== null || dismissed === link.draft || shell !== null)
       return null;
@@ -657,6 +728,60 @@
     });
   }
 
+  /** Backspace right after a secret's placeholder, or Delete right before
+      it, takes all of it out, as does the word-wise key: it is one thing. */
+  function takeSecret(e: KeyboardEvent): boolean {
+    const back = e.key === "Backspace";
+    if ((!back && e.key !== "Delete") || e.isComposing || e.shiftKey || e.metaKey || e.ctrlKey) return false;
+    if (field === null || field.selectionStart !== field.selectionEnd) return false;
+    const at = field.selectionStart;
+    const span = placeholderSpans(link.draft).find((known) => (back ? known.end : known.start) === at);
+    if (span === undefined) return false;
+    e.preventDefault();
+    edit(span.start, span.end, "");
+    return true;
+  }
+
+  /** The selection as last kept out of a placeholder, and whether the
+      pointer rather than a key moved it last. */
+  let selected = { start: 0, end: 0 };
+  let selectedByPointer = false;
+
+  /** Keeps the field's caret and selection out of the inside of a secret's
+      placeholder, which is one thing however many letters it has. */
+  function keepWhole() {
+    if (field === null || composing || document.activeElement !== field) return;
+    const now = { start: field.selectionStart, end: field.selectionEnd };
+    const kept = keptWhole(field.value, selected, now, selectedByPointer);
+    selected = kept;
+    if (kept.start !== now.start || kept.end !== now.end)
+      field.setSelectionRange(kept.start, kept.end, field.selectionDirection);
+  }
+
+  $effect(() => {
+    const changed = () => keepWhole();
+    document.addEventListener("selectionchange", changed);
+    return () => document.removeEventListener("selectionchange", changed);
+  });
+
+  /** The message before a deletion the browser makes itself, so what it
+      cut of a placeholder goes too. */
+  let beforeCut: string | null = null;
+
+  function onbeforeinput(e: InputEvent) {
+    beforeCut = e.inputType.startsWith("delete") && field !== null ? field.value : null;
+  }
+
+  function oninput() {
+    const before = beforeCut;
+    beforeCut = null;
+    if (before !== null && field !== null) {
+      const left = cutLeft(before, field.value);
+      if (left !== null) edit(left.start, left.end, "");
+    }
+    seen();
+  }
+
   /** Backspace right after a mention takes all of it out. */
   function takeOut(e: KeyboardEvent): boolean {
     if (e.key !== "Backspace" || e.isComposing || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return false;
@@ -673,7 +798,9 @@
       command: then the text is drawn behind it, the mentions or the
       command's `!` in the accent, and the field's own is clear. While an
       input method composes, the field draws. */
-  let drawn = $derived((spans.length > 0 || mword !== null || shell !== null) && !composing);
+  let drawn = $derived(
+    (spans.length > 0 || mword !== null || shell !== null || hasPlaceholder(link.draft)) && !composing,
+  );
   /** What the text behind the field draws in the accent: the picked
       mentions, and the `@` word being typed. */
   let accented = $derived(
@@ -689,6 +816,7 @@
   }
 
   function seen() {
+    keepWhole();
     if (field !== null) caret = field.selectionStart;
   }
 
@@ -896,10 +1024,48 @@
     if (digit !== null && link.draft.trim() !== digit) digit = null;
   });
 
-  /** Sends what is written, or holds it to send once the session can take
-      it, as while it starts again or goes back; says whether a message
-      goes. A command, such as compact, is no message. */
-  function submit(again = false): boolean {
+  /**
+   * Sends what is written, or holds it to send once the session can take
+   * it, as while it starts again or goes back; says whether a message
+   * goes. A command, such as compact, is no message. `after` hears
+   * whether one went once that is known.
+   *
+   * The core checks every message for a value the session holds before it
+   * goes, whatever the window knows the session holds, since that can be
+   * behind the core: a value never goes as it is, typed or pasted.
+   */
+  function submit(again = false, after?: (went: boolean) => void): boolean {
+    if (checking) return true;
+    if (ready && hasWords && !unlisted && checked !== link.draft) {
+      checking = true;
+      const slow = setTimeout(() => (checkingSlow = true), CHECKING_SAID_AFTER);
+      void checkDraft(link.draft).then((ok) => {
+        checking = false;
+        clearTimeout(slow);
+        checkingSlow = false;
+        if (ok === null) {
+          after?.(false);
+          return;
+        }
+        link.draft = ok.text;
+        checked = ok.text;
+        const went = sendWritten(again);
+        // What was written meanwhile stays: alone where the message went,
+        // after it where the message is still in the field.
+        if (ok.rest !== "") {
+          link.draft += ok.rest;
+          void tick().then(grow);
+        }
+        after?.(went);
+      });
+      return true;
+    }
+    const went = sendWritten(again);
+    after?.(went);
+    return went;
+  }
+
+  function sendWritten(again: boolean): boolean {
     const judged = again && heldJudged;
     heldJudged = false;
     if (!ready || !hasWords || unlisted) return false;
@@ -1013,7 +1179,9 @@
       // Sent as Enter sends it, to go now as soon as it waits. What sends
       // no message, such as a command, leaves nothing to go now.
       const now = onSendNow?.(true) ?? false;
-      if (!submit() && now) link.nowOnQueue = false;
+      submit(false, (went) => {
+        if (!went && now) link.nowOnQueue = false;
+      });
     } else onSendNow?.(false);
     return true;
   }
@@ -1030,8 +1198,10 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    selectedByPointer = false;
     if (menuKey(e)) return;
     if (takeOut(e)) return;
+    if (takeSecret(e)) return;
     if (nowKey(e)) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.isComposing) {
       e.preventDefault();
@@ -1105,9 +1275,18 @@
 
   function onpaste(e: ClipboardEvent) {
     const files = [...(e.clipboardData?.files ?? [])].filter((file) => IMAGES.includes(file.type));
-    if (files.length === 0) return;
+    if (files.length > 0) {
+      e.preventDefault();
+      void attach(files);
+      return;
+    }
+    // While the session holds secrets, text goes in only once checked, so
+    // a value it holds never stands in the field.
+    if (!holdsSecrets || field === null) return;
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (text === "") return;
     e.preventDefault();
-    void attach(files);
+    void pasteChecked(text, field.selectionStart, field.selectionEnd, link.draft);
   }
 
   /** Files from this machine that an agent on another cannot read: said
@@ -1841,7 +2020,12 @@
         >{#if shell !== null}<span class="bang" data-testid="composer-bang">!</span>{link.draft.slice(1)}{:else}{#each parts(link.draft, accented) as part, at (at)}{#if part.path !== undefined}<span
               class="mention"
               data-testid={part.path === "" ? "composer-typing" : "composer-mention"}>{part.text}</span
-            >{:else}{part.text}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
+            >{:else}{#each placeholderPieces(part.text) as piece, n (n)}{#if piece.secret !== undefined}<span
+                  class="secret"
+                  data-testid="composer-secret"
+                  ><span class="brace open">{"{{"}<Icon name="lock" size={11} /></span><span class="kind">secret:</span
+                  ><span class="name">{piece.secret}</span><span class="brace">{"}}"}</span></span
+                >{:else}{piece.text}{/if}{/each}{/if}{/each}{/if}{#if link.draft.endsWith("\n")}{"\u200b"}{/if}</div
       >
     {/if}
     <textarea
@@ -1856,8 +2040,10 @@
         composing = false;
         seen();
       }}
-      oninput={seen}
+      {onbeforeinput}
+      {oninput}
       onkeyup={seen}
+      onpointerdown={() => (selectedByPointer = true)}
       onpointerup={seen}
       onselect={seen}
       onfocus={() => {
@@ -1928,8 +2114,14 @@
           ? "Sends once the images are read."
           : `Sends once ${agent} is ready.`}
     </p>
+  {:else if checkingSlow}
+    <p class="hint" data-testid="composer-checking">Checking the message for secrets before it goes.</p>
   {:else if notice !== null}
     <p class="hint" data-testid="composer-notice"><Plain text={notice} /></p>
+  {:else if swapped !== null}
+    <p class="hint swapped" data-testid="composer-secret-swapped">
+      <Icon name="lock" size={11} /><span>{swappedWords(swapped, agent)}</span>
+    </p>
   {:else if link.compactAsked && running && !conversation.compacting}
     <p class="hint" data-testid="composer-compact">Compacts once {agent} is done with this turn.</p>
   {:else if nowHint !== null}
@@ -2357,6 +2549,57 @@
   }
 
   .mention {
+    color: var(--accent);
+  }
+
+  /* A secret's placeholder, drawn as a pill in the letters the field has,
+     so the caret stays where the text is: the lock over its opening
+     braces, which with the closing ones are not drawn. The pill's tint
+     ends with the name, leaving the closing braces bare. */
+  .backdrop .secret {
+    color: var(--accent);
+  }
+
+  .backdrop .open,
+  .backdrop .kind,
+  .backdrop .name {
+    background: var(--accent-soft);
+  }
+
+  .backdrop .open {
+    border-radius: 3px 0 0 3px;
+  }
+
+  .backdrop .name {
+    border-radius: 0 3px 3px 0;
+  }
+
+  .backdrop .brace {
+    position: relative;
+    color: transparent;
+  }
+
+  .backdrop .brace :global(svg) {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    color: var(--accent);
+  }
+
+  .backdrop .kind {
+    color: color-mix(in srgb, var(--accent) 72%, var(--ink-3));
+  }
+
+  .hint.swapped {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-3);
+  }
+
+  .hint.swapped :global(svg) {
+    flex: none;
     color: var(--accent);
   }
 

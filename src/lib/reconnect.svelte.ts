@@ -38,6 +38,7 @@ import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
 import { hostOf, machineName } from "$lib/remote.svelte";
+import { machineBack } from "$lib/secrets.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
 import { othersNamed, othersOn } from "$lib/computers.svelte";
 import { machines, restartingOn, stateOf, type MachineState } from "$lib/machines.svelte";
@@ -578,6 +579,7 @@ export function heardState(news: RemoteState) {
     or ends. What has no events to replay is read again either way. */
 function back(news: Extract<RemoteState, { state: "connected" }>) {
   const host = news.host;
+  machineBack(host);
   const on = (path: string) => hostOf(path) === host;
   const restarted = restartedBy(host);
   const why: Away = restarted === undefined ? { why: "away" } : { why: "update" };

@@ -1636,6 +1636,30 @@ export interface SettingsRequest {
   conductor?: string;
 }
 
+/** An agent's ask for a secret, which only the user can answer: the name
+    it is held under, the agent's reason, and the session it is for. A
+    name the session already holds is answered by the core and never
+    reaches the window. */
+export interface SecretRequest {
+  /** What the answer is named after, unique to this ask. */
+  id: string;
+  /** An environment variable's name, such as `DB_PASSWORD`. */
+  name: string;
+  /** Why the agent asks, in its words, one line. */
+  why: string;
+  /** Where the asking agent runs, `ssh://host/...` on another machine. */
+  cwd: string;
+  /** The token of the session the secret is for. */
+  session: string;
+}
+
+/** The names a session holds secrets under, sorted, after a give, a
+    forget, or the session's secrets being dropped. Never a value. */
+export interface SecretsChanged {
+  session: string;
+  names: string[];
+}
+
 /** A plugin as its manifest declares it, plus what is on and running. */
 export interface PluginInfo {
   name: string;
@@ -4285,6 +4309,26 @@ export interface Core {
     content: string | null,
     error: string | null,
   ): Promise<void>;
+  /** An agent asked the user for a secret. */
+  onSecretRequest(handler: (request: SecretRequest) => void): Promise<() => void>;
+  /** An ask for a secret ended without the user's answer: it timed out,
+      its name was forgotten, or its session ended. */
+  onSecretCancel(handler: (request: { id: string }) => void): Promise<() => void>;
+  /** The names a session holds secrets under changed. */
+  onSecretsChanged(handler: (change: SecretsChanged) => void): Promise<() => void>;
+  /** The user's answer to an ask for a secret: the value, which the core
+      holds in memory for the ask's session, or null for "Don't give it".
+      The directory the ask came from says which machine holds it. */
+  secretGive(id: string, cwd: string, value: string | null): Promise<void>;
+  /** Drops a secret a session holds. Forgetting a name not held is no
+      error. */
+  secretForget(cwd: string, session: string, name: string): Promise<void>;
+  /** The names every session on the machine `cwd` routes to holds
+      secrets under, by session token. */
+  secretNames(cwd: string): Promise<Record<string, string[]>>;
+  /** The text with every value the session holds replaced by
+      `{{secret:NAME}}`, and the names replaced. */
+  secretSwap(cwd: string, session: string, text: string): Promise<{ text: string; names: string[] }>;
   /** Makes a worktree of the project, and answers with its absolute path. */
   worktreeAdd(
     project: string,
@@ -5170,6 +5214,20 @@ const tauriCore: Core = {
   },
   settingsAnswer: (id, cwd, content, error) =>
     invoke<void>("settings_answer", { id, cwd, content, error }),
+  async onSecretRequest(handler) {
+    return listen<SecretRequest>("secret_request", (event) => handler(event.payload));
+  },
+  async onSecretCancel(handler) {
+    return listen<{ id: string }>("secret_cancel", (event) => handler(event.payload));
+  },
+  async onSecretsChanged(handler) {
+    return listen<SecretsChanged>("secrets_changed", (event) => handler(event.payload));
+  },
+  secretGive: (id, cwd, value) => invoke<void>("secret_give", { id, cwd, value }),
+  secretForget: (cwd, session, name) => invoke<void>("secret_forget", { cwd, session, name }),
+  secretNames: (cwd) => invoke<Record<string, string[]>>("secret_names", { cwd }),
+  secretSwap: (cwd, session, text) =>
+    invoke<{ text: string; names: string[] }>("secret_swap", { cwd, session, text }),
   worktreeAdd: (project, name, accounts) =>
     invoke<string>("worktree_add", { project, name, accounts }),
   orchestratorDir: () => invoke<string>("orchestrator_dir"),
@@ -5816,6 +5874,25 @@ const detachedCore: Core = {
     return () => {};
   },
   async settingsAnswer() {},
+  async onSecretRequest() {
+    return () => {};
+  },
+  async onSecretCancel() {
+    return () => {};
+  },
+  async onSecretsChanged() {
+    return () => {};
+  },
+  async secretGive() {
+    throw new Error("no core");
+  },
+  async secretForget() {},
+  async secretNames() {
+    return {};
+  },
+  async secretSwap(_cwd, _session, text) {
+    return { text, names: [] };
+  },
   async worktreeAdd() {
     throw new Error("no core");
   },
