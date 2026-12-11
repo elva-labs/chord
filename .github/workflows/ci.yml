@@ -142,7 +142,8 @@ jobs:
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Windows builds and tests the workspace in about half an hour.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
