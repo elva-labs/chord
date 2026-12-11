@@ -746,6 +746,9 @@ struct Slot {
     /// Runs whose claim of the home could not be read, by token, with
     /// what they laid and placed, as the state folder holds them.
     waits: continuing::Waits,
+    /// What placing each session's conversation here costs, by token, as
+    /// read once its conversation came.
+    costs: continuing::Costs,
     /// This machine's sessions that went on elsewhere, as acted on.
     moves: afterwards::Moves,
 }

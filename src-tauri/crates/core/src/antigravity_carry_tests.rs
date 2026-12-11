@@ -183,6 +183,7 @@ fn target(folder: &Path) -> Target {
         folder: folder.to_path_buf(),
         home: folder.parent().unwrap().to_path_buf(),
         platform: Platform::current(),
+        agreed: Vec::new(),
     }
 }
 
