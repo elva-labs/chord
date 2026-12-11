@@ -1876,34 +1876,29 @@ fn secret_exchange(
     (&conn)
         .write_all(&line)
         .map_err(|e| format!("could not reach Chord's secrets: {e}"))?;
-    let reader = conn
-        .try_clone()
-        .map_err(|e| format!("could not reach Chord's secrets: {e}"))?;
-    let (heard, answered) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let read = std::io::BufReader::new(&reader).read_until(b'\n', &mut text);
-        let answer = read
-            .ok()
-            .filter(|n| *n > 0)
-            .and_then(|_| serde_json::from_slice::<Answer>(&text).ok());
-        let _ = heard.send(answer);
-    });
     let until = Instant::now() + patience;
+    let mut text = Vec::new();
+    let mut chunk = [0u8; 4096];
     loop {
-        match answered.recv_timeout(POLL) {
-            Ok(Some(answer)) => return Ok(Some(answer)),
-            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("Chord ended the secret call without an answer.".to_string())
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if Instant::now() >= until || cancelled.load(Ordering::SeqCst) {
-                    let _ = (&conn).write_all(crate::secret_channel::CANCEL);
-                    #[cfg(unix)]
-                    let _ = conn.shutdown(std::net::Shutdown::Both);
-                    return Ok(None);
+        match crate::secret_channel::hear(&conn, &mut chunk, POLL) {
+            crate::secret_channel::Heard::Bytes(n) => {
+                text.extend_from_slice(&chunk[..n]);
+                if let Some(end) = text.iter().position(|b| *b == b'\n') {
+                    return serde_json::from_slice::<Answer>(&text[..end])
+                        .map(Some)
+                        .map_err(|_| "Chord ended the secret call without an answer.".to_string());
                 }
             }
+            crate::secret_channel::Heard::Closed => {
+                return Err("Chord ended the secret call without an answer.".to_string())
+            }
+            crate::secret_channel::Heard::Nothing => {}
+        }
+        if Instant::now() >= until || cancelled.load(Ordering::SeqCst) {
+            let _ = (&conn).write_all(crate::secret_channel::CANCEL);
+            #[cfg(unix)]
+            let _ = conn.shutdown(std::net::Shutdown::Both);
+            return Ok(None);
         }
     }
 }
@@ -3638,6 +3633,11 @@ mod tests {
         (secrets, recorder)
     }
 
+    /// How long a test of a secret call may take before it fails.
+    fn secret_bounded<T: Send + 'static>(test: impl FnOnce() -> T + Send + 'static) -> T {
+        crate::secret_channel::within(Duration::from_secs(90), test)
+    }
+
     /// The first event `name` the recorder heard, once it is there.
     fn heard(recorder: &crate::events::testing::Recorder, name: &str) -> Value {
         for _ in 0..1000 {
@@ -3680,179 +3680,190 @@ mod tests {
 
     #[test]
     fn a_secret_ask_goes_over_the_channel_and_answers_what_the_core_said() {
-        let home = home("secret-ask");
-        let (secrets, recorder) = secrets_serving(&home, "s-1");
-        let user = {
-            let secrets = Arc::clone(&secrets);
-            let recorder = Arc::clone(&recorder);
-            std::thread::spawn(move || {
-                let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
-                secrets
-                    .give(
-                        asked["id"].as_str().unwrap(),
-                        Some(zeroize::Zeroizing::new("hunter22".into())),
-                    )
-                    .unwrap();
-                asked
-            })
-        };
-        let answer = secret_call(
-            &home,
-            Some("s-1"),
-            "secret_ask",
-            json!({ "name": "DB_PASSWORD", "why": "To run the migration" }),
-        );
-        assert_eq!(said(&answer), crate::secrets::given("DB_PASSWORD"));
-        assert!(answer["result"]["isError"].is_null());
-        let asked = user.join().unwrap();
-        assert_eq!(asked["name"], "DB_PASSWORD");
-        assert_eq!(asked["why"], "To run the migration");
-        assert_eq!(asked["session"], "s-1");
-        assert!(!show::requests_path(&home).exists(), "nothing in the log");
+        secret_bounded(move || {
+            let home = home("secret-ask");
+            let (secrets, recorder) = secrets_serving(&home, "s-1");
+            let user = {
+                let secrets = Arc::clone(&secrets);
+                let recorder = Arc::clone(&recorder);
+                std::thread::spawn(move || {
+                    let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
+                    secrets
+                        .give(
+                            asked["id"].as_str().unwrap(),
+                            Some(zeroize::Zeroizing::new("hunter22".into())),
+                        )
+                        .unwrap();
+                    asked
+                })
+            };
+            let answer = secret_call(
+                &home,
+                Some("s-1"),
+                "secret_ask",
+                json!({ "name": "DB_PASSWORD", "why": "To run the migration" }),
+            );
+            assert_eq!(said(&answer), crate::secrets::given("DB_PASSWORD"));
+            assert!(answer["result"]["isError"].is_null());
+            let asked = user.join().unwrap();
+            assert_eq!(asked["name"], "DB_PASSWORD");
+            assert_eq!(asked["why"], "To run the migration");
+            assert_eq!(asked["session"], "s-1");
+            assert!(!show::requests_path(&home).exists(), "nothing in the log");
+        });
     }
 
     #[test]
     fn a_secret_ask_needs_a_core_that_started_the_agent_a_name_and_one_line_of_why() {
-        let home = home("secret-ask-refused");
-        for (session, arguments, says) in [
-            (
-                Some("s-1"),
-                json!({ "name": "DB_PASSWORD", "why": "x" }),
-                crate::secrets::NO_SESSION,
-            ),
-            (
-                Some("s-1"),
-                json!({ "name": "db_password", "why": "x" }),
-                "environment variable",
-            ),
-            (
-                Some("s-1"),
-                json!({ "name": "DB_PASSWORD", "why": "two\nlines" }),
-                "one line",
-            ),
-            (
-                Some("s-1"),
-                json!({ "name": "DB_PASSWORD", "why": "x".repeat(201) }),
-                "one line",
-            ),
-        ] {
-            let answer = secret_call(&home, session, "secret_ask", arguments);
-            assert_eq!(answer["result"]["isError"], true);
-            assert!(said(&answer).contains(says), "{answer}");
-        }
-        let answer = secret_call(
-            &home,
-            None,
-            "secret_run",
-            json!({ "command": "true", "env": ["A_B"] }),
-        );
-        assert_eq!(said(&answer), crate::secrets::NO_SESSION);
-        assert!(!show::requests_path(&home).exists());
+        secret_bounded(move || {
+            let home = home("secret-ask-refused");
+            for (session, arguments, says) in [
+                (
+                    Some("s-1"),
+                    json!({ "name": "DB_PASSWORD", "why": "x" }),
+                    crate::secrets::NO_SESSION,
+                ),
+                (
+                    Some("s-1"),
+                    json!({ "name": "db_password", "why": "x" }),
+                    "environment variable",
+                ),
+                (
+                    Some("s-1"),
+                    json!({ "name": "DB_PASSWORD", "why": "two\nlines" }),
+                    "one line",
+                ),
+                (
+                    Some("s-1"),
+                    json!({ "name": "DB_PASSWORD", "why": "x".repeat(201) }),
+                    "one line",
+                ),
+            ] {
+                let answer = secret_call(&home, session, "secret_ask", arguments);
+                assert_eq!(answer["result"]["isError"], true);
+                assert!(said(&answer).contains(says), "{answer}");
+            }
+            let answer = secret_call(
+                &home,
+                None,
+                "secret_run",
+                json!({ "command": "true", "env": ["A_B"] }),
+            );
+            assert_eq!(said(&answer), crate::secrets::NO_SESSION);
+            assert!(!show::requests_path(&home).exists());
+        });
     }
 
     #[test]
     fn a_secret_call_from_outside_the_session_s_harness_is_refused() {
-        let home = home("secret-outsider");
-        let (secrets, _) = secrets_serving(&home, "s-1");
-        // A session whose harness is another process: this one is not under
-        // it, whatever session it names.
-        let mut other = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
-            .args(if cfg!(windows) {
-                &["-n", "30", "127.0.0.1"][..]
-            } else {
-                &["30"][..]
-            })
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let elsewhere = other.id();
-        secrets.set_harness(Arc::new(move |_| Some(elsewhere)));
-        for session in [Some("s-1"), None] {
+        secret_bounded(move || {
+            let home = home("secret-outsider");
+            let (secrets, _) = secrets_serving(&home, "s-1");
+            // A session whose harness is another process: this one is not under
+            // it, whatever session it names.
+            let mut other =
+                std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+                    .args(if cfg!(windows) {
+                        &["-n", "30", "127.0.0.1"][..]
+                    } else {
+                        &["30"][..]
+                    })
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+            let elsewhere = other.id();
+            secrets.set_harness(Arc::new(move |_| Some(elsewhere)));
+            for session in [Some("s-1"), None] {
+                let answer = secret_call(
+                    &home,
+                    session,
+                    "secret_run",
+                    json!({ "command": "true", "env": ["A_B"] }),
+                );
+                assert_eq!(said(&answer), crate::secrets::NO_SESSION, "{session:?}");
+            }
+            let _ = other.kill();
+            let _ = other.wait();
+            // Under the harness, a call that names another session than the one
+            // it runs is refused as well.
+            let own = std::process::id();
+            secrets.set_harness(Arc::new(move |_| Some(own)));
             let answer = secret_call(
                 &home,
-                session,
-                "secret_run",
-                json!({ "command": "true", "env": ["A_B"] }),
+                Some("s-2"),
+                "secret_ask",
+                json!({ "name": "DB_PASSWORD", "why": "x" }),
             );
-            assert_eq!(said(&answer), crate::secrets::NO_SESSION, "{session:?}");
-        }
-        let _ = other.kill();
-        let _ = other.wait();
-        // Under the harness, a call that names another session than the one
-        // it runs is refused as well.
-        let own = std::process::id();
-        secrets.set_harness(Arc::new(move |_| Some(own)));
-        let answer = secret_call(
-            &home,
-            Some("s-2"),
-            "secret_ask",
-            json!({ "name": "DB_PASSWORD", "why": "x" }),
-        );
-        assert_eq!(said(&answer), crate::secrets::NO_SESSION);
+            assert_eq!(said(&answer), crate::secrets::NO_SESSION);
+        });
     }
 
     #[test]
     fn a_secret_ask_left_unanswered_times_out_at_the_core_and_its_card_closes() {
-        let home = home("secret-ask-timeout");
-        let (secrets, recorder) = secrets_serving(&home, "s-1");
-        let waits = Waits {
-            watching: Duration::from_secs(1),
-            ..Waits::default()
-        };
-        let started = Instant::now();
-        let answer = test_handle_with(&home, Path::new("/p"), Some("s-1"), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret_ask","arguments":{"name":"DB_PASSWORD","why":"x"}}}"#, waits).unwrap();
-        assert_eq!(said(&answer), crate::secrets::timed_out("DB_PASSWORD"));
-        assert!(answer["result"]["isError"].is_null());
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
-        assert_eq!(
-            heard(&recorder, crate::secrets::SECRET_CANCEL)["id"],
-            asked["id"]
-        );
-        // A give that comes after the agent was told is refused and kept
-        // nowhere.
-        assert_eq!(
-            secrets.give(
-                asked["id"].as_str().unwrap(),
-                Some(zeroize::Zeroizing::new("hunter22".into()))
-            ),
-            Err(crate::secrets::ENDED.to_string())
-        );
-        assert!(secrets.names().is_empty());
+        secret_bounded(move || {
+            let home = home("secret-ask-timeout");
+            let (secrets, recorder) = secrets_serving(&home, "s-1");
+            let waits = Waits {
+                watching: Duration::from_secs(1),
+                ..Waits::default()
+            };
+            let started = Instant::now();
+            let answer = test_handle_with(&home, Path::new("/p"), Some("s-1"), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secret_ask","arguments":{"name":"DB_PASSWORD","why":"x"}}}"#, waits).unwrap();
+            assert_eq!(said(&answer), crate::secrets::timed_out("DB_PASSWORD"));
+            assert!(answer["result"]["isError"].is_null());
+            assert!(started.elapsed() < Duration::from_secs(10));
+            let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
+            assert_eq!(
+                heard(&recorder, crate::secrets::SECRET_CANCEL)["id"],
+                asked["id"]
+            );
+            // A give that comes after the agent was told is refused and kept
+            // nowhere.
+            assert_eq!(
+                secrets.give(
+                    asked["id"].as_str().unwrap(),
+                    Some(zeroize::Zeroizing::new("hunter22".into()))
+                ),
+                Err(crate::secrets::ENDED.to_string())
+            );
+            assert!(secrets.names().is_empty());
+        });
     }
 
     #[test]
     fn a_secret_ask_the_agent_cancels_closes_its_card() {
-        let home = home("secret-ask-cancel");
-        let (secrets, recorder) = secrets_serving(&home, "s-1");
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let asking = {
-            let (home, cancelled) = (home.to_path_buf(), Arc::clone(&cancelled));
-            std::thread::spawn(move || {
-                secret_ask_call(
-                    &home,
-                    Path::new("/p"),
-                    Some("s-1"),
-                    &json!({ "name": "DB_PASSWORD", "why": "x" }),
-                    Waits::default(),
-                    &cancelled,
-                )
-            })
-        };
-        let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
-        cancelled.store(true, Ordering::SeqCst);
-        assert_eq!(
-            asking.join().unwrap(),
-            Err("the secret_ask call was cancelled".to_string())
-        );
-        assert_eq!(
-            heard(&recorder, crate::secrets::SECRET_CANCEL)["id"],
-            asked["id"]
-        );
-        assert_eq!(
-            secrets.give(asked["id"].as_str().unwrap(), None),
-            Err(crate::secrets::ENDED.to_string())
-        );
+        secret_bounded(move || {
+            let home = home("secret-ask-cancel");
+            let (secrets, recorder) = secrets_serving(&home, "s-1");
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let asking = {
+                let (home, cancelled) = (home.to_path_buf(), Arc::clone(&cancelled));
+                std::thread::spawn(move || {
+                    secret_ask_call(
+                        &home,
+                        Path::new("/p"),
+                        Some("s-1"),
+                        &json!({ "name": "DB_PASSWORD", "why": "x" }),
+                        Waits::default(),
+                        &cancelled,
+                    )
+                })
+            };
+            let asked = heard(&recorder, crate::secrets::SECRET_REQUEST);
+            cancelled.store(true, Ordering::SeqCst);
+            assert_eq!(
+                asking.join().unwrap(),
+                Err("the secret_ask call was cancelled".to_string())
+            );
+            assert_eq!(
+                heard(&recorder, crate::secrets::SECRET_CANCEL)["id"],
+                asked["id"]
+            );
+            assert_eq!(
+                secrets.give(asked["id"].as_str().unwrap(), None),
+                Err(crate::secrets::ENDED.to_string())
+            );
+        });
     }
 
     /// Has `secrets` hold `value` as `name` for `session`, as a give does.
@@ -3876,71 +3887,75 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_secret_run_answers_the_hidden_output_and_the_harness_never_has_the_value() {
-        let home = home("secret-run");
-        let (secrets, _) = secrets_serving(&home, "s-1");
-        hold(&secrets, "s-1", "DB_PASSWORD", "c4n4ry-run-value");
-        let answer = secret_run_call(
-            &home,
-            &home,
-            Some("s-1"),
-            &json!({ "command": "printf '%s\\n' \"$DB_PASSWORD\"", "env": ["DB_PASSWORD"], "timeout": 5 }),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(
-            answer["content"][0]["text"],
-            "[DB_PASSWORD]\nexit 0\nChord hid DB_PASSWORD in the output 1 time."
-        );
-        // This process stands for the harness: neither it nor a command it
-        // starts afterwards has the variable.
-        assert!(std::env::var("DB_PASSWORD").is_err());
-        let env = std::process::Command::new("env").output().unwrap();
-        let env = String::from_utf8_lossy(&env.stdout);
-        assert!(!env.contains("DB_PASSWORD"), "{env}");
-        assert!(!env.contains("c4n4ry"), "{env}");
+        secret_bounded(move || {
+            let home = home("secret-run");
+            let (secrets, _) = secrets_serving(&home, "s-1");
+            hold(&secrets, "s-1", "DB_PASSWORD", "c4n4ry-run-value");
+            let answer = secret_run_call(
+                &home,
+                &home,
+                Some("s-1"),
+                &json!({ "command": "printf '%s\\n' \"$DB_PASSWORD\"", "env": ["DB_PASSWORD"], "timeout": 5 }),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(
+                answer["content"][0]["text"],
+                "[DB_PASSWORD]\nexit 0\nChord hid DB_PASSWORD in the output 1 time."
+            );
+            // This process stands for the harness: neither it nor a command it
+            // starts afterwards has the variable.
+            assert!(std::env::var("DB_PASSWORD").is_err());
+            let env = std::process::Command::new("env").output().unwrap();
+            let env = String::from_utf8_lossy(&env.stdout);
+            assert!(!env.contains("DB_PASSWORD"), "{env}");
+            assert!(!env.contains("c4n4ry"), "{env}");
 
-        let answer = secret_call(
-            &home,
-            Some("s-1"),
-            "secret_run",
-            json!({ "command": "true", "stdin": "API_TOKEN" }),
-        );
-        assert_eq!(answer["result"]["isError"], true);
-        assert_eq!(said(&answer), crate::secrets::not_held("API_TOKEN"));
+            let answer = secret_call(
+                &home,
+                Some("s-1"),
+                "secret_run",
+                json!({ "command": "true", "stdin": "API_TOKEN" }),
+            );
+            assert_eq!(answer["result"]["isError"], true);
+            assert_eq!(said(&answer), crate::secrets::not_held("API_TOKEN"));
+        });
     }
 
     #[cfg(unix)]
     #[test]
     fn a_secret_run_the_agent_cancels_is_stopped() {
-        let home = home("secret-run-cancel");
-        let (secrets, _) = secrets_serving(&home, "s-1");
-        hold(&secrets, "s-1", "DB_PASSWORD", "c4n4ry-run-value");
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let started = Instant::now();
-        let running = {
-            let (home, cancelled) = (home.to_path_buf(), Arc::clone(&cancelled));
-            std::thread::spawn(move || {
-                secret_run_call(
-                    &home,
-                    Path::new("/tmp"),
-                    Some("s-1"),
-                    &json!({ "command": "sleep 30", "env": ["DB_PASSWORD"] }),
-                    &cancelled,
-                )
-            })
-        };
-        std::thread::sleep(Duration::from_millis(500));
-        cancelled.store(true, Ordering::SeqCst);
-        assert_eq!(
-            running.join().unwrap(),
-            Err("the secret_run call was cancelled".to_string())
-        );
-        let until = Instant::now() + Duration::from_secs(10);
-        while secrets.running() > 0 {
-            assert!(Instant::now() < until, "the command was not stopped");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(started.elapsed() < Duration::from_secs(10));
+        secret_bounded(move || {
+            let home = home("secret-run-cancel");
+            let (secrets, _) = secrets_serving(&home, "s-1");
+            hold(&secrets, "s-1", "DB_PASSWORD", "c4n4ry-run-value");
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let started = Instant::now();
+            let running = {
+                let (home, cancelled) = (home.to_path_buf(), Arc::clone(&cancelled));
+                std::thread::spawn(move || {
+                    secret_run_call(
+                        &home,
+                        Path::new("/tmp"),
+                        Some("s-1"),
+                        &json!({ "command": "sleep 30", "env": ["DB_PASSWORD"] }),
+                        &cancelled,
+                    )
+                })
+            };
+            std::thread::sleep(Duration::from_millis(500));
+            cancelled.store(true, Ordering::SeqCst);
+            assert_eq!(
+                running.join().unwrap(),
+                Err("the secret_run call was cancelled".to_string())
+            );
+            let until = Instant::now() + Duration::from_secs(10);
+            while secrets.running() > 0 {
+                assert!(Instant::now() < until, "the command was not stopped");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+        });
     }
 
     #[test]

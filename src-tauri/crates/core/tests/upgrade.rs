@@ -3,6 +3,8 @@
 //! run over it as a process, with nothing of the environment it runs in but
 //! the home, so nothing outside the scratch folder can be reached.
 #![cfg(unix)]
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

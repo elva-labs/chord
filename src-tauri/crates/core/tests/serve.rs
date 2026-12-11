@@ -2,6 +2,8 @@
 //! With no hello asking for the daemon, `serve` runs the core in its own
 //! process and ends with its stdin; the daemon that outlives it has its own
 //! tests.
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;

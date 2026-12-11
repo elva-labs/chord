@@ -2,9 +2,10 @@ name: CI
 
 # Every push and pull request runs the frontend and the real app on Linux,
 # the core on Linux and macOS (and on Windows outside pull requests), and
-# builds the remote daemon against musl. The real app's Windows job takes far longer, so it runs when the
-# release workflow calls this one before it builds, where a failure blocks
-# the release, or on request from the Actions tab. Pull requests merge
+# builds the remote daemon against musl. The real app's Windows job takes
+# far longer, so it runs when the release workflow calls this one before it
+# builds, where a failure blocks the release, or on request from the
+# Actions tab. Pull requests merge
 # through the merge queue, which runs this on each group before it lands on
 # main; "CI passed" is the one check the queue requires.
 on:
