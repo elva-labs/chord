@@ -1171,7 +1171,8 @@ pub struct Origin {
     pub platform: Platform,
 }
 
-/// Where a carried conversation is being placed on this machine.
+/// Where a carried conversation is being placed on this machine, and what
+/// the user agreed it may cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     /// The project root on this machine.
@@ -1183,6 +1184,10 @@ pub struct Target {
     pub home: PathBuf,
     /// The operating system of this machine (normally [`Platform::current`]).
     pub platform: Platform,
+    /// The costs [`Carry::placing_costs`] warned of that the user went on
+    /// past, in its words. [`Carry::place`] does nothing it warns of that is
+    /// not among them.
+    pub agreed: Vec<String>,
 }
 
 /// Shared path rewriter a harness may call inside [`Carry::place`].
@@ -1569,6 +1574,20 @@ pub trait Carry: Send + Sync {
     /// `ctx.account_dir`.
     fn take_out(&self, ctx: &CarryCtx, conversation: &Conversation) -> Result<TakenOut, Error>;
 
+    /// Reports what placing `carried` under `ctx.account_dir` would cost
+    /// beyond what [`Self::place`] promises, read once the carried files are
+    /// here and before anything is changed.
+    ///
+    /// Read-only, and runs no hooks. [`CanPlace::Warn`] names in plain words
+    /// what the user loses here by placing it; the caller shows that before
+    /// going on, and [`Self::place`] may then do what it warned of once
+    /// [`Target::agreed`] holds the warning.
+    /// [`CanPlace::No`] says why it cannot be placed here.
+    fn placing_costs(&self, ctx: &CarryCtx, carried: &Carried) -> CanPlace {
+        let _ = (ctx, carried);
+        CanPlace::Yes
+    }
+
     /// Writes a carried conversation into this harness's folders under
     /// `ctx.account_dir` for `to`, rewrites known path fields from `from` to
     /// `to` (typically through [`PathMap`]), makes the harness able to find
@@ -1832,6 +1851,7 @@ mod tests {
             folder: PathBuf::from("/home/alex/dev/chord"),
             home: PathBuf::from("/home/alex"),
             platform: Platform::Linux,
+            agreed: Vec::new(),
         };
         let map = PathMap::new(&origin, &target);
 
@@ -1880,6 +1900,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord/.claude/worktrees/storage-meter"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
 
@@ -1903,6 +1924,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
         assert_eq!(relative.rewrite_path("relative/chord/a.rs"), None);
@@ -1922,6 +1944,7 @@ mod tests {
                 folder: PathBuf::from(r"\\?\C:\Users\alex\code\chord"),
                 home: PathBuf::from(r"C:\Users\alex"),
                 platform: Platform::Windows,
+                agreed: Vec::new(),
             },
         );
         // Verbatim `\\?\` on Target is stripped rather than leaked into transcripts.
@@ -1944,6 +1967,7 @@ mod tests {
                 folder: PathBuf::from("/Users/sam/code/chord"),
                 home: PathBuf::from("/Users/sam"),
                 platform: Platform::Macos,
+                agreed: Vec::new(),
             },
         );
         // Matches verbatim prefix, forward slashes, and Unicode case folding.
@@ -1976,6 +2000,7 @@ mod tests {
                 folder: PathBuf::from("/home/alex/chord"),
                 home: PathBuf::from("/home/alex"),
                 platform: Platform::Linux,
+                agreed: Vec::new(),
             },
         );
         let mut record = json!({
