@@ -1065,11 +1065,18 @@
     return { entries, tail };
   }
 
-  /** Whether an entry is a session the user moved into Earlier. A row
-      with no activity known stays there: the time it is placed by is only
-      when the row was made. */
+  /** Whether an entry is a session the user moved into Earlier and that
+      stands there now. A row with no activity known stays there: the time
+      it is placed by is only when the row was made. While the session asks,
+      is unread, or a session it started asks or is unread, it stands out of
+      Earlier, and goes back once that is over unless it was active since
+      the move. */
   function movedAway(entry: Entry): boolean {
-    return entry.kind === "session" && inEarlier(entry.session, knownActive(entry.session) ?? 0);
+    if (entry.kind !== "session") return false;
+    const { session } = entry;
+    if (!inEarlier(session, knownActive(session) ?? 0)) return false;
+    const wants = (one: Session) => one.needs !== null || one.unread;
+    return !wants(session) && !childrenOf(session).some(wants);
   }
 
   /** Whether a session row's × moves it into Earlier: a row under its

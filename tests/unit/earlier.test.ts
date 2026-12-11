@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   MOST_KEPT,
   earlier,
+  earlierIdChanged,
+  earlierRowGone,
   inEarlier,
   loadEarlier,
   moveToEarlier,
@@ -72,5 +74,42 @@ describe("a session moved into Earlier by hand", () => {
     for (let i = 0; i < MOST_KEPT + 3; i++) moveToEarlier({ key: `k${i}`, id: `sid-${i}` }, i);
     expect(earlier.ids).toHaveLength(MOST_KEPT);
     expect(earlier.ids[0][0]).toBe("sid-3");
+  });
+
+  it("follows the row to a new id, and lets the old one go", () => {
+    moveToEarlier(row, 200);
+    earlierIdChanged("k1", "sid-1", "sid-9");
+    expect(earlier.ids).toEqual([["sid-9", 200]]);
+    expect(inEarlier({ key: "k1", id: "sid-9" }, 100)).toBe(true);
+    expect(inEarlier(row, 100)).toBe(false);
+    // Kept across a restart under the new id.
+    resetEarlier();
+    loadEarlier();
+    expect(inEarlier({ key: "k1", id: "sid-9" }, 100)).toBe(true);
+  });
+
+  it("moves a row's move held by key to its id, and back to the key when the id goes", () => {
+    moveToEarlier({ key: "k5", id: null }, 300);
+    earlierIdChanged("k5", null, "sid-5");
+    expect(earlier.rows).toEqual({});
+    expect(earlier.ids).toEqual([["sid-5", 300]]);
+    earlierIdChanged("k5", "sid-5", null);
+    expect(earlier.ids).toEqual([]);
+    expect(earlier.rows).toEqual({ k5: 300 });
+    earlierRowGone("k5");
+    expect(earlier.rows).toEqual({});
+  });
+
+  it("leaves a row that was never moved alone when its id changes", () => {
+    earlierIdChanged("k7", null, "sid-7");
+    earlierIdChanged("k7", "sid-7", "sid-8");
+    expect(earlier.ids).toEqual([]);
+    expect(earlier.rows).toEqual({});
+  });
+
+  it("takes up another window's moves as they are written", () => {
+    localStorage.setItem("chord.earlierSessions", JSON.stringify([["sid-2", 400]]));
+    window.dispatchEvent(new StorageEvent("storage", { key: "chord.earlierSessions" }));
+    expect(inEarlier({ key: "k2", id: "sid-2" }, 100)).toBe(true);
   });
 });

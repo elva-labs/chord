@@ -17,6 +17,7 @@ import { register, resetScreens } from "$lib/screens";
 import { bodyFor } from "$lib/notify.svelte";
 import { going, lineageOf, resetGoingOn } from "$lib/goingOn.svelte";
 import { keepRun, ranOn } from "$lib/sessionModels";
+import { earlier, inEarlier, moveToEarlier, resetEarlier } from "$lib/earlier.svelte";
 import {
   activeSession,
   adoptPastSessions,
@@ -78,6 +79,7 @@ import {
   defaultAgent,
   ended,
   identified,
+  leaveRun,
   failed,
   forProject,
   isLive,
@@ -4121,5 +4123,51 @@ describe("a harness the window knows by its description alone", () => {
     exact("nobody-id", "prompt");
     exact("nobody-id", "stop");
     expect(statusLabel(one)).toBe("idle");
+  });
+});
+
+describe("a row moved into Earlier keeps its move as its id changes", () => {
+  beforeEach(() => {
+    reset();
+    resetEarlier();
+    localStorage.clear();
+  });
+
+  it("moved before it has an id, stays moved once the id arrives", () => {
+    const row = create("/p", null, "claude-code");
+    moveToEarlier(row, 1000);
+    started(row.key, "pty-1", "sid-1");
+    expect(inEarlier({ key: row.key, id: "sid-1" }, 500)).toBe(true);
+    expect(earlier.rows[row.key]).toBeUndefined();
+    expect(earlier.ids).toEqual([["sid-1", 1000]]);
+  });
+
+  it("moved before an agent that mints its id writes it down, stays moved", () => {
+    const row = create("/p", null, "claude-code");
+    started(row.key, "pty-1", null);
+    moveToEarlier(row, 1000);
+    identified("pty-1", "minted", null);
+    expect(inEarlier({ key: row.key, id: "minted" }, 500)).toBe(true);
+  });
+
+  it("starting again under no id holds the move by the row, and the next id takes it", () => {
+    const row = create("/p", "old", "claude-code");
+    moveToEarlier(row, 1000);
+    leaveRun(row);
+    expect(earlier.ids).toEqual([]);
+    expect(inEarlier({ key: row.key, id: null }, 500)).toBe(true);
+    started(row.key, "pty-1", "new");
+    expect(inEarlier({ key: row.key, id: "new" }, 500)).toBe(true);
+  });
+
+  it("closing a row lets go of a move held by its key, and keeps one under its id", () => {
+    const fresh = create("/p", null, "claude-code");
+    moveToEarlier(fresh, 1000);
+    close(fresh.key);
+    expect(earlier.rows[fresh.key]).toBeUndefined();
+    const kept = create("/p", "kept", "claude-code");
+    moveToEarlier(kept, 1000);
+    close(kept.key);
+    expect(inEarlier({ key: "another", id: "kept" }, 500)).toBe(true);
   });
 });

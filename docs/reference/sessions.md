@@ -298,9 +298,17 @@ came back unread with a line, as [after a restart](#after-a-restart)
 says. Those rows come after the running
 ones, and the project's past sessions after them. A row not active for more than 14 days folds away at once, unless it is unread, running or asking, or a session it started is. Once a project has more
 than three rows with nothing running, the first two stand and the rest fold
-away. A row moved there by its × folds away at once, running or not, and
+away.
+
+A row moved into Earlier by its × folds away at once, running or not, and
 stays there across a restart or a reload until the session is active again
-or is opened from the fold. A row that is unread never folds away, however old it is: it stands
+or is opened from the fold. It keeps its place there when the session takes
+another id, as when it goes on as a fresh conversation, goes back to an
+earlier message or resumes the whole conversation; a fork is a new row and
+starts in its own place. While the session asks, is unread, or a session it
+started asks or is unread, the row stands out of Earlier like any other
+that needs the user, and goes back once that is over unless the session
+was active since the move. Every window of the app sees the same moves. A row that is unread never folds away, however old it is: it stands
 and counts as one of the two until it is read, and with more than two
 unread, all of them stand. One quiet line at the end of the project's list counts what is out of
 sight, such as `Earlier · 8`, with a chevron like every other fold: the

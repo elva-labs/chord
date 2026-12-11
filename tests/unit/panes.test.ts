@@ -1458,6 +1458,52 @@ describe("SessionsPane", () => {
     expect(sessions.all.map((session) => session.key)).toContain(one.key);
   });
 
+  // A moved row that needs the user stands out of Earlier while it does,
+  // and goes back once that is over unless it was active since the move.
+  it("stands a moved row out of Earlier while it asks, is unread, or its started one asks", async () => {
+    workspace.open.push(repo("/repo", "repo"));
+    workspace.active = "/repo";
+    const one = create("/repo", null, "claude-code");
+    started(one.key, "pty-1", "session-1");
+    const two = create("/repo", null, "claude-code");
+    started(two.key, "pty-2", "session-2");
+    byKey(one.key)!.activeAt = Date.now() - 2000;
+    moveToEarlier(one, Date.now() - 1000);
+
+    render(SessionsPane);
+    const fold = () => screen.queryByTestId("earlier-fold");
+    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
+
+    byKey(one.key)!.needs = "permission";
+    await waitFor(() => expect(fold()).toBeNull());
+    expect(document.querySelector(`[data-row="session:${one.key}"]`)).not.toBeNull();
+    byKey(one.key)!.needs = null;
+    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
+
+    byKey(one.key)!.unread = true;
+    await waitFor(() => expect(fold()).toBeNull());
+    byKey(one.key)!.unread = false;
+    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
+
+    // A session it started that asks holds it out too.
+    const kid = create("/repo", null, "claude-code");
+    conductor.startedBy[kid.key] = one.token;
+    started(kid.key, "pty-3", "session-3");
+    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
+    byKey(kid.key)!.needs = "permission";
+    await waitFor(() => expect(fold()).toBeNull());
+    byKey(kid.key)!.needs = null;
+    await waitFor(() => expect(fold()).toHaveTextContent("Earlier · 1"));
+
+    // Answered, and so active since the move, it stays in its own place.
+    byKey(one.key)!.needs = "permission";
+    await waitFor(() => expect(fold()).toBeNull());
+    byKey(one.key)!.needs = null;
+    byKey(one.key)!.activeAt = Date.now();
+    await tick();
+    expect(fold()).toBeNull();
+  });
+
   // The row's menu stops a live session, which leaves it under the
   // project's own past; a past row's archive button files it with the
   // sessions to resume. Two steps, never both at once.

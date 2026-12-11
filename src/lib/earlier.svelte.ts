@@ -1,10 +1,12 @@
 /**
- * The sessions the user moved into Earlier by hand, kept by session id in
- * the window's storage with when each was moved, so the pane looks the same
- * after a restart or a reload. A session stays in Earlier until it is active
- * again after that moment, or until the user opens it. A session with no id
- * yet is held for the run only, by row key. Only the `MOST_KEPT` moved most
- * recently are kept.
+ * The sessions the user moved into Earlier by hand, kept by session id with
+ * when each was moved, in the app's local storage, which every window of
+ * the app shares, so the pane looks the same after a restart or a reload
+ * and in each window. A session stays in Earlier until it is active again
+ * after that moment, or until the user opens it. A session with no id yet
+ * is held by row key until its id arrives, and the move follows the row
+ * when it takes another id. Only the `MOST_KEPT` moved most recently are
+ * kept.
  */
 
 const KEY = "chord.earlierSessions";
@@ -77,6 +79,39 @@ export function takeFromEarlier(session: Row) {
   earlier.ids = earlier.ids.filter(([id]) => id !== session.id);
   save();
 }
+
+/** A row's id changed from `before` to `after`: a move held under the
+    old id, or by row key while it had none, goes on under the new one, or
+    by row key while the row has no id. */
+export function earlierIdChanged(key: string, before: string | null, after: string | null) {
+  if (before === after) return;
+  let at: number | undefined = earlier.rows[key];
+  if (key in earlier.rows) delete earlier.rows[key];
+  if (before !== null) {
+    const kept = earlier.ids.find(([id]) => id === before);
+    if (kept !== undefined) {
+      at = at === undefined ? kept[1] : Math.max(at, kept[1]);
+      earlier.ids = earlier.ids.filter(([id]) => id !== before);
+      save();
+    }
+  }
+  if (at === undefined) return;
+  if (after === null) earlier.rows[key] = at;
+  else moveToEarlier({ key, id: after }, at);
+}
+
+/** A row that closes lets go of a move held by its key. A move kept under
+    its id stays, for the session resumed later. */
+export function earlierRowGone(key: string) {
+  if (key in earlier.rows) delete earlier.rows[key];
+}
+
+// Another window's move reaches this one as it is made, so neither
+// writes over the other's from a stale copy.
+if (typeof window !== "undefined")
+  window.addEventListener("storage", (event) => {
+    if (event.key === KEY || event.key === null) loadEarlier();
+  });
 
 /** Test seam. */
 export function resetEarlier() {

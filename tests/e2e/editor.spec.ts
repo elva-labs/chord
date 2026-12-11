@@ -1685,11 +1685,16 @@ test.describe("the session question from the keyboard", () => {
 });
 
 /** Stops the session under the sessions pane's cursor from its menu, by
-    the keyboard: the menu key, then its last item. */
+    the keyboard: the menu key, the arrows down to Stop, then Enter. */
 async function stopFromMenu(page: Page) {
   await page.keyboard.press("Shift+F10");
-  await expect(page.getByTestId("session-menu-stop")).toBeVisible();
-  for (let step = 0; step < 12; step++) await page.keyboard.press("ArrowDown");
+  const stop = page.getByTestId("session-menu-stop");
+  await expect(stop).toBeVisible();
+  const items = page.locator("[data-testid='session-menu'] [role='menuitem']");
+  const at = await items.evaluateAll((all) => all.findIndex((one) => one.getAttribute("data-testid") === "session-menu-stop"));
+  expect(at).toBeGreaterThanOrEqual(0);
+  for (let step = 0; step < at; step++) await page.keyboard.press("ArrowDown");
+  await expect(stop).toHaveClass(/\bat\b/);
   await page.keyboard.press("Enter");
 }
 
