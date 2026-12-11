@@ -3991,6 +3991,28 @@ async fn plugin_sent(
     .await
 }
 
+/// What came of a line a plugin told a session, told to the plugin where
+/// the project the session was heard in is.
+#[tauri::command]
+async fn plugin_told(
+    core: State<'_, Arc<Core>>,
+    remotes: State<'_, Arc<Remotes>>,
+    project: String,
+    request: String,
+    outcome: String,
+) -> Result<Value, String> {
+    let (r, o) = (request.clone(), outcome.clone());
+    routed(
+        Arc::clone(&core),
+        Arc::clone(&remotes),
+        route(&project),
+        "plugin_told",
+        move |_| json!({ "request": request, "outcome": outcome }),
+        move |core, _| core.plugin_told(&r, &o),
+    )
+    .await
+}
+
 /// How a plugin's start came out, told where the project it asked in is.
 #[tauri::command]
 async fn plugin_start_settled(
@@ -4547,6 +4569,7 @@ pub fn run() {
             plugin_palette_pick,
             plugin_view_message,
             plugin_sent,
+            plugin_told,
             plugin_start_settled,
             conduct_answer,
             conduct_asking,

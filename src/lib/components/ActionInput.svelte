@@ -6,8 +6,10 @@
 
   /**
    * What an action asks for before it runs, over the workbench: a line of
-   * text or a choice, one per field the plugin declared. Escape and Cancel
-   * leave it alone; Run takes the answers to the plugin.
+   * text or a choice, one per field the plugin declared, under the title
+   * and line of help the action gives, if any. Escape and Cancel leave it
+   * alone; Run, or the label the action gives its button, takes the
+   * answers to the plugin.
    */
 
   let dialog: HTMLElement;
@@ -71,10 +73,13 @@
     data-testid="action-input"
   >
     <header>
-      <h2 id="action-title">{pending?.action.label ?? ""}</h2>
+      <h2 id="action-title">{pending?.action.title ?? pending?.action.label ?? ""}</h2>
     </header>
 
     <div class="body">
+      {#if pending?.action.help}
+        <p class="help" data-testid="action-help">{pending.action.help}</p>
+      {/if}
       {#each fields as field (field.id)}
         <label class="field">
           <span class="name">{field.label}</span>
@@ -106,7 +111,7 @@
 
     <footer>
       <button class="quiet" onclick={cancelAction} data-testid="action-cancel">Cancel</button>
-      <button class="go" onclick={submit} data-testid="action-run">Run</button>
+      <button class="go" onclick={submit} data-testid="action-run">{pending?.action.run ?? "Run"}</button>
     </footer>
   </div>
 </div>
@@ -155,6 +160,14 @@
     flex-direction: column;
     gap: 10px;
     padding: 12px var(--pane-pad);
+  }
+
+  .help {
+    margin: 0;
+    font-family: var(--chrome);
+    font-size: var(--field-size);
+    line-height: 1.4;
+    color: var(--ink-2);
   }
 
   .field {

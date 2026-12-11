@@ -300,6 +300,8 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
         onPluginOpenUrl: async () => () => {},
         onPluginStart: async () => () => {},
         onPluginSend: async () => () => {},
+        onPluginTell: async () => () => {},
+        onPluginHeard: async () => () => {},
         onPluginHears: async () => () => {},
         pluginAction: async () => {},
         onPluginView: async () => () => {},

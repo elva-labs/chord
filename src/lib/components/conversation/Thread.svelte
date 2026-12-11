@@ -3,7 +3,7 @@
   import { tick, untrack } from "svelte";
   import type { Command, Conversation, Entry, Message } from "$lib/conversation.svelte";
   import { clock, commandEnd, drawnPart, lineCount, notRead, nowDoing, replyMarkdown, speaker, startedIds, timeBreaks, tokens, toHear, exactTime, dayName } from "$lib/thread";
-  import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown } from "$lib/instructions";
+  import { ahead, agentAt, ownImages, reportsShown, spoken, wakeShown, withoutPluginLead } from "$lib/instructions";
   import { sentParts, unsent } from "$lib/mention";
   import { mentionsOf } from "$lib/mentioned.svelte";
   import { leftOutOf, sessionName, timeOf, type Sender } from "$lib/senders.svelte";
@@ -335,7 +335,7 @@
     const before = ahead(text);
     const led = agentAt(before.rest);
     return {
-      text: led?.rest ?? before.rest,
+      text: withoutPluginLead(led?.rest ?? before.rest),
       instructions: null,
       reports: null,
       filesBack: null,
@@ -1811,7 +1811,7 @@
     {#if said.state === "queued"}
       {@const last = waiting !== undefined && said.id === lastQueued}
       {@const send = waiting !== undefined && last && waiting.canSend}
-      {@const take = waiting !== undefined && from === null && place === null && waiting.canTake}
+      {@const take = waiting !== undefined && (from === null || from.plugin === true) && place === null && waiting.canTake}
       <p class="state" data-testid="message-waiting">
         {waiting?.line ?? "Waiting for the agent to finish what it is doing"}{#if waiting !== undefined && (send || take)}<span
             class="acts"
@@ -1828,7 +1828,11 @@
                 tabindex="-1"
                 data-thread-item
                 onclick={() => waiting.takeBack(said)}
-                title={said.id === newestOwn && waiting.takeChord !== "" ? `${waiting.takeTitle} (${waiting.takeChord})` : waiting.takeTitle}
+                title={from !== null
+                  ? "Takes it back: the agent is not given it"
+                  : said.id === newestOwn && waiting.takeChord !== ""
+                    ? `${waiting.takeTitle} (${waiting.takeChord})`
+                    : waiting.takeTitle}
                 aria-label="Take back “{shortly(words.text)}”"
                 data-testid="take-back">Take back</button
               >{/if}</span

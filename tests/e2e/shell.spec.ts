@@ -1360,6 +1360,70 @@ test.describe("the file viewer", () => {
     await expect(page.getByTestId("plugin-section")).toHaveCount(0);
   });
 
+  test("titles an action's dialog, labels its button and says its help as the action gives them", async ({ page }) => {
+    await pushSection(page, {
+      rows: [
+        {
+          id: "pr-42",
+          label: "#42 Retry with jitter",
+          detail: "retry-jitter · checks running",
+          state: "busy",
+          actions: [
+            {
+              id: "watch",
+              label: "Watch",
+              title: "Watch #42",
+              run: "Watch",
+              help: "This session is told when checks finish, a review or comment comes, or it conflicts. Ends on merge or close.",
+              input: [
+                { id: "instructions", label: "Instructions", kind: "text", options: null, placeholder: "Leave empty to be told only" },
+              ],
+            },
+          ],
+          default: null,
+        },
+      ],
+    });
+    await page.getByTestId("plugin-fold").click();
+    const row = page.getByTestId("plugin-row");
+    await row.hover();
+    await row.getByTestId("plugin-row-action").click();
+    const dialog = page.getByTestId("action-input");
+    await expect(dialog.locator("h2")).toHaveText("Watch #42");
+    await expect(page.getByTestId("action-help")).toHaveText(
+      "This session is told when checks finish, a review or comment comes, or it conflicts. Ends on merge or close.",
+    );
+    await expect(page.getByTestId("action-run")).toHaveText("Watch");
+    // The help sits under the title and above the field, inside the dialog.
+    const box = (await dialog.boundingBox())!;
+    const help = (await page.getByTestId("action-help").boundingBox())!;
+    const field = (await page.getByTestId("action-text").boundingBox())!;
+    const title = (await dialog.locator("h2").boundingBox())!;
+    expect(help.y).toBeGreaterThanOrEqual(title.y + title.height);
+    expect(help.y + help.height).toBeLessThanOrEqual(field.y);
+    expect(help.x + help.width).toBeLessThanOrEqual(box.x + box.width);
+    await page.getByTestId("action-cancel").click();
+
+    // Without them, the dialog is the label's with a Run button.
+    await pushSection(page, {
+      rows: [
+        {
+          id: "pr-42",
+          label: "#42 Retry with jitter",
+          detail: null,
+          state: "busy",
+          actions: [{ id: "comment", label: "Comment", input: [{ id: "body", label: "Body", kind: "text", options: null, placeholder: null }] }],
+          default: null,
+        },
+      ],
+    });
+    await row.hover();
+    await row.getByTestId("plugin-row-action").click();
+    await expect(dialog.locator("h2")).toHaveText("Comment");
+    await expect(page.getByTestId("action-help")).toHaveCount(0);
+    await expect(page.getByTestId("action-run")).toHaveText("Run");
+  });
+
   // Two sections of one plugin: one fold, counted for both, named and
   // detailed by the section the plugin declared first, with the other a
   // group line inside the fold.

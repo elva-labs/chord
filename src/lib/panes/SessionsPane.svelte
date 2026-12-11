@@ -2405,9 +2405,9 @@
               data-plugin={mark.plugin}
               title={markLabel(mark)}
               data-testid="plugin-mark"
-              ><Icon name={mark.icon} size={12} />{#if mark.count !== null}<span class="plugin-mark-count"
-                  >{mark.count}</span
-                >{/if}</span
+              ><Icon name={mark.icon} size={12} />{#if mark.word !== null}<span class="plugin-mark-word"
+                  data-testid="plugin-mark-word">{mark.word}</span
+                >{:else if mark.count !== null}<span class="plugin-mark-count">{mark.count}</span>{/if}</span
             >
           {/each}
           {#if news.length > 0}

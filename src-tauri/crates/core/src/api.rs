@@ -769,6 +769,13 @@ impl Core {
         Ok(())
     }
 
+    /// What came of a line a plugin told a session, as the window tells
+    /// it: the plugin hears it.
+    pub fn plugin_told(&self, request: &str, outcome: &str) -> Result<(), String> {
+        self.plugins()?.told(request, outcome);
+        Ok(())
+    }
+
     /// How a plugin's start came out, as the window tells it: the core
     /// keeps the request only for a session that started. The plugin is
     /// told nothing.
@@ -11964,17 +11971,13 @@ pub(crate) mod tests {
         assert_eq!(kept_goal(&core, "c3"), None);
         assert_eq!(engine.asks("c3").len(), asked);
 
-        // A goal the harness set since, as late as the same second, ended
-        // or not, is kept in place of Chord's, with its last check.
+        // A goal the harness set since Chord asked, ended or not, is kept
+        // in place of Chord's, with its last check.
         for ended in [None, Some(met.clone())] {
             let set = core.goal_set("c4", "goaled", None, "old", None).unwrap();
+            let since = crate::goals::asked_at();
             let mut hear = watched(&core, "c4");
-            let mut newer = held(
-                "ship",
-                set.set_at * 1000 + 999,
-                ended.clone(),
-                Some(set.set_at * 1000 + 999),
-            );
+            let mut newer = held("ship", since, ended.clone(), Some(since));
             newer.checks = 2;
             newer.check = Some("tests fail".into());
             hear(holds(Some(newer)));
