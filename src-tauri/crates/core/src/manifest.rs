@@ -479,21 +479,18 @@ impl Manifest {
     }
 
     /// The command line its sign-in terminal types into the shell: the
-    /// program, then each argument quoted for a POSIX shell where it holds
-    /// anything but plain characters. The loader refuses an argument with
-    /// a quote or a hidden character in it, so the quoted form holds
-    /// nothing a shell reads as its own.
+    /// program, then each argument quoted for the shell the terminal runs
+    /// where it holds anything but plain characters, in single quotes for a
+    /// POSIX shell and in double quotes for the Windows command
+    /// interpreter. The loader refuses an argument with a quote, `%`, `!`
+    /// or a hidden character in it, so the quoted form holds nothing either
+    /// shell reads as its own.
     pub fn sign_in_line(&self) -> String {
-        std::iter::once(self.binary.clone())
-            .chain(
-                self.sign_in
-                    .terminal
-                    .iter()
-                    .flatten()
-                    .map(|arg| quoted_for_shell(arg)),
-            )
-            .collect::<Vec<_>>()
-            .join(" ")
+        sign_in_line_for(
+            &self.binary,
+            self.sign_in.terminal.as_deref(),
+            cfg!(windows),
+        )
     }
 
     /// The command that signs in through the browser, as the settings show
@@ -646,16 +643,37 @@ fn shown_args(args: &[String]) -> String {
         .join(" ")
 }
 
-/// `arg` as a POSIX shell reads it as one word: as it is where it holds
-/// only plain characters, else in single quotes. It holds no single quote,
-/// which the loader refuses in an argument typed into a shell.
-fn quoted_for_shell(arg: &str) -> String {
+/// The sign-in line for `binary` and its arguments, for the Windows
+/// command interpreter where `windows` holds and a POSIX shell otherwise.
+pub(crate) fn sign_in_line_for(binary: &str, args: Option<&[String]>, windows: bool) -> String {
+    std::iter::once(binary.to_string())
+        .chain(
+            args.into_iter()
+                .flatten()
+                .map(|arg| quoted_for_shell(arg, windows)),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `arg` as the shell reads it as one word: as it is where it holds only
+/// plain characters, else in single quotes for a POSIX shell or double
+/// quotes for the Windows command interpreter. It holds no quote, `%` or
+/// `!`, which the loader refuses in an argument typed into a shell, and
+/// the interpreter reads every other character inside double quotes as
+/// itself. Backslashes at its end are doubled there, so that the program
+/// reads them as they are and the closing quote as the end.
+fn quoted_for_shell(arg: &str, windows: bool) -> String {
+    let plain_too = if windows { "_@+:./-" } else { "_@%+=:,./-" };
     let plain = !arg.is_empty()
         && arg
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || plain_too.contains(c));
     if plain {
         arg.to_string()
+    } else if windows {
+        let trailing = arg.len() - arg.trim_end_matches('\\').len();
+        format!("\"{arg}{}\"", "\\".repeat(trailing))
     } else {
         format!("'{arg}'")
     }
@@ -820,9 +838,24 @@ pub fn parse(text: &str, stem: &str) -> Result<Manifest, String> {
                 ));
             }
             let terminal = table.arguments("terminal")?;
-            if let Some(arg) = terminal.iter().flatten().find(|arg| arg.contains('\'')) {
+            if let Some(arg) = terminal
+                .iter()
+                .flatten()
+                .find(|arg| arg.contains(['\'', '"']))
+            {
                 return Err(format!(
                     "{} has a quote in {}, which a terminal's shell would read as its own",
+                    code("sign_in.terminal"),
+                    code(arg)
+                ));
+            }
+            if let Some(arg) = terminal
+                .iter()
+                .flatten()
+                .find(|arg| arg.contains(['%', '!']))
+            {
+                return Err(format!(
+                    "{} has a `%` or `!` in {}, which the Windows command interpreter would read as its own",
                     code("sign_in.terminal"),
                     code(arg)
                 ));

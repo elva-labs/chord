@@ -625,7 +625,7 @@ impl Antigravity {
              the PATH your login shell sets up."
                 .to_string()
         })?;
-        let through_cmd = cfg!(windows) && crate::env::is_shell_script(&binary);
+        let through_cmd = crate::cmd_shim::through_cmd(&binary, ctx.env);
         args.extend(mode_flags(ctx, through_cmd)?);
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
@@ -638,7 +638,7 @@ impl Antigravity {
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-        let mut command = program(binary, &args, ctx.env);
+        let mut command = program(binary, &args, ctx.env)?;
         prepare(&mut command, ctx.project, ctx.env);
         name_session(&mut command, ctx);
         let own = AntigravityStart::of(ctx.start);

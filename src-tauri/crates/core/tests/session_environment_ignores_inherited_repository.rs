@@ -1,7 +1,8 @@
 //! The environment handed to the processes a session starts carries none of
 //! the variables that name a repository, whatever the app was started with.
 //! Its own binary, so that setting variables here reaches no other test.
-
+// Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
+#![cfg_attr(all(test, not(unix)), allow(dead_code))]
 #![cfg(unix)]
 
 use std::io::Read;

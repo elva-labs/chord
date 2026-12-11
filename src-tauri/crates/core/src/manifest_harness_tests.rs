@@ -55,15 +55,20 @@ fn ctx<'a>(project: &'a Path, env: &'a HashMap<String, String>, start: &'a Start
 }
 
 /// The arguments the program is given. On Windows the program is a `.cmd`
-/// run as `<interpreter> /c <script> <arguments>`, so the three leading
-/// entries are the interpreter's own.
+/// the interpreter runs by the line in [`crate::cmd_shim::LINE_VAR`], so
+/// they are that line's after the script.
 fn args(surface: Surface) -> Vec<String> {
     let Surface::Pty(command) = surface;
-    let lead = if cfg!(windows) { 3 } else { 1 };
+    if let Some(line) = command.get_env(crate::cmd_shim::LINE_VAR) {
+        return crate::cmd_shim::tests::split(&line.to_string_lossy())
+            .into_iter()
+            .skip(1)
+            .collect();
+    }
     command
         .get_argv()
         .iter()
-        .skip(lead)
+        .skip(1)
         .map(|arg| arg.to_string_lossy().to_string())
         .collect()
 }

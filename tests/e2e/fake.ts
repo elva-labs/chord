@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { fakeIntegrated, type FakeIntegrated } from "../fakeIntegrated";
+import { installNoopCore } from "./noopCore";
 
 /**
  * A fake core, installed at the seam `src/lib/core.ts` already checks.
@@ -462,6 +463,7 @@ export async function installFakeCore(
     });
   }
 
+  await installNoopCore(page);
   await page.addInitScript(
     ({ open, opened, fixture, settings, settingsFile, styles, stylesFile, sessionStoreFile, transcripts, agents, integrable, active, used, held, buildAndReview, direct, orchestratorFolder, orchestratorTranscripts, chatsFolder, chatsForeign, chatsError, chatTranscripts, projectIdentities }) => {
       const state = { fixture, changed: null as unknown, opened };
@@ -1426,6 +1428,7 @@ export async function installFakeCore(
       (
         window as unknown as { __CHORD_CORE__: unknown }
       ).__CHORD_CORE__ = {
+        ...window.__NOOP_CORE__,
         harnesses: async () => integrated().harnesses(),
         detect: async (agent: string) => ({
           id: agent,
@@ -1739,9 +1742,10 @@ export async function installFakeCore(
           if (id !== null && options.token !== undefined) tokens[id] = options.token;
           // The core keeps where a fork came from in the session store once
           // something is said in it.
-          const forked = id === null || options.fork === undefined ? undefined : integrated().forked.get(id);
+          const forking = options.fork !== undefined || options.forked !== undefined;
+          const forked = id === null || !forking ? undefined : integrated().forked.get(id);
           if (id !== null && forked !== undefined)
-            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: Date.now() });
+            unsaidForks.set(started.id, { project: options.project, id, ...forked, at: options.forked?.at ?? Date.now() });
           return started;
         },
         integratedTrust: async (options: Parameters<FakeIntegrated["trust"]>[0]) =>
