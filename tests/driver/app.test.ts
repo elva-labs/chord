@@ -691,7 +691,7 @@ describe("the real app", () => {
       input:
         messages.map((message) => JSON.stringify(message)).join("\n") + "\n",
     }).toString();
-    expect(said).toContain("Shown:");
+    expect(said).toContain("Asked the viewer to show ");
     await driver.wait(
       until.elementLocated(By.css("[data-testid='viewer-note']")),
       10_000,
