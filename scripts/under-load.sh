@@ -26,11 +26,16 @@ stop() {
 }
 trap stop EXIT
 
+# The load's output without the colour codes a terminal would read.
+plain() {
+  sed "s/$(printf '\033')\[[0-9;]*m//g" "$log"
+}
+
 waited=0
-until grep -Eq -- "$ready" "$log"; do
+until plain | grep -Eq -- "$ready"; do
   if ! kill -0 "$loader" 2> /dev/null || [ "$waited" -ge 600 ]; then
     echo "::error::The load never started:"
-    cat "$log"
+    plain
     exit 1
   fi
   sleep 1
@@ -43,11 +48,11 @@ bash -c "$command" || status=$?
 
 stop
 trap - EXIT
-runs=$(grep -c '^load run ended' "$log" || true)
-failed=$(grep -c '^load run ended: [1-9]' "$log" || true)
+runs=$(plain | grep -c '^load run ended' || true)
+failed=$(plain | grep -c '^load run ended: [1-9]' || true)
 echo "The load ran $runs time(s) to its end while the command ran, $failed of them failing."
 if [ "$failed" -gt 0 ]; then
   echo "::warning::The load failed $failed time(s); its failures follow. They do not fail this job."
-  grep -E '^\s*(FAIL|TIMEOUT|SIGSEGV|SIGABRT)|FAIL |✗|×' "$log" | sort | uniq -c | head -50 || true
+  plain | grep -E '^\s*(FAIL|TIMEOUT|SIGSEGV|SIGABRT)|FAIL |✗|×' | sort | uniq -c | head -50 || true
 fi
 exit "$status"
