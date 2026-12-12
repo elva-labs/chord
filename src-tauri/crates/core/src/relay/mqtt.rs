@@ -410,6 +410,11 @@ fn mqtt_options(options: &ConnectOptions) -> Result<MqttOptions, ConnectError> {
 fn tls_config(alpn: &[&[u8]]) -> Result<Arc<rustls::ClientConfig>, ConnectError> {
     use rustls_platform_verifier::BuilderVerifierExt;
 
+    // rustls marks ring's provider deprecated because ring has no
+    // post-quantum key exchange. The core reaches the account API through
+    // the same provider, and what the relay carries in a session is sealed
+    // with X-Wing inside the TLS.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
