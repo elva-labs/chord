@@ -254,6 +254,46 @@ fn a_receiver_refuses_records_larger_than_the_limits() {
     assert_eq!(result, Err(CloseReason::TooLarge));
 }
 
+/// Records compressed as a stream of unknown size, at `level`, with the
+/// window `window_log` when one is given; and the window the frame says.
+fn streamed_zstd(records: &[u8], level: i32, window_log: Option<u32>) -> (Vec<u8>, u32) {
+    use std::io::Write;
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), level).unwrap();
+    if let Some(window_log) = window_log {
+        encoder.window_log(window_log).unwrap();
+    }
+    encoder.write_all(records).unwrap();
+    let compressed = encoder.finish().unwrap();
+    // The frame header's descriptor, then the window descriptor, since a
+    // stream of unknown size is not one segment.
+    assert_eq!(compressed[4] & 0x20, 0, "not a single segment");
+    let window = 10 + u32::from(compressed[5] >> 3);
+    (compressed, window)
+}
+
+#[test]
+fn a_receiver_refuses_a_zstd_window_larger_than_level_3_uses() {
+    // Level 3 on input of unknown size uses a 2 MiB window, and reads.
+    let large = line(&"x".repeat(MAX_FRAME_RECORDS_BYTES - 64));
+    let (compressed, window) = streamed_zstd(&large.encode(), 3, None);
+    assert_eq!(window, 21);
+    assert_eq!(
+        Unpacker::default().read(&[&[1u8][..], &compressed].concat()),
+        Ok(vec![incoming(&large)])
+    );
+
+    // A frame of a few bytes declaring a 128 MiB window would have the
+    // decoder allocate it; it is refused before.
+    let small = line("{}").encode();
+    let (compressed, window) = streamed_zstd(&small, 3, Some(27));
+    assert_eq!(window, 27);
+    assert_eq!(zstd::stream::decode_all(&compressed[..]).unwrap(), small);
+    assert_eq!(
+        Unpacker::default().read(&[&[1u8][..], &compressed].concat()),
+        Err(CloseReason::Unreadable)
+    );
+}
+
 // Batching, on a clock the test drives.
 
 #[test]

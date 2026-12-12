@@ -23,6 +23,11 @@ pub const COMPRESS_ABOVE: usize = 512;
 
 const ZSTD_LEVEL: i32 = 3;
 
+/// The largest window, as a power of two, a receiver decompresses with:
+/// 2 MiB, the most zstd's level 3 uses for input of unknown size, and
+/// above the 1 MiB a frame's records reach.
+const ZSTD_WINDOW_LOG_MAX: u32 = 21;
+
 /// A record a sender sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outgoing {
@@ -237,10 +242,15 @@ fn append_part(joined: &mut Vec<u8>, part: &[u8]) -> Result<(), CloseReason> {
 }
 
 /// Decompresses one zstd frame, refusing more than a frame's records may
-/// hold.
+/// hold, and a frame whose window is larger than level 3 ever uses, since
+/// the decoder allocates the window the frame declares before it has
+/// decoded anything.
 fn decompress(compressed: &[u8]) -> Result<Vec<u8>, CloseReason> {
-    let decoder =
+    let mut decoder =
         zstd::stream::read::Decoder::new(compressed).map_err(|_| CloseReason::Unreadable)?;
+    decoder
+        .window_log_max(ZSTD_WINDOW_LOG_MAX)
+        .map_err(|_| CloseReason::Unreadable)?;
     let limit = u64::try_from(MAX_FRAME_RECORDS_BYTES).expect("1 MiB fits in a u64") + 1;
     let mut out = Vec::new();
     decoder
