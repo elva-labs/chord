@@ -208,7 +208,9 @@
       <span class="name"><span id="manifest-{row.id}-name">{row.name}</span><code>{row.binary}</code></span>
       <span class="meta">
         <span class="file">{row.file}</span>
-        {#if row.origin}<i class="dotsep"></i><span class="q" data-testid="manifest-origin">{row.origin}</span>{/if}
+        {#if row.origin}<i class="dotsep"></i><span class="q origin" title={row.origin} data-testid="manifest-origin"
+            >{row.origin}</span
+          >{/if}
         {#if row.version}<i class="dotsep"></i><span class="v">{row.version}</span>{/if}
         {#if row.status}
           <i class="dotsep"></i><span class={row.status.tone === "warn" ? "w" : "q"} data-testid="manifest-status"
@@ -422,6 +424,27 @@
 
   .q {
     color: var(--ink-3);
+  }
+
+  /* A machine's name can be long: the origin gives way before the
+     harness's name does. */
+  .row.added {
+    grid-template-columns: 16px minmax(min(8em, 40%), 1fr) minmax(0, auto);
+  }
+
+  .row.added .meta {
+    min-width: 0;
+  }
+
+  .row.added .meta > * {
+    flex-shrink: 0;
+  }
+
+  .row.added .meta > .origin {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .w {

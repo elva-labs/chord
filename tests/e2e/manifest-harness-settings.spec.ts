@@ -433,3 +433,16 @@ test("one removed on another machine while Chord runs it shows only that, with n
   await expect(grok.getByTestId("manifest-remove")).toHaveCount(0);
   await expect(row(page, "kilo.toml").getByRole("switch", { name: "Kilo CLI" })).toBeVisible();
 });
+
+test("at 800 wide the machine's name gives way before the harness's name", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await openSetup(page, "removedElsewhere");
+  const grok = row(page, "grok.toml");
+  const name = await grok.locator(".name").evaluate((el) => ({ full: el.scrollWidth, shown: el.clientWidth }));
+  expect(name.shown).toBeGreaterThanOrEqual(name.full);
+  const origin = await grok
+    .getByTestId("manifest-origin")
+    .evaluate((el) => ({ full: el.scrollWidth, shown: el.clientWidth }));
+  expect(origin.shown).toBeLessThan(origin.full);
+  await expect(grok.getByTestId("manifest-origin")).toHaveAttribute("title", "Removed on MacBook Pro");
+});
