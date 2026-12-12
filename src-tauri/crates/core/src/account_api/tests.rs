@@ -320,6 +320,7 @@ fn the_device_calls_send_their_requests() {
     let list = DeviceList {
         devices: vec![device()],
         version: 3,
+        removals: Default::default(),
     };
     s.fake.answer(200, &list);
     assert_eq!(s.api.devices().unwrap(), list);

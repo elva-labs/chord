@@ -33,7 +33,7 @@ regex = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 url = "2.5.8"
 # The account's cryptography, in the crates the account design names.
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.2.1" }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.3.0" }
 hkdf = "0.13.0"
 hmac = "0.13.0"
 sha2 = "0.11.3"
@@ -67,6 +67,12 @@ keyring-core = "1.1.0"
 # `_ring` is the half of ureq's `rustls` feature that picks ring without
 # `webpki-roots`.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }
+# The relay's MQTT 5 client, on rustls with ring and no OpenSSL, over TLS
+# with ALPN or over WebSockets; its TLS is the core's own configuration,
+# checked against the operating system's trust store.
+rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
 # Writes the export of what the account holds, as one zip.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -87,6 +93,10 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [dev-dependencies]
 chord-core = { path = ".", features = ["test-support"] }
 hex = "0.4.3"
+# The MQTT broker the relay's connection is tested against: MQTT's packets
+# from the client crate's own codec, over TCP and over WebSockets.
+bytes = "1.12.2"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 # Checks the ACP driver against the protocol's published schema, which the
 # tests read from a file: nothing is fetched, so no default features.
 jsonschema = { version = "0.64.0", default-features = false }

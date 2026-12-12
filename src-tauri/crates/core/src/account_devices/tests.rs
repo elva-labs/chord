@@ -26,6 +26,7 @@ fn listing_opens_labels_and_preserves_metadata_with_one_bad_label() {
         &DeviceList {
             devices: vec![w.device(2, "personal-machine-name"), bad],
             version: 91,
+            removals: Default::default(),
         },
     );
     let result = list(&w.client).unwrap();
@@ -337,6 +338,7 @@ fn listing_releases_the_store_lock_before_waiting_on_the_network() {
     let answer = DeviceList {
         devices: vec![w.device(2, "machine")],
         version: 1,
+        removals: Default::default(),
     };
     w.fake.serve(move |_| {
         // A separate store using the same lock can write while the listing
@@ -644,6 +646,7 @@ fn the_running_version_is_sent_only_when_the_account_holds_another() {
         DeviceList {
             devices: vec![this],
             version: 1,
+            removals: Default::default(),
         }
     };
     w.fake.answer(200, &list("0.0.1"));
@@ -669,6 +672,7 @@ fn a_machine_the_account_does_not_list_is_left_alone() {
         &DeviceList {
             devices: vec![w.device(3, "another")],
             version: 1,
+            removals: Default::default(),
         },
     );
     assert_eq!(announce_version(&w.client), Ok(false));

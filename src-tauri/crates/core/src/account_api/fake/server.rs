@@ -601,6 +601,7 @@ impl State {
                     &DeviceList {
                         devices: self.devices.values().cloned().collect(),
                         version: self.devices_version,
+                        removals: Default::default(),
                     },
                 )
             }

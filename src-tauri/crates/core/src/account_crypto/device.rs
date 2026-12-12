@@ -5,12 +5,14 @@
 use std::fmt;
 
 use rand_core::CryptoRng;
-use x_wing::{Decapsulator, KeyExport};
-use zeroize::Zeroizing;
+use x_wing::{Decapsulate, Decapsulator, KeyExport};
+use zeroize::{Zeroize, Zeroizing};
 
 use super::derive::AccountSigningKey;
 use super::hybrid::{verify_hybrid, HybridSigningKey};
-use super::wire::{DeviceCertificate, ExchangeKey, Fixed, HybridSignature, Id, SigningPublicKey};
+use super::wire::{
+    DeviceCertificate, Encapsulated, ExchangeKey, Fixed, HybridSignature, Id, SigningPublicKey,
+};
 use super::{rng, Error};
 
 /// The secrets of a device's keys as the keychain keeps them: the DSK's
@@ -99,6 +101,28 @@ impl DeviceKeys {
 
     pub(crate) fn dxk(&self) -> &x_wing::DecapsulationKey {
         &self.dxk
+    }
+
+    /// Both halves of the DSK over `message`, as a relay frame, a `here` or
+    /// a removal statement is signed.
+    pub fn sign(&self, message: &[u8]) -> HybridSignature {
+        self.sign_with(&mut rng::os(), message)
+    }
+
+    pub(crate) fn sign_with(&self, rng: &mut impl CryptoRng, message: &[u8]) -> HybridSignature {
+        self.dsk.sign_with(rng, message)
+    }
+
+    /// The shared secret of an X-Wing encapsulation to the DXK. X-Wing
+    /// decapsulation is implicit: a ciphertext made for another key gives a
+    /// secret no other side holds, which the key it derives then refuses.
+    pub fn decapsulate(&self, ciphertext: &Encapsulated) -> Zeroizing<[u8; 32]> {
+        let mut shared = self
+            .dxk
+            .decapsulate(&x_wing::Ciphertext::from(*ciphertext.as_bytes()));
+        let secret = Zeroizing::new(shared.into());
+        shared.zeroize();
+        secret
     }
 }
 
