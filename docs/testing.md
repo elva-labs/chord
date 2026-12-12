@@ -113,9 +113,11 @@ and do not. A Rust test counts as changed when its body, its attributes or
 its doc comment changed, and a changed helper in test code brings in every
 test in its file that calls it. Rust tests are matched by name within their
 crate, so a test of the same name in another module of the crate runs too.
-A unit test file counts as changed when any line of it did. The browser and
-driver tiers are not stressed. The merge queue does not run the stress
-jobs, since the pull request has passed them.
+A changed Rust test that is ignored, or built only for another platform,
+is named in a warning and not run. A unit test file counts as changed when
+any line of it did. The browser and driver tiers are not stressed. The
+merge queue does not run the stress jobs, since the pull request has passed
+them.
 
 To repeat one Rust test locally:
 

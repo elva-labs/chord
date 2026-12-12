@@ -9,6 +9,7 @@
 //
 //   rust_filter  a nextest filter expression naming the Rust tests, or empty
 //   rust_count   how many Rust tests it names
+//   rust_tests   their names, space separated
 //   unit_files   the Vitest files added or changed, space separated, or empty
 //
 // A Rust test counts as changed when a line inside it, its attributes or its
@@ -36,28 +37,31 @@ function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 << 20 });
 }
 
-/** The files present after the change that it added, changed or renamed. */
+/** The files present after the change that it added, changed or renamed,
+    each with the path it had before. */
 function changedFiles() {
   const out = git("diff", "--name-status", "-M", "-z", base, head).split("\0");
   const files = [];
   for (let i = 0; i < out.length - 1; ) {
     const status = out[i++];
-    if (status.startsWith("R") || status.startsWith("C")) {
-      i++;
-      files.push(out[i++]);
+    if (status.startsWith("R")) {
+      const before = out[i++];
+      files.push({ path: out[i++], before });
     } else if (status === "D") {
       i++;
     } else {
-      files.push(out[i++]);
+      const path = out[i++];
+      files.push({ path, before: path });
     }
   }
   return files;
 }
 
 /** The line numbers, counted from 1 in the new file, the change touched.
-    A deletion marks the lines either side of where it was. */
-function touchedLines(path) {
-  const diff = git("diff", "-U0", "-M", base, head, "--", path);
+    A deletion marks the lines either side of where it was. A file moved is
+    compared with the one it came from, so only its edits count. */
+function touchedLines({ path, before }) {
+  const diff = git("diff", "-U0", "-M", base, head, "--", before, path);
   const lines = new Set();
   for (const match of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
     const start = Number(match[1]);
@@ -126,11 +130,12 @@ function crateOf(path) {
 const files = changedFiles();
 const byCrate = new Map();
 
-for (const path of files) {
+for (const file of files) {
+  const { path } = file;
   if (!path.endsWith(".rs")) continue;
   const crate = crateOf(path);
   if (!crate) continue;
-  const touched = touchedLines(path);
+  const touched = touchedLines(file);
   if (touched.size === 0) continue;
   const fns = functions(path, git("show", `${head}:${path}`));
   const hit = (f) => [...touched].some((n) => n >= f.start && n <= f.end);
@@ -149,17 +154,23 @@ for (const path of files) {
 }
 
 const parts = [];
-let count = 0;
+const all = [];
 for (const [crate, names] of [...byCrate].sort()) {
   const sorted = [...names].sort();
-  count += sorted.length;
+  all.push(...sorted);
   parts.push(`(package(${crate}) & test(/(^|::)(${sorted.join("|")})$/))`);
   console.error(`${crate}: ${sorted.length} test(s)\n  ${sorted.join("\n  ")}`);
 }
 
-const unit = files.filter((f) => /^tests\/unit\/.+\.test\.ts$/.test(f));
+const unit = files.map((f) => f.path).filter((f) => /^tests\/unit\/.+\.test\.ts$/.test(f));
+const spaced = unit.filter((f) => /\s/.test(f));
+if (spaced.length > 0) {
+  console.error(`A unit test file's path holds whitespace, which the stress job cannot pass on:\n  ${spaced.join("\n  ")}`);
+  process.exit(1);
+}
 if (unit.length > 0) console.error(`vitest: ${unit.length} file(s)\n  ${unit.join("\n  ")}`);
 
 console.log(`rust_filter=${parts.join(" | ")}`);
-console.log(`rust_count=${count}`);
+console.log(`rust_count=${all.length}`);
+console.log(`rust_tests=${all.join(" ")}`);
 console.log(`unit_files=${unit.join(" ")}`);

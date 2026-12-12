@@ -52,7 +52,13 @@ jobs:
       frontend: ${{ steps.areas.outputs.frontend }}
       words: ${{ steps.areas.outputs.words }}
       stress_rust: ${{ steps.tests.outputs.rust_filter }}
+      stress_rust_tests: ${{ steps.tests.outputs.rust_tests }}
       stress_unit: ${{ steps.tests.outputs.unit_files }}
+    # With pipefail, a script that fails here fails the gate instead of
+    # leaving its outputs empty and the jobs they choose skipped.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -277,6 +283,23 @@ jobs:
           tool: cargo-nextest
       - run: cargo nextest run --workspace --profile ci --no-run
         working-directory: src-tauri
+      # A changed test that is ignored, or built only for another platform,
+      # is named in a warning and not run.
+      - name: Tests the filter selects
+        working-directory: src-tauri
+        shell: bash
+        env:
+          FILTER: ${{ needs.gate.outputs.stress_rust }}
+          TESTS: ${{ needs.gate.outputs.stress_rust_tests }}
+        run: |
+          cargo nextest list --workspace --profile ci -E "$FILTER" -T oneline | tee selected.txt
+          missing=""
+          for name in $TESTS; do
+            grep -Eq "(::| )$name\$" selected.txt || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::warning::Changed tests not run here, ignored or built for another platform:$missing"
+          fi
       - working-directory: src-tauri
         env:
           FILTER: ${{ needs.gate.outputs.stress_rust }}
