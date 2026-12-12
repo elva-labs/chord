@@ -33,7 +33,7 @@ regex = "1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 url = "2.5.8"
 # The account's cryptography, in the crates the account design names.
-chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.2.1" }
+chord-account-wire = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.3.0" }
 hkdf = "0.13.0"
 hmac = "0.13.0"
 sha2 = "0.11.3"

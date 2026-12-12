@@ -14,7 +14,7 @@ publish = false
 chord-core = { path = "../core" }
 # The server at the tag the core's wire crate is pinned to, so both sides
 # share one wire crate.
-chord-account-api = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.2.1" }
+chord-account-api = { git = "https://github.com/elva-labs/chord-account", tag = "wire-v0.3.0" }
 aws-config = { version = "1.13.4", features = ["behavior-version-latest"] }
 aws-sdk-dynamodb = "1.141.0"
 hex = "0.4.3"

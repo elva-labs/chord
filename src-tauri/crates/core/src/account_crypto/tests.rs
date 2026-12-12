@@ -1202,6 +1202,7 @@ fn fleet() -> Fleet {
             .map(|(device, keys)| listed(device, certificate_for(&secrets, device, keys)))
             .collect(),
         version: 9,
+        removals: Default::default(),
     };
     Fleet {
         key,
@@ -1440,6 +1441,7 @@ impl Fleet {
                 .map(|(device, keys)| listed(device, certificate_for(secrets, device, keys)))
                 .collect(),
             version: self.list.version,
+            removals: Default::default(),
         }
     }
 }
