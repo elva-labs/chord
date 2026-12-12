@@ -3888,6 +3888,10 @@ export interface Core {
       on approves the file with the `hash` it was listed with, and fails
       when the file no longer has it. */
   manifestHarnessSet(file: string, on: boolean, hash: string | null): Promise<void>;
+  /** Removes the harness file `file` from this machine and drops its
+      switch, where the file still has the `hash` it was listed with. A
+      harness the running core offers from it stays until the next start. */
+  manifestHarnessRemove(file: string, hash: string): Promise<void>;
   /** The harnesses folder's path, made first where it is missing. */
   manifestFolder(): Promise<string>;
   /** Checks a manifest an agent asked to save, as its keys: a new file,
@@ -4937,6 +4941,7 @@ const tauriCore: Core = {
   setupChecks: (fresh) => invoke<Setup>("setup_checks", { fresh: fresh ?? false }),
   manifestHarnesses: () => invoke<ManifestHarness[]>("manifest_harnesses"),
   manifestHarnessSet: (file, on, hash) => invoke<void>("manifest_harness_set", { file, on, hash }),
+  manifestHarnessRemove: (file, hash) => invoke<void>("manifest_harness_remove", { file, hash }),
   manifestFolder: () => invoke<string>("manifest_folder"),
   manifestCheck: (fields, replaces, today) =>
     invoke<ManifestChecked>("manifest_check", { fields, replaces, today }),
@@ -5637,6 +5642,9 @@ const detachedCore: Core = {
   },
   async manifestHarnessSet() {
     throw new Error("no core to turn the harness on with");
+  },
+  async manifestHarnessRemove() {
+    throw new Error("no core to remove the harness with");
   },
   async manifestFolder() {
     throw new Error("no core to show the folder with");

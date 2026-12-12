@@ -7,8 +7,9 @@
    * ask in the welcome, they are one card of only what is missing or
    * wants something done, and nothing before the first answer. With
    * `added`, as in the Setup tab, a third group lists the harness files in
-   * `~/.chord/harnesses`, each with its switch, and a harness one of them
-   * adds is listed there rather than among the agents.
+   * `~/.chord/harnesses`, each with its switch and a Remove that asks in
+   * the row first, and a harness one of them adds is listed there rather
+   * than among the agents.
    */
   import { SvelteSet } from "svelte/reactivity";
   import { risen } from "$lib/blade";
@@ -16,8 +17,8 @@
   import { HARNESSES, harnessDescriptor, harnessLabel } from "$lib/harness.svelte";
   import { setup } from "$lib/setup.svelte";
   import { groups, needsALook, type Icon, type SetupRow } from "$lib/setupRows";
-  import { addedIds, codeSpans, manifestRow, type ManifestRow } from "$lib/manifestRows";
-  import { manifests, readManifests, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
+  import { addedIds, codeSpans, manifestRow, type ManifestRow, type RemoveAsk } from "$lib/manifestRows";
+  import { manifests, readManifests, removeManifest, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
   import CopyButton from "./CopyButton.svelte";
   import Switch from "./Switch.svelte";
 
@@ -140,7 +141,41 @@
   {#each codeSpans(text) as part, at (at)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}
 {/snippet}
 
+{#snippet removeButton(file: string)}
+  <button
+    type="button"
+    class="more remove"
+    class:asking={manifests.asking === file}
+    aria-expanded={manifests.asking === file}
+    disabled={manifests.removing !== null}
+    onclick={() => (manifests.asking = manifests.asking === file ? null : file)}
+    data-testid="manifest-remove">Remove</button
+  >
+{/snippet}
+
+{#snippet removeAsk(file: string, hash: string, ask: RemoveAsk)}
+  <div class="s-inset ask" data-testid="manifest-remove-ask">
+    <p><b>{@render spans(ask.question)}</b> {@render spans(ask.body)}</p>
+    <div class="s-line end">
+      <button
+        type="button"
+        class="s-btn"
+        onclick={() => (manifests.asking = null)}
+        data-testid="manifest-remove-cancel">Cancel</button
+      >
+      <button
+        type="button"
+        class="s-btn danger"
+        disabled={manifests.removing !== null}
+        onclick={() => void removeManifest(file, hash)}
+        data-testid="manifest-remove-confirm">Remove</button
+      >
+    </div>
+  </div>
+{/snippet}
+
 {#snippet file(row: ManifestRow)}
+  {@const asking = row.remove !== null && row.hash !== null && manifests.asking === row.file}
   {#if row.kind === "error"}
     <div class="row added" data-manifest={row.file} data-testid="manifest-row">
       {@render icon(row.icon)}
@@ -149,8 +184,20 @@
         ><span class={row.still ? "w" : "q"} data-testid="manifest-status">{row.status}</span></span
       >
       <div class="do under">
-        <p class="bad" data-testid="manifest-problem">{@render spans(row.problem)}</p>
-        {#if row.still}<p class="still" data-testid="manifest-still">{row.still}</p>{/if}
+        {#snippet problem()}<p class="bad" data-testid="manifest-problem">{@render spans(row.problem)}</p>{/snippet}
+        {#if row.still}
+          {@render problem()}
+          <div class="foot">
+            <p class="still" data-testid="manifest-still">{row.still}</p>
+            {#if row.remove}{@render removeButton(row.file)}{/if}
+          </div>
+        {:else}
+          <div class="foot">
+            {@render problem()}
+            {#if row.remove}{@render removeButton(row.file)}{/if}
+          </div>
+        {/if}
+        {#if asking}{@render removeAsk(row.file, row.hash!, row.remove!)}{/if}
       </div>
     </div>
   {:else}
@@ -165,16 +212,18 @@
             >{row.status.text}</span
           >
         {/if}
-        <span class="turn">
-          <Switch
-            on={row.on}
-            labelledby="manifest-{row.id}-name"
-            busy={manifests.turning === row.file}
-            disabled={manifests.turning !== null}
-            onchange={(next) => void turnManifest(row.file, next, row.hash)}
-            testid="manifest-switch"
-          />
-        </span>
+        {#if row.switchable}
+          <span class="turn">
+            <Switch
+              on={row.on}
+              labelledby="manifest-{row.id}-name"
+              busy={manifests.turning === row.file}
+              disabled={manifests.turning !== null}
+              onchange={(next) => void turnManifest(row.file, next, row.hash)}
+              testid="manifest-switch"
+            />
+          </span>
+        {/if}
       </span>
       <div class="do under">
         {#if row.say}
@@ -182,13 +231,20 @@
             {row.say.before}{#if row.say.code}<code>{row.say.code}</code>{/if}{row.say.after ?? ""}
           </p>
         {/if}
-        <div class="cmds">
-          {#each row.commands as item (item.label)}
-            <span class="k">{item.label}</span>
-            <div class="cmd {item.kind}"><code data-testid="manifest-command">{@render command(item.text)}</code></div>
-          {/each}
+        <!-- The ask stands in for the commands while it is open. -->
+        {#if !asking}
+          <div class="cmds">
+            {#each row.commands as item (item.label)}
+              <span class="k">{item.label}</span>
+              <div class="cmd {item.kind}"><code data-testid="manifest-command">{@render command(item.text)}</code></div>
+            {/each}
+          </div>
+        {/if}
+        <div class="foot">
+          <p class="can">{row.can}</p>
+          {#if row.remove}{@render removeButton(row.file)}{/if}
         </div>
-        <p class="can">{row.can}</p>
+        {#if asking}{@render removeAsk(row.file, row.hash!, row.remove!)}{/if}
       </div>
     </div>
   {/if}
@@ -589,8 +645,57 @@
   }
 
   .do.under p.can {
-    margin-top: 6px;
     color: var(--ink-2);
+  }
+
+  /* The last line under a row, with Remove at its end. */
+  .foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .cmds + .foot {
+    margin-top: 6px;
+  }
+
+  .bad + .foot {
+    margin-top: 4px;
+  }
+
+  .more.remove {
+    flex: none;
+  }
+
+  .more.remove.asking {
+    color: var(--ink);
+  }
+
+  .ask {
+    margin-top: 10px;
+  }
+
+  .do.under .ask p {
+    margin: 0 0 10px;
+    font-size: inherit;
+    line-height: 1.5;
+    color: var(--ink);
+  }
+
+  .do.under .ask p code {
+    font-size: 11.5px;
+  }
+
+  .s-line.end {
+    justify-content: flex-end;
+  }
+
+  .s-btn.danger,
+  .s-btn.danger:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--del);
+    color: var(--surface);
   }
 
   .do.under p.say {
@@ -603,12 +708,7 @@
   }
 
   .do.under p.still {
-    margin-top: 4px;
     color: var(--ink-2);
-  }
-
-  [data-testid="manifest-empty"] .do.under p.can {
-    margin-top: 0;
   }
 
   .do.under p code,

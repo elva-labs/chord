@@ -4,11 +4,16 @@
  * A file that does not read, or whose id is taken, is not loaded: it shows
  * why and has no switch, and, where the running core still offers what it
  * read at start, that it runs until Chord starts again. One that reads
- * shows, first that applies: that it changed since it was turned on, so it
- * is off, or off from the next start where it still runs; that its switch
- * takes effect when Chord starts again; that it is off; that its program is
- * not on the PATH; or the version the running harness reports. A harness
- * that is off is never run, so it has no version.
+ * shows, first that applies: that its program is not on this machine, for
+ * one that is off, which then has no switch, since the core refuses to turn
+ * it on; that it changed since it was turned on, so it is off, or off from
+ * the next start where it still runs; that its switch takes effect when
+ * Chord starts again; that it is off; that its program is not on the PATH;
+ * or the version the running harness reports. A harness that is off is
+ * never run, so it has no version.
+ *
+ * Every row that was read can be removed, after an ask in the row that
+ * says what goes.
  *
  * The row shows everything its switch approves that runs: the commands,
  * the arguments added to a start, the checks and sign-in commands, and the
@@ -41,6 +46,13 @@ export interface ManifestCommand {
   kind: "run" | "add" | "path" | "env";
 }
 
+/** The ask Remove opens in a row: a question, and what removing does,
+    with the file's name in backticks. */
+export interface RemoveAsk {
+  question: string;
+  body: string;
+}
+
 export type ManifestRow =
   | {
       kind: "harness";
@@ -62,6 +74,11 @@ export type ManifestRow =
       can: string;
       /** Where its switch is. */
       on: boolean;
+      /** Whether it has a switch: one whose program is not on this
+          machine has nothing to turn on. */
+      switchable: boolean;
+      /** The ask before it is removed, where the file was read. */
+      remove: RemoveAsk | null;
     }
   | {
       kind: "error";
@@ -74,6 +91,10 @@ export type ManifestRow =
       /** For one the running core still offers, that it runs until
           Chord starts again. */
       still: string | null;
+      /** The hash of the file as listed, which removing it gives back. */
+      hash: string | null;
+      /** The ask before it is removed, where the file was read. */
+      remove: RemoveAsk | null;
     };
 
 /** A reason the core gives as a clause, as a sentence. One that starts
@@ -125,6 +146,19 @@ export function ability(harness: Pick<ManifestHarness, "integrated" | "heard">):
   return "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.";
 }
 
+/** What Remove asks before it removes the file `file`, of the harness
+    `name` where it reads: that the file is deleted on this machine and,
+    for one that is on, turned off, and, for one the running core offers,
+    that it runs until Chord starts again. A file's name is in backticks. */
+export function removeAsk(name: string | null, file: string, on: boolean, running: boolean): RemoveAsk {
+  const off = on ? ", and it is turned off" : "";
+  const still = running ? " Chord keeps running it here until it starts again." : "";
+  if (name === null) {
+    return { question: `Remove \`${file}\`?`, body: `The file is deleted on this machine.${still}` };
+  }
+  return { question: `Remove ${name}?`, body: `Its file, \`${file}\`, is deleted on this machine${off}.${still}` };
+}
+
 /** The row for one file, with the version from the machine's checks,
     where they are read and name the harness. */
 export function manifestRow(harness: ManifestHarness, setup: Setup | null): ManifestRow {
@@ -138,6 +172,8 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
       still: harness.running
         ? "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads."
         : null,
+      hash: harness.hash ?? null,
+      remove: harness.hash ? removeAsk(null, harness.file, false, harness.running) : null,
     };
   }
   const name = harness.product ?? harness.id;
@@ -152,7 +188,23 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     commands: approved(harness),
     can: ability(harness),
     on: harness.on,
+    switchable: true,
+    remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running) : null,
   };
+  if (!harness.on && !harness.found && !harness.other) {
+    return {
+      ...row,
+      icon: "need",
+      version: null,
+      status: { text: "Not on this machine", tone: "warn" },
+      say: {
+        before: "Chord could not find ",
+        code: binary,
+        after: ` on this machine's PATH, so there is nothing to turn on here. Install ${name}, then Check again.`,
+      },
+      switchable: false,
+    };
+  }
   if (harness.changed && !harness.on && harness.running) {
     return {
       ...row,

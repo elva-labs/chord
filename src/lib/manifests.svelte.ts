@@ -1,7 +1,7 @@
 /**
  * The harness files in `~/.chord/harnesses`, as the Setup tab lists them.
- * A switch turned is saved by the core and the list read again, so each row
- * says what the core now holds.
+ * A switch turned, or a file removed, is saved by the core and the list read
+ * again, so each row says what the core now holds.
  */
 import { core, type ManifestHarness } from "$lib/core";
 import { sentence } from "$lib/manifestRows";
@@ -11,6 +11,10 @@ export const manifests = $state({
   list: null as ManifestHarness[] | null,
   /** The file whose switch is being saved. */
   turning: null as string | null,
+  /** The file whose Remove asks to be confirmed. */
+  asking: null as string | null,
+  /** The file being removed. */
+  removing: null as string | null,
   /** Why the last read or switch failed, as a sentence. */
   error: null as string | null,
 });
@@ -44,6 +48,24 @@ export async function turnManifest(file: string, on: boolean, hash: string | nul
     manifests.error = reason(error);
   } finally {
     manifests.turning = null;
+  }
+}
+
+/** Removes the harness file `file` from this machine, as it was listed,
+    by its `hash`. One that cannot be removed says why, and the list is
+    read again either way, so a removed file's row goes and a changed one
+    shows what it holds now. */
+export async function removeManifest(file: string, hash: string): Promise<void> {
+  manifests.removing = file;
+  try {
+    await core().manifestHarnessRemove(file, hash);
+    await readManifests();
+  } catch (error) {
+    await readManifests();
+    manifests.error = reason(error);
+  } finally {
+    manifests.removing = null;
+    manifests.asking = null;
   }
 }
 

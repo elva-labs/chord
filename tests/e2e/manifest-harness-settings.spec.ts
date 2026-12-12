@@ -4,7 +4,8 @@ import { holdingManifests, type ManifestState } from "./manifestStates";
 
 /**
  * The Setup tab's added harnesses, on the fake core: what each harness file
- * in `~/.chord/harnesses` says in each state, its switch, and Show folder.
+ * in `~/.chord/harnesses` says in each state, its switch, Remove and its
+ * ask, and Show folder.
  */
 
 test.use({ reducedMotion: "reduce" });
@@ -255,4 +256,102 @@ test("files that did not load say why, in file order, with no switch", async ({ 
   await expect(hermes.locator("code")).toHaveText("protocol");
   await expect(row(page, "codex.toml").getByTestId("manifest-problem").locator("code")).toHaveText("codex");
   await expect(row(page, "grok.toml").getByRole("switch")).toHaveCount(1);
+});
+
+test("one that is off and whose program is not on this machine says why and has no switch", async ({ page }) => {
+  await openSetup(page, "absent");
+  const kilo = row(page, "kilo.toml");
+  await expect(kilo.getByTestId("manifest-status")).toHaveText("Not on this machine");
+  await expect(kilo.getByTestId("manifest-status")).toHaveClass(/\bw\b/);
+  await expect(kilo.locator(".ic")).toHaveClass(/need/);
+  await expect(kilo.locator(".say")).toHaveText(
+    "Chord could not find kilo on this machine's PATH, so there is nothing to turn on here. Install Kilo CLI, then Check again.",
+  );
+  await expect(kilo.locator(".say code")).toHaveText("kilo");
+  await expect(kilo.getByRole("switch")).toHaveCount(0);
+  // Its commands still show, and the file can still be removed.
+  await expect(kilo.getByTestId("manifest-command").first()).toHaveText("kilo --session {session}");
+  await expect(kilo.getByTestId("manifest-remove")).toBeVisible();
+  // With no switch, the status ends the meta.
+  const meta = await kilo.locator(".meta").boundingBox();
+  const said = await kilo.getByTestId("manifest-status").boundingBox();
+  expect(Math.round(said!.x + said!.width)).toBe(Math.round(meta!.x + meta!.width));
+
+  await expect(row(page, "grok.toml").getByRole("switch")).toHaveAttribute("aria-checked", "true");
+});
+
+test("Remove asks in the row, Cancel keeps the file, and Remove takes it away", async ({ page }) => {
+  await openSetup(page, "on");
+  const grok = row(page, "grok.toml");
+  const remove = grok.getByTestId("manifest-remove");
+  // Remove ends the line of what it can do, under the commands.
+  const can = await grok.locator(".can").boundingBox();
+  const button = await remove.boundingBox();
+  const meta = await grok.locator(".meta").boundingBox();
+  expect(Math.round(button!.x + button!.width)).toBe(Math.round(meta!.x + meta!.width));
+  expect(button!.y).toBeLessThan(can!.y + can!.height);
+  await expect(grok.getByTestId("manifest-remove-ask")).toHaveCount(0);
+
+  await remove.click();
+  const ask = grok.getByTestId("manifest-remove-ask");
+  await expect(ask).toBeVisible();
+  await expect(remove).toHaveAttribute("aria-expanded", "true");
+  await expect(ask.locator("p")).toHaveText(
+    "Remove Grok Build? Its file, grok.toml, is deleted on this machine, and it is turned off. Chord keeps running it here until it starts again.",
+  );
+  await expect(ask.locator("b")).toHaveText("Remove Grok Build?");
+  await expect(ask.locator("code")).toHaveText("grok.toml");
+  // The ask stands under the line it opened from, in place of the commands.
+  const opened = await ask.boundingBox();
+  const line = await grok.locator(".can").boundingBox();
+  expect(opened!.y).toBeGreaterThan(line!.y + line!.height);
+  await expect(grok.getByTestId("manifest-command")).toHaveCount(0);
+  // The other row is as it was.
+  await expect(row(page, "kilo.toml").getByTestId("manifest-command").first()).toBeVisible();
+
+  await ask.getByTestId("manifest-remove-cancel").click();
+  await expect(ask).toHaveCount(0);
+  await expect(grok.getByTestId("manifest-command").first()).toHaveText("grok agent stdio");
+  expect(await page.evaluate(() => (window as unknown as { __manifestRemoves?: unknown }).__manifestRemoves)).toBe(
+    undefined,
+  );
+
+  await remove.click();
+  await grok.getByTestId("manifest-remove-confirm").click();
+  await expect(grok).toHaveCount(0);
+  await expect(page.getByTestId("manifest-row")).toHaveCount(1);
+  await expect(page.getByTestId("manifest-error")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __manifestRemoves: unknown }).__manifestRemoves)).toEqual([
+    { file: "grok.toml", hash: "6f1c0d2e9a" },
+  ]);
+});
+
+test("a file that changed since it was listed is not removed, and shows what it holds now", async ({ page }) => {
+  await openSetup(page, "off");
+  const grok = row(page, "grok.toml");
+  await grok.getByTestId("manifest-remove").click();
+  await expect(grok.getByTestId("manifest-remove-ask").locator("p")).toHaveText(
+    "Remove Grok Build? Its file, grok.toml, is deleted on this machine.",
+  );
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: { file: string; hash: string; conversation: string }[] };
+    const file = w.__manifests.find((candidate) => candidate.file === "grok.toml")!;
+    file.hash = "0d9e4f7b21";
+    file.conversation = "grok agent stdio --yolo";
+  });
+  await grok.getByTestId("manifest-remove-confirm").click();
+  await expect(page.getByTestId("manifest-error")).toHaveText("The file changed; check it again.");
+  await expect(grok.getByTestId("manifest-remove-ask")).toHaveCount(0);
+  await expect(grok.getByTestId("manifest-command").first()).toHaveText("grok agent stdio --yolo");
+});
+
+test("a file that did not load can be removed too", async ({ page }) => {
+  await openSetup(page, "errors");
+  const broken = row(page, "broken.toml");
+  await broken.getByTestId("manifest-remove").click();
+  const ask = broken.getByTestId("manifest-remove-ask");
+  await expect(ask.locator("p")).toHaveText("Remove broken.toml? The file is deleted on this machine.");
+  await ask.getByTestId("manifest-remove-confirm").click();
+  await expect(broken).toHaveCount(0);
+  await expect(page.getByTestId("manifest-row")).toHaveCount(3);
 });

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Core, ManifestHarness, Setup } from "$lib/core";
-import { ability, addedIds, codeSpans, manifestRow, sentence } from "$lib/manifestRows";
-import { manifests, readManifests, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
+import { ability, addedIds, codeSpans, manifestRow, removeAsk, sentence } from "$lib/manifestRows";
+import { manifests, readManifests, removeManifest, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
 
 const WREN: ManifestHarness = {
   file: "wren.toml",
@@ -73,6 +73,33 @@ describe("a harness file's row", () => {
     });
   });
 
+  it("says a file that is off and whose program is not on this machine has nothing to turn on", () => {
+    const row = manifestRow({ ...WREN, found: null }, null);
+    expect(row).toMatchObject({
+      kind: "harness",
+      icon: "need",
+      status: { text: "Not on this machine", tone: "warn" },
+      switchable: false,
+      say: {
+        before: "Chord could not find ",
+        code: "wren",
+        after: " on this machine's PATH, so there is nothing to turn on here. Install Wren CLI, then Check again.",
+      },
+    });
+    // It wins over a change since it was turned on, which could not be
+    // turned on again either.
+    expect(manifestRow({ ...WREN, found: null, changed: true }, null)).toMatchObject({
+      status: { text: "Not on this machine" },
+      switchable: false,
+    });
+    // One that is on keeps its switch, so it can be turned off.
+    expect(manifestRow({ ...WREN, found: null, on: true, running: true }, null)).toMatchObject({
+      status: { text: "Not found on your PATH" },
+      switchable: true,
+    });
+    expect(manifestRow(WREN, null)).toMatchObject({ switchable: true });
+  });
+
   it("says when the program found is a different one", () => {
     expect(status({ on: true, running: true, found: null, other: "/usr/local/bin/grok" })).toEqual({
       icon: "need",
@@ -119,6 +146,11 @@ describe("a harness file's row", () => {
       status: "On until Chord starts again",
       still:
         "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads.",
+      hash: "aa11",
+      remove: {
+        question: "Remove `wren.toml`?",
+        body: "The file is deleted on this machine. Chord keeps running it here until it starts again.",
+      },
     });
     expect(manifestRow({ ...broken, running: false }, null)).toMatchObject({ status: "Not loaded", still: null });
   });
@@ -176,6 +208,8 @@ describe("a harness file's row", () => {
       problem: "Not valid TOML on line 3: expected `=`.",
       status: "Not loaded",
       still: null,
+      hash: "aa11",
+      remove: { question: "Remove `wren.toml`?", body: "The file is deleted on this machine." },
     });
     expect(manifestRow({ ...WREN, error: "its id is taken." }, null)).toMatchObject({
       kind: "error",
@@ -197,6 +231,28 @@ describe("a harness file's row", () => {
     ]);
     expect(codeSpans("no code here")).toEqual([{ text: "no code here", code: false }]);
     expect(codeSpans("a lone ` stays")).toEqual([{ text: "a lone ` stays", code: false }]);
+  });
+
+  it("asks before it removes a file, saying what goes", () => {
+    expect(manifestRow(WREN, null)).toMatchObject({
+      remove: { question: "Remove Wren CLI?", body: "Its file, `wren.toml`, is deleted on this machine." },
+    });
+    expect(manifestRow({ ...WREN, on: true, running: true }, null)).toMatchObject({
+      remove: {
+        body: "Its file, `wren.toml`, is deleted on this machine, and it is turned off. Chord keeps running it here until it starts again.",
+      },
+    });
+    expect(removeAsk("Wren CLI", "wren.toml", true, false).body).toBe(
+      "Its file, `wren.toml`, is deleted on this machine, and it is turned off.",
+    );
+    expect(manifestRow({ ...WREN, id: null, error: "it is not UTF-8 text" }, null)).toMatchObject({
+      remove: { question: "Remove `wren.toml`?", body: "The file is deleted on this machine." },
+    });
+    // A file that could not be read has no hash to remove it by.
+    expect(manifestRow({ ...WREN, hash: null }, null)).toMatchObject({ remove: null });
+    expect(manifestRow({ ...WREN, id: null, hash: null, error: "it could not be read" }, null)).toMatchObject({
+      remove: null,
+    });
   });
 
   it("says what it can do from whether it runs in Chord and is heard", () => {
@@ -225,6 +281,7 @@ describe("the harness files' store", () => {
     failing = null;
     manifests.list = null;
     manifests.error = null;
+    manifests.asking = null;
     window.__CHORD_CORE__ = {
       manifestHarnesses: async () => {
         calls.push("list");
@@ -234,6 +291,11 @@ describe("the harness files' store", () => {
         calls.push(`set ${file} ${on} ${hash}`);
         if (failing) throw new Error(failing);
         held[0].on = on;
+      },
+      manifestHarnessRemove: async (file: string, hash: string) => {
+        calls.push(`remove ${file} ${hash}`);
+        if (failing) throw new Error(failing);
+        held = held.filter((harness) => harness.file !== file);
       },
       manifestFolder: async () => {
         calls.push("folder");
@@ -260,6 +322,27 @@ describe("the harness files' store", () => {
     expect(manifests.error).toBe("The file changed; check it again.");
     expect(manifests.list).not.toBeNull();
     expect(manifests.turning).toBeNull();
+  });
+
+  it("removes a file, closes its ask and reads the list again", async () => {
+    await readManifests();
+    manifests.asking = "wren.toml";
+    await removeManifest("wren.toml", "aa11");
+    expect(calls).toEqual(["list", "remove wren.toml aa11", "list"]);
+    expect(manifests.list).toEqual([]);
+    expect(manifests.asking).toBeNull();
+    expect(manifests.removing).toBeNull();
+  });
+
+  it("keeps why a file could not be removed, and reads the list again", async () => {
+    failing = "the file changed; check it again";
+    manifests.asking = "wren.toml";
+    await removeManifest("wren.toml", "stale");
+    expect(calls).toEqual(["remove wren.toml stale", "list"]);
+    expect(manifests.error).toBe("The file changed; check it again.");
+    expect(manifests.list).toHaveLength(1);
+    expect(manifests.asking).toBeNull();
+    expect(manifests.removing).toBeNull();
   });
 
   it("makes the folder before it shows it", async () => {
