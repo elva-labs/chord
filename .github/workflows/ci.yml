@@ -10,6 +10,8 @@ name: CI
 # main; "CI passed" is the one check the queue requires. A pull request
 # skips the jobs its changed files cannot affect; the queue, main and the
 # release run all of them.
+# A pull request that adds or changes tests also runs those tests many
+# times over under load; the queue does not.
 on:
   push:
     branches: [main]
@@ -35,7 +37,8 @@ jobs:
   # when another workflow calls this one and says so; never for a push or
   # a pull request. A pull request also learns here which areas its changed
   # files touch, so the jobs they cannot affect are skipped; every other
-  # event, the merge queue and the release among them, runs everything.
+  # event, the merge queue and the release among them, runs everything. It
+  # also names the tests a pull request adds or changes, for the stress jobs.
   gate:
     name: Gate
     runs-on: ubuntu-24.04
@@ -48,8 +51,13 @@ jobs:
       rust: ${{ steps.areas.outputs.rust }}
       frontend: ${{ steps.areas.outputs.frontend }}
       words: ${{ steps.areas.outputs.words }}
+      stress_rust: ${{ steps.tests.outputs.rust_filter }}
+      stress_unit: ${{ steps.tests.outputs.unit_files }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
       - id: decide
         run: |
           if [ "${{ inputs.other }}" = "true" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -76,6 +84,9 @@ jobs:
           else
             scripts/ci-areas.sh --all | tee -a "$GITHUB_OUTPUT"
           fi
+      - id: tests
+        if: github.event_name == 'pull_request'
+        run: node scripts/changed-tests.mjs HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
 
   # The organisation's signing secrets must reach this repository: a release
   # is signed or it is not made, and a grant lost on the organisation side
@@ -232,6 +243,71 @@ jobs:
       - run: cargo nextest run --workspace --profile ci
         working-directory: src-tauri
 
+  # The Rust tests a pull request adds or changes, twenty times over while
+  # the whole suite runs beside them as load, so a test that leans on timing
+  # or on state another test shares fails on the pull request that brings it.
+  # The load's own failures are reported and do not fail the job; the core
+  # job judges the suite. The merge queue skips this, as the pull request
+  # has passed it.
+  stress-rust:
+    name: Stress changed tests (Rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: gate
+    if: needs.gate.outputs.stress_rust != ''
+    steps:
+      - uses: actions/checkout@v7
+      - name: Point apt at the Ubuntu archive
+        run: scripts/apt-fail-fast.sh
+      - name: Linux build dependencies
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      # The core job's cache on Linux, read and never written.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: core
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --workspace --profile ci --no-run
+        working-directory: src-tauri
+      - working-directory: src-tauri
+        env:
+          FILTER: ${{ needs.gate.outputs.stress_rust }}
+        run: |
+          ../scripts/under-load.sh 'Starting [0-9]+ tests' \
+            'cargo nextest run --workspace --profile ci --no-fail-fast' \
+            'cargo nextest run --workspace --profile ci --no-tests=warn --stress-count 20 -E "$FILTER"'
+
+  # The unit test files a pull request adds or changes, twenty times over
+  # while the whole unit suite runs beside them as load, for the same reason
+  # as the Rust stress job.
+  stress-unit:
+    name: Stress changed tests (unit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    needs: gate
+    if: needs.gate.outputs.stress_unit != ''
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - env:
+          FILES: ${{ needs.gate.outputs.stress_unit }}
+        run: |
+          scripts/under-load.sh ' RUN ' \
+            'npx vitest run' \
+            'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
+
   # The remote daemon as the release builds it for Linux: against musl,
   # where the core leaves out what needs the operating system's keychain or
   # an HTTPS client, and whose C library lacks some calls glibc has. Built
@@ -361,7 +437,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, stress-rust, stress-unit, daemon, driver, driver-windows]
     if: always()
     steps:
       - env:
