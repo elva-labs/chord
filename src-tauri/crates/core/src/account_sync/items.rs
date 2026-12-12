@@ -13,7 +13,10 @@
 //!   The teams made from the workflows for a file that holds none are not
 //!   synced; the first team laid over such a file makes them its own,
 //!   beside the one laid;
-//! - a workflow: its `name`, `orchestrator`, `steps` and `startOnly`.
+//! - a workflow: its `name`, `orchestrator`, `steps` and `startOnly`;
+//! - a harness manifest: its id as `name` and its file's text as `toml`,
+//!   for a file that reads and whose id is not a built-in harness's. One
+//!   that does not read is not sent, and its record keeps the text it had.
 //!
 //! A field a record holds that is none of these, for a kind that keeps no
 //! fields it does not know, stays in the record and is never laid over the
@@ -69,6 +72,24 @@ pub struct Plugin {
     pub reference: Option<String>,
 }
 
+/// A harness manifest file in the folder, by the id its name gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessFile {
+    /// The hash of its bytes, none where they could not be read.
+    pub hash: Option<String>,
+    /// Its text, a byte order mark dropped, where it reads as a manifest.
+    pub text: Option<String>,
+}
+
+/// The harness manifests in this machine's folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Harnesses {
+    /// Whether the folder is there.
+    pub folder: bool,
+    /// Each file whose name is an id and the manifest extension, by id.
+    pub files: BTreeMap<String, HarnessFile>,
+}
+
 /// What this machine holds of everything that syncs.
 #[derive(Debug, Clone)]
 pub struct Here {
@@ -82,6 +103,9 @@ pub struct Here {
     /// The plugins installed, or none when this machine does not offer
     /// them to sync.
     pub plugins: Option<Vec<Plugin>>,
+    /// The harness manifests, or none when this machine does not offer
+    /// them to sync.
+    pub harnesses: Option<Harnesses>,
 }
 
 /// A synced project record, read from its mirror.
@@ -168,9 +192,12 @@ impl Drop for Ids {
 /// settings tell apart draw two ids.
 pub fn same_name(kind: &Kind, name: &str) -> String {
     match kind.shape {
-        Shape::Theme | Shape::Project | Shape::Session | Shape::Note | Shape::Work => {
-            name.to_string()
-        }
+        Shape::Theme
+        | Shape::Harness
+        | Shape::Project
+        | Shape::Session
+        | Shape::Note
+        | Shape::Work => name.to_string(),
         _ => name.trim().to_ascii_lowercase(),
     }
 }
@@ -178,7 +205,9 @@ pub fn same_name(kind: &Kind, name: &str) -> String {
 /// The field a named kind's name is in.
 pub fn name_field(kind: &Kind) -> Option<&'static str> {
     match kind.shape {
-        Shape::Theme | Shape::Style | Shape::Team | Shape::Workflow => Some("name"),
+        Shape::Theme | Shape::Style | Shape::Team | Shape::Workflow | Shape::Harness => {
+            Some("name")
+        }
         Shape::Agent => Some("title"),
         Shape::Project => Some("identity"),
         _ => None,
@@ -196,6 +225,7 @@ pub fn owns(kind: &Kind, field: &str) -> bool {
         Shape::Agent => field != "shipped",
         Shape::Team => true,
         Shape::Workflow => matches!(field, "name" | "orchestrator" | "steps" | "startOnly"),
+        Shape::Harness => matches!(field, "name" | "toml"),
         Shape::Project => matches!(field, "identity" | "name" | "sync" | "never"),
         Shape::Session => SESSION_FIELDS.contains(&field),
         Shape::Note => NOTE_FIELDS.contains(&field),
@@ -283,9 +313,46 @@ pub fn items(kind: &Kind, here: &Here, ids: &Ids) -> Option<BTreeMap<String, Fie
                 named(keys_of(serde_json::to_value(workflow).unwrap_or_default()));
             }
         }
+        Shape::Harness => {
+            for (name, file) in &here.harnesses.as_ref()?.files {
+                if let Some(text) = file.text.as_ref().filter(|_| !built_in(here, name)) {
+                    let mut item = Fields::new();
+                    item.insert("name".into(), Value::String(name.clone()));
+                    item.insert("toml".into(), Value::String(text.clone()));
+                    named(item);
+                }
+            }
+        }
         Shape::Project | Shape::Session | Shape::Note | Shape::Work => return None,
     }
     Some(items)
+}
+
+/// Whether `id` is a built-in harness's, whose id no manifest takes.
+fn built_in(here: &Here, id: &str) -> bool {
+    here.registry
+        .adapter_for(id)
+        .is_some_and(|harness| harness.source().is_none())
+}
+
+/// The manifest file here whose record is `id`, with its id.
+pub fn harness_file<'a>(here: &'a Here, ids: &Ids, id: &str) -> Option<(&'a str, &'a HarnessFile)> {
+    here.harnesses
+        .as_ref()?
+        .files
+        .iter()
+        .find(|(name, _)| ids.id(&super::kinds::HARNESS, name) == id)
+        .map(|(name, file)| (name.as_str(), file))
+}
+
+/// Whether the manifest file here whose record is `id` is held back from
+/// the sync: it is there and is not sent, because it does not read or its
+/// id is a built-in harness's. Nothing is stamped from it and nothing laid
+/// over it, so a file being edited is neither sent nor overwritten, and
+/// its record keeps the last text that read.
+pub fn harness_held_back(here: &Here, ids: &Ids, id: &str) -> bool {
+    harness_file(here, ids, id)
+        .is_some_and(|(name, file)| file.text.is_none() || built_in(here, name))
 }
 
 /// Whether a `project` record body carries a valid structured identity whose
@@ -495,6 +562,13 @@ pub enum Lay {
     Style(String),
     /// Plugins to turn on or off, by id.
     Plugins(Vec<(String, bool)>),
+    /// The harness manifest of id `id` written with `text`, or removed for
+    /// none, where its file's bytes still hash as `was`, none for no file.
+    Harness {
+        id: String,
+        text: Option<String>,
+        was: Option<String>,
+    },
 }
 
 /// How `item`, or its absence, as the record `id` of `kind`, is laid over
@@ -576,6 +650,44 @@ pub fn lay_checked(
                 return Err(problem);
             }
             Ok(Some(Lay::Style(css.to_string())))
+        }
+        Shape::Harness => {
+            if here.harnesses.is_none() || harness_held_back(here, ids, id) {
+                return Ok(None);
+            }
+            let here_file = harness_file(here, ids, id);
+            let Some(item) = item else {
+                return Ok(here_file.map(|(name, file)| Lay::Harness {
+                    id: name.to_string(),
+                    text: None,
+                    was: file.hash.clone(),
+                }));
+            };
+            let name = name_of(kind, item).ok_or("a harness has its id")?;
+            if let Some(problem) = crate::manifest::synced_id_problem(&name) {
+                return Err(problem);
+            }
+            if built_in(here, &name) {
+                return Err(format!("the id {name} is a built-in harness's"));
+            }
+            let text = item
+                .get("toml")
+                .and_then(Value::as_str)
+                .ok_or("a harness has its file's text")?;
+            if text.len() as u64 > crate::manifest::LARGEST {
+                return Err(format!(
+                    "the manifest is larger than {} KB",
+                    crate::manifest::LARGEST / 1024
+                ));
+            }
+            if here_file.is_some_and(|(_, file)| file.text.as_deref() == Some(text)) {
+                return Ok(None);
+            }
+            Ok(Some(Lay::Harness {
+                id: name,
+                text: Some(text.to_string()),
+                was: here_file.and_then(|(_, file)| file.hash.clone()),
+            }))
         }
         Shape::Theme => {
             let mut themes = Map::new();

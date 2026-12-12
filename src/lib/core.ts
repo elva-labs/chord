@@ -349,6 +349,18 @@ export interface ManifestHarness {
   other?: string | null;
   /** Why it adds no harness: it does not read, or its id is taken. */
   error?: string | null;
+  /** The machine the file came from through the Chord account, for one
+      that is off and holds the text another machine wrote last; empty
+      where that machine's name is not known. A label only: it is not
+      proof of who wrote the file. */
+  from?: string | null;
+  /** For a harness the running core offers whose file a removal from the
+      account deleted, the machine it was removed on, empty where its name
+      is not known. Nothing else is listed of it but its name. */
+  removedBy?: string | null;
+  /** How many other machines of the account a removal reaches, where the
+      harness files sync. */
+  others?: number | null;
 }
 
 /** What About shows and copies. */

@@ -423,7 +423,10 @@ impl Looping {
             self.engine.catch_up(now)?;
             self.caught_up = true;
         }
-        if changed {
+        // A reading of the feed, as at focus and every few minutes, first
+        // stamps what changed here unheard, such as a harness manifest
+        // edited by hand.
+        if changed || self.feed_owed || now >= self.next_feed {
             self.engine.note_local(now)?;
         }
         let flushed = self.engine.flush(now, false);

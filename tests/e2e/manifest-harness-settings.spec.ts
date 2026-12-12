@@ -106,6 +106,7 @@ test("files that are off show their commands, what they can do and an off switch
     "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.",
   );
   await expect(page.getByTestId("manifest-note")).toContainText("A change takes effect when Chord starts again.");
+  await expect(page.getByTestId("manifest-note")).not.toContainText("sync");
 
   // The note stands under the card, and the switch ends its row's meta.
   const card = await page.getByTestId("setup-manifests").locator(".card").boundingBox();
@@ -363,4 +364,85 @@ test("a file that did not load can be removed too", async ({ page }) => {
   await ask.getByTestId("manifest-remove-confirm").click();
   await expect(broken).toHaveCount(0);
   await expect(page.getByTestId("manifest-row")).toHaveCount(3);
+});
+
+test("a file that arrived through the account says where from, shows its commands and is off", async ({ page }) => {
+  await openSetup(page, "arrived");
+  const grok = row(page, "grok.toml");
+  await expect(grok.getByTestId("manifest-origin")).toHaveText("From MacBook Pro");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("Off");
+  await expect(grok.getByRole("switch", { name: "Grok Build" })).toHaveAttribute("aria-checked", "false");
+  await expect(grok.locator(".say")).toHaveText(
+    "Synced from MacBook Pro through your Chord account. It stays off on this machine until you turn it on here: check the commands below first.",
+  );
+  await expect(grok.getByTestId("manifest-command").first()).toHaveText("grok agent stdio");
+  // The origin stands between the file's name and the status, on one line.
+  const file = await grok.locator(".meta .file").boundingBox();
+  const origin = await grok.getByTestId("manifest-origin").boundingBox();
+  const status = await grok.getByTestId("manifest-status").boundingBox();
+  expect(origin!.x).toBeGreaterThan(file!.x + file!.width);
+  expect(status!.x).toBeGreaterThan(origin!.x + origin!.width);
+  expect(Math.abs(origin!.y - status!.y)).toBeLessThan(4);
+  await expect(row(page, "kilo.toml").getByTestId("manifest-origin")).toHaveCount(0);
+  await expect(page.getByTestId("manifest-note")).toHaveText(
+    "A harness runs its program with your rights, so each one is off until you turn it on. Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch. One that is off is not offered anywhere in Chord. A change takes effect when Chord starts again.",
+  );
+
+  await grok.getByRole("switch", { name: "Grok Build" }).click();
+  await expect(grok.getByRole("switch", { name: "Grok Build" })).toHaveAttribute("aria-checked", "true");
+  expect(await page.evaluate(() => (window as unknown as { __manifestSets: unknown }).__manifestSets)).toEqual([
+    { file: "grok.toml", on: true, hash: "6f1c0d2e9a" },
+  ]);
+});
+
+test("where the files sync, Remove asks to remove everywhere and names how many machines", async ({ page }) => {
+  await openSetup(page, "syncedOn");
+  const grok = row(page, "grok.toml");
+  await grok.getByTestId("manifest-remove").click();
+  const ask = grok.getByTestId("manifest-remove-ask");
+  await expect(ask.locator("p")).toHaveText(
+    "Remove Grok Build everywhere? Its file, grok.toml, is deleted on this machine and on your 2 other machines, and it is turned off on each. Chord keeps running it here until it starts again.",
+  );
+  const confirm = ask.getByTestId("manifest-remove-confirm");
+  await expect(confirm).toHaveText("Remove everywhere");
+  await ask.getByTestId("manifest-remove-cancel").click();
+  await expect(ask).toHaveCount(0);
+  await expect(grok).toBeVisible();
+
+  await grok.getByTestId("manifest-remove").click();
+  await confirm.click();
+  await expect(grok).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __manifestRemoves: unknown }).__manifestRemoves)).toEqual([
+    { file: "grok.toml", hash: "6f1c0d2e9a" },
+  ]);
+});
+
+test("one removed on another machine while Chord runs it shows only that, with no switch or commands", async ({
+  page,
+}) => {
+  await openSetup(page, "removedElsewhere");
+  const grok = row(page, "grok.toml");
+  await expect(grok.locator(".name")).toHaveText("Grok Buildgrok");
+  await expect(grok.getByTestId("manifest-origin")).toHaveText("Removed on MacBook Pro");
+  await expect(grok.getByTestId("manifest-status")).toHaveText("On until Chord starts again");
+  await expect(grok.locator(".say")).toHaveText(
+    "Grok Build was removed on MacBook Pro, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.",
+  );
+  await expect(grok.getByRole("switch")).toHaveCount(0);
+  await expect(grok.getByTestId("manifest-command")).toHaveCount(0);
+  await expect(grok.getByTestId("manifest-remove")).toHaveCount(0);
+  await expect(row(page, "kilo.toml").getByRole("switch", { name: "Kilo CLI" })).toBeVisible();
+});
+
+test("at 800 wide the machine's name gives way before the harness's name", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await openSetup(page, "removedElsewhere");
+  const grok = row(page, "grok.toml");
+  const name = await grok.locator(".name").evaluate((el) => ({ full: el.scrollWidth, shown: el.clientWidth }));
+  expect(name.shown).toBeGreaterThanOrEqual(name.full);
+  const origin = await grok
+    .getByTestId("manifest-origin")
+    .evaluate((el) => ({ full: el.scrollWidth, shown: el.clientWidth }));
+  expect(origin.shown).toBeLessThan(origin.full);
+  await expect(grok.getByTestId("manifest-origin")).toHaveAttribute("title", "Removed on MacBook Pro");
 });

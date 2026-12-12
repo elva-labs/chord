@@ -45,7 +45,7 @@ export interface ChangeShown {
 /** How many kept lines stand around a change. */
 export const CONTEXT = 2;
 
-/** The kinds that wait, as their tag says them. */
+/** The kinds of named things and those that wait, as their tag says them. */
 export const KIND_NAMES: Record<string, string> = {
   agent: "agent",
   team: "team",
@@ -54,6 +54,7 @@ export const KIND_NAMES: Record<string, string> = {
   plugins: "plugins",
   theme: "theme",
   style: "style sheet",
+  harness: "harness",
 };
 
 /** The single kinds a joining choice covers, as a sentence names them. */

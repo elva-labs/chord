@@ -51,8 +51,14 @@
 //! record is gone is written whole at new times. A thing
 //! made here, not yet written, whose name meets a record made elsewhere is
 //! merged by field and listed by [`Engine::met`] for the user to be told.
-//! The style sheet and plugins are laid only while they are still what
-//! they were when the record was merged.
+//! The style sheet, plugins and harness manifests are laid only while
+//! they are still what they were when the record was merged.
+//!
+//! A harness manifest file that is there and does not read is held back:
+//! nothing is stamped from it and nothing laid over it, so a file being
+//! edited neither spreads nor is overwritten. A manifests' folder that is
+//! gone after it was there removes nothing anywhere: what was seen of it
+//! is forgotten, and the records are laid again as onto a new machine.
 //!
 //! A record of a kind that waits for approval is laid over this machine
 //! only when what it holds is what this machine holds already, or what the
@@ -105,7 +111,7 @@ use serde_json::{Map, Value};
 use super::approval::{self, Gate};
 use super::body::{Body, Entry, Stamp};
 use super::clock::Clock;
-use super::items::{self, Fields, Here, Ids, Lay, Plugin, ProjectRecord};
+use super::items::{self, Fields, Harnesses, Here, Ids, Lay, Plugin, ProjectRecord};
 use super::kinds::{self, Kind, Part, Shape, KINDS, MAIN, SCHEMA};
 use super::run::stops;
 use super::state::{self, Folder, Mirror, Setup, State};
@@ -168,6 +174,21 @@ pub trait Local: Send + Sync {
     /// Turns an installed plugin on or off.
     fn set_plugin(&self, _id: &str, _on: bool) -> Result<(), String> {
         Err("plugins are not synced here".into())
+    }
+    /// The harness manifests, or none when they are not synced here.
+    fn harnesses(&self) -> Option<Harnesses> {
+        None
+    }
+    /// Writes the harness manifest `id` with `text`, or removes it and its
+    /// switch for none, where its file's bytes still hash as `was`, none
+    /// for no file. It never turns one on.
+    fn set_harness(
+        &self,
+        _id: &str,
+        _text: Option<&str>,
+        _was: Option<&str>,
+    ) -> Result<(), String> {
+        Err("harness manifests are not synced here".into())
     }
 }
 
@@ -467,6 +488,10 @@ pub struct Engine {
     /// Where the rewrite goes on from in the next pass, once a pass read
     /// its most pages.
     rewriting: Mutex<Option<Rewriting>>,
+    /// The harness manifests a deletion from the account removed here, by
+    /// record id, with the machine the account says deleted it, for the
+    /// settings to say. A label only: records are not signed per machine.
+    harnesses_removed: Mutex<BTreeMap<String, Id>>,
 }
 
 /// A file lock protecting an upload from cleanup in any local process.
@@ -535,6 +560,7 @@ pub(super) fn stamp(
         return false;
     }
     state.settings_file |= here.stored;
+    forget_lost_harnesses(state, here);
     let mut stamped = false;
     for kind in KINDS.iter() {
         if !switched_on(state, kind.part) || held_newer(state, kind.kind) {
@@ -555,6 +581,9 @@ pub(super) fn stamp(
             }
         }
         for id in record_ids {
+            if kind.shape == Shape::Harness && items::harness_held_back(here, ids, &id) {
+                continue;
+            }
             let State { clock, records, .. } = state;
             let mirror = records
                 .entry(kind.kind.to_string())
@@ -573,6 +602,28 @@ pub(super) fn stamp(
         }
     }
     stamped
+}
+
+/// Forgets what was seen of the harness manifests when their folder is
+/// gone, so its loss removes nothing anywhere and the records are laid
+/// again as onto a machine that never had them.
+fn forget_lost_harnesses(state: &mut State, here: &Here) {
+    if here
+        .harnesses
+        .as_ref()
+        .is_none_or(|harnesses| harnesses.folder)
+    {
+        return;
+    }
+    for mirror in state
+        .records
+        .get_mut(kinds::HARNESS.kind)
+        .into_iter()
+        .flat_map(|mirrors| mirrors.values_mut())
+    {
+        mirror.seen.clear();
+        mirror.deleting = false;
+    }
 }
 
 /// Stamps one record's fields from this machine's item; see [`stamp`].
@@ -744,6 +795,7 @@ fn merge_in(
         whole: false,
         gate: None,
     };
+    forget_lost_harnesses(state, here);
     let mirror = state.mirror_mut(kind.kind, id);
     let local_wins = !mirror.pending.is_empty() || mirror.deleting;
     let made_here = kind.named() && mirror.version == 0 && !mirror.pending.is_empty();
@@ -839,6 +891,9 @@ fn merge_in(
     let Some(items) = items::items(kind, here, ids) else {
         return nothing;
     };
+    if kind.shape == Shape::Harness && items::harness_held_back(here, ids, id) {
+        return nothing;
+    }
     let here_item = items.get(id);
     let mirror = state.mirror_mut(kind.kind, id);
     let keep_seen = |mirror: &mut Mirror| {
@@ -1028,6 +1083,7 @@ impl Engine {
             storage_changes: AtomicU64::new(0),
             setting_up: Mutex::new(()),
             rewriting: Mutex::new(None),
+            harnesses_removed: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -1544,6 +1600,7 @@ impl Engine {
             stored,
             style: self.local.style().ok(),
             plugins: self.local.plugins(),
+            harnesses: self.local.harnesses(),
         }
     }
 
@@ -2116,7 +2173,14 @@ impl Engine {
             _ if kind.named() => {
                 let deletion = self.deletion(kind, &record)?;
                 let (incoming, why) = self.weigh(kind, &record.id, deletion)?;
-                return match self.apply(kind, &record.id, at, incoming, true, now)? {
+                let applied = self.apply(kind, &record.id, at, incoming, true, now)?;
+                if kind.shape == Shape::Harness && applied == Some(true) && why.is_none() {
+                    self.harnesses_removed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(record.id.clone(), record.updated_by);
+                }
+                return match applied {
                     Some(applied) => match why {
                         Some(why) => skipped(why),
                         None => Ok(Taken::Applied(applied)),
@@ -2331,6 +2395,7 @@ impl Engine {
         let stamp_first = stamp && base.setup == Setup::Done;
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
+        let harnesses = self.local.harnesses();
         let mut merged: Option<(State, Decided)> = None;
         let written = self
             .local
@@ -2346,6 +2411,7 @@ impl Engine {
                     stored,
                     style: style.clone(),
                     plugins: plugins.clone(),
+                    harnesses: harnesses.clone(),
                 };
                 let mut state = base.clone();
                 state.settings_file |= stored;
@@ -2395,10 +2461,11 @@ impl Engine {
         Ok(Some(laid))
     }
 
-    /// Lays the style sheet or plugins over this machine, each only while
-    /// it is still what it was when the record was merged, `style` and
-    /// `plugins`: one changed here meanwhile is left as it is. Answers
-    /// whether all of it was laid.
+    /// Lays the style sheet, plugins or a harness manifest over this
+    /// machine, each only while it is still what it was when the record
+    /// was merged, `style`, `plugins` and the hash a manifest's lay names:
+    /// one changed here meanwhile is left as it is. Answers whether all of
+    /// it was laid.
     pub(super) fn lay_other(
         &self,
         other: &Lay,
@@ -2425,6 +2492,10 @@ impl Engine {
                 }
                 all
             }
+            Lay::Harness { id, text, was } => self
+                .local
+                .set_harness(id, text.as_deref(), was.as_deref())
+                .is_ok(),
             Lay::Settings(_) => true,
         }
     }
@@ -2946,6 +3017,7 @@ impl Engine {
         let ids = self.ids()?;
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
+        let harnesses = self.local.harnesses();
         let mut other = None;
         self.local
             .update(&mut |current, stored| {
@@ -2955,6 +3027,7 @@ impl Engine {
                     stored,
                     style: style.clone(),
                     plugins: plugins.clone(),
+                    harnesses: harnesses.clone(),
                 };
                 match items::lay(kind, &here, &ids, id, None)? {
                     Some(Lay::Settings(change)) => Ok(change),
@@ -2975,6 +3048,48 @@ impl Engine {
         locked.state.forget_copy(kind.kind, id);
         locked.save()?;
         Ok(())
+    }
+
+    /// The harness manifests a deletion from the account removed here
+    /// since the engine was made, by record id, with the machine the
+    /// account says deleted each.
+    pub fn harnesses_removed(&self) -> BTreeMap<String, Id> {
+        self.harnesses_removed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The harness manifests whose record's text was last written by
+    /// another machine, by id, with that text and the machine. The machine
+    /// is a label only: records are not signed per machine.
+    pub fn harnesses_from_elsewhere(&self) -> Result<BTreeMap<String, (String, Id)>, Error> {
+        let state = self.folder.peek()?;
+        let device = self.this_device()?;
+        let ids = self.ids()?;
+        let kind = &kinds::HARNESS;
+        let mut found = BTreeMap::new();
+        for (id, mirror) in state.records.get(kind.kind).into_iter().flatten() {
+            if mirror.gone {
+                continue;
+            }
+            let Some(item) = items::winning(kind, id, &mirror.body, &ids) else {
+                continue;
+            };
+            let (Some(name), Some(text)) = (
+                items::name_of(kind, &item),
+                item.get("toml").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            let Some(entry) = mirror.body.fields.get("toml") else {
+                continue;
+            };
+            if entry.device != device {
+                found.insert(name, (text.to_string(), entry.device));
+            }
+        }
+        Ok(found)
     }
 
     /// The names made on this machine and on another apart whose records

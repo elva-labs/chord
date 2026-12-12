@@ -2,6 +2,8 @@
 mod approval;
 #[path = "tests/body.rs"]
 mod body;
+#[path = "tests/harness.rs"]
+mod harness;
 #[path = "tests/incoming.rs"]
 mod incoming;
 #[path = "tests/join.rs"]

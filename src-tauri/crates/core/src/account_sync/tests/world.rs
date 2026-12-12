@@ -51,6 +51,8 @@ pub(super) struct TestLocal {
     /// Whether the next settings change fails, as when the file cannot be
     /// written.
     pub refuse_next: Mutex<bool>,
+    /// The home whose harness manifests sync, when a test gives one.
+    pub harnesses: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Local for TestLocal {
@@ -95,6 +97,16 @@ impl Local for TestLocal {
             .ok_or("no such plugin")?;
         plugin.on = on;
         Ok(())
+    }
+
+    fn harnesses(&self) -> Option<crate::account_sync::items::Harnesses> {
+        let home = self.harnesses.lock().unwrap().clone()?;
+        crate::manifest_sync::read(&home)
+    }
+
+    fn set_harness(&self, id: &str, text: Option<&str>, was: Option<&str>) -> Result<(), String> {
+        let home = self.harnesses.lock().unwrap().clone().ok_or("not synced")?;
+        crate::manifest_sync::write(&home, id, text, was)
     }
 }
 
@@ -185,6 +197,7 @@ impl World {
             plugins: Mutex::new(None),
             saved_meanwhile: Mutex::new(None),
             refuse_next: Mutex::new(false),
+            harnesses: Mutex::new(None),
         });
         let engine = self.engine_over(&home, &store, local.clone(), device);
         Machine {
