@@ -292,7 +292,7 @@ jobs:
           FILTER: ${{ needs.gate.outputs.stress_rust }}
           TESTS: ${{ needs.gate.outputs.stress_rust_tests }}
         run: |
-          cargo nextest list --workspace --profile ci -E "$FILTER" -T oneline | tee selected.txt
+          cargo nextest list --workspace --profile ci --color never -E "$FILTER" -T oneline | tee selected.txt
           missing=""
           for name in $TESTS; do
             grep -Eq "(::| )$name\$" selected.txt || missing="$missing $name"
