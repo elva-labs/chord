@@ -1,15 +1,15 @@
 name: CI
 
 # Every push and pull request runs the frontend and the real app on Linux,
-# the core on Linux and macOS (and on Windows outside pull requests), and
-# builds the remote daemon against musl. The real app's Windows job takes
-# far longer, so it runs when the release workflow calls this one before it
-# builds, where a failure blocks the release, or on request from the
-# Actions tab. Pull requests merge
-# through the merge queue, which runs this on each group before it lands on
-# main; "CI passed" is the one check the queue requires. A pull request
-# skips the jobs its changed files cannot affect; the queue, main and the
-# release run all of them.
+# the core on Linux and macOS (and on Windows, split over two runners,
+# outside pull requests), and builds the remote daemon against musl. The
+# real app's Windows job takes far longer, so it runs when the release
+# workflow calls this one before it builds, where a failure blocks the
+# release, or on request from the Actions tab. Pull requests merge through
+# the merge queue, which runs this on each group before it lands on main;
+# "CI passed" is the one check the queue requires. A pull request skips the
+# jobs its changed files cannot affect; the queue, main and the release run
+# all of them.
 # A pull request that adds or changes tests also runs those tests many
 # times over under load; the queue does not.
 on:
@@ -202,23 +202,18 @@ jobs:
           path: playwright-report
           retention-days: 7
 
-  # The core on every platform it ships to: formatted, lint-clean, and its
-  # own tests green. Nothing here needs a display, and all three run every
-  # time.
+  # The core on Linux and macOS: formatted, lint-clean, and its own tests
+  # green. Nothing here needs a display. Windows has its own job below.
   core:
     name: Core (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     needs: gate
     if: needs.gate.outputs.rust == 'true'
-    # Windows builds and tests the workspace in about half an hour, so a
-    # pull request runs the core on Linux and macOS only; the merge queue,
-    # main and the release run it on Windows too, so main never takes a
-    # change Windows has not passed.
     timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04", "macos-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]') }}
+        os: [ubuntu-24.04, macos-latest]
     steps:
       - uses: actions/checkout@v7
       - name: Point apt at the Ubuntu archive
@@ -247,6 +242,46 @@ jobs:
       # Each test runs in its own process under a time limit, so a hung test
       # is killed and named in the log and does not run the job to its timeout.
       - run: cargo nextest run --workspace --profile ci
+        working-directory: src-tauri
+
+  # The core on Windows. Its tests take about twenty minutes of a four-core
+  # runner's time against under four to build them, so two runners each
+  # build the tests and run half of them, as nextest splits them by a hash
+  # of each test's name. The format check and the lint run on the first
+  # half's runner only; the lint is here for the code built only for
+  # Windows. A pull request does not run this; the merge queue, main and
+  # the release do, so main never takes a change Windows has not passed.
+  # Both halves restore the same cache and only the first saves it.
+  core-windows:
+    name: Core (windows-latest, ${{ matrix.part }} of 2)
+    runs-on: windows-latest
+    needs: gate
+    if: needs.gate.outputs.rust == 'true' && github.event_name != 'pull_request'
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: core
+          save-if: ${{ matrix.part == 1 }}
+      - if: matrix.part == 1
+        run: cargo fmt --all --check
+        working-directory: src-tauri
+      - if: matrix.part == 1
+        run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: src-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.part }}/2
         working-directory: src-tauri
 
   # The Rust tests a pull request adds or changes, twenty times over while
@@ -460,7 +495,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, stress-rust, stress-unit, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, core-windows, stress-rust, stress-unit, daemon, driver, driver-windows]
     if: always()
     steps:
       - env:

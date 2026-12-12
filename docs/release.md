@@ -10,8 +10,9 @@ screenshot of the window kept as an artifact, and the core's format, lint
 and tests on Linux and macOS. Pull requests merge through the merge queue,
 which runs the same again on each group on top of main, with the core on
 Windows as well, before the group lands; a push to main and a release run
-the core on Windows too. The queue requires one check, `CI passed`, which
-fails when any job failed or was cancelled. The core's tests run under
+the core on Windows too, with its tests split into two halves that run
+side by side on two runners. The queue requires one check, `CI passed`,
+which fails when any job failed or was cancelled. The core's tests run under
 cargo-nextest, each test in its own process with a time limit, so a test
 that hangs is killed and named in the log and a failure does not hide the
 others. The driver tier on Windows takes far longer, so it runs before
