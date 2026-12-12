@@ -8,16 +8,10 @@
 #![cfg_attr(all(test, not(unix)), allow(dead_code))]
 
 pub mod account;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod account_api;
 pub mod account_crypto;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod account_devices;
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -25,20 +19,11 @@ pub mod account_devices;
 ))]
 pub mod account_here;
 pub mod account_home;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod account_join;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod account_keys;
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod account_signin;
 pub mod account_store;
 #[cfg(all(
@@ -145,6 +130,20 @@ pub mod protocol;
 pub mod pty;
 pub mod records;
 pub mod relay;
+#[cfg(all(
+    unix,
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+pub mod relay_host;
+#[cfg(unix)]
+pub mod remote_service;
+#[cfg(all(
+    unix,
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+pub mod remote_signin;
+#[cfg(unix)]
+pub mod remote_update;
 pub mod rewind;
 pub mod run;
 pub mod running;

@@ -275,6 +275,12 @@ impl Connection {
         &self.heard
     }
 
+    /// Takes what the connection hears, for a thread of its own to read;
+    /// [`Connection::heard`] hears nothing after.
+    pub fn take_heard(&mut self) -> mpsc::Receiver<Heard> {
+        std::mem::replace(&mut self.heard, mpsc::channel().1)
+    }
+
     /// Publishes a frame to `to`, or to every device of the account when
     /// `to` is `None`, at the QoS of its kind.
     pub fn publish(&self, to: Option<Id>, frame: Vec<u8>) -> Result<(), ConnectError> {

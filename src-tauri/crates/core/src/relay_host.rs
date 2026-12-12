@@ -1,0 +1,206 @@
+//! A headless machine hosting over the relay, as the account design's relay
+//! section and the plan for `chord-remote` set it out. While the machine is
+//! signed in and registered, the daemon keeps a connection to the relay,
+//! says it lets itself be opened, and takes a session from any device of
+//! its account that may open it. Each session is one client of the
+//! daemon's hub, as a connection over ssh is, so methods, events and
+//! resuming are the same however a client reaches the daemon.
+//!
+//! A device may open this host when the device list the host last read
+//! shows it with a certificate that verifies against the ASPK the machine
+//! trusts, no removal the host verified names it, and the machine did not
+//! remove it itself. The host reads the device list and the removal log
+//! when it connects, when the API nudges it, when another device says in
+//! its `here` that it holds removals past the host's, and every few
+//! minutes. A device that may no longer open the host has its sessions
+//! closed at once. When another device holds removals the server does not
+//! give this host, the host accepts no session until it can read them.
+
+mod bridge;
+pub mod host;
+mod run;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use crate::account_crypto::removals::RemovalLog;
+use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalHead, RemovalPage};
+
+pub use host::{Host, Identity, Out, Peers};
+pub use run::{Carriers, Handle, Runner};
+
+/// An access token, with the times it was issued at and expires at.
+pub struct Token {
+    pub access: Zeroizing<String>,
+    pub iat: u64,
+    pub exp: u64,
+}
+
+/// Why the host is not connected, as the account says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unready {
+    /// The machine is not signed in, or has not registered its device.
+    SignedOut,
+    /// Anything else, in words, tried again after a while.
+    Failed(String),
+}
+
+/// What the host reads from the account it is signed in to. Every call may
+/// block on the network.
+pub trait HostAccount: Send + Sync {
+    /// Who this machine is in the account.
+    fn identity(&self) -> Result<Identity, Unready>;
+    /// An access token, a fresh one when `stale` is the one held.
+    fn token(&self, stale: Option<&str>) -> Result<Token, Unready>;
+    /// `GET /v1/relay`.
+    fn relay(&self) -> Result<RelayConfig, Unready>;
+    /// `GET /v1/devices`.
+    fn devices(&self) -> Result<DeviceList, Unready>;
+    /// `GET /v1/devices/removals?after=<after>`.
+    fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
+    /// The devices this machine removed itself.
+    fn removed_here(&self) -> Vec<Id>;
+}
+
+/// Reads the device list, and the removal log past what `log` holds, and
+/// says whether a removal is withheld: whether the log the server gives
+/// does not reach `wanted`, a head another device holds.
+pub fn read_peers(
+    account: &dyn HostAccount,
+    me: &Identity,
+    mut log: RemovalLog,
+    wanted: Option<RemovalHead>,
+) -> Result<(Peers, bool), Unready> {
+    let list = account.devices()?;
+    loop {
+        let page = account.removals(log.head().seq)?;
+        let taken = log.take(&me.account, &me.aspks, &page.removals);
+        if taken.refused.is_some() || page.next.is_none() || taken.added == 0 {
+            break;
+        }
+    }
+    let held = log.head();
+    let withheld = wanted.is_some_and(|wanted| {
+        held.seq < wanted.seq || (held.seq == wanted.seq && held.hash != wanted.hash)
+    });
+    let aspk = me
+        .aspks
+        .first()
+        .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+    let peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
+    Ok((peers, withheld))
+}
+
+/// Where the host keeps the removals it verified, so that it reads only
+/// past them: the head and the devices removed, as JSON.
+pub fn removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("removals.json")
+}
+
+/// The removals kept at `path` for `account`, or none.
+pub fn load_removals(path: &Path, account: &Id) -> RemovalLog {
+    let read = || -> Option<RemovalLog> {
+        let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        if value["account"] != json!(account) {
+            return None;
+        }
+        let head: RemovalHead = serde_json::from_value(value["head"].clone()).ok()?;
+        let removed: Vec<Id> = serde_json::from_value(value["removed"].clone()).ok()?;
+        Some(RemovalLog::from_parts(head, removed))
+    };
+    read().unwrap_or_default()
+}
+
+/// Keeps `log` for `account` at `path`, replacing what was there whole.
+pub fn save_removals(path: &Path, account: &Id, log: &RemovalLog) -> std::io::Result<()> {
+    let value = json!({
+        "account": account,
+        "head": log.head(),
+        "removed": log.removed().collect::<Vec<_>>(),
+    });
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, serde_json::to_vec_pretty(&value)?)?;
+    std::fs::rename(partial, path)
+}
+
+/// What `chord-remote status` and `relay_status` say of the host.
+#[derive(Default)]
+pub struct Status(Mutex<Value>);
+
+impl Status {
+    /// The host's state: `signed_out`, `connecting`, `connected`, `off`
+    /// with why, or `waiting` after a failure with what failed.
+    pub fn set(&self, state: &str, detail: Option<&str>) {
+        let mut value = self.lock();
+        if value["state"] != json!(state) {
+            value["since"] = json!(unix_now());
+        }
+        value["state"] = json!(state);
+        match detail {
+            Some(detail) => value["detail"] = json!(detail),
+            None => {
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("detail");
+                }
+            }
+        }
+    }
+
+    /// The account and device the host is signed in as, and the relay it
+    /// connects to.
+    pub fn set_identity(&self, account: &Id, device: &Id, relay: Option<&str>) {
+        let mut value = self.lock();
+        value["account"] = json!(account);
+        value["device"] = json!(device);
+        value["relay"] = json!(relay);
+    }
+
+    /// The devices with sessions open here, and how many each.
+    pub fn set_attached(&self, attached: &[(Id, usize)]) {
+        let list: Vec<Value> = attached
+            .iter()
+            .map(|(device, sessions)| json!({ "device": device, "sessions": sessions }))
+            .collect();
+        self.lock()["attached"] = json!(list);
+    }
+
+    /// The account the host is signed in to, once it knows.
+    pub fn account(&self) -> Option<String> {
+        self.lock()["account"].as_str().map(str::to_string)
+    }
+
+    pub fn json(&self) -> Value {
+        let value = self.lock().clone();
+        if value.is_null() {
+            json!({ "state": "starting" })
+        } else {
+            value
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Value> {
+        let mut value = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if value.is_null() {
+            *value = json!({});
+        }
+        value
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+#[cfg(test)]
+#[path = "relay_host/host_tests.rs"]
+mod host_tests;
+

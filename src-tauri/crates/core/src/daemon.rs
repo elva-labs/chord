@@ -106,6 +106,9 @@ const STOPPED_KEPT: usize = 64;
 const STOP: &str = "daemon_stop";
 const RETIRE: &str = "daemon_retire";
 const STATUS: &str = "daemon_status";
+/// What the daemon says of its connection to the relay, for
+/// `chord-remote status`.
+pub const RELAY_STATUS: &str = "relay_status";
 
 /// Where the daemon for a home keeps its socket, locks, record and log.
 #[derive(Debug, Clone)]
@@ -179,10 +182,13 @@ impl Place {
 
 /// The answer to a hello as its line, with `about.installed` saying how
 /// this build was put where it runs from, so the desktop offers the one
-/// command that updates it.
-fn answer_line(message: Message) -> Option<String> {
+/// command that updates it: `relay` for a build that hosts over the relay
+/// and updates itself with `chord-remote update`, which is any build but
+/// Homebrew's on a machine signed in to an account.
+fn answer_line(message: Message, hosting: bool) -> Option<String> {
     let mut line = serde_json::to_value(message).ok()?;
     if let Some(how) = installed() {
+        let how = if hosting && how == "script" { "relay" } else { how };
         line["about"] = json!({ "installed": how });
     }
     serde_json::to_string(&line).ok()
@@ -463,6 +469,14 @@ pub struct Served {
     gate: Mutex<Gate>,
     quitting: Condvar,
     log: Option<PathBuf>,
+    /// What the host over the relay says of itself, while one runs.
+    relay: Mutex<Option<Arc<crate::relay_host::Status>>>,
+    /// This machine's id, which its paths name it by, once it has one.
+    machine: Mutex<Option<String>>,
+    /// Whether a service keeps this daemon running: it then never ends for
+    /// being empty, and a restart asked for over the relay ends it so that
+    /// the service starts the build on the disk.
+    service: AtomicBool,
 }
 
 /// Whether the daemon is to end, and the connections it has taken: it
@@ -507,12 +521,43 @@ impl Served {
             gate: Mutex::new(Gate::default()),
             quitting: Condvar::new(),
             log,
+            relay: Mutex::new(None),
+            machine: Mutex::new(None),
+            service: AtomicBool::new(false),
         })
     }
 
     /// The id of this run of the daemon: another start has another.
     pub fn instance(&self) -> &str {
         &self.instance
+    }
+
+    /// Hands the hello this machine's id, and the host's status, which
+    /// says the account a hello names and what `relay_status` answers.
+    pub fn host_over_relay(&self, machine: &str, status: Arc<crate::relay_host::Status>) {
+        *self.machine.lock().expect("machine lock") = Some(machine.to_string());
+        *self.relay.lock().expect("relay lock") = Some(status);
+    }
+
+    /// Whether a service keeps this daemon running.
+    pub fn set_service(&self, service: bool) {
+        self.service.store(service, Ordering::SeqCst);
+    }
+
+    /// Whether a service keeps this daemon running.
+    pub fn service(&self) -> bool {
+        self.service.load(Ordering::SeqCst)
+    }
+
+    /// Stops every session and ends the daemon, so that its service starts
+    /// the build on the disk, as a hello with `restart: true` asks.
+    pub fn restart(&self) {
+        self.stop_all();
+        self.end(Quit::Asked);
+    }
+
+    fn relay_status(&self) -> Option<Arc<crate::relay_host::Status>> {
+        self.relay.lock().expect("relay lock").clone()
     }
 
     /// The idle limit, the longest any client asked for.
@@ -551,7 +596,7 @@ impl Served {
             }
         });
         let first = requests.next()?;
-        if matches!(first.method.as_str(), STOP | RETIRE | STATUS) {
+        if matches!(first.method.as_str(), STOP | RETIRE | STATUS | RELAY_STATUS) {
             // `chord-remote` asking about the daemon: not a client of the
             // hub, so it neither takes the first client's replay nor counts
             // as attached.
@@ -610,7 +655,7 @@ impl Served {
         let mut answer = match result {
             Ok(answer) => answer,
             Err(error) => {
-                let line = answer_line(Message::err(hello.id, error));
+                let line = answer_line(Message::err(hello.id, error), false);
                 return Err(self
                     .hub
                     .join(writer, closer, None, Hello::default(), |_| line)
@@ -643,6 +688,9 @@ impl Served {
             .collect();
         let id = hello.id;
         let instance = self.instance.clone();
+        let account = self.relay_status().and_then(|status| status.account());
+        let machine = self.machine.lock().expect("machine lock").clone();
+        let hosting = account.is_some();
         let (client, _) = self.hub.join(
             writer,
             closer,
@@ -659,6 +707,12 @@ impl Served {
                 answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
                 answer["resumed"] = json!(resumed);
                 answer["clients"] = json!(joined.clients);
+                if let Some(machine) = &machine {
+                    answer["machine"] = json!(machine);
+                }
+                if let Some(account) = &account {
+                    answer["account"] = json!(account);
+                }
                 if !resumed {
                     // Each pty with the offsets its ring holds and what its
                     // start said of it.
@@ -683,7 +737,7 @@ impl Served {
                         "stopped": stopped,
                     });
                 }
-                answer_line(Message::ok(id, answer))
+                answer_line(Message::ok(id, answer), hosting)
             },
         );
         Ok(client)
@@ -694,7 +748,7 @@ impl Served {
     fn run(self: &Arc<Self>, client: ClientId, request: Request) {
         let served = Arc::clone(self);
         std::thread::spawn(move || match request.method.as_str() {
-            STOP | RETIRE | STATUS => {
+            STOP | RETIRE | STATUS | RELAY_STATUS => {
                 let (answer, quit) = served.own(&request.method);
                 served.hub.answer(client, &Message::ok(request.id, answer));
                 if quit {
@@ -720,6 +774,11 @@ impl Served {
                     && !self.core.sign_in_running();
                 (json!({ "retired": idle }), idle)
             }
+            RELAY_STATUS => (
+                self.relay_status()
+                    .map_or_else(|| json!({ "state": "off" }), |status| status.json()),
+                false,
+            ),
             _ => (self.status(), false),
         }
     }
@@ -755,7 +814,7 @@ impl Served {
     /// nobody is attached; whether it did.
     fn end_if_empty(&self) -> bool {
         let mut gate = self.gate.lock().expect("gate lock");
-        if gate.connections > 0 || self.hub.attached() > 0 {
+        if self.service() || gate.connections > 0 || self.hub.attached() > 0 {
             return false;
         }
         gate.quit.get_or_insert(Quit::Empty);
@@ -1021,6 +1080,19 @@ fn seconds_from(var: &str, default: Duration) -> Duration {
 /// status. A front starts it, and reads `ready` from its stdout once it
 /// listens.
 pub fn run(registry: crate::adapter::Registry) -> i32 {
+    run_with(registry, false, None)
+}
+
+/// What starts a host over the relay beside the daemon, once it serves,
+/// and hands back what stops it.
+pub type StartHost = Box<dyn FnOnce(&Arc<Served>) -> Option<crate::relay_host::Handle>>;
+
+/// `chord-remote daemon`, and `daemon --service` with `service`: run by
+/// the service that keeps it running, it waits for a daemon that holds the
+/// lock to end rather than ending itself, and never ends for being empty.
+/// `host`, where given, starts hosting over the relay once the daemon
+/// serves, and is stopped before the daemon ends.
+pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<StartHost>) -> i32 {
     // Its own session, so the ssh login's end does not reach it.
     // SAFETY: setsid has no preconditions; it fails only for a process
     // group leader, which is then left as it is.
@@ -1040,7 +1112,12 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
     };
     // A daemon that is ending lets go of it in a moment; one that runs
     // holds it for good.
-    let _lock = match Lock::take_within(&place.lock(), END_PATIENCE) {
+    let taken = if service {
+        Lock::take(&place.lock()).map(Some)
+    } else {
+        Lock::take_within(&place.lock(), END_PATIENCE)
+    };
+    let _lock = match taken {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             eprintln!("a daemon already runs for this home");
@@ -1072,6 +1149,7 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
         seconds_from(IDLE_VAR, IDLE_LIMIT),
         Some(log.clone()),
     );
+    served.set_service(service);
 
     // Written before the socket answers, so a front that reaches the
     // socket reads this daemon's version.
@@ -1114,8 +1192,13 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
         let _ = redirect(&nothing, libc::STDOUT_FILENO);
     }
 
+    let hosting = host.and_then(|start| start(&served));
+
     let why = served.wait_quit();
     eprintln!("ending: {why:?}");
+    if let Some(hosting) = hosting {
+        hosting.stop();
+    }
     // The socket goes first, so that a front from now on starts the next
     // daemon, which waits for this one's lock.
     if Record::read(&place).is_some_and(|kept| kept.instance == record.instance) {
