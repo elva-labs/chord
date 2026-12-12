@@ -11,8 +11,11 @@
    * picked. Each approval stands under the step whose result it approves,
    * the plan under Plan and the change under Build, and is added there; an
    * approval's ⋯ holds the paths it waits on and Remove approval. Picking
-   * who approves puts the agent on the team. The team's agents with no
-   * step are under Can also call, with Add at their end.
+   * who approves puts the agent on the team. Review rounds, under the
+   * flow, sets how many times an approval asks for changes before it waits
+   * for the user; each approval shows its rounds beside who approves,
+   * muted while it follows the team's, and may set its own. The team's
+   * agents with no step are under Can also call, with Add at their end.
    *
    * A team kept before has Remove team in the ⋯ by its name. Save, or
    * Enter in the name, keeps the team once the core finds nothing that
@@ -37,14 +40,21 @@
   import { isRemote } from "$lib/remote.svelte";
   import {
     checkTeam,
+    gateRounds,
     globsOf,
     hasMember,
+    MOST_ROUNDS,
     newGate,
     newTeam,
     refuses,
     removeTeam,
+    ROUNDS,
+    roundsFromWorkflow,
+    roundsIn,
+    roundsText,
     saveTeam,
     teamByName,
+    teamRounds,
   } from "$lib/teams.svelte";
 
   interface Props {
@@ -107,14 +117,16 @@
 
   /** The menu open: an agent added to those it can also call, the team's
       ⋯, a step's agent or model, who approves (an approval or a new one
-      of the plan or the change), or an approval's ⋯. */
+      of the plan or the change), an approval's ⋯, or the rounds of the
+      team or of an approval. */
   type Menu =
     | { kind: "member" }
     | { kind: "team" }
     | { kind: "step"; step: Step }
     | { kind: "model"; step: Step }
     | { kind: "who"; gate: number | GateWhen }
-    | { kind: "more"; gate: number };
+    | { kind: "more"; gate: number }
+    | { kind: "rounds"; gate: number | "team" };
   let menu = $state<Menu | null>(null);
   /** What the ⋯ of an approval holds typed in its paths field. */
   let globText = $state("");
@@ -162,6 +174,8 @@
       void focusOn(
         typeof was.gate === "number" ? ofGate("team-gate-who", was.gate) : `[data-testid="team-gate-add"][data-when="${was.gate}"]`,
       );
+    else if (was.kind === "rounds")
+      void focusOn(was.gate === "team" ? byTestid("team-rounds") : ofGate("team-gate-rounds", was.gate));
     else void focusOn(ofGate("team-gate-more", was.gate));
   }
 
@@ -295,6 +309,43 @@
     else gate.touches = globs;
     close();
   }
+
+  /** Sets the team's rounds, the default unset, or an approval's, unset
+      to follow the team's. */
+  function pickRounds(value: string) {
+    if (menu?.kind !== "rounds") return;
+    const rounds = value === "" ? null : Number(value);
+    if (menu.gate === "team") {
+      if (rounds === null || rounds === ROUNDS) delete draft.rounds;
+      else draft.rounds = rounds;
+    } else {
+      const gate = draft.gates[menu.gate];
+      if (rounds === null) delete gate.rounds;
+      else gate.rounds = rounds;
+    }
+    close();
+  }
+
+  /** What a rounds menu offers: for an approval, the team's first; then
+      one to ten. */
+  const roundChoices = $derived.by<Choice[]>(() => {
+    if (menu?.kind !== "rounds") return [];
+    const gate = menu.gate === "team" ? null : draft.gates[menu.gate];
+    const current = gate === null ? teamRounds(draft) : roundsIn(gate?.rounds);
+    const listed: Choice[] = Array.from({ length: MOST_ROUNDS }, (_, at) => ({
+      value: String(at + 1),
+      name: roundsText(at + 1),
+      about: null,
+      on: current === at + 1,
+    }));
+    if (gate === null) return listed;
+    listed[0] = { ...listed[0], rule: true };
+    return [{ value: "", name: `As the team: ${roundsText(teamRounds(draft))}`, about: null, on: current === null }, ...listed];
+  });
+
+  /** Where the team's rounds came from while the team is still made from
+      a workflow. */
+  const fromWorkflow = $derived(roundsFromWorkflow(draft));
 
   function removeGate() {
     if (menu?.kind !== "more") return;
@@ -582,6 +633,32 @@
             />
           {/if}
         </span>
+        <span class="picker">
+          <button
+            type="button"
+            class="pick"
+            class:m={roundsIn(gate.rounds) === null}
+            aria-haspopup="menu"
+            aria-expanded={menu?.kind === "rounds" && menu.gate === at}
+            aria-label="Rounds of {gate.who}'s approval of the {when === 'plan' ? 'plan' : 'change'}: {roundsText(gateRounds(draft, gate))}{roundsIn(gate.rounds) === null ? ', as the team' : ''}"
+            onclick={() => open({ kind: "rounds", gate: at })}
+            data-testid="team-gate-rounds"
+            data-gate={at}
+            data-own={roundsIn(gate.rounds) !== null}><span class="pt">{roundsText(gateRounds(draft, gate))}</span><Icon name="down" size={11} /></button
+          >
+          {#if menu?.kind === "rounds" && menu.gate === at}
+            <ChoiceMenu
+              label="{gate.who}'s rounds"
+              heading="{gate.who}'s rounds"
+              choices={roundChoices}
+              below
+              onpick={pickRounds}
+              onclose={close}
+              testid="team-rounds-menu"
+              optionTestid="team-rounds-option"
+            />
+          {/if}
+        </span>
         {#if gate.touches !== undefined}
           <span class="cond" data-testid="team-gate-cond"
             >only {#each gate.touches as glob, i (i)}{#if i > 0}{i === gate.touches.length - 1 ? " or " : ", "}{/if}<code
@@ -748,6 +825,56 @@
       <span class="w">Push, pull request</span>
       <span class="e"></span>
     </div>
+  </div>
+
+  <div class="f" data-testid="team-rounds-field">
+    <span class="lab"
+      ><span id="team-rounds-label">Review rounds</span><InfoTip
+        text="How many times an approval may ask for changes before it waits for you. Then you allow another round or waive it. An approval may set its own."
+        label="About Review rounds"
+        size={13}
+      /></span
+    >
+    <div class="rnd">
+      <span class="picker">
+        <button
+          type="button"
+          class="pick"
+          aria-haspopup="menu"
+          aria-expanded={menu?.kind === "rounds" && menu.gate === "team"}
+          aria-labelledby="team-rounds-label team-rounds-value"
+          onclick={() => open({ kind: "rounds", gate: "team" })}
+          data-testid="team-rounds"><span class="pt" id="team-rounds-value">{roundsText(teamRounds(draft))}</span><Icon
+            name="down"
+            size={11}
+          /></button
+        >
+        {#if menu?.kind === "rounds" && menu.gate === "team"}
+          <ChoiceMenu
+            label="Review rounds"
+            heading="Review rounds"
+            choices={roundChoices}
+            below
+            onpick={pickRounds}
+            onclose={close}
+            testid="team-rounds-menu"
+            optionTestid="team-rounds-option"
+          />
+        {/if}
+      </span>
+      <span class="hint">An approval that asks for changes this many times waits for you.</span>
+    </div>
+    {#if fromWorkflow !== null}
+      <p class="hint" data-testid="team-rounds-from">
+        From the workflow {fromWorkflow.workflow}: its review could send the work back {fromWorkflow.limit === 1
+          ? "once"
+          : fromWorkflow.limit === 2
+            ? "twice"
+            : `${fromWorkflow.limit} times`}, {fromWorkflow.limit + 1 > MOST_ROUNDS
+          ? `so the Reviewer gets ${teamRounds(draft)} looks, the most, one fewer than before.`
+          : `so the Reviewer still gets ${teamRounds(draft)} looks before you are asked.`}
+      </p>
+    {/if}
   </div>
 
   <div class="f">
@@ -1043,6 +1170,13 @@
     font-family: var(--chrome);
     font-size: var(--field-size);
     color: var(--ink);
+  }
+
+  .rnd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
   }
 
   .mems {

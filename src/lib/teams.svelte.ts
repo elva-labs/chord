@@ -1,6 +1,7 @@
 import type { GateWhen, Settings, Team, TeamGate, TeamProblem } from "$lib/core";
 import { core } from "$lib/core";
 import { persist, recovering } from "$lib/persist";
+import { workflows } from "$lib/workflows.svelte";
 
 /**
  * The teams a session can lead: a name, the agents it calls, and the gates
@@ -79,6 +80,43 @@ export function teamSummary(team: Team): string {
   const builder = team.build?.trim() || "Lead";
   const gates = team.gates.length;
   return `${planner} plans · ${builder} builds · ${gates} ${gates === 1 ? "gate" : "gates"}`;
+}
+
+/** How many times a gate asks for changes before it waits for the user
+    where neither it nor its team sets it, and the most either may set. */
+export const ROUNDS = 3;
+export const MOST_ROUNDS = 10;
+
+/** Rounds as a team or a gate sets them: a whole number from 1 to 10.
+    Anything else, kept from a file, is not used. */
+export function roundsIn(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MOST_ROUNDS ? value : null;
+}
+
+/** How many times a gate that sets none asks for changes before it waits
+    for the user. */
+export const teamRounds = (team: Team): number => roundsIn(team.rounds) ?? ROUNDS;
+
+/** How many times the gate asks for changes before it waits for the
+    user: its own rounds, else its team's. */
+export const gateRounds = (team: Team, gate: TeamGate): number => roundsIn(gate.rounds) ?? teamRounds(team);
+
+/** "1 round", "5 rounds". */
+export const roundsText = (rounds: number): string => `${rounds} ${rounds === 1 ? "round" : "rounds"}`;
+
+/** Where a team still made from a workflow took its rounds from: the
+    workflow and the most times its reviews could send the work back.
+    Null once the teams are the file's own, or where the team's rounds are
+    not those the workflow gives. */
+export function roundsFromWorkflow(team: Team): { workflow: string; limit: number } | null {
+  if (teams.file !== undefined) return null;
+  const wanted = team.name.trim().toLowerCase();
+  const source = workflows.list.find((workflow) => workflow.name.trim().toLowerCase() === wanted);
+  const limits = (source?.steps ?? []).flatMap((step) => (step.kind === "review" ? [step.limit] : []));
+  if (source === undefined || limits.length === 0) return null;
+  const limit = Math.max(...limits);
+  if (teamRounds(team) !== Math.min(limit + 1, MOST_ROUNDS)) return null;
+  return { workflow: source.name, limit };
 }
 
 export function newTeam(): Team {

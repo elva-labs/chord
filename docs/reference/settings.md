@@ -711,11 +711,20 @@ where the team gives none, it starts on those last chosen. Taking the team
 off, or picking another, before the first message goes back to the model
 last chosen. The lead's model is only a starting choice: the user may
 change it afterwards, and resuming the lead does not reset it. A lead whose agent only reads, on a team that names no builder,
-stays reading only and is told to leave the change to the user. A team sets
-neither how many sessions of a member run at once nor how many times a gate
-asks for changes: Chord runs three at once and lets a gate ask three times.
-A `count` or `rounds` in the file, and any unknown field inside `lead` such
-as an earlier single harness and model, is kept as written and not used.
+stays reading only and is told to leave the change to the user. A team
+does not set how many sessions of a member run at once: Chord runs three.
+It may set `rounds`, how many times each of its gates asks for changes
+before it waits for the user, and a gate may set its own `rounds` in place
+of the team's; each is a whole number from 1 to 10, and where neither is
+set a gate has 3. A change or the editor that sets another value is
+refused. A value in the file that is not a whole number from 1 to 10 sets
+no team aside: it is kept as written and not used. A `count` in the file,
+and any unknown field inside `lead` such as an earlier single harness and
+model, is kept as written and not used too. A version of Chord from before
+rounds keeps both fields as written, also when the team is changed there,
+and gives every gate 3. A run takes each gate's rounds when it begins and
+keeps them, so a version from before reads a run begun with other rounds
+by them.
 
 A team written before `plan` and `build` existed is carried over on read,
 with nothing written to the file until the first save: `startOnly` missing
@@ -740,8 +749,12 @@ agent picked joins the team; Build lists the agents that only read but
 they cannot be picked. Picking a model sets that one model in place of
 the list. Each approval stands under the step whose result it approves:
 under Plan the approvals of the plan, under Build those of the change,
-each added there and naming who approves, with its menu holding the paths
-it waits on and Remove approval. Picking who approves lists the agents
+each added there and naming who approves, then its rounds, with its menu
+holding the paths it waits on and Remove approval. An approval's rounds
+read in a muted weight while they are the team's; their menu offers As the
+team, which follows the team's, then 1 to 10 rounds, which the approval
+keeps whatever the team's are. Under the flow, Review rounds sets the
+team's, 3 written as none. Picking who approves lists the agents
 that only read first, and puts the agent picked on the team. The team's
 agents that neither plan, build nor approve are under Can also call, with
 Add at their end, and taken off the team there. An agent whose step goes
@@ -781,9 +794,16 @@ never changed has only the shipped teams. Of a workflow:
 - a workflow with no review has no gate;
 - a workflow whose orchestrator delegates only sets `build` to Developer,
   and one with `startOnly: false` leaves `build` to the lead;
-- the orchestrator's model, how many times a review sent the work back and
-  how many sessions a step ran at once are not carried over, since the
-  lead is the session the user starts and a team uses Chord's own counts;
+- how many times a review may send the work back becomes the team's
+  `rounds`, one more than the review's limit, at most 10, and none where
+  that is 3: a review with a limit of 3 runs 4 times before the user is
+  asked, each one but a passing one a request for changes, and a gate with
+  4 rounds waits for the user after its 4th request. Of several reviews the
+  largest is taken. While the team is still the workflow's, Review rounds
+  says where its number came from;
+- the orchestrator's model and how many sessions a step ran at once are
+  not carried over, since the lead is the session the user starts and a
+  team uses Chord's own count;
 - who agrees with a review and which step it goes back to are not kept,
   since a team has no order of steps.
 

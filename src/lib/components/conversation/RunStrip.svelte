@@ -16,6 +16,7 @@
     past,
     planner,
     roundLine,
+    roundOf,
     saying,
     waitingOnYou,
     type Step,
@@ -607,6 +608,7 @@
     {#if gate.kept !== null}<span class="gsub wraps" data-testid="gate-kept">{keptBy(gate)}: {gate.kept.reason}</span>{/if}
     {#if holds(gate) && gate.atLimit}<span class="gsub" data-testid="gate-limit">{forYou(gate.reason)}</span>
     {:else if allowedSaid(gate) !== null}<span class="gsub" data-testid="gate-allowed">{allowedSaid(gate)}</span>
+    {:else if roundOf(gate) !== null}<span class="gsub" data-testid="gate-round">{roundOf(gate)}</span>
     {:else if earlier(gate)}<span class="gsub" data-testid="gate-earlier">Waived by you for an earlier {gate.gate.when === "plan" ? "plan" : "change"}</span>{/if}
     {#if gate.folders.length > 1}
       {#each gate.folders as place (place.folder)}

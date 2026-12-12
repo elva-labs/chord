@@ -2493,6 +2493,10 @@ export interface TeamGate {
   who: string;
   when: GateWhen;
   touches?: string[];
+  /** How many times it asks for changes before it waits for the user, in
+      place of the team's. A file may hold a value that is not a whole
+      number from 1 to 10, which is kept and not used. */
+  rounds?: number;
 }
 
 /** Who leads a team's run: an optional agent by title, and optional models
@@ -2513,6 +2517,10 @@ export interface Team {
   build?: string;
   members: TeamMember[];
   gates: TeamGate[];
+  /** How many times each gate that sets none asks for changes before it
+      waits for the user; missing, 3. A file may hold a value that is not
+      a whole number from 1 to 10, which is kept and not used. */
+  rounds?: number;
 }
 
 /** A run as it began, with its lead's token. */

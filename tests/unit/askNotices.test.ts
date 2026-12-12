@@ -215,6 +215,36 @@ describe("the other questions that wait on the user", () => {
     expect(caller.key).not.toBe(other.key);
   });
 
+  it("Chord's question about a round past a team gate's limit names it against the gate's own rounds", () => {
+    const round = (limit: number) =>
+      ({
+        request: { id: "call-1", arguments: {} },
+        caller: "Lead",
+        outside: null,
+        project: A,
+        prompt: "",
+        worktree: false,
+        round: { step: "Reviewer", work: "", piece: "", name: "the change", done: limit, limit, gate: { id: 1, lead: "t", project: A, rounds: 5 } },
+        login: null,
+        named: null,
+      }) as unknown as ConductAsk;
+    conductor.asking = round(5);
+    look();
+    conductor.asking = null;
+    look();
+    conductor.asking = round(6);
+    look();
+    conductor.asking = null;
+    look();
+    conductor.asking = round(7);
+    look();
+    expect(told.map((each) => each.body)).toEqual([
+      "Wants a 6th round of Reviewer on the change; the gate allows 5",
+      "Wants a 7th round of Reviewer on the change; the gate allows 5",
+      "Wants an 8th round of Reviewer on the change; the gate allows 5",
+    ]);
+  });
+
   it("Chord's question, taken away once answered", () => {
     conductor.asking = {
       request: { id: "call-1" },

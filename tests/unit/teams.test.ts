@@ -54,7 +54,14 @@ import {
   teamsFor,
   teamsSettings,
   teamSummary,
+  gateRounds,
+  roundsFromWorkflow,
+  roundsIn,
+  roundsText,
+  teamRounds,
 } from "$lib/teams.svelte";
+import { workflows } from "$lib/workflows.svelte";
+import type { Workflow } from "$lib/core";
 
 const ship: Team = {
   name: "Ship with checks",
@@ -237,5 +244,42 @@ describe("what a team is held to", () => {
 
   it("splits a gate's paths on commas and spaces", () => {
     expect(globsOf(" infra/**, docs/*.md  src/a ")).toEqual(["infra/**", "docs/*.md", "src/a"]);
+  });
+});
+
+describe("a team's rounds", () => {
+  beforeEach(() => reset());
+
+  it("are a gate's own, else its team's, else three", () => {
+    expect(teamRounds(ship)).toBe(3);
+    expect(gateRounds(ship, ship.gates[1])).toBe(3);
+    const set: Team = { ...ship, rounds: 5, gates: [ship.gates[0], { ...ship.gates[1], rounds: 1 }] };
+    expect(teamRounds(set)).toBe(5);
+    expect(gateRounds(set, set.gates[0])).toBe(5);
+    expect(gateRounds(set, set.gates[1])).toBe(1);
+  });
+
+  it("use only a whole number from one to ten, which a file may not hold", () => {
+    expect([1, 10, 0, 11, 2.5, "3", null, undefined].map(roundsIn)).toEqual([1, 10, null, null, null, null, null, null]);
+    expect(teamRounds({ ...ship, rounds: 40 })).toBe(3);
+    expect(roundsText(1)).toBe("1 round");
+    expect(roundsText(4)).toBe("4 rounds");
+  });
+
+  it("say where they came from while the team is still made from a workflow", () => {
+    const review = (limit: number) => ({ kind: "review", name: `Look ${limit}`, models: [], reviewerApproves: true, orchestratorAgrees: false, backTo: "Work", limit });
+    const before = workflows.list;
+    workflows.list = [
+      { name: "Build and review", steps: [{ kind: "work", name: "Work", models: [], parallel: 1 }, review(3), review(1)] } as unknown as Workflow,
+    ];
+    const made: Team = { name: "Build and review", members: [], gates: [{ who: "Reviewer", when: "change" }], rounds: 4 };
+    expect(roundsFromWorkflow(made)).toEqual({ workflow: "Build and review", limit: 3 });
+    // Rounds the user changed since, a team of another name, or teams that
+    // are the file's own say nothing.
+    expect(roundsFromWorkflow({ ...made, rounds: 6 })).toBeNull();
+    expect(roundsFromWorkflow({ ...made, name: "Other" })).toBeNull();
+    adoptTeams([made]);
+    expect(roundsFromWorkflow(made)).toBeNull();
+    workflows.list = before;
   });
 });

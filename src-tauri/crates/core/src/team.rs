@@ -33,10 +33,25 @@ pub const LONGEST_NAME: usize = 40;
 const LONGEST_GLOB: usize = 200;
 const LONGEST_WORD: usize = 40;
 
-/// How many sessions of a member run at once, and how many times a gate
-/// may ask for changes before it waits for the user. A team sets neither.
+/// How many sessions of a member run at once, which a team does not set,
+/// and how many times a gate asks for changes before it waits for the
+/// user where neither the gate nor its team sets it.
 pub const AT_ONCE: u32 = 3;
 pub const ROUNDS: u32 = 3;
+
+/// The most rounds a team or a gate may set, as many as a workflow's
+/// review may send work back.
+pub const MOST_ROUNDS: u32 = workflow::MOST_ROUNDS;
+
+/// The rounds a team or a gate sets, where it sets a whole number from 1
+/// to [`MOST_ROUNDS`]. Any other value is kept as written and not used.
+fn rounds_in(value: &Option<Value>) -> Option<u32> {
+    value
+        .as_ref()?
+        .as_u64()
+        .filter(|rounds| (1..=u64::from(MOST_ROUNDS)).contains(rounds))
+        .map(|rounds| rounds as u32)
+}
 
 pub const SOLO_WITH_A_REVIEW: &str = "Solo with a review";
 pub const SHIP_WITH_CHECKS: &str = "Ship with checks";
@@ -86,12 +101,16 @@ impl When {
 
 /// A member's approval the work waits for. With `touches`, the gate holds
 /// only when the plan's paths or the branch's changes match one of them.
+/// With `rounds`, it asks for changes that many times before it waits for
+/// the user, in place of its team's rounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gate {
     pub who: String,
     pub when: When,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub touches: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<Value>,
     #[serde(flatten)]
     pub later: Map<String, Value>,
 }
@@ -133,6 +152,10 @@ pub struct Team {
     pub members: Vec<Member>,
     #[serde(default)]
     pub gates: Vec<Gate>,
+    /// How many times each gate that sets none asks for changes before it
+    /// waits for the user; unset, [`ROUNDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<Value>,
     #[serde(flatten)]
     pub later: Map<String, Value>,
 }
@@ -154,6 +177,18 @@ impl Team {
     /// Whether the lead only reads and hands changes to its builder.
     pub fn lead_only_reads(&self) -> bool {
         self.build.is_some()
+    }
+
+    /// How many times a gate that sets none of its own asks for changes
+    /// before it waits for the user: the team's rounds, or [`ROUNDS`].
+    pub fn rounds(&self) -> u32 {
+        rounds_in(&self.rounds).unwrap_or(ROUNDS)
+    }
+
+    /// How many times the gate asks for changes before it waits for the
+    /// user: its own rounds, else the team's.
+    pub fn rounds_of(&self, gate: &Gate) -> u32 {
+        rounds_in(&gate.rounds).unwrap_or_else(|| self.rounds())
     }
 }
 
@@ -198,6 +233,7 @@ fn gate(who: &str, when: When, touches: Option<&[&str]>) -> Gate {
         who: who.into(),
         when,
         touches: touches.map(|globs| globs.iter().map(|glob| glob.to_string()).collect()),
+        rounds: None,
         later: Map::new(),
     }
 }
@@ -210,6 +246,7 @@ fn team(name: &str, build: Option<&str>, members: &[&str], gates: Vec<Gate>) -> 
         build: build.map(str::to_string),
         members: members.iter().map(|agent| member(agent)).collect(),
         gates,
+        rounds: None,
         later: Map::new(),
     }
 }
@@ -483,6 +520,29 @@ fn rest_problems(
     problems
 }
 
+/// What is wrong with the rounds a team or its gates set: each is a whole
+/// number from 1 to [`MOST_ROUNDS`]. A change and the editor are held to
+/// it; a team read from the settings file keeps a value that is not and
+/// does not use it, so the team stays in use.
+fn rounds_problems(team: &Team) -> Vec<String> {
+    let name = name_or_team(team.name.trim());
+    let mut problems = Vec::new();
+    if team.rounds.is_some() && rounds_in(&team.rounds).is_none() {
+        problems.push(format!(
+            "approvals in {name} wait for you after 1 to {MOST_ROUNDS} rounds"
+        ));
+    }
+    for gate in &team.gates {
+        if gate.rounds.is_some() && rounds_in(&gate.rounds).is_none() {
+            problems.push(format!(
+                "{}'s approval in {name} waits for you after 1 to {MOST_ROUNDS} rounds",
+                gate.who.trim()
+            ));
+        }
+    }
+    problems
+}
+
 /// Whether one team keeps the rules: a name, a lead whose agent and models
 /// will do, members each named once with models that exist, planner and
 /// builder naming members, and gates each naming one of its members, with
@@ -665,6 +725,7 @@ pub fn check_draft(
                 }
             }),
     );
+    problems.extend(rounds_problems(&team).into_iter().map(refused));
     problems.extend(self_approval_hints(&team));
     problems.extend(lead_builds_hint(&team, own_agents));
     let globs: Vec<&String> = team
@@ -812,8 +873,9 @@ pub fn read(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<Te
 }
 
 /// As [`read`], also refusing a team the change makes or alters, one not
-/// in `before` as it is, whose builder only reads or whose lead works as
-/// an agent that only reads with no builder named, asked of `own_agents`.
+/// in `before` as it is, whose builder only reads, whose lead works as
+/// an agent that only reads with no builder named, asked of `own_agents`,
+/// or whose rounds or a gate's are not from 1 to [`MOST_ROUNDS`].
 /// A team the change leaves as it was is kept even when an agent it names
 /// has come to only read since it was saved.
 pub fn read_with(
@@ -831,6 +893,9 @@ pub fn read_with(
         let team = one(registry, entry, &teams, own_agents, false)?;
         if !before.contains(&team) {
             check_team_with(registry, &team, own_agents)?;
+            if let Some(problem) = rounds_problems(&team).into_iter().next() {
+                return Err(problem);
+            }
         }
         teams.push(team);
     }
@@ -910,11 +975,12 @@ fn widen(models: &mut Option<Vec<Model>>, more: &[workflow::Model]) {
 /// The team a workflow becomes. Its work steps become one Developer, on
 /// the models they list, and its review steps one Reviewer, on the models
 /// they list, with a gate on the change. A workflow with no review has no
-/// gate. The rest is not carried over: how many sessions a step ran at
-/// once and how many times a review sent the work back, since a team uses
-/// the workbench's defaults for both; the orchestrator's model, since the
-/// lead is the session the user starts; and who agrees with a review and
-/// which step it goes back to, since a team has no order.
+/// gate. Its review limit becomes the team's rounds (see
+/// [`rounds_of_reviews`]). The rest is not carried over: how many sessions
+/// a step ran at once, since a team uses the workbench's default; the
+/// orchestrator's model, since the lead is the session the user starts;
+/// and who agrees with a review and which step it goes back to, since a
+/// team has no order.
 pub fn from_workflow(source: &workflow::Workflow) -> Team {
     let mut work: Option<Option<Vec<Model>>> = None;
     let mut review: Option<Option<Vec<Model>>> = None;
@@ -950,8 +1016,28 @@ pub fn from_workflow(source: &workflow::Workflow) -> Team {
         build,
         members,
         gates,
+        rounds: rounds_of_reviews(&source.steps).map(Value::from),
         later: Map::new(),
     }
+}
+
+/// The rounds a team gives its gates for a workflow's reviews, so the user
+/// is asked after as many reviews as before. A review with limit L runs
+/// L + 1 times before the user is asked, each but a passing one a request
+/// for changes, and a gate waits for the user after as many requests as
+/// its rounds: L + 1. Of several reviews the largest is taken, so no
+/// review that ran unasked waits for the user now, and it is at most
+/// [`MOST_ROUNDS`]. None where there is no review, or where it comes to
+/// [`ROUNDS`], which an unset team has.
+fn rounds_of_reviews(steps: &[Step]) -> Option<u32> {
+    steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Review { limit, .. } => Some(limit.saturating_add(1).min(MOST_ROUNDS)),
+            Step::Work { .. } => None,
+        })
+        .max()
+        .filter(|rounds| *rounds != ROUNDS)
 }
 
 /// The teams a file from before teams is given: each workflow it uses that
@@ -959,9 +1045,8 @@ pub fn from_workflow(source: &workflow::Workflow) -> Team {
 /// is free while there is room. A workflow equal, once read, to one the
 /// workbench ships makes no team, so an untouched install gets only the
 /// shipped teams. A workflow that is set aside stays in the workflows only.
-/// Each team carries the workflow's agents and models over, and no
-/// orchestrator model, review limit or parallel count (see
-/// [`from_workflow`]).
+/// Each team carries the workflow's agents, models and review limit over,
+/// and no orchestrator model or parallel count (see [`from_workflow`]).
 #[cfg(test)]
 pub(crate) fn test_from_workflows(workflows: &Workflows) -> Vec<Team> {
     from_workflows(&crate::adapter::Registry::default(), workflows)
@@ -1135,7 +1220,25 @@ fn member_line(registry: &crate::adapter::Registry, member: &Member) -> String {
     }
 }
 
-fn gate_line(gate: &Gate) -> String {
+/// A count of times in words: once, twice, 3 times.
+fn times(n: u32) -> String {
+    match n {
+        1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
+}
+
+/// What a lead is told of one gate, and of its rounds where they are not
+/// the team's.
+fn gate_line(team: &Team, gate: &Gate) -> String {
+    let rounds = match team.rounds_of(gate) {
+        own if own != team.rounds() => format!(
+            " It waits for the user once it asked for changes {}.",
+            times(own)
+        ),
+        _ => String::new(),
+    };
     let what = match gate.when {
         When::Plan => "the plan, before anything is built",
         When::Change => "the change, before it is handed over",
@@ -1145,11 +1248,11 @@ fn gate_line(gate: &Gate) -> String {
         Some(globs) if !globs.is_empty() => {
             let globs: Vec<String> = globs.iter().map(|glob| format!("`{glob}`")).collect();
             format!(
-                "{who} approves {what}, when it touches {}.",
+                "{who} approves {what}, when it touches {}.{rounds}",
                 globs.join(" or ")
             )
         }
-        _ => format!("{who} approves {what}."),
+        _ => format!("{who} approves {what}.{rounds}"),
     }
 }
 
@@ -1225,12 +1328,21 @@ pub fn lead_instructions_for(
             "The team has no gates. When the work is done, report to the user. {HAND_OVER}"
         ));
     } else {
-        lines.extend(team.gates.iter().map(gate_line));
+        lines.extend(team.gates.iter().map(|gate| gate_line(team, gate)));
         lines.push("For a gate, start its agent to read what it approves and give its verdict with the verdict tool. The gates tool says how each gate stands, its last findings and follow-ups. You may add a gate with gate_add.".into());
         if has_change_gates {
             lines.push(KEEP_OR_ASK.into());
         }
-        lines.push(format!("A gate that asked for changes {ROUNDS} times on the plan, or in one folder, waits for the user there: report to them, and start its agent only for a round they want. When every gate stands approved, report the work done and call hand_over, not to ask a question."));
+        let own = if team
+            .gates
+            .iter()
+            .any(|gate| team.rounds_of(gate) != team.rounds())
+        {
+            ", or as many as its line says,"
+        } else {
+            ""
+        };
+        lines.push(format!("A gate that asked for changes {}{own} on the plan, or in one folder, waits for the user there: report to them, and start its agent only for a round they want. When every gate stands approved, report the work done and call hand_over, not to ask a question.", times(team.rounds())));
     }
     let numbered: Vec<String> = lines
         .iter()
@@ -1252,6 +1364,11 @@ pub(crate) fn test_check_team(team: &Team) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) fn test_read(value: &Value) -> Result<Vec<Team>, String> {
     read(&crate::adapter::Registry::default(), value)
+}
+
+#[cfg(test)]
+pub(crate) fn test_read_with_before(value: &Value, before: &[Team]) -> Result<Vec<Team>, String> {
+    read_with(&crate::adapter::Registry::default(), value, &[], before)
 }
 
 #[cfg(test)]
@@ -1456,14 +1573,25 @@ mod tests {
             "gates": [{ "who": "Reviewer", "when": "change", "rounds": 0 }],
             "lead": { "harness": "nowhere", "model": "two words" },
         });
-        // Read as an incoming change: old lead shape stays untouched and unused.
-        let teams = test_read(&json!([entry])).unwrap();
+        // Read as an incoming change: rounds of 0 are refused.
+        assert_eq!(
+            test_read(&json!([entry])).unwrap_err(),
+            "Reviewer's approval in Earlier waits for you after 1 to 10 rounds"
+        );
+        // Without them, the old lead shape stays untouched and unused.
+        let mut changed = entry.clone();
+        changed["gates"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("rounds");
+        let teams = test_read(&json!([changed])).unwrap();
         assert_eq!(teams[0].gates.len(), 1);
         assert_eq!(teams[0].lead.as_ref().unwrap().agent, None);
         assert!(teams[0].lead.as_ref().unwrap().models.is_empty());
-        assert_eq!(serde_json::to_value(&teams[0]).unwrap(), entry);
-        // Read from an earlier file: carries over build, keeps old lead untouched.
-        let (lenient, aside) = test_read_lenient(&[entry]);
+        assert_eq!(serde_json::to_value(&teams[0]).unwrap(), changed);
+        // Read from an earlier file: carries over build, keeps old lead and
+        // the rounds untouched, and the gate has the team's rounds.
+        let (lenient, aside) = test_read_lenient(std::slice::from_ref(&entry));
         assert!(aside.is_empty());
         assert_eq!(lenient[0].build.as_deref(), Some(DEVELOPER));
         assert_eq!(lenient[0].lead.as_ref().unwrap().agent, None);
@@ -1472,6 +1600,139 @@ mod tests {
             serde_json::to_value(&lenient[0]).unwrap()["lead"],
             json!({ "harness": "nowhere", "model": "two words" })
         );
+        assert_eq!(
+            serde_json::to_value(&lenient[0]).unwrap()["gates"],
+            entry["gates"]
+        );
+        assert_eq!(lenient[0].rounds_of(&lenient[0].gates[0]), ROUNDS);
+    }
+
+    #[test]
+    fn a_gates_own_rounds_come_before_its_teams_and_those_before_three() {
+        let mut team = shipped()[1].clone();
+        assert_eq!(team.rounds(), 3);
+        assert!(team.gates.iter().all(|gate| team.rounds_of(gate) == 3));
+        team.rounds = Some(json!(5));
+        team.gates[3].rounds = Some(json!(1));
+        assert_eq!(team.rounds(), 5);
+        assert_eq!(team.rounds_of(&team.gates[0]), 5);
+        assert_eq!(team.rounds_of(&team.gates[3]), 1);
+        // Written as set, and read back the same.
+        let written = serde_json::to_value(&team).unwrap();
+        assert_eq!(written["rounds"], json!(5));
+        assert_eq!(written["gates"][3]["rounds"], json!(1));
+        assert!(written["gates"][0].get("rounds").is_none());
+        assert_eq!(test_read(&json!([written])).unwrap()[0], team);
+        // Unset, nothing is written.
+        assert!(serde_json::to_value(&shipped()[1])
+            .unwrap()
+            .get("rounds")
+            .is_none());
+    }
+
+    #[test]
+    fn rounds_go_from_one_to_ten() {
+        let with = |team_rounds: Value, gate_rounds: Option<Value>| {
+            let mut team = shipped()[0].clone();
+            team.rounds = Some(team_rounds);
+            team.gates[0].rounds = gate_rounds;
+            test_read(&json!([team]))
+        };
+        assert!(with(json!(1), Some(json!(10))).is_ok());
+        assert_eq!(
+            with(json!(0), None).unwrap_err(),
+            "approvals in Solo with a review wait for you after 1 to 10 rounds"
+        );
+        assert!(with(json!(11), None).is_err());
+        assert!(with(json!(2.5), None).is_err());
+        assert!(with(json!("3"), None).is_err());
+        assert_eq!(
+            with(json!(3), Some(json!(11))).unwrap_err(),
+            "Reviewer's approval in Solo with a review waits for you after 1 to 10 rounds"
+        );
+        // From the file, a value out of range sets nothing aside and is not
+        // used; an earlier team without rounds reads as three.
+        let mut odd = serde_json::to_value(&shipped()[0]).unwrap();
+        odd["rounds"] = json!(40);
+        let (teams, aside) = test_read_lenient(&[odd.clone()]);
+        assert!(aside.is_empty());
+        assert_eq!(teams[0].rounds(), ROUNDS);
+        assert_eq!(serde_json::to_value(&teams[0]).unwrap(), odd);
+        // A team the change leaves as it was keeps its value.
+        let before = teams.clone();
+        assert!(test_read_with_before(&json!([odd]), &before).is_ok());
+    }
+
+    #[test]
+    fn the_editor_says_what_is_wrong_with_rounds() {
+        let mut draft = serde_json::to_value(&shipped()[0]).unwrap();
+        draft["name"] = json!("Mine");
+        draft["rounds"] = json!(0);
+        draft["gates"][0]["rounds"] = json!(12);
+        let said: Vec<String> = test_check_draft(&draft, &[], &[], Vec::new)
+            .into_iter()
+            .filter(|problem| !problem.quiet)
+            .map(|problem| problem.text)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "Approvals in Mine wait for you after 1 to 10 rounds.",
+                "Reviewer's approval in Mine waits for you after 1 to 10 rounds."
+            ]
+        );
+    }
+
+    #[test]
+    fn a_workflows_review_limit_becomes_rounds_that_ask_after_as_many_reviews() {
+        let review = |limit: u32| json!({ "kind": "review", "name": format!("Look {limit}"), "models": [], "reviewerApproves": true, "orchestratorAgrees": false, "backTo": "Build", "limit": limit });
+        let rounds = |limits: &[u32]| {
+            let mut steps =
+                vec![json!({ "kind": "work", "name": "Build", "models": [], "parallel": 1 })];
+            steps.extend(limits.iter().map(|limit| review(*limit)));
+            let stored = json!({ "list": [{ "name": "Mine", "orchestrator": { "agent": "claude-code", "model": "opus" }, "startOnly": false, "steps": steps }], "default": "Mine", "overrides": {} });
+            let team = from_workflow(&workflow::test_read(&stored).unwrap().list[0]);
+            (
+                team.rounds.clone(),
+                team.rounds_of(
+                    team.gates
+                        .first()
+                        .unwrap_or(&gate(REVIEWER, When::Change, None)),
+                ),
+            )
+        };
+        // A review that sends work back L times runs L + 1 times unasked.
+        assert_eq!(rounds(&[1]), (Some(json!(2)), 2));
+        assert_eq!(
+            rounds(&[2]),
+            (None, 3),
+            "three is the default and is not written"
+        );
+        assert_eq!(rounds(&[3]), (Some(json!(4)), 4));
+        assert_eq!(rounds(&[5]), (Some(json!(6)), 6));
+        assert_eq!(rounds(&[10]), (Some(json!(10)), 10), "at most ten");
+        // Of several reviews, the largest.
+        assert_eq!(rounds(&[2, 5, 1]), (Some(json!(6)), 6));
+        // No review, no rounds.
+        assert_eq!(rounds(&[]).0, None);
+    }
+
+    #[test]
+    fn the_lead_is_told_a_gates_own_rounds() {
+        let mut team = shipped()[1].clone();
+        let told = lead_instructions(&team);
+        assert!(told.contains("A gate that asked for changes 3 times on the plan"));
+        assert!(!told.contains("as many as its line says"));
+        team.rounds = Some(json!(1));
+        team.gates[3].rounds = Some(json!(5));
+        let told = lead_instructions(&team);
+        assert!(told.contains("\"Reviewer\" approves the change, before it is handed over. It waits for the user once it asked for changes 5 times."));
+        assert!(
+            told.contains("\"Security reviewer\" approves the change, before it is handed over.\n")
+        );
+        assert!(told.contains(
+            "A gate that asked for changes once, or as many as its line says, on the plan"
+        ));
     }
 
     #[test]
@@ -1674,7 +1935,8 @@ mod tests {
                     { "agent": "Developer", "models": [{ "harness": "claude-code", "model": "sonnet" }] },
                     { "agent": "Reviewer", "models": [{ "harness": "claude-code", "model": "opus" }] }
                 ],
-                "gates": [{ "who": "Reviewer", "when": "change" }]
+                "gates": [{ "who": "Reviewer", "when": "change" }],
+                "rounds": 4
             })
         );
         // Direct has no gate and lets any model run; its eight at once and
@@ -1720,7 +1982,8 @@ mod tests {
                     { "agent": "Developer", "models": [{ "harness": "codex", "model": "gpt-5.5" }, { "harness": "claude-code", "model": "sonnet" }] },
                     { "agent": "Reviewer", "models": [{ "harness": "claude-code", "model": "opus" }, { "harness": "codex", "model": "default" }] }
                 ],
-                "gates": [{ "who": "Reviewer", "when": "change" }]
+                "gates": [{ "who": "Reviewer", "when": "change" }],
+                "rounds": 6
             })
         );
         // A step that allows any model makes the member allow any.

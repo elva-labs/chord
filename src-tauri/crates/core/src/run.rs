@@ -140,7 +140,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::Agent;
 use crate::git;
 use crate::notes::now;
-use crate::team::{self, Gate, Team, When, MOST_GATES, ROUNDS};
+use crate::team::{self, Gate, Team, When, MOST_GATES};
 
 /// The database's file, in the runs' folder.
 pub const FILE: &str = "runs.db";
@@ -1575,7 +1575,14 @@ impl Runs {
         Ok(gates)
     }
 
-    fn insert_gate(&self, lead: &str, id: i64, gate: &Gate, added: bool) -> Result<(), String> {
+    fn insert_gate(
+        &self,
+        lead: &str,
+        id: i64,
+        gate: &Gate,
+        rounds: u32,
+        added: bool,
+    ) -> Result<(), String> {
         let touches = gate
             .touches
             .as_ref()
@@ -1588,7 +1595,7 @@ impl Runs {
             .execute(
                 "INSERT INTO gates (lead, id, who, time, touches, rounds, added)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![lead, id, gate.who.trim(), time, touches, ROUNDS, added],
+                params![lead, id, gate.who.trim(), time, touches, rounds, added],
             )
             .map_err(failed)?;
         Ok(())
@@ -1956,7 +1963,7 @@ pub fn begin(
             )
             .map_err(failed)?;
         for (index, gate) in team.gates.iter().enumerate() {
-            runs.insert_gate(lead, index as i64 + 1, gate, false)?;
+            runs.insert_gate(lead, index as i64 + 1, gate, team.rounds_of(gate), false)?;
         }
         Ok(run)
     })
@@ -2375,6 +2382,7 @@ pub fn gate_add(
             who: who.trim().to_string(),
             when,
             touches,
+            rounds: None,
             later: Default::default(),
         };
         // Checked as the team would be with every gate the run has.
@@ -2385,6 +2393,7 @@ pub fn gate_add(
                 who: gate.who.clone(),
                 when: gate.when,
                 touches: gate.touches.clone(),
+                rounds: None,
                 later: Default::default(),
             })
             .chain([gate.clone()])
@@ -2397,13 +2406,14 @@ pub fn gate_add(
             .unwrap_or(gate.who.clone());
         let gate = Gate { who, ..gate };
         let id = gates.len() as i64 + 1;
-        runs.insert_gate(lead, id, &gate, true)?;
+        let rounds = run.team.rounds();
+        runs.insert_gate(lead, id, &gate, rounds, true)?;
         Ok(RunGate {
             id,
             who: gate.who,
             when,
             touches: gate.touches,
-            rounds: ROUNDS,
+            rounds,
             added: true,
         })
     })
@@ -3919,7 +3929,12 @@ fn waits_for_the_user(who: &str, of: &str, asks: u32, allowed: u32) -> String {
         2 => ", twice in rounds the user allowed".into(),
         n => format!(", {n} times in rounds the user allowed"),
     };
-    format!("{who} asked for changes to {of} {asks} times{allowed}; the gate waits for the user, who may allow another round or waive it")
+    let asks = match asks {
+        1 => "once".to_string(),
+        2 => "twice".to_string(),
+        n => format!("{n} times"),
+    };
+    format!("{who} asked for changes to {of} {asks}{allowed}; the gate waits for the user, who may allow another round or waive it")
 }
 
 /// A number as a place in a series: 1st, 2nd, 3rd, 4th, 11th, 21st.
