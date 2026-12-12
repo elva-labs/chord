@@ -1041,12 +1041,27 @@ fn remove_deletes_only_the_listed_bytes_and_drops_the_switch() {
         .unwrap();
     assert!(!back.on && !back.changed);
 
-    for file in ["../wren.toml", "wren.txt", "a/wren.toml"] {
+    // Only a file in the folder itself is taken: a name that leaves it on
+    // any platform is refused before anything is read.
+    for file in [
+        "../wren.toml",
+        "..\\wren.toml",
+        "wren.txt",
+        "a/wren.toml",
+        ".toml",
+        "..toml",
+        "C:wren.toml",
+        "kestrel.toml:wren.toml",
+        "/tmp/wren.toml",
+    ] {
+        let refused = Err(format!("`{file}` is not a manifest's file name"));
+        assert_eq!(remove(&home, file, &wren), refused);
         assert_eq!(
-            remove(&home, file, &wren),
-            Err(format!("`{file}` is not a manifest's file name"))
+            set(&home, file, true, Some(&wren), &programs(&home)),
+            refused
         );
     }
+    assert!(folder(&home).join("kestrel.toml").is_file());
 }
 
 #[test]

@@ -1651,12 +1651,20 @@ pub(crate) fn is_on(switches: &Switches, found: &Found) -> bool {
         .is_some_and(|hash| switches.on.get(&manifest.id) == Some(hash))
 }
 
-/// Refuses `file` where it is not a plain name of a manifest's file.
-fn file_name(file: &str) -> Result<(), String> {
-    if file.contains(['/', '\\']) || !file.ends_with(&format!(".{EXTENSION}")) {
-        return Err(format!("{} is not a manifest's file name", code(file)));
-    }
-    Ok(())
+/// The stem of `file`, a manifest's file name in the folder, or why it is
+/// not one. The name is a single plain component ending in the extension:
+/// no separator, no drive or stream (`:`), and not `.` or `..`, so joined
+/// to the folder it names a file in the folder on every platform.
+pub(crate) fn file_stem(file: &str) -> Result<&str, String> {
+    file.strip_suffix(&format!(".{EXTENSION}"))
+        .filter(|stem| {
+            !stem.is_empty()
+                && *stem != "."
+                && *stem != ".."
+                && !file.contains(['/', '\\', ':', '\0'])
+                && Path::new(file).file_name() == Some(std::ffi::OsStr::new(file))
+        })
+        .ok_or_else(|| format!("{} is not a manifest's file name", code(file)))
 }
 
 /// Turns the manifest in `file` on or off. A manifest is turned on only
@@ -1672,7 +1680,7 @@ pub fn set(
     hash: Option<&str>,
     vars: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
-    file_name(file)?;
+    file_stem(file)?;
     let found = read_one(&folder(home).join(file));
     if on && (hash.is_none() || found.hash.as_deref() != hash) {
         return Err(CHANGED.into());
@@ -1708,7 +1716,7 @@ pub fn set(
 /// [`CHANGED`]; a link or anything but a plain file is refused. A harness
 /// the running core offers from the file stays until the next start.
 pub fn remove(home: &Path, file: &str, hash: &str) -> Result<(), String> {
-    file_name(file)?;
+    let stem = file_stem(file)?;
     let path = folder(home).join(file);
     match std::fs::symlink_metadata(&path) {
         Ok(meta) if !meta.file_type().is_file() => {
@@ -1727,7 +1735,6 @@ pub fn remove(home: &Path, file: &str, hash: &str) -> Result<(), String> {
         .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
     // A manifest's id is its file's stem, so the stem names its switch
     // whether or not the file read.
-    let stem = file.trim_end_matches(&format!(".{EXTENSION}"));
     let mut switches = switches(home);
     if switches.on.remove(stem).is_some() {
         save_switches(home, &switches)?;
