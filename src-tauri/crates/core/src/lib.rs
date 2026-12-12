@@ -127,6 +127,10 @@ pub mod manifest_harness;
 mod manifest_hooks;
 mod manifest_records;
 pub mod manifest_save;
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
+))]
 pub mod manifest_sync;
 pub mod mcp;
 pub mod media_copies;

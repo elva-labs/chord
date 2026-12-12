@@ -1696,7 +1696,9 @@ impl Core {
     #[allow(unused_mut)]
     fn with_harness_sync(
         &self,
-        mut listed: Vec<crate::manifest::Listed>,
+        #[cfg_attr(target_env = "musl", allow(unused_mut))] mut listed: Vec<
+            crate::manifest::Listed,
+        >,
     ) -> Vec<crate::manifest::Listed> {
         #[cfg(all(
             any(target_os = "macos", target_os = "windows", target_os = "linux"),
