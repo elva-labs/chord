@@ -59,8 +59,6 @@ const passed = [approved(1, "Security", "plan"), approved(2, "Architect", "plan"
 
 describe("stepOf", () => {
   it("is Plan until a plan is recorded", () => {
-    const stressProbe = true;
-    expect(stressProbe).toBe(true);
     const now = run();
     expect(stepOf(now, at("lead"))).toBe("plan");
     expect(saying(now, "plan", at("lead"))).toEqual({ who: "Lead", what: "is writing the plan" });
