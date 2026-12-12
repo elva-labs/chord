@@ -156,7 +156,8 @@ syncs. Only the files sync, never the switches:
   there when it arrived, so an edit made here meanwhile is kept. It is
   off, and its row says which machine it came from.
 - A change that arrives to a file that is on here turns it off as any
-  change does, and says so in its row.
+  change does, and says so in its row. A file that arrives is off even
+  when its bytes are ones you turned on here before.
 - Removing a file, with Remove or by hand, removes it on every machine and
   drops its switch on each, so the same bytes coming back later are off.
   A harness a running core offers from it stays until that core starts
@@ -164,8 +165,9 @@ syncs. Only the files sync, never the switches:
   it opens with the account's key and is later than everything the machine
   holds of the file; any other disappearance keeps the file, as for any
   [synced thing](reference/settings.md#chord-account).
-- Deleting the whole folder removes nothing anywhere. Files that change
-  afterwards on another machine arrive again.
+- Deleting the whole folder, or a folder that cannot be listed, removes
+  nothing anywhere. Files that change afterwards on another machine arrive
+  again, off.
 
 The machine a row names is a label. Any machine holding the account's key
 can write any file and name itself as it likes, so the name is never a
@@ -178,10 +180,12 @@ account, an archive, another program writing into the folder. Nothing that
 arrives can turn itself on:
 
 - The switches file is outside the folder and never syncs. The only change
-  a sync makes to it is dropping a switch when a file is removed.
+  a sync makes to it is dropping a switch: a removed file's, and one left
+  for the very bytes that arrive.
 - A switch holds the hash of the exact bytes you turned on, on this
   machine. Any other bytes are off, a change that arrives to a file that
-  is on included.
+  is on included. Bytes you turned on before that arrive again, such as an
+  older version or a file deleted here, are off too.
 - Turning a file on takes the hash the row showed, so a file that changed
   between the listing and the click is refused.
 - A file that is off runs nothing: listing it only searches the PATH for

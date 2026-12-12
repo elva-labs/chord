@@ -11,14 +11,14 @@ fn put(home: &Path, file: &str, bytes: &[u8]) {
 #[test]
 fn reads_each_file_named_by_an_id_and_sends_only_those_that_read() {
     let home = Scratch::new("manifest-sync-read");
-    assert_eq!(read(&home), Harnesses::default(), "no folder");
+    assert_eq!(read(&home), Some(Harnesses::default()), "no folder");
     let mut bom = "\u{feff}".as_bytes().to_vec();
     bom.extend_from_slice(TERMINAL_ONLY.as_bytes());
     put(&home, "wren.toml", &bom);
     put(&home, "kestrel.toml", b"id = ");
     put(&home, "Upper.toml", TERMINAL_ONLY.as_bytes());
     put(&home, "notes.txt", b"x");
-    let read = read(&home);
+    let read = read(&home).unwrap();
     assert!(read.folder);
     let ids: Vec<&String> = read.files.keys().collect();
     assert_eq!(ids, ["kestrel", "wren"]);
@@ -77,6 +77,37 @@ fn a_removal_deletes_the_file_and_its_switch() {
     write(&home, "wren", None, Some(&hash)).unwrap();
     assert!(!manifest::folder(&home).join("wren.toml").exists());
     assert!(manifest::switches(&home).on.is_empty());
+}
+
+#[test]
+fn a_switch_for_the_bytes_that_arrive_is_dropped_first() {
+    let home = Scratch::new("manifest-sync-stale-switch");
+    let hash = manifest::hash(TERMINAL_ONLY.as_bytes());
+    let mut switches = manifest::switches(&home);
+    switches.on.insert("wren".into(), hash.clone());
+    switches.on.insert("kestrel".into(), "1".into());
+    manifest::save_switches(&home, &switches).unwrap();
+    write(&home, "wren", Some(TERMINAL_ONLY), None).unwrap();
+    let left = manifest::switches(&home);
+    assert_eq!(left.on.get("wren"), None, "what arrives is never on");
+    assert_eq!(left.on.get("kestrel").map(String::as_str), Some("1"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_is_not_read_as_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Scratch::new("manifest-sync-unreadable");
+    put(&home, "wren.toml", TERMINAL_ONLY.as_bytes());
+    let folder = manifest::folder(&home);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let listed = std::fs::read_dir(&folder).is_ok();
+    let read = read(&home);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // One who may read anything, such as root, lists it still.
+    if !listed {
+        assert_eq!(read, None);
+    }
 }
 
 #[cfg(unix)]

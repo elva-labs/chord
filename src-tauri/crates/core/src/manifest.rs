@@ -146,7 +146,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// `text` with each hidden character written as its code, `\u{202e}`.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.chars()
         .map(|c| {
             if hidden(c) {

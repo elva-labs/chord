@@ -4,10 +4,12 @@
 //! and sends the text of each that reads. It writes a manifest that
 //! arrives only as `<id>.toml` in the folder, and only over the bytes it
 //! read there, so a change made here meanwhile is not overwritten. It
-//! never writes a switch: a file that arrives or changes is off by the
-//! switch's hash until the user turns it on here. A removal that arrives
-//! deletes the file and drops its switch, so the same bytes coming back
-//! later are off too.
+//! never turns one on: a file that arrives or changes is off by the
+//! switch's hash until the user turns it on here, and a switch left here
+//! for the very bytes that arrive, such as for a file deleted here before
+//! or a version replaced since, is dropped before they are written. A
+//! removal that arrives deletes the file and drops its switch, so the same
+//! bytes coming back later are off too.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,17 +17,24 @@ use std::path::Path;
 use crate::account_sync::items::{HarnessFile, Harnesses};
 use crate::manifest::{self, EXTENSION};
 
-/// The manifests in the folder on the machine whose home is `home`, by id.
-pub fn read(home: &Path) -> Harnesses {
+/// The manifests in the folder on the machine whose home is `home`, by id,
+/// or none where the folder is there and could not be listed whole, so a
+/// folder that cannot be read is never taken for one emptied by hand.
+pub fn read(home: &Path) -> Option<Harnesses> {
     let folder = manifest::folder(home);
     let mut files = BTreeMap::new();
-    let Ok(entries) = std::fs::read_dir(&folder) else {
-        return Harnesses {
-            folder: folder.is_dir(),
-            files,
-        };
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(Harnesses {
+                folder: false,
+                files,
+            })
+        }
+        Err(_) => return None,
     };
-    for entry in entries.filter_map(Result::ok) {
+    for entry in entries {
+        let entry = entry.ok()?;
         let file = entry.file_name().to_string_lossy().to_string();
         let Ok(id) = manifest::file_stem(&file) else {
             continue;
@@ -53,15 +62,16 @@ pub fn read(home: &Path) -> Harnesses {
             },
         );
     }
-    Harnesses {
+    Some(Harnesses {
         folder: true,
         files,
-    }
+    })
 }
 
 /// Writes the manifest `id` with `text`, or removes it for none, where its
 /// file's bytes still hash as `was`, none for no file there; a file that
-/// changed since is left as it is. A removal drops the manifest's switch.
+/// changed since is left as it is. A removal drops the manifest's switch,
+/// and a switch for the bytes of `text` is dropped before they are written.
 pub fn write(home: &Path, id: &str, text: Option<&str>, was: Option<&str>) -> Result<(), String> {
     if let Some(problem) = manifest::synced_id_problem(id) {
         return Err(problem);
@@ -95,6 +105,11 @@ pub fn write(home: &Path, id: &str, text: Option<&str>, was: Option<&str>) -> Re
             String::from_utf8(bytes).map_err(|_| manifest::CHANGED.to_string())?
         }
     };
+    let mut switches = manifest::switches(home);
+    if switches.on.get(id) == Some(&manifest::hash(text.as_bytes())) {
+        switches.on.remove(id);
+        manifest::save_switches(home, &switches)?;
+    }
     if crate::hook::write_whole_at(&path, text, Some(&before))? {
         Ok(())
     } else {

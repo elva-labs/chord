@@ -101,7 +101,7 @@ impl Local for TestLocal {
 
     fn harnesses(&self) -> Option<crate::account_sync::items::Harnesses> {
         let home = self.harnesses.lock().unwrap().clone()?;
-        Some(crate::manifest_sync::read(&home))
+        crate::manifest_sync::read(&home)
     }
 
     fn set_harness(&self, id: &str, text: Option<&str>, was: Option<&str>) -> Result<(), String> {

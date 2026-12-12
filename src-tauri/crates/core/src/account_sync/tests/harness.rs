@@ -388,3 +388,57 @@ fn deleting_a_file_by_hand_removes_it_everywhere_but_losing_the_folder_does_not(
     assert!(world.named("harness", &wren).unwrap().deleted);
     assert!(world.held_named("harness", &kestrel).is_some());
 }
+
+#[test]
+fn bytes_turned_on_here_before_arrive_off_again() {
+    let world = World::new();
+    let (a, b) = two(&world);
+    send(&a, "wren", WREN, T0 + 100);
+    b.engine.pull(T0 + 200).unwrap();
+    turn_on(&b, "wren");
+
+    send(&a, "wren", WREN_CHANGED, T0 + 1_000);
+    b.engine.pull(T0 + 2_000).unwrap();
+    send(&a, "wren", WREN, T0 + 3_000);
+    b.engine.pull(T0 + 4_000).unwrap();
+    assert_eq!(text(&b, "wren").as_deref(), Some(WREN));
+    assert!(!listed(&b, "wren").on, "a version back is off");
+    assert!(manifest::switches(&b.home).on.is_empty());
+
+    turn_on(&b, "wren");
+    std::fs::remove_dir_all(folder(&b)).unwrap();
+    b.engine.note_local(T0 + 5_000).unwrap();
+    b.engine.flush(T0 + 5_000, true).unwrap();
+    send(&a, "wren", WREN_CHANGED, T0 + 6_000);
+    send(&a, "wren", WREN, T0 + 7_000);
+    b.engine.pull(T0 + 8_000).unwrap();
+    assert_eq!(text(&b, "wren").as_deref(), Some(WREN));
+    assert!(
+        !listed(&b, "wren").on,
+        "the folder lost and laid again is off"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_removes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let (a, _) = two(&world);
+    send(&a, "wren", WREN, T0 + 100);
+    let record = a.id_of("harness", "wren");
+    let mode = |mode| std::fs::set_permissions(folder(&a), std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let listed = std::fs::read_dir(folder(&a)).is_ok();
+    let noted = a.engine.note_local(T0 + 1_000);
+    mode(0o755).unwrap();
+    noted.unwrap();
+    a.engine.flush(T0 + 1_000, true).unwrap();
+    // One who may read anything, such as root, lists it still.
+    if !listed {
+        assert!(
+            world.held_named("harness", &record).is_some(),
+            "not deleted"
+        );
+    }
+}

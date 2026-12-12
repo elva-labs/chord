@@ -167,7 +167,7 @@ impl Local for HereLocal {
     }
 
     fn harnesses(&self) -> Option<sync::items::Harnesses> {
-        self.home.as_deref().map(crate::manifest_sync::read)
+        self.home.as_deref().and_then(crate::manifest_sync::read)
     }
 
     fn set_harness(&self, id: &str, text: Option<&str>, was: Option<&str>) -> Result<(), String> {
@@ -1099,7 +1099,13 @@ impl AccountHere {
             return None;
         }
         let this = engine.this_device().ok()?;
-        let label = |device: &Id| labels.get(device).cloned();
+        // A machine's label is any text the machine chose, so a hidden
+        // character in it is shown as its code, as in the file's text.
+        let label = |device: &Id| {
+            labels
+                .get(device)
+                .map(|label| crate::manifest::escaped(label))
+        };
         let from = engine
             .harnesses_from_elsewhere()
             .ok()?
