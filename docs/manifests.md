@@ -33,6 +33,10 @@ where it is missing.
 The harnesses a machine offers are the built-in ones first, then each
 manifest harness that is on, in the order of their files' names.
 
+With a [Chord account](reference/settings.md#chord-account) that syncs
+agents and preferences, the files in the folder sync to your other
+machines, each arriving off: see [through the account](#through-the-account).
+
 The least a manifest holds is the harness's id, product, program and
 guide, and a `[terminal]` table, which may be empty. This one,
 `kestrel.toml`, gives a harness that runs in a terminal only, starts the
@@ -118,7 +122,9 @@ that is on turns it off.
   until Chord starts again"; otherwise it says "Not loaded".
 - A file deleted by hand adds nothing at the next start. Its switch stays
   in the switches file, and turns the same bytes on again if the file
-  comes back unchanged. Remove, below, drops the switch as well.
+  comes back unchanged. Remove, below, drops the switch as well. Where
+  the files sync, deleting one by hand removes it on your other machines
+  as Remove does; deleting the whole folder removes nothing anywhere.
 
 Copying a newer version of a manifest over the old one is a change like
 any other: turn it on again after checking the commands it shows.
@@ -131,20 +137,70 @@ drops its switch, so the same bytes put back later are off. Like a switch,
 it takes the file as it was listed: a file that changed since is left as
 it is, with "the file changed; check it again", and the list is read
 afresh. A link in the folder is left alone. A harness the running core
-offers from the file stays until Chord starts again.
+offers from the file stays until Chord starts again. Where the files
+sync, Remove removes the file everywhere, and its ask says on how many
+other machines.
+
+### Through the account
+
+With a Chord account, the files in this machine's folder sync through the
+account under agents and preferences, encrypted like everything else that
+syncs. Only the files sync, never the switches:
+
+- A file is sent as its text when it reads without an error and its id is
+  not a built-in harness's. A file that does not read, such as one half
+  edited, is not sent, and is not written over by what arrives either:
+  the other machines keep its last text that read until it reads again.
+- A file that arrives is written as `<id>.toml` in the folder, only for a
+  name that is an id, at most 64 KB, and only over the bytes that were
+  there when it arrived, so an edit made here meanwhile is kept. It is
+  off, and its row says which machine it came from.
+- A change that arrives to a file that is on here turns it off as any
+  change does, and says so in its row.
+- Removing a file, with Remove or by hand, removes it on every machine and
+  drops its switch on each, so the same bytes coming back later are off.
+  A harness a running core offers from it stays until that core starts
+  again, and its row says where it was removed. A removal acts only when
+  it opens with the account's key and is later than everything the machine
+  holds of the file; any other disappearance keeps the file, as for any
+  [synced thing](reference/settings.md#chord-account).
+- Deleting the whole folder removes nothing anywhere. Files that change
+  afterwards on another machine arrive again.
+
+The machine a row names is a label. Any machine holding the account's key
+can write any file and name itself as it likes, so the name is never a
+reason to turn a file on: read the commands.
 
 ### What the switch guards against
 
-The switch guards against a manifest that arrives on its own: from a sync,
-an archive, another program writing into the folder. It does not guard
-against code already running as you, which could write the switches file
-itself or turn a file on through the daemon's socket. Such code can
-already run anything a manifest could.
+The switch guards against a manifest that arrives on its own: from the
+account, an archive, another program writing into the folder. Nothing that
+arrives can turn itself on:
+
+- The switches file is outside the folder and never syncs. The only change
+  a sync makes to it is dropping a switch when a file is removed.
+- A switch holds the hash of the exact bytes you turned on, on this
+  machine. Any other bytes are off, a change that arrives to a file that
+  is on included.
+- Turning a file on takes the hash the row showed, so a file that changed
+  between the listing and the click is refused.
+- A file that is off runs nothing: listing it only searches the PATH for
+  its program.
+- A manifest's program is a plain name looked up on the PATH, never a
+  path, and the variables that change which program runs are refused, so
+  a file that arrives can only name a program already installed.
+
+It does not guard against code already running as you, which could write
+the switches file itself or turn a file on through the daemon's socket.
+Such code can already run anything a manifest could. Nor does it guard
+against turning on a file whose commands you have not read: one that came
+from a machine holding the account's key runs what it says once on.
 
 ### On another machine
 
 A remote machine's core offers the manifests turned on in that machine's
-own Chord folder, read as it starts. The Setup tab lists and switches only
+own Chord folder, read as it starts. The account syncs only the folder of
+the machine Chord runs on, not a remote's. The Setup tab lists and switches only
 this machine's files, so a remote's manifest is turned on by editing that
 machine's `harness-switches.json` by hand: its `on` table maps the
 harness's id to the lowercase hex SHA-256 of the file's bytes, as

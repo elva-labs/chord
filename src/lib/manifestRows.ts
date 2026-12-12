@@ -13,7 +13,14 @@
  * never run, so it has no version.
  *
  * Every row that was read can be removed, after an ask in the row that
- * says what goes.
+ * says what goes. Where the harness files sync through the Chord account,
+ * removing one removes it on every machine, and the ask says on how many.
+ *
+ * A file that came from another machine through the account and is off
+ * here says where it came from, as a label only: the account does not
+ * prove which machine wrote it. A harness the running core still offers
+ * whose file a removal from another machine deleted shows only its name,
+ * where it was removed and that it runs until Chord starts again.
  *
  * The row shows everything its switch approves that runs: the commands,
  * the arguments added to a start, the checks and sign-in commands, and the
@@ -47,10 +54,11 @@ export interface ManifestCommand {
 }
 
 /** The ask Remove opens in a row: a question, and what removing does,
-    with the file's name in backticks. */
+    with the file's name in backticks, and the button that removes. */
 export interface RemoveAsk {
   question: string;
   body: string;
+  confirm: string;
 }
 
 export type ManifestRow =
@@ -63,6 +71,9 @@ export type ManifestRow =
       /** The hash of the file as listed, which the switch approves. */
       hash: string | null;
       icon: Icon;
+      /** Where it came from through the account, or where it was removed,
+          after the file's name. */
+      origin: string | null;
       /** The version, for one in use that reported it. */
       version: string | null;
       /** What the row says after the file's name, and in which tone. */
@@ -70,8 +81,8 @@ export type ManifestRow =
       /** The line above the commands, for one that wants something done. */
       say: { before: string; code?: string; after?: string } | null;
       commands: ManifestCommand[];
-      /** What it can do, in one line. */
-      can: string;
+      /** What it can do, in one line, none for one whose file is gone. */
+      can: string | null;
       /** Where its switch is. */
       on: boolean;
       /** Whether it has a switch: one whose program is not on this
@@ -146,17 +157,55 @@ export function ability(harness: Pick<ManifestHarness, "integrated" | "heard">):
   return "Runs in a terminal only. Chord does not hear its turns end, so workflows cannot use it.";
 }
 
+/** The other machines a removal reaches, as a sentence names them. */
+function machines(others: number): string {
+  return others === 1 ? "your other machine" : `your ${others} other machines`;
+}
+
 /** What Remove asks before it removes the file `file`, of the harness
     `name` where it reads: that the file is deleted on this machine and,
-    for one that is on, turned off, and, for one the running core offers,
-    that it runs until Chord starts again. A file's name is in backticks. */
-export function removeAsk(name: string | null, file: string, on: boolean, running: boolean): RemoveAsk {
-  const off = on ? ", and it is turned off" : "";
+    where the files sync to `others` other machines, on each of those too;
+    for one that is on, or on another machine, that it is turned off; and,
+    for one the running core offers, that it runs until Chord starts
+    again. A file's name is in backticks. */
+export function removeAsk(
+  name: string | null,
+  file: string,
+  on: boolean,
+  running: boolean,
+  others: number | null = null,
+): RemoveAsk {
   const still = running ? " Chord keeps running it here until it starts again." : "";
-  if (name === null) {
-    return { question: `Remove \`${file}\`?`, body: `The file is deleted on this machine.${still}` };
+  if (others) {
+    const confirm = "Remove everywhere";
+    if (name === null) {
+      return {
+        question: `Remove \`${file}\` everywhere?`,
+        body: `The file is deleted on this machine and on ${machines(others)}, where your account has it.${still}`,
+        confirm,
+      };
+    }
+    return {
+      question: `Remove ${name} everywhere?`,
+      body: `Its file, \`${file}\`, is deleted on this machine and on ${machines(others)}, and it is turned off on each.${still}`,
+      confirm,
+    };
   }
-  return { question: `Remove ${name}?`, body: `Its file, \`${file}\`, is deleted on this machine${off}.${still}` };
+  const off = on ? ", and it is turned off" : "";
+  if (name === null) {
+    return { question: `Remove \`${file}\`?`, body: `The file is deleted on this machine.${still}`, confirm: "Remove" };
+  }
+  return {
+    question: `Remove ${name}?`,
+    body: `Its file, \`${file}\`, is deleted on this machine${off}.${still}`,
+    confirm: "Remove",
+  };
+}
+
+/** A machine's name from the core, or how a sentence names one whose
+    name is not known. */
+function machine(label: string): string {
+  return label.trim() || "another machine";
 }
 
 /** The row for one file, with the version from the machine's checks,
@@ -173,11 +222,35 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
         ? "Chord keeps running the version you turned on until it starts again. After that it is not loaded until the file reads."
         : null,
       hash: harness.hash ?? null,
-      remove: harness.hash ? removeAsk(null, harness.file, false, harness.running) : null,
+      remove: harness.hash ? removeAsk(null, harness.file, false, harness.running, harness.others ?? null) : null,
     };
   }
   const name = harness.product ?? harness.id;
   const binary = harness.binary ?? harness.id;
+  if (harness.removedBy != null) {
+    const where = machine(harness.removedBy);
+    return {
+      kind: "harness",
+      file: harness.file,
+      id: harness.id,
+      name,
+      binary,
+      hash: null,
+      icon: "none",
+      origin: `Removed on ${where}`,
+      version: null,
+      status: { text: "On until Chord starts again", tone: "warn" },
+      say: {
+        before: `${name} was removed on ${where}, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.`,
+      },
+      commands: [],
+      can: null,
+      on: false,
+      switchable: false,
+      remove: null,
+    };
+  }
+  const from = harness.from != null && !harness.on ? machine(harness.from) : null;
   const row = {
     kind: "harness" as const,
     file: harness.file,
@@ -189,7 +262,8 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     can: ability(harness),
     on: harness.on,
     switchable: true,
-    remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running) : null,
+    origin: from ? `From ${from}` : null,
+    remove: harness.hash ? removeAsk(name, harness.file, harness.on, harness.running, harness.others ?? null) : null,
   };
   if (!harness.on && !harness.found && !harness.other) {
     return {
@@ -238,7 +312,17 @@ export function manifestRow(harness: ManifestHarness, setup: Setup | null): Mani
     };
   }
   if (!harness.on) {
-    return { ...row, icon: "none", version: null, status: { text: "Off", tone: "plain" }, say: null };
+    return {
+      ...row,
+      icon: "none",
+      version: null,
+      status: { text: "Off", tone: "plain" },
+      say: from
+        ? {
+            before: `Synced from ${from} through your Chord account. It stays off on this machine until you turn it on here: check the commands below first.`,
+          }
+        : null,
+    };
   }
   if (!harness.found && harness.other) {
     return {

@@ -113,6 +113,34 @@ export const MANIFEST_STATES = {
     { ...GROK, changed: true, running: true },
     KILO,
   ],
+  /** The files sync through the account to two other machines: Grok
+      Build's came from MacBook Pro and is off here, Kilo CLI is on. */
+  arrived: [
+    { ...GROK, from: "MacBook Pro", others: 2 },
+    { ...KILO, on: true, running: true, others: 2 },
+  ],
+  /** As `arrived`, with Grok Build turned on here and running. */
+  syncedOn: [
+    { ...GROK, on: true, running: true, others: 2 },
+    { ...KILO, on: true, running: true, others: 2 },
+  ],
+  /** Grok Build was removed on MacBook Pro while Chord runs it here, so
+      its file is gone and the core lists only its name. */
+  removedElsewhere: [
+    {
+      file: "grok.toml",
+      id: "grok",
+      product: "Grok Build",
+      integrated: false,
+      heard: false,
+      on: false,
+      changed: false,
+      running: true,
+      removedBy: "MacBook Pro",
+      others: 2,
+    },
+    { ...KILO, on: true, running: true, others: 2 },
+  ],
   /** Grok Build's file broke after Chord started with it on. */
   brokenRunning: [
     { ...broken("grok.toml", "`terminal.new` names `{model}`, which is not a placeholder"), running: true },

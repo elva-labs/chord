@@ -157,6 +157,7 @@ describe("a harness file's row", () => {
       remove: {
         question: "Remove `wren.toml`?",
         body: "The file is deleted on this machine. Chord keeps running it here until it starts again.",
+        confirm: "Remove",
       },
     });
     expect(manifestRow({ ...broken, running: false }, null)).toMatchObject({ status: "Not loaded", still: null });
@@ -216,7 +217,7 @@ describe("a harness file's row", () => {
       status: "Not loaded",
       still: null,
       hash: "aa11",
-      remove: { question: "Remove `wren.toml`?", body: "The file is deleted on this machine." },
+      remove: { question: "Remove `wren.toml`?", body: "The file is deleted on this machine.", confirm: "Remove" },
     });
     expect(manifestRow({ ...WREN, error: "its id is taken." }, null)).toMatchObject({
       kind: "error",
@@ -258,6 +259,89 @@ describe("a harness file's row", () => {
     // A file that could not be read has no hash to remove it by.
     expect(manifestRow({ ...WREN, hash: null }, null)).toMatchObject({ remove: null });
     expect(manifestRow({ ...WREN, id: null, hash: null, error: "it could not be read" }, null)).toMatchObject({
+      remove: null,
+    });
+  });
+
+  it("asks to remove everywhere where the files sync, naming how many machines", () => {
+    expect(manifestRow({ ...WREN, others: 2 }, null)).toMatchObject({
+      remove: {
+        question: "Remove Wren CLI everywhere?",
+        body: "Its file, `wren.toml`, is deleted on this machine and on your 2 other machines, and it is turned off on each.",
+        confirm: "Remove everywhere",
+      },
+    });
+    expect(removeAsk("Wren CLI", "wren.toml", true, true, 1).body).toBe(
+      "Its file, `wren.toml`, is deleted on this machine and on your other machine, and it is turned off on each. Chord keeps running it here until it starts again.",
+    );
+    expect(removeAsk(null, "wren.toml", false, false, 3)).toEqual({
+      question: "Remove `wren.toml` everywhere?",
+      body: "The file is deleted on this machine and on your 3 other machines, where your account has it.",
+      confirm: "Remove everywhere",
+    });
+    // No other machine: the ask is this machine's alone.
+    expect(manifestRow({ ...WREN, others: 0 }, null)).toMatchObject({
+      remove: { question: "Remove Wren CLI?", confirm: "Remove" },
+    });
+  });
+
+  it("says where a file that arrived through the account came from while it is off", () => {
+    const arrived = manifestRow({ ...WREN, from: "MacBook Pro" }, null);
+    expect(arrived).toMatchObject({
+      kind: "harness",
+      origin: "From MacBook Pro",
+      status: { text: "Off" },
+      switchable: true,
+      say: {
+        before:
+          "Synced from MacBook Pro through your Chord account. It stays off on this machine until you turn it on here: check the commands below first.",
+      },
+    });
+    expect(manifestRow({ ...WREN, from: "" }, null)).toMatchObject({ origin: "From another machine" });
+    expect(manifestRow({ ...WREN, from: "MacBook Pro", on: true }, null)).toMatchObject({ origin: null });
+    expect(manifestRow(WREN, null)).toMatchObject({ origin: null });
+    // A missing program still says so first, and keeps where it came from.
+    expect(manifestRow({ ...WREN, from: "MacBook Pro", found: null }, null)).toMatchObject({
+      origin: "From MacBook Pro",
+      status: { text: "Not on this machine" },
+      switchable: false,
+    });
+  });
+
+  it("shows one removed on another machine by its name alone, with no switch, commands or Remove", () => {
+    const removed = manifestRow(
+      {
+        file: "wren.toml",
+        id: "wren",
+        product: "Wren CLI",
+        integrated: false,
+        heard: false,
+        on: false,
+        changed: false,
+        running: true,
+        removedBy: "MacBook Pro",
+      },
+      null,
+    );
+    expect(removed).toEqual({
+      kind: "harness",
+      file: "wren.toml",
+      id: "wren",
+      name: "Wren CLI",
+      binary: "wren",
+      hash: null,
+      icon: "none",
+      origin: "Removed on MacBook Pro",
+      version: null,
+      status: { text: "On until Chord starts again", tone: "warn" },
+      say: {
+        before:
+          "Wren CLI was removed on MacBook Pro, so its file is gone from this machine too and it is off. Chord keeps running it until it starts again.",
+      },
+      commands: [],
+      can: null,
+      on: false,
+      switchable: false,
       remove: null,
     });
   });

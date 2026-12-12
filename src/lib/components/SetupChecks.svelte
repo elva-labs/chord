@@ -33,6 +33,8 @@
     if (added) void readManifests();
   });
 
+  /** Whether the harness files sync through the Chord account. */
+  const synced = $derived(added && (manifests.list ?? []).some((harness) => harness.others != null));
   /** The harnesses an added file gives, which the agents leave out. */
   const fromFiles = $derived(added ? addedIds(manifests.list) : new Set<string>());
   const files = $derived(
@@ -168,7 +170,7 @@
         class="s-btn danger"
         disabled={manifests.removing !== null}
         onclick={() => void removeManifest(file, hash)}
-        data-testid="manifest-remove-confirm">Remove</button
+        data-testid="manifest-remove-confirm">{ask.confirm}</button
       >
     </div>
   </div>
@@ -206,6 +208,7 @@
       <span class="name"><span id="manifest-{row.id}-name">{row.name}</span><code>{row.binary}</code></span>
       <span class="meta">
         <span class="file">{row.file}</span>
+        {#if row.origin}<i class="dotsep"></i><span class="q" data-testid="manifest-origin">{row.origin}</span>{/if}
         {#if row.version}<i class="dotsep"></i><span class="v">{row.version}</span>{/if}
         {#if row.status}
           <i class="dotsep"></i><span class={row.status.tone === "warn" ? "w" : "q"} data-testid="manifest-status"
@@ -232,7 +235,7 @@
           </p>
         {/if}
         <!-- The ask stands in for the commands while it is open. -->
-        {#if !asking}
+        {#if !asking && row.commands.length > 0}
           <div class="cmds">
             {#each row.commands as item (item.label)}
               <span class="k">{item.label}</span>
@@ -240,10 +243,12 @@
             {/each}
           </div>
         {/if}
-        <div class="foot">
-          <p class="can">{row.can}</p>
-          {#if row.remove}{@render removeButton(row.file)}{/if}
-        </div>
+        {#if row.can || row.remove}
+          <div class="foot">
+            {#if row.can}<p class="can">{row.can}</p>{/if}
+            {#if row.remove}{@render removeButton(row.file)}{/if}
+          </div>
+        {/if}
         {#if asking}{@render removeAsk(row.file, row.hash!, row.remove!)}{/if}
       </div>
     </div>
@@ -301,8 +306,9 @@
   {/if}
   {#if files.length > 0}
     <p class="s-after" data-testid="manifest-note">
-      A harness runs its program with your rights, so each one is off until you turn it on. One that is off is not
-      offered anywhere in Chord. A change takes effect when Chord starts again.
+      A harness runs its program with your rights, so each one is off until you turn it on.{synced
+        ? " Your harness files sync through your Chord account and arrive off on each of your machines: each machine has its own switch."
+        : ""} One that is off is not offered anywhere in Chord. A change takes effect when Chord starts again.
     </p>
   {/if}
 {/if}
