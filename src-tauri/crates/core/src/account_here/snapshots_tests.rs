@@ -1321,6 +1321,16 @@ fn taken_file(root: &Path) -> crate::carry::TakenOut {
     }
 }
 
+/// Waits until `stream` is listed for cleanup. The list leaves out a stream
+/// whose lock stripe another holder has for the moment, such as a subprocess
+/// forked by a concurrent test before it execs, so a single read can miss a
+/// stream that is queued.
+fn awaits_pending_delete(engine: &Engine, stream: Id, what: &str) {
+    until(what, || {
+        engine.pending_delete_streams().unwrap().contains(&stream)
+    });
+}
+
 fn publish_conversation_test(
     engine: &Engine,
     project: &str,
@@ -1451,10 +1461,7 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
     assert_ne!(third.stream, second.stream);
     assert!(publish_conversation_test(&engine, &project, &third));
     drop(lease);
-    assert!(engine
-        .pending_delete_streams()
-        .unwrap()
-        .contains(&second.stream.unwrap()));
+    awaits_pending_delete(&engine, second.stream.unwrap(), "second base queued");
     let orphan = id(99);
     {
         let mut locked = engine.folder().lock().unwrap();
@@ -1470,14 +1477,8 @@ fn conversation_upload_appends_complete_lines_rebases_rewrites_and_deletes_on_ar
     engine
         .forget_sessions_here(&["conversation-token".into()], T0 + 1)
         .unwrap();
-    assert!(
-        engine.pending_delete_streams().unwrap().contains(&orphan),
-        "checkpoint-only stream is queued too"
-    );
-    assert!(engine
-        .pending_delete_streams()
-        .unwrap()
-        .contains(&third.stream.unwrap()));
+    awaits_pending_delete(&engine, orphan, "checkpoint-only stream is queued too");
+    awaits_pending_delete(&engine, third.stream.unwrap(), "third base queued");
     assert!(engine
         .conversation_checkpoint("conversation-token")
         .unwrap()
@@ -1670,12 +1671,10 @@ fn conversation_upload_replace_files_and_removed_entries_require_a_fresh_base() 
     assert_ne!(second.stream, third.stream);
     assert_eq!(third.files.len(), 1);
     drop(lease);
-    assert!(
-        engine
-            .pending_delete_streams()
-            .unwrap()
-            .contains(&third.stream.unwrap()),
-        "unpublished base is recoverable garbage"
+    awaits_pending_delete(
+        &engine,
+        third.stream.unwrap(),
+        "unpublished base is recoverable garbage",
     );
     engine
         .set_stream_delete_retry((Some(T0 + 60_000), 3))
