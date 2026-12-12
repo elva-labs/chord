@@ -18,6 +18,7 @@ pub mod key;
 pub mod keyring;
 pub mod pairing;
 pub mod relay;
+pub mod removals;
 pub mod rotation;
 
 mod bytes;
