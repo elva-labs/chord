@@ -1705,7 +1705,8 @@ impl Core {
 
     /// Turns the manifest in `file` on or off on this machine. Turning it on
     /// takes `hash`, the hash its listing gave, and is refused where the
-    /// file has changed since. It takes effect on the next start.
+    /// file has changed since or its program is not on the PATH. It takes
+    /// effect on the next start.
     pub fn manifest_harness_set(
         &self,
         file: &str,
@@ -1713,7 +1714,14 @@ impl Core {
         hash: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest::set(home, file, on, hash)
+        crate::manifest::set(home, file, on, hash, &env::environment().vars)
+    }
+
+    /// Removes the manifest in `file` from this machine and drops its
+    /// switch, where the file still has `hash`, the hash its listing gave.
+    pub fn manifest_harness_remove(&self, file: &str, hash: &str) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("no home folder")?;
+        crate::manifest::remove(home, file, hash)
     }
 
     /// Checks a manifest an agent asked to save, as its keys, on this

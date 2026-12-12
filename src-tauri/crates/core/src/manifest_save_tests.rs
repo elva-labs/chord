@@ -182,7 +182,14 @@ fn a_file_already_there_is_changed_only_when_the_call_names_it() {
 fn a_change_shows_the_old_file_and_goes_off_as_any_change_does() {
     let home = Scratch::new("manifest-save-change");
     let first = added(&home, &kestrel());
-    manifest::set(&home, "kestrel.toml", true, Some(&first.hash)).unwrap();
+    manifest::set(
+        &home,
+        "kestrel.toml",
+        true,
+        Some(&first.hash),
+        &manifest::tests::programs(&home),
+    )
+    .unwrap();
     assert!(listed(&home)[0].on);
 
     let mut fields = kestrel();
@@ -351,7 +358,14 @@ fn undo_removes_an_added_file_only_while_it_is_as_written() {
 fn undo_of_an_added_file_clears_a_switch_turned_on_meanwhile() {
     let home = Scratch::new("manifest-save-undo-switch");
     let checked = added(&home, &kestrel());
-    manifest::set(&home, "kestrel.toml", true, Some(&checked.hash)).unwrap();
+    manifest::set(
+        &home,
+        "kestrel.toml",
+        true,
+        Some(&checked.hash),
+        &manifest::tests::programs(&home),
+    )
+    .unwrap();
     undo(&home, &checked.file, &checked.hash, None).unwrap();
     assert!(!manifest::switches(&home).on.contains_key("kestrel"));
 }

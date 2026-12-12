@@ -130,6 +130,18 @@ async fn manifest_harness_set(
     blocking(move || core.manifest_harness_set(&file, on, hash.as_deref())).await
 }
 
+/// Removes the manifest in `file` from this machine, where it still has
+/// `hash`, the hash its listing gave.
+#[tauri::command]
+async fn manifest_harness_remove(
+    core: State<'_, Arc<Core>>,
+    file: String,
+    hash: String,
+) -> Result<(), String> {
+    let core = Arc::clone(&core);
+    blocking(move || core.manifest_harness_remove(&file, &hash)).await
+}
+
 /// Checks a manifest an agent asked to save: the file it would be written
 /// to and its text, or why it will not do.
 #[tauri::command]
@@ -4397,6 +4409,7 @@ pub fn run() {
             setup_checks,
             manifest_harnesses,
             manifest_harness_set,
+            manifest_harness_remove,
             manifest_folder,
             manifest_check,
             manifest_write,

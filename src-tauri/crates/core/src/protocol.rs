@@ -1024,6 +1024,13 @@ pub struct ManifestSwitchParams {
     pub hash: Option<String>,
 }
 
+/// A manifest's file to remove, and the hash its listing gave.
+#[derive(Debug, Deserialize)]
+pub struct ManifestRemoveParams {
+    pub file: String,
+    pub hash: String,
+}
+
 /// A manifest an agent asked to save, as its keys, the file a change
 /// replaces, and the day it is written on.
 #[derive(Debug, Deserialize)]
@@ -1102,6 +1109,10 @@ fn run(
         "manifest_harness_set" => {
             let p: ManifestSwitchParams = parse(params)?;
             value(core.manifest_harness_set(&p.file, p.on, p.hash.as_deref())?)
+        }
+        "manifest_harness_remove" => {
+            let p: ManifestRemoveParams = parse(params)?;
+            value(core.manifest_harness_remove(&p.file, &p.hash)?)
         }
         "manifest_check" => {
             let p: ManifestCheckParams = parse(params)?;
@@ -1868,7 +1879,7 @@ mod tests {
     }
 
     #[test]
-    fn manifests_are_listed_and_switched_on_for_the_next_start() {
+    fn manifests_are_listed_switched_and_removed() {
         crate::scratch::isolate();
         let home = crate::scratch::Scratch::new("protocol-manifests");
         let core = Core::at_home_with_registry(
@@ -1878,16 +1889,22 @@ mod tests {
         );
         let folder = crate::manifest::folder(&home);
         std::fs::create_dir_all(&folder).unwrap();
+        // A program no machine has, since the core searches its own PATH.
+        let absent = "chord-tests-absent-program";
         std::fs::write(
             folder.join("wren.toml"),
-            crate::manifest::tests::TERMINAL_ONLY,
+            crate::manifest::tests::TERMINAL_ONLY
+                .replace("binary = \"wren\"", &format!("binary = \"{absent}\"")),
         )
         .unwrap();
         let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
         assert_eq!(listed[0]["file"], "wren.toml");
         assert_eq!(listed[0]["on"], false);
-        assert_eq!(listed[0]["terminal"], "wren --session {session}");
-        assert_eq!(listed[0]["signIn"], "wren");
+        assert_eq!(listed[0]["found"], Value::Null);
+        assert_eq!(
+            listed[0]["terminal"],
+            format!("{absent} --session {{session}}")
+        );
         let hash = listed[0]["hash"].clone();
         assert!(hash.is_string());
         assert_eq!(
@@ -1900,16 +1917,17 @@ mod tests {
             Err(crate::manifest::CHANGED.into()),
             "turning a file on takes the hash it was listed with"
         );
-        dispatch(
+        let refused = dispatch(
             &core,
             "manifest_harness_set",
             json!({ "file": "wren.toml", "on": true, "hash": hash }),
             no_output,
         )
-        .unwrap();
-        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
-        assert_eq!(listed[0]["on"], true);
-        assert_eq!(listed[0]["running"], false, "it runs from the next start");
+        .unwrap_err();
+        assert!(
+            refused.contains("is not on this machine's PATH"),
+            "{refused}"
+        );
         assert!(dispatch(
             &core,
             "manifest_harness_set",
@@ -1917,6 +1935,23 @@ mod tests {
             no_output,
         )
         .is_err());
+
+        assert!(dispatch(
+            &core,
+            "manifest_harness_remove",
+            json!({ "file": "wren.toml", "hash": "0000" }),
+            no_output,
+        )
+        .is_err());
+        dispatch(
+            &core,
+            "manifest_harness_remove",
+            json!({ "file": "wren.toml", "hash": hash }),
+            no_output,
+        )
+        .unwrap();
+        let listed = dispatch(&core, "manifest_harnesses", Value::Null, no_output).unwrap();
+        assert_eq!(listed, json!([]));
     }
 
     #[test]
