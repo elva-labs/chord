@@ -740,6 +740,7 @@ fn items_keep_their_service_name_and_a_debug_builds_is_apart() {
 #[test]
 #[ignore = "writes to this machine's real keychain"]
 fn the_system_keychain_keeps_an_account() {
+    let _stress_probe = ();
     let service = format!("{}.test-{}", service_name(), std::process::id());
     let system = || open(keychain::SystemKeychain::for_service(service.clone()).unwrap());
     let store = system();

@@ -45,6 +45,7 @@ fn transcript(home: &Scratch, lines: &[String]) -> std::path::PathBuf {
 
 #[test]
 fn a_conversation_goes_on_only_when_cold_and_large() {
+    let _stress_probe = ();
     let large = Standing {
         context: 400_000,
         at: AT,

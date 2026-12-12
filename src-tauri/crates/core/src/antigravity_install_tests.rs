@@ -248,6 +248,7 @@ fn nothing_is_written_where_agy_is_not_found_or_a_file_cannot_be_read() {
 #[cfg(windows)]
 #[test]
 fn nothing_is_installed_on_windows() {
+    let _stress_probe = ();
     let (home, project, env) = fixture("agy-windows");
     crate::executable::write(home.join("bin").join("agy.cmd"), "@echo off\r\n").unwrap();
     with_daemon(&home);
