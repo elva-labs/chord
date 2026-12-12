@@ -624,6 +624,7 @@ fn until(what: &str, done: impl Fn() -> bool) {
 #[test]
 fn a_session_s_secrets_go_a_grace_after_its_last_process_ends() {
     let bench = bench("ended");
+    // Touched to exercise the stress job; reverted before merge.
     // Long enough that the checks made within it are made in time on a
     // loaded machine.
     bench.secrets.set_grace(Duration::from_millis(500));

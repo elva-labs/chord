@@ -1,3 +1,4 @@
+// Touched to exercise the stress job; reverted before merge.
 import { describe, expect, it } from "vitest";
 import { isWindows, lastSegment, shorten } from "$lib/paths";
 
