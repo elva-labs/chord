@@ -6,81 +6,21 @@ use std::time::{Duration, Instant};
 
 use super::bridge::{incoming_line, outgoing};
 use super::host::{Host, Identity, Out, Peers};
-use crate::account_crypto::device::{certify, DeviceKeys};
-use crate::account_crypto::key::AccountKey;
-use crate::account_crypto::relay::{open, sign_here, Here, ProtocolRange, SessionEnds};
-use crate::account_crypto::removals::{sign_removal, RemovalLog};
+use super::test_support::{account, ask, id, listed, machine, removal, to_host, Machine, UNIX};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
+use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    here_flags, CloseReason, Device, DeviceCertificate, DeviceList, FrameHeader, FrameKind, Id,
-    Platform, Purpose, RemovalHead, Topic, NO_SESSION,
+    here_flags, CloseReason, DeviceList, FrameHeader, FrameKind, Id, RemovalHead, Topic, NO_SESSION,
 };
 use crate::account_crypto::AccountSigningKey;
 use crate::relay::records::{Incoming, Outgoing};
-use crate::relay::session::{handshake_frame, Opening, Session};
-
-const UNIX: u64 = 1_800_000_000;
+use crate::relay::session::{Opening, Session};
 
 const RANGE: ProtocolRange = ProtocolRange {
     oldest: 1,
     newest: 1,
 };
-
-fn id(byte: u8) -> Id {
-    Id::from([byte; 16])
-}
-
-fn account() -> Id {
-    id(0xa0)
-}
-
-fn ask(seed: u8) -> AccountSigningKey {
-    AccountKey::from_bytes(&mut [seed; 16])
-        .derive(&account())
-        .ask
-}
-
-struct Machine {
-    id: Id,
-    keys: DeviceKeys,
-    certificate: DeviceCertificate,
-}
-
-fn machine(byte: u8, ask: &AccountSigningKey) -> Machine {
-    let keys = DeviceKeys::generate();
-    let certificate = certify(
-        ask,
-        &account(),
-        &id(byte),
-        &keys.dsk_public(),
-        &keys.dxk_public(),
-        UNIX,
-    );
-    Machine {
-        id: id(byte),
-        keys,
-        certificate,
-    }
-}
-
-fn listed(machines: &[&Machine]) -> DeviceList {
-    DeviceList {
-        devices: machines
-            .iter()
-            .map(|m| Device {
-                id: m.id,
-                certificate: m.certificate.clone(),
-                platform: Platform::Linux,
-                chord_version: "1.0.0".into(),
-                label: Default::default(),
-                registered: UNIX,
-                last_seen: UNIX,
-                current: false,
-            })
-            .collect(),
-        version: 1,
-        removals: RemovalHead::EMPTY,
-    }
-}
 
 struct World {
     ask: AccountSigningKey,
@@ -120,36 +60,10 @@ fn world() -> World {
     }
 }
 
-fn to_host(from: &Machine, host: &Machine) -> Topic {
-    Topic::Device {
-        account: account(),
-        to: host.id,
-        from: from.id,
-    }
-}
-
 /// The client's `open` to the host, with what it finishes the handshake
 /// with.
 fn opening(client: &Machine, host: &Machine, session: Id, t0: Instant) -> (Opening, Vec<u8>) {
-    let ends = SessionEnds {
-        account: account(),
-        client: client.id,
-        host: host.id,
-        session,
-    };
-    let (pending, body) = open(
-        &client.keys,
-        &ends,
-        &host.keys.dxk_public(),
-        UNIX,
-        Purpose::Session,
-        RANGE,
-    )
-    .unwrap();
-    (
-        Opening::new(pending, t0),
-        handshake_frame(FrameKind::Open, session, &body),
-    )
+    super::test_support::opening(client, host, session, t0, UNIX, RANGE)
 }
 
 fn published(out: &[Out]) -> Vec<(Option<Id>, FrameHeader, Vec<u8>)> {
@@ -271,15 +185,7 @@ fn a_device_of_the_account_opens_the_host_and_lines_go_both_ways() {
 fn a_device_whose_signed_removal_the_host_holds_is_refused_whatever_the_list_says() {
     let mut world = world();
     let remover = machine(0x02, &world.ask);
-    let mut statement = sign_removal(
-        &remover.keys,
-        &account(),
-        &RemovalHead::EMPTY,
-        &world.client.id,
-        &remover.id,
-        UNIX,
-    );
-    statement.by_certificate = Some(remover.certificate.clone());
+    let statement = removal(&remover, &world.client.id);
     let mut log = RemovalLog::default();
     assert_eq!(
         log.take(&account(), &[world.ask.public()], &[statement])
@@ -307,15 +213,7 @@ fn a_removal_closes_the_removed_devices_sessions_at_once() {
     let session_id = id(0x5e);
     let mut client = opened(&mut world, session_id);
     let remover = machine(0x02, &world.ask);
-    let mut statement = sign_removal(
-        &remover.keys,
-        &account(),
-        &RemovalHead::EMPTY,
-        &world.client.id,
-        &remover.id,
-        UNIX,
-    );
-    statement.by_certificate = Some(remover.certificate.clone());
+    let statement = removal(&remover, &world.client.id);
     let mut log = RemovalLog::default();
     log.take(&account(), &[world.ask.public()], &[statement]);
     let list = listed(&[&world.host_machine, &world.client, &remover]);

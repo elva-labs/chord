@@ -248,3 +248,11 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 #[path = "relay_host/host_tests.rs"]
 mod host_tests;
+
+#[cfg(test)]
+#[path = "relay_host/test_support.rs"]
+mod test_support;
+
+#[cfg(test)]
+#[path = "relay_host/run_tests.rs"]
+mod run_tests;
