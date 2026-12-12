@@ -72,6 +72,14 @@ built frontend, not the dev server.
 - A new Rust capability goes into the core crate with its own tests, is
   exposed through the wire protocol's dispatcher, and is routed in the app
   by path, so it works on a remote machine as well as here.
+- A test waits for the condition it needs, never for a fixed time, and never
+  reads once what another thread may still be writing. It does not depend
+  on how fast the machine is, and anything process-wide it touches, such as
+  environment variables, the working directory, statics, pipes, sockets,
+  git configuration or temp paths, is unique to its run or handed in. It
+  passes on a loaded machine and in any order: CI runs every test a pull
+  request adds or changes twenty times under load. The testing doc has the
+  details.
 - Settings and stored state are read by the version before as well as the
   one after, since a pre-release runs in place of the stable app. The
   release doc has the rules for changing their shape.

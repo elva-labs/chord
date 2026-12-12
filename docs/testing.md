@@ -63,6 +63,68 @@ modules and outside tests, and counts the paths into a harness's own modules
 from anywhere else against a list of the files that still have them. The
 window has the same guard for its own code.
 
+## Timing and isolation
+
+Tests run side by side on machines busy with other work: a CI runner with
+the whole suite on it, or a laptop running the suites of two checkouts at
+once. Every test passes there, in any order, beside any other test, and
+beside a copy of itself in another process.
+
+A test that needs something done by another thread or process waits for
+it. It checks the condition it needs over and over until it holds, the way
+the Rust tests' `until` helpers and the unit tests' `vi.waitFor` do, and
+fails, saying what it waited for, after a limit many times longer than the
+wait should take. It never sleeps a fixed time and then looks, and never
+reads once a state that another thread may still be writing. Where the
+code under test tells what it did, through an event, a message or a
+journal, the test waits for that and not for the state that comes before
+it, since the state can be there before the word of it is sent.
+
+No test depends on how fast the machine is. Where the code takes a clock,
+the test drives the clock. A timeout or grace the test sets is long enough
+that whatever the test does inside it finishes on a starved thread, and a
+test asserts on what happened and in what order, not on how long it took.
+Input a test feeds a thread is queued before the thread reads it, not
+produced at a pace the thread has to keep up with.
+
+Anything shared by the process or the machine is unique to the test's run
+or handed to the code under test: environment variables, the working
+directory, statics, named pipes, sockets, git configuration and paths in
+the temp folder. Code that reads the environment or the working directory
+takes them as arguments, and the test passes its own. A test that has to
+set one for its process runs in a test binary of its own, since `cargo
+test` runs the tests of a binary as threads of one process. Pipes, sockets
+and files are named inside a scratch directory made for the run, or carry
+something unique to it, never a name fixed in the test. Git run by a test
+reads a home and configuration of its own, never the user's or the
+machine's.
+
+A child process started by one test holds copies of every file and lock
+open in its process until it replaces itself with the program it runs, so
+for a moment a test can see a lock another test let go of still held. A
+test that needs a lock free, or a file no longer open, waits for that.
+
+### Stress on pull requests
+
+CI finds the tests a pull request adds or changes and runs each of them
+twenty times while the whole suite of their tier runs beside them as load.
+One failure fails the pull request; the load's own failures are reported
+and do not. A Rust test counts as changed when its body, its attributes or
+its doc comment changed, and a changed helper in test code brings in every
+test in its file that calls it. Rust tests are matched by name within their
+crate, so a test of the same name in another module of the crate runs too.
+A changed Rust test that is ignored, or built only for another platform,
+is named in a warning and not run. A unit test file counts as changed when
+any line of it did. The browser and driver tiers are not stressed. The
+merge queue does not run the stress jobs, since the pull request has passed
+them.
+
+To repeat one Rust test locally:
+
+```
+cargo nextest run -p chord-core --stress-count 20 -E 'test(=module::name)'
+```
+
 ## The seam
 
 The browser tier drives the real frontend against a fake core installed at

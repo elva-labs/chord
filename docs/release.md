@@ -2,7 +2,7 @@
 
 ## What CI runs
 
-A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. Skipped jobs count as passed for `CI passed`. The merge queue, a push to main, a manual run and the release always run everything.
+A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. Skipped jobs count as passed for `CI passed`. The merge queue, a push to main, a manual run and the release always run everything.
 
 The full run is the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
