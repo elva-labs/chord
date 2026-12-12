@@ -46,8 +46,8 @@ test("closing the session on screen shows the empty state and resumes nothing", 
   await expect(rows).toHaveCount(2);
   const onScreen = page.locator(".session.on");
   await expect(onScreen).toHaveCount(1);
-  await onScreen.hover();
-  await onScreen.getByTestId("close-session").click();
+  await onScreen.getByTestId("session-row").click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
 
   await expect(rows).toHaveCount(1);
   await expect(page.locator(".session.on")).toHaveCount(0);
@@ -63,8 +63,8 @@ test("closing the session on screen shows the empty state and resumes nothing", 
 test("closing a session that is not on screen leaves the screen as it is", async ({ page }) => {
   await open(page);
   const left = page.getByTestId("session-row").filter({ has: page.locator(".dot.dormant") });
-  await left.hover();
-  await left.locator("..").getByTestId("close-session").click();
+  await left.click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
   await expect(page.getByTestId("session-row")).toHaveCount(1);
   await expect(page.locator(".session.on")).toHaveCount(1);
   await expect(page.getByTestId("agent-status")).toHaveCount(0);

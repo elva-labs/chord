@@ -199,8 +199,8 @@ test("with no session on screen the tab belongs to the project and shows there",
   await expect(page.getByTestId("browser-fold")).toContainText("Browser (0)");
 
   await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "working");
-  await page.getByTestId("session-row").hover();
-  await page.getByTestId("close-session").click();
+  await page.getByTestId("session-row").click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
   await expect(page.getByTestId("session-row")).toHaveCount(0);
   await expect(page.getByTestId("browser-fold")).toContainText("Browser (1)");
 });
@@ -215,8 +215,8 @@ test("closing a session closes its tabs, and no one else's", async ({ page }) =>
   await ask(page, "c2", "browser_open", "session-2", { url: "http://localhost:4000" });
   expect(await allTabs(page)).toBe(2);
 
-  await named(page, "session 1").hover();
-  await named(page, "session 1").locator("..").getByTestId("close-session").click();
+  await named(page, "session 1").click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
   await expect(page.locator("[data-testid='session-row']")).toHaveCount(2);
   await expect.poll(() => allTabs(page)).toBe(1);
   const left = await ask(page, "c3", "browser_tabs", "session-2");

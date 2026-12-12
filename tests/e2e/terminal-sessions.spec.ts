@@ -83,10 +83,10 @@ function title(page: Page, number: number, name: string) {
   );
 }
 
-/** Closes a session from its row's ×. */
+/** Closes a session from its row's menu. */
 async function closeSession(page: Page, name: string) {
-  await named(page, name).hover();
-  await named(page, name).locator("..").getByTestId("close-session").click();
+  await named(page, name).click({ button: "right" });
+  await page.getByTestId("session-menu-stop").click();
 }
 
 test.beforeEach(async ({ page }) => {
