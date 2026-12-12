@@ -240,15 +240,6 @@ fn is_day(date: &str) -> bool {
         })
 }
 
-/// A manifest's file name, or why `file` is not one.
-fn file_stem(file: &str) -> Result<&str, String> {
-    file.strip_suffix(&format!(".{EXTENSION}"))
-        .filter(|stem| {
-            !stem.is_empty() && !stem.contains(['/', '\\']) && *stem != "." && *stem != ".."
-        })
-        .ok_or_else(|| format!("{} is not a manifest's file name", code(file)))
-}
-
 /// Refuses `file` at `path` where it is a link or anything but a plain
 /// file: a change or an undo writes only a file that is in the folder
 /// itself. A file that is not there passes.
@@ -383,7 +374,7 @@ pub fn write(
     hash: &str,
     previous: Option<&str>,
 ) -> Result<(), String> {
-    let stem = file_stem(file)?;
+    let stem = manifest::file_stem(file)?;
     if manifest::hash(text.as_bytes()) != hash {
         return Err("the manifest is not the one that was checked; nothing was written".into());
     }
@@ -453,7 +444,7 @@ pub fn write(
 /// text's hash. A file that moved since, or is now a link, is left as it
 /// is.
 pub fn undo(home: &Path, file: &str, hash: &str, previous: Option<&str>) -> Result<(), String> {
-    let stem = file_stem(file)?;
+    let stem = manifest::file_stem(file)?;
     let path = manifest::folder(home).join(file);
     let moved = || format!("{file} changed since it was written, so it was left as it is");
     plain(&path, file).map_err(|_| moved())?;

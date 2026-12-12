@@ -1651,21 +1651,48 @@ pub(crate) fn is_on(switches: &Switches, found: &Found) -> bool {
         .is_some_and(|hash| switches.on.get(&manifest.id) == Some(hash))
 }
 
+/// The stem of `file`, a manifest's file name in the folder, or why it is
+/// not one. The name is a single plain component ending in the extension:
+/// no separator, no drive or stream (`:`), and not `.` or `..`, so joined
+/// to the folder it names a file in the folder on every platform.
+pub(crate) fn file_stem(file: &str) -> Result<&str, String> {
+    file.strip_suffix(&format!(".{EXTENSION}"))
+        .filter(|stem| {
+            !stem.is_empty()
+                && *stem != "."
+                && *stem != ".."
+                && !file.contains(['/', '\\', ':', '\0'])
+                && Path::new(file).file_name() == Some(std::ffi::OsStr::new(file))
+        })
+        .ok_or_else(|| format!("{} is not a manifest's file name", code(file)))
+}
+
 /// Turns the manifest in `file` on or off. A manifest is turned on only
 /// as it was shown: `hash` is the hash its listing gave, and bytes that
 /// hash differently now are refused with [`CHANGED`]. Only a manifest that
-/// reads without an error is turned on, and the switch holds the hash of
-/// the bytes it was read with.
-pub fn set(home: &Path, file: &str, on: bool, hash: Option<&str>) -> Result<(), String> {
-    if file.contains(['/', '\\']) || !file.ends_with(&format!(".{EXTENSION}")) {
-        return Err(format!("{} is not a manifest's file name", code(file)));
-    }
+/// reads without an error, and whose program is on the PATH in `vars`, is
+/// turned on, and the switch holds the hash of the bytes it was read with.
+/// The PATH is only searched; nothing is run.
+pub fn set(
+    home: &Path,
+    file: &str,
+    on: bool,
+    hash: Option<&str>,
+    vars: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    file_stem(file)?;
     let found = read_one(&folder(home).join(file));
     if on && (hash.is_none() || found.hash.as_deref() != hash) {
         return Err(CHANGED.into());
     }
     let mut switches = switches(home);
     match (&found.manifest, on) {
+        (Ok(manifest), true) if crate::env::find_on_path(vars, &manifest.binary).is_none() => {
+            return Err(format!(
+                "{} is not on this machine's PATH, so there is nothing to turn on; install it, then check again",
+                code(&manifest.binary)
+            ));
+        }
         (Ok(manifest), true) => {
             let hash = found.hash.clone().unwrap_or_default();
             switches.on.insert(manifest.id.clone(), hash);
@@ -1680,6 +1707,39 @@ pub fn set(home: &Path, file: &str, on: bool, hash: Option<&str>) -> Result<(), 
         }
     }
     save_switches(home, &switches)
+}
+
+/// Removes the manifest in `file` from this machine: deletes the file,
+/// where its bytes still hash as `hash`, the hash its listing gave, and
+/// drops its switch, so the same bytes put back later are off. A file that
+/// changed or went since it was listed is left as it is and refused with
+/// [`CHANGED`]; a link or anything but a plain file is refused. A harness
+/// the running core offers from the file stays until the next start.
+pub fn remove(home: &Path, file: &str, hash: &str) -> Result<(), String> {
+    let stem = file_stem(file)?;
+    let path = folder(home).join(file);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(format!(
+                "{} is a link or not a plain file, so Chord does not remove it",
+                code(file)
+            ))
+        }
+        Ok(_) => {}
+        Err(_) => return Err(CHANGED.into()),
+    }
+    if read_one(&path).hash.as_deref() != Some(hash) {
+        return Err(CHANGED.into());
+    }
+    std::fs::remove_file(&path)
+        .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+    // A manifest's id is its file's stem, so the stem names its switch
+    // whether or not the file read.
+    let mut switches = switches(home);
+    if switches.on.remove(stem).is_some() {
+        save_switches(home, &switches)?;
+    }
+    Ok(())
 }
 
 /// Writes the switches on the machine whose home is `home`.

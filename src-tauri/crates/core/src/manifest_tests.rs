@@ -442,6 +442,17 @@ fn listed_hash(home: &Path, file: &str) -> String {
         .unwrap()
 }
 
+/// A PATH of a folder in `home` that holds the programs the test
+/// manifests name, so they can be turned on. Nothing runs them.
+pub(crate) fn programs(home: &Path) -> HashMap<String, String> {
+    let bin = home.join("programs");
+    std::fs::create_dir_all(&bin).unwrap();
+    for program in ["wren", "kestrel", "grok", "codex"] {
+        crate::executable::write(bin.join(program), "#!/bin/sh\n").unwrap();
+    }
+    path_of(&bin)
+}
+
 fn write(home: &Path, file: &str, text: &str) {
     let dir = folder(home);
     std::fs::create_dir_all(&dir).unwrap();
@@ -459,6 +470,7 @@ fn a_manifest_is_off_until_turned_on_and_off_again_once_its_file_changes() {
         "wren.toml",
         true,
         Some(&listed_hash(&home, "wren.toml")),
+        &programs(&home),
     )
     .unwrap();
     let on = turned_on(&home);
@@ -486,10 +498,11 @@ fn a_manifest_is_off_until_turned_on_and_off_again_once_its_file_changes() {
         "wren.toml",
         true,
         Some(&listed_hash(&home, "wren.toml")),
+        &programs(&home),
     )
     .unwrap();
     assert_eq!(turned_on(&home).len(), 1);
-    set(&home, "wren.toml", false, None).unwrap();
+    set(&home, "wren.toml", false, None, &programs(&home)).unwrap();
     assert!(turned_on(&home).is_empty());
 }
 
@@ -503,6 +516,7 @@ fn a_file_that_does_not_read_cannot_be_turned_on_and_is_listed_with_why() {
         "broken.toml",
         true,
         Some(&listed_hash(&home, "broken.toml")),
+        &programs(&home),
     )
     .unwrap_err();
     assert!(
@@ -511,7 +525,7 @@ fn a_file_that_does_not_read_cannot_be_turned_on_and_is_listed_with_why() {
     );
     let hash = listed_hash(&home, "broken.toml");
     assert_eq!(
-        set(&home, "../broken.toml", true, Some(&hash)),
+        set(&home, "../broken.toml", true, Some(&hash), &programs(&home)),
         Err("`../broken.toml` is not a manifest's file name".into())
     );
     let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
@@ -534,6 +548,7 @@ fn an_id_a_built_in_or_another_file_has_adds_no_harness() {
         "codex.toml",
         true,
         Some(&listed_hash(&home, "codex.toml")),
+        &programs(&home),
     )
     .unwrap();
     let registry = crate::adapter::Registry::with_manifests(Some(&home));
@@ -561,6 +576,7 @@ fn a_registry_offers_a_turned_on_manifest_after_the_built_in_harnesses() {
         "wren.toml",
         true,
         Some(&listed_hash(&home, "wren.toml")),
+        &programs(&home),
     )
     .unwrap();
     let registry = crate::adapter::Registry::with_manifests(Some(&home));
@@ -605,10 +621,13 @@ fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
         &TERMINAL_ONLY.replace("\"--session\"", "\"--yolo\", \"--session\""),
     );
     assert_eq!(
-        set(&home, "wren.toml", true, Some(&shown)),
+        set(&home, "wren.toml", true, Some(&shown), &programs(&home)),
         Err(CHANGED.into())
     );
-    assert_eq!(set(&home, "wren.toml", true, None), Err(CHANGED.into()));
+    assert_eq!(
+        set(&home, "wren.toml", true, None, &programs(&home)),
+        Err(CHANGED.into())
+    );
     assert!(
         !crate::home::dir(&home).join(SWITCHES).exists(),
         "a refused switch writes nothing"
@@ -616,7 +635,7 @@ fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
     assert!(turned_on(&home).is_empty());
 
     let listed = listed_hash(&home, "wren.toml");
-    set(&home, "wren.toml", true, Some(&listed)).unwrap();
+    set(&home, "wren.toml", true, Some(&listed), &programs(&home)).unwrap();
     let kept = std::fs::read_to_string(crate::home::dir(&home).join(SWITCHES)).unwrap();
     write(
         &home,
@@ -624,7 +643,7 @@ fn a_file_that_changed_since_it_was_listed_is_not_turned_on() {
         &TERMINAL_ONLY.replace("Wren CLI", "Wren"),
     );
     assert_eq!(
-        set(&home, "wren.toml", true, Some(&listed)),
+        set(&home, "wren.toml", true, Some(&listed), &programs(&home)),
         Err(CHANGED.into())
     );
     assert_eq!(
@@ -714,7 +733,14 @@ fn the_grok_example_loads_turns_on_and_is_offered() {
     assert_eq!(grok.sign_in.as_deref(), Some("grok login"));
     assert_eq!(grok.env.as_deref(), Some("GROK_CLAUDE_HOOKS_ENABLED=false"));
     assert!(grok.integrated && !grok.heard && grok.hooks_file.is_none());
-    set(&home, "grok.toml", true, grok.hash.as_deref()).unwrap();
+    set(
+        &home,
+        "grok.toml",
+        true,
+        grok.hash.as_deref(),
+        &programs(&home),
+    )
+    .unwrap();
 
     let registry = crate::adapter::Registry::with_manifests(Some(&home));
     let harness = registry.adapter_for("grok").unwrap();
@@ -782,7 +808,6 @@ fn grok_identity() -> Identity {
     Identity::new(&["--version".to_string()], "^grok [0-9]+\\.[0-9]+").unwrap()
 }
 
-#[cfg(unix)]
 fn path_of(bin: &Path) -> HashMap<String, String> {
     HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())])
 }
@@ -908,7 +933,7 @@ fn listed_with_other_grok(on: bool) -> (Listed, Scratch) {
     let empty = crate::adapter::Registry::default();
     if on {
         let hash = list(&home, &empty, &vars).remove(0).hash;
-        set(&home, "grok.toml", true, hash.as_deref()).unwrap();
+        set(&home, "grok.toml", true, hash.as_deref(), &vars).unwrap();
     }
     let listed = list(&home, &empty, &vars).remove(0);
     (listed, home)
@@ -934,4 +959,138 @@ fn the_listing_runs_no_program_of_a_file_that_is_off() {
         !home.join("bin/ran").exists(),
         "the listing ran a program of a file that is off"
     );
+}
+
+#[test]
+fn a_file_whose_program_is_not_on_the_path_is_not_turned_on() {
+    let home = Scratch::new("manifest-program-missing");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let hash = listed_hash(&home, "wren.toml");
+    let empty = home.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    for vars in [HashMap::new(), path_of(&empty)] {
+        assert_eq!(
+            set(&home, "wren.toml", true, Some(&hash), &vars),
+            Err("`wren` is not on this machine's PATH, so there is nothing to turn on; install it, then check again".into())
+        );
+    }
+    assert!(
+        !crate::home::dir(&home).join(SWITCHES).exists(),
+        "a refused switch writes nothing"
+    );
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    assert!(listed[0].found.is_none() && !listed[0].on);
+
+    set(&home, "wren.toml", true, Some(&hash), &programs(&home)).unwrap();
+    assert_eq!(turned_on(&home).len(), 1);
+    set(&home, "wren.toml", false, None, &HashMap::new()).unwrap();
+    assert!(
+        turned_on(&home).is_empty(),
+        "one whose program went can still be turned off"
+    );
+}
+
+#[test]
+fn remove_deletes_only_the_listed_bytes_and_drops_the_switch() {
+    let home = Scratch::new("manifest-remove");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    write(&home, "kestrel.toml", FULL);
+    let wren = listed_hash(&home, "wren.toml");
+    set(&home, "wren.toml", true, Some(&wren), &programs(&home)).unwrap();
+    let kestrel = listed_hash(&home, "kestrel.toml");
+    set(
+        &home,
+        "kestrel.toml",
+        true,
+        Some(&kestrel),
+        &programs(&home),
+    )
+    .unwrap();
+
+    // A file that changed since it was listed is kept as it is.
+    let changed = TERMINAL_ONLY.replace("Wren CLI", "Wren");
+    write(&home, "wren.toml", &changed);
+    assert_eq!(remove(&home, "wren.toml", &wren), Err(CHANGED.into()));
+    assert_eq!(
+        std::fs::read_to_string(folder(&home).join("wren.toml")).unwrap(),
+        changed
+    );
+    write(&home, "wren.toml", TERMINAL_ONLY);
+
+    remove(&home, "wren.toml", &wren).unwrap();
+    assert!(!folder(&home).join("wren.toml").exists());
+    assert!(!switches(&home).on.contains_key("wren"));
+    assert_eq!(
+        switches(&home).on.get("kestrel"),
+        Some(&kestrel),
+        "another file's switch is kept"
+    );
+    assert!(folder(&home).join("kestrel.toml").is_file());
+    assert_eq!(
+        remove(&home, "wren.toml", &wren),
+        Err(CHANGED.into()),
+        "a file already gone is not there to remove"
+    );
+
+    // The same bytes put back are off.
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let listed = list(&home, &crate::adapter::Registry::default(), &HashMap::new());
+    let back = listed
+        .iter()
+        .find(|listed| listed.file == "wren.toml")
+        .unwrap();
+    assert!(!back.on && !back.changed);
+
+    // Only a file in the folder itself is taken: a name that leaves it on
+    // any platform is refused before anything is read.
+    for file in [
+        "../wren.toml",
+        "..\\wren.toml",
+        "wren.txt",
+        "a/wren.toml",
+        ".toml",
+        "..toml",
+        "C:wren.toml",
+        "kestrel.toml:wren.toml",
+        "/tmp/wren.toml",
+    ] {
+        let refused = Err(format!("`{file}` is not a manifest's file name"));
+        assert_eq!(remove(&home, file, &wren), refused);
+        assert_eq!(
+            set(&home, file, true, Some(&wren), &programs(&home)),
+            refused
+        );
+    }
+    assert!(folder(&home).join("kestrel.toml").is_file());
+}
+
+#[test]
+fn remove_takes_a_file_that_does_not_read_and_drops_its_switch() {
+    let home = Scratch::new("manifest-remove-broken");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    set(
+        &home,
+        "wren.toml",
+        true,
+        Some(&listed_hash(&home, "wren.toml")),
+        &programs(&home),
+    )
+    .unwrap();
+    write(&home, "wren.toml", "id = ");
+    remove(&home, "wren.toml", &hash(b"id = ")).unwrap();
+    assert!(!folder(&home).join("wren.toml").exists());
+    assert!(switches(&home).on.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_leaves_a_link_in_the_folder_as_it_is() {
+    let home = Scratch::new("manifest-remove-link");
+    let outside = home.join("wren.toml");
+    std::fs::write(&outside, TERMINAL_ONLY).unwrap();
+    std::fs::create_dir_all(folder(&home)).unwrap();
+    std::os::unix::fs::symlink(&outside, folder(&home).join("wren.toml")).unwrap();
+    let said = remove(&home, "wren.toml", &hash(TERMINAL_ONLY.as_bytes())).unwrap_err();
+    assert!(said.contains("is a link or not a plain file"), "{said}");
+    assert!(folder(&home).join("wren.toml").exists() && outside.is_file());
 }

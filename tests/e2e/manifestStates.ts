@@ -62,9 +62,11 @@ const KILO: ManifestHarness = {
   error: null,
 };
 
-/** A file that does not load: the core gives no harness, only why. */
+/** A file that does not load: the core gives no harness, only why, and
+    the hash of the bytes it read. */
 const broken = (file: string, error: string): ManifestHarness => ({
   file,
+  hash: `${file.replace(".toml", "")}-0a1b2c`,
   integrated: false,
   heard: false,
   on: false,
@@ -81,6 +83,11 @@ export const MANIFEST_STATES = {
     { ...KILO, on: true },
   ],
   missing: [{ ...GROK, on: true, running: true, found: null }, KILO],
+  /** Kilo CLI's program is not on this machine, and its file is off. */
+  absent: [
+    { ...GROK, on: true, running: true },
+    { ...KILO, found: null },
+  ],
   /** The program found under Grok's name prints a version that does not
       match the manifest's pattern. */
   other: [{ ...GROK, on: true, running: true, found: null, other: "/usr/local/bin/grok" }, KILO],

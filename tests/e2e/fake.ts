@@ -1480,9 +1480,11 @@ export async function installFakeCore(
         // The harness files in `~/.chord/harnesses`: what a test put in
         // `__manifests`, or none. Each switch turned is kept in
         // `__manifestSets` and changes the file's row as the core would;
-        // one turned on with a hash the file no longer has is refused, as
-        // the core refuses it. Each ask for the folder is counted in
-        // `__manifestFolders`.
+        // one turned on with a hash the file no longer has, or whose
+        // program is not found, is refused, as the core refuses it. Each
+        // removal is kept in `__manifestRemoves` and takes the file out of
+        // the folder, where it still has the hash. Each ask for the folder
+        // is counted in `__manifestFolders`.
         manifestHarnesses: async () => {
           const w = window as unknown as { __manifests?: unknown[] };
           return structuredClone(w.__manifests ?? []);
@@ -1495,6 +1497,8 @@ export async function installFakeCore(
               changed: boolean;
               hash?: string | null;
               error?: string | null;
+              found?: string | null;
+              binary?: string | null;
             }[];
             __manifestSets?: { file: string; on: boolean; hash: string | null }[];
           };
@@ -1503,8 +1507,22 @@ export async function installFakeCore(
           if (!row) throw new Error(`${file} is not in the folder`);
           if (on && row.error) throw new Error(`${file} cannot be turned on: ${row.error}`);
           if (on && (row.hash ?? null) !== hash) throw new Error("the file changed; check it again");
+          if (on && !row.found)
+            throw new Error(
+              `\`${row.binary}\` is not on this machine's PATH, so there is nothing to turn on; install it, then check again`,
+            );
           row.on = on;
           row.changed = false;
+        },
+        manifestHarnessRemove: async (file: string, hash: string) => {
+          const w = window as unknown as {
+            __manifests?: { file: string; hash?: string | null }[];
+            __manifestRemoves?: { file: string; hash: string }[];
+          };
+          (w.__manifestRemoves ??= []).push({ file, hash });
+          const at = (w.__manifests ?? []).findIndex((candidate) => candidate.file === file);
+          if (at < 0 || (w.__manifests![at].hash ?? null) !== hash) throw new Error("the file changed; check it again");
+          w.__manifests!.splice(at, 1);
         },
         manifestFolder: async () => {
           const w = window as unknown as { __manifestFolders?: number };

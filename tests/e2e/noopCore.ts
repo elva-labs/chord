@@ -301,6 +301,7 @@ export const noopCore = (): Core => {
     integratedSignIn: nothing,
     manifestCheck: nothing,
     manifestFolder: nothing,
+    manifestHarnessRemove: nothing,
     manifestHarnessSet: nothing,
     manifestHarnesses: nothing,
     manifestUndo: nothing,

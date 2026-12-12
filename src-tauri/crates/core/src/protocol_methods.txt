@@ -61,6 +61,7 @@ keep_media
 list_dirs
 manifest_check
 manifest_folder
+manifest_harness_remove
 manifest_harness_set
 manifest_harnesses
 manifest_undo

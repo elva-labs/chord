@@ -81,6 +81,13 @@ A file that does not read shows why and has no switch. The reason puts the
 key it is about in code, such as "`conversation.protocol` is `grpc`, which
 Chord does not speak; it takes `acp`."
 
+A file that is off and whose program is not on this machine's PATH says
+"Not on this machine" and has no switch, since there is nothing here to
+turn on: install the program, then choose Check again. Chord refuses to
+turn such a file on, whatever asks it to. The PATH is only searched; the
+program is not run. A file that is already on keeps its switch, so it can
+be turned off, and says its program is not on the PATH.
+
 The switch is kept apart from the file, in `harness-switches.json` under
 Chord's own folder, outside the harnesses folder, so that a file arriving
 in the folder never turns itself on. It holds the harness's id and the
@@ -109,12 +116,22 @@ that is on turns it off.
   its error, and is not loaded at the next start. While the running core
   still offers the version it read as it started, the row also says "On
   until Chord starts again"; otherwise it says "Not loaded".
-- A file that is removed adds nothing at the next start. Its switch stays
+- A file deleted by hand adds nothing at the next start. Its switch stays
   in the switches file, and turns the same bytes on again if the file
-  comes back unchanged.
+  comes back unchanged. Remove, below, drops the switch as well.
 
 Copying a newer version of a manifest over the old one is a change like
 any other: turn it on again after checking the commands it shows.
+
+### Removing a file
+
+Each row in the Setup tab has Remove, which asks in the row first and says
+what goes. It deletes the file from this machine's harnesses folder and
+drops its switch, so the same bytes put back later are off. Like a switch,
+it takes the file as it was listed: a file that changed since is left as
+it is, with "the file changed; check it again", and the list is read
+afresh. A link in the folder is left alone. A harness the running core
+offers from the file stays until Chord starts again.
 
 ### What the switch guards against
 
