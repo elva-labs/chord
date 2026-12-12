@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use super::discovery::Endpoints;
 use super::http::{Http, Request, Response};
-use super::{Error, SignInOptions, CLIENT_ID, LINK_LIFETIME, SCOPES};
+use super::{Error, SignInOptions, LINK_LIFETIME, SCOPES};
 use crate::account_crypto::wire::Id;
 use crate::account_store::Profile;
 
@@ -79,7 +79,7 @@ impl Refusal {
 }
 
 /// The refusal an answer that is not a success carries.
-fn refusal(response: &Response) -> Refusal {
+pub(super) fn refusal(response: &Response) -> Refusal {
     #[derive(Deserialize)]
     struct Body {
         error: String,
@@ -104,13 +104,13 @@ pub(super) fn error_code(code: &str) -> String {
 }
 
 /// A url-encoded form, which may hold secrets.
-fn form(pairs: &[(&str, &str)]) -> Zeroizing<String> {
+pub(super) fn form(pairs: &[(&str, &str)]) -> Zeroizing<String> {
     let mut serializer = url::form_urlencoded::Serializer::new(String::with_capacity(4096));
     serializer.extend_pairs(pairs);
     Zeroizing::new(serializer.finish())
 }
 
-fn send(http: &dyn Http, request: Request) -> Result<Response, Refusal> {
+pub(super) fn send(http: &dyn Http, request: Request) -> Result<Response, Refusal> {
     http.send(&request)
         .map_err(|failure| Refusal::Network(failure.0))
 }
@@ -126,6 +126,7 @@ pub(super) struct Pushed {
 pub(super) fn push(
     http: &dyn Http,
     endpoints: &Endpoints,
+    client_id: &str,
     redirect_uri: &str,
     secrets: &Secrets,
     options: &SignInOptions,
@@ -134,7 +135,7 @@ pub(super) fn push(
     let max_age = options.max_age.map(|seconds| seconds.to_string());
     let only_account = options.only_account.map(|account| account.to_string());
     let mut pairs = vec![
-        ("client_id", CLIENT_ID),
+        ("client_id", client_id),
         ("response_type", "code"),
         ("redirect_uri", redirect_uri),
         ("scope", SCOPES),
@@ -183,7 +184,7 @@ pub(super) struct TokenAnswer {
     pub expires_in: u64,
 }
 
-fn token_answer(response: Response) -> Result<TokenAnswer, Refusal> {
+pub(super) fn token_answer(response: Response) -> Result<TokenAnswer, Refusal> {
     if response.status != 200 {
         return Err(refusal(&response));
     }
@@ -213,13 +214,14 @@ fn token_answer(response: Response) -> Result<TokenAnswer, Refusal> {
 pub(super) fn redeem(
     http: &dyn Http,
     endpoints: &Endpoints,
+    client_id: &str,
     code: &str,
     redirect_uri: &str,
     secrets: &Secrets,
 ) -> Result<TokenAnswer, Refusal> {
     let pairs = [
         ("grant_type", "authorization_code"),
-        ("client_id", CLIENT_ID),
+        ("client_id", client_id),
         ("code", code),
         ("redirect_uri", redirect_uri),
         ("code_verifier", secrets.verifier.as_str()),
@@ -231,11 +233,12 @@ pub(super) fn redeem(
 pub(super) fn refresh(
     http: &dyn Http,
     endpoints: &Endpoints,
+    client_id: &str,
     refresh_token: &str,
 ) -> Result<TokenAnswer, Refusal> {
     let pairs = [
         ("grant_type", "refresh_token"),
-        ("client_id", CLIENT_ID),
+        ("client_id", client_id),
         ("refresh_token", refresh_token),
     ];
     token_answer(send(http, Request::post(&endpoints.token, form(&pairs)))?)
@@ -245,12 +248,13 @@ pub(super) fn refresh(
 pub(super) fn revoke(
     http: &dyn Http,
     endpoints: &Endpoints,
+    client_id: &str,
     refresh_token: &str,
 ) -> Result<(), Refusal> {
     let pairs = [
         ("token", refresh_token),
         ("token_type_hint", "refresh_token"),
-        ("client_id", CLIENT_ID),
+        ("client_id", client_id),
     ];
     let response = send(http, Request::post(&endpoints.revocation, form(&pairs)))?;
     match response.status {
@@ -282,11 +286,14 @@ enum Audience {
 /// 3.1.3.7 lets that TLS server validation stand in for the signature. On a
 /// loopback issuer, which only tests use, there is no TLS. The claims are
 /// checked as that section asks: the issuer, the audience and authorized
-/// party, the expiry, and the nonce this sign-in sent.
+/// party, the expiry, and the nonce this sign-in sent. A sign-in with a
+/// device code sends no nonce, and `nonce` is then `None`; its token is
+/// redeemed with the device code, which only this machine holds.
 pub(super) fn check_id_token(
     token: &str,
     issuer: &str,
-    nonce: &str,
+    client_id: &str,
+    nonce: Option<&str>,
     now: u64,
 ) -> Result<IdClaims, Error> {
     #[derive(Deserialize)]
@@ -312,16 +319,16 @@ pub(super) fn check_id_token(
     };
     // An `azp`, which several audiences need, names this client.
     let azp = claims.azp.as_deref();
-    let for_client = audiences.iter().any(|audience| audience == CLIENT_ID)
+    let for_client = audiences.iter().any(|audience| audience == client_id)
         && (audiences.len() == 1 || azp.is_some())
-        && azp.is_none_or(|azp| azp == CLIENT_ID);
+        && azp.is_none_or(|azp| azp == client_id);
     if !for_client {
         return Err(Error::Invalid("an ID token for another client"));
     }
     if claims.exp.saturating_add(CLOCK_LEEWAY) < now {
         return Err(Error::Invalid("an ID token that has expired"));
     }
-    if claims.nonce.as_deref() != Some(nonce) {
+    if nonce.is_some_and(|nonce| claims.nonce.as_deref() != Some(nonce)) {
         return Err(Error::Invalid("an ID token for another sign-in"));
     }
     let account = claims

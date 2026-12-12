@@ -5,8 +5,8 @@ use crate::account_crypto::wire::{
     Account, AccountKeys, AccountSettings, AnswerPairing, Asset, AssetList, BeginAsset,
     BeginSegment, Changes, CommitResult, CreateKeys, Device, DeviceList, Download, EvictResult,
     EvictTranscripts, FinishPairing, HistoryList, Id, Pairing, PairingList, PutRecord, Record,
-    RecordPage, RegisterDevice, RotateKeys, SealedAccountKey, StartPairing, Transcript,
-    TranscriptPage, UpdateDevice, Upload, WriteResult,
+    RecordPage, RegisterDevice, RelayConfig, RemovalPage, RotateKeys, SealedAccountKey,
+    StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, WriteResult,
 };
 use crate::account_signin::http::Method;
 
@@ -108,6 +108,29 @@ impl ApiClient<'_> {
     /// `DELETE /v1/devices/<id>`.
     pub fn remove_device(&self, device: &Id) -> Result<(), Error> {
         self.call_empty(Call::change(Method::Delete, format!("devices/{device}")))
+    }
+
+    /// `GET /v1/devices/removals?after=<seq>`: the signed removal
+    /// statements after `after`, in order, each with its removing device's
+    /// certificate, at most `limit` of them (100 unless given, and the API
+    /// takes at most 100). `next` is the `after` of the next page, absent
+    /// on the last.
+    pub fn removals(&self, after: u32, limit: Option<u32>) -> Result<RemovalPage, Error> {
+        self.call(
+            Call::get("devices/removals".into())
+                .query("after", Some(after))
+                .query("limit", limit)
+                .listing(),
+        )
+    }
+}
+
+/// The relay.
+impl ApiClient<'_> {
+    /// `GET /v1/relay`: where and how this device connects to the relay,
+    /// and whether it may.
+    pub fn relay(&self) -> Result<RelayConfig, Error> {
+        self.call(Call::get("relay".into()))
     }
 }
 

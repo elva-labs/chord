@@ -17,8 +17,9 @@ use crate::account_crypto::wire::{
     AccountKeys, AccountSettings, AnswerPairing, BeginSegment, CommitResult, CreateKeys, Device,
     DeviceList, Download, ErrorBody, ErrorCode, EvictResult, EvictTranscripts, FinishPairing, Id,
     Limits, Pairing, PairingList, PairingOutcome, PairingState, PutRecord, Record, RecordPage,
-    RegisterDevice, RotateKeys, SealedAccountKey, Segment, StartPairing, Transcript,
-    TranscriptPage, UpdateDevice, Upload, Usage, WriteResult, TOMBSTONE_BYTES,
+    RegisterDevice, RelayConfig, RemovalPage, RemovalStatement, RotateKeys, SealedAccountKey,
+    Segment, StartPairing, Transcript, TranscriptPage, UpdateDevice, Upload, Usage, WriteResult,
+    TOMBSTONE_BYTES,
 };
 use crate::account_signin::http::Method;
 
@@ -93,6 +94,10 @@ pub(crate) struct State {
     pub fail_segment_seq: Option<u32>,
     /// When true, `DELETE /v1/transcripts/<id>` fails with 500 Internal.
     pub fail_delete_transcript: bool,
+    /// What `GET /v1/relay` answers; `404` when not set.
+    pub relay: Option<RelayConfig>,
+    /// The log of signed removals, from `seq` 1, as a test appends to it.
+    pub removals: Vec<RemovalStatement>,
 }
 
 /// One transcript/snapshot stream in the fake server.
@@ -591,6 +596,39 @@ impl State {
                 let request: RegisterDevice =
                     serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
                 self.register(did, request)
+            }
+            (Method::Get, ["devices", "removals"]) => {
+                if !self.devices.contains_key(&did) {
+                    return refuse(ErrorCode::DeviceRequired);
+                }
+                let after: u32 = query_value(query, "after")
+                    .and_then(|after| after.parse().ok())
+                    .unwrap_or(0);
+                let limit: usize = query_value(query, "limit")
+                    .and_then(|limit| limit.parse().ok())
+                    .unwrap_or(100)
+                    .clamp(1, 100);
+                let mut removals: Vec<RemovalStatement> = self
+                    .removals
+                    .iter()
+                    .filter(|statement| statement.seq > after)
+                    .take(limit + 1)
+                    .cloned()
+                    .collect();
+                let next = (removals.len() > limit).then(|| {
+                    removals.truncate(limit);
+                    removals.last().map_or(after, |statement| statement.seq)
+                });
+                json(200, &RemovalPage { removals, next })
+            }
+            (Method::Get, ["relay"]) => {
+                if !self.devices.contains_key(&did) {
+                    return refuse(ErrorCode::DeviceRequired);
+                }
+                match &self.relay {
+                    Some(relay) => json(200, relay),
+                    None => refuse(ErrorCode::NotFound),
+                }
             }
             (Method::Get, ["devices"]) => {
                 if !self.devices.contains_key(&did) {

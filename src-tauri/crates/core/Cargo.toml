@@ -57,11 +57,9 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The operating system's keychain, which holds the account's keys, and the
-# client that signs in to the account. A build against musl, which is the
-# daemon's, takes none of these.
-[target.'cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_env = "musl")))'.dependencies]
-keyring-core = "1.1.0"
+# The client that signs in to the account and the relay's connection, which
+# the daemon needs as much as the app, against musl as well.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 # The account issuer's client: blocking HTTPS over rustls with ring, checked
 # against the operating system's trust store and with no bundled roots.
 # `_ring` is the half of ureq's `rustls` feature that picks ring without
@@ -73,6 +71,11 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-pro
 rumqttc = { package = "rumqttc-v5-next", version = "0.34.0", default-features = false, features = ["use-rustls-ring", "websocket"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
+
+# The operating system's keychain, which holds the account's keys in the
+# app. A build against musl, which is the daemon's, takes none of these.
+[target.'cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), not(target_env = "musl")))'.dependencies]
+keyring-core = "1.1.0"
 # Writes the export of what the account holds, as one zip.
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

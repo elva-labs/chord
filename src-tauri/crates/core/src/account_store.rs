@@ -34,6 +34,9 @@
 //! - `<account id>/<slot>/<n>`: the parts, in one of two slots. A save fills
 //!   the slot the pointer does not name and then replaces the pointer, so a
 //!   save that stops partway leaves the record as it was.
+//!
+//! `chord-remote` keeps the same items in a store of its own, in files on a
+//! machine without a keychain; see [`AccountStore::remote`].
 
 pub mod keychain;
 pub mod pairings;
@@ -242,6 +245,19 @@ impl AccountStore {
         let store = Self::new(keychain::SystemKeychain::new()?, &home);
         *system = Some(store.clone());
         Ok(store)
+    }
+
+    /// `chord-remote`'s store, apart from the app's: on macOS in the system
+    /// keychain under a service name of its own, and elsewhere in files in
+    /// `remote/account` in the app's folder under `home`, readable by the
+    /// user alone.
+    #[cfg(unix)]
+    pub fn remote(home: &Path) -> Result<Self, Error> {
+        #[cfg(target_os = "macos")]
+        let keychain = keychain::SystemKeychain::for_service(keychain::remote_service_name())?;
+        #[cfg(not(target_os = "macos"))]
+        let keychain = keychain::FileKeychain::new(&remote_folder(home))?;
+        Ok(Self::new(keychain, home))
     }
 
     /// Whether the system is between going to sleep and waking fully.
@@ -547,6 +563,12 @@ impl fmt::Debug for AccountStore {
 }
 
 /// Opens and locks the lock file in `dir`, waiting for whoever holds it.
+/// The folder `chord-remote` keeps its account's items in where it keeps
+/// them in files.
+pub fn remote_folder(home: &Path) -> PathBuf {
+    home::dir(home).join("remote").join("account")
+}
+
 fn lock_file(dir: &Path) -> std::io::Result<File> {
     std::fs::create_dir_all(dir)?;
     let file = File::options()

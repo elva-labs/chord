@@ -53,8 +53,7 @@
 //! opened is marked so with the key it gave, in one save; after a restart
 //! [`finish_opened`] registers and tells the server `joined`.
 //!
-//! Nothing here starts a loop or a timer. A build against musl, which is
-//! the daemon's, has none of this.
+//! Nothing here starts a loop or a timer.
 
 pub mod approve;
 
