@@ -62,7 +62,7 @@
   import { lastSegment } from "$lib/paths";
   import { core, type AccountDirs, type HarnessId, type PluginInfo, type PluginSource } from "$lib/core";
   import { checkSetup, setup } from "$lib/setup.svelte";
-  import { readManifests } from "$lib/manifests.svelte";
+  import { checkAgain } from "$lib/manifests.svelte";
   import { blocked, unsure } from "$lib/setupRows";
   import { hook, overrideOf, reapply, setEverywhere, setOverride } from "$lib/hook.svelte";
   import {
@@ -741,10 +741,7 @@
           >
           <button
             class="s-btn ground"
-            onclick={() => {
-              void checkSetup(true);
-              void readManifests();
-            }}
+            onclick={() => void checkAgain()}
             disabled={setup.busy}
             data-testid="setup-check">{setup.busy ? "Checking" : "Check again"}</button
           >

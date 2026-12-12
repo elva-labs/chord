@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Core, ManifestHarness, Setup } from "$lib/core";
 import { ability, addedIds, codeSpans, manifestRow, removeAsk, sentence } from "$lib/manifestRows";
-import { manifests, readManifests, removeManifest, showManifestFolder, turnManifest } from "$lib/manifests.svelte";
+import {
+  checkAgain,
+  manifests,
+  readManifests,
+  removeManifest,
+  showManifestFolder,
+  turnManifest,
+} from "$lib/manifests.svelte";
 
 const WREN: ManifestHarness = {
   file: "wren.toml",
@@ -274,6 +281,8 @@ describe("the harness files' store", () => {
   let held: ManifestHarness[];
   let calls: string[];
   let failing: string | null;
+  /** Answers the machine's checks the store is waiting on. */
+  let checked: (found: Setup) => void;
 
   beforeEach(() => {
     held = [{ ...WREN }];
@@ -291,6 +300,10 @@ describe("the harness files' store", () => {
         calls.push(`set ${file} ${on} ${hash}`);
         if (failing) throw new Error(failing);
         held[0].on = on;
+      },
+      setupChecks: (fresh?: boolean) => {
+        calls.push(`setup ${fresh}`);
+        return new Promise<Setup>((resolve) => (checked = resolve));
       },
       manifestHarnessRemove: async (file: string, hash: string) => {
         calls.push(`remove ${file} ${hash}`);
@@ -343,6 +356,17 @@ describe("the harness files' store", () => {
     expect(manifests.list).toHaveLength(1);
     expect(manifests.asking).toBeNull();
     expect(manifests.removing).toBeNull();
+  });
+
+  it("reads the folder again only once the machine was read afresh", async () => {
+    const again = checkAgain();
+    await Promise.resolve();
+    // The list searches the PATH the fresh read takes, so it waits for it.
+    expect(calls).toEqual(["setup true"]);
+    checked({ checks: [] } as unknown as Setup);
+    await again;
+    expect(calls).toEqual(["setup true", "list"]);
+    expect(manifests.list).toEqual([WREN]);
   });
 
   it("makes the folder before it shows it", async () => {

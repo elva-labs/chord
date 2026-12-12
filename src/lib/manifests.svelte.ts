@@ -5,6 +5,7 @@
  */
 import { core, type ManifestHarness } from "$lib/core";
 import { sentence } from "$lib/manifestRows";
+import { checkSetup } from "$lib/setup.svelte";
 
 export const manifests = $state({
   /** The last list read, or null before the first one. */
@@ -32,6 +33,14 @@ export async function readManifests(): Promise<void> {
   } catch (error) {
     manifests.error = reason(error);
   }
+}
+
+/** Reads the machine afresh, then the folder: the list searches the PATH
+    the fresh read takes from the login shell, so a program installed
+    meanwhile is found for a file too. */
+export async function checkAgain(): Promise<void> {
+  await checkSetup(true);
+  await readManifests();
 }
 
 /** Turns the harness in `file` on or off for the next start, approving

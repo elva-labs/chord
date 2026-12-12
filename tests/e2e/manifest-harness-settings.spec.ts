@@ -278,6 +278,15 @@ test("one that is off and whose program is not on this machine says why and has 
   expect(Math.round(said!.x + said!.width)).toBe(Math.round(meta!.x + meta!.width));
 
   await expect(row(page, "grok.toml").getByRole("switch")).toHaveAttribute("aria-checked", "true");
+
+  // Once the program is installed, Check again finds it and offers the switch.
+  await page.evaluate(() => {
+    const w = window as unknown as { __manifests: { file: string; found: string | null }[] };
+    w.__manifests.find((candidate) => candidate.file === "kilo.toml")!.found = "/usr/local/bin/kilo";
+  });
+  await page.getByTestId("setup-check").click();
+  await expect(kilo.getByTestId("manifest-status")).toHaveText("Off");
+  await expect(kilo.getByRole("switch", { name: "Kilo CLI" })).toHaveAttribute("aria-checked", "false");
 });
 
 test("Remove asks in the row, Cancel keeps the file, and Remove takes it away", async ({ page }) => {
