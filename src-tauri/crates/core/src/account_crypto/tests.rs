@@ -22,6 +22,9 @@ use super::wire::{
 };
 use super::*;
 
+#[path = "relay_tests.rs"]
+mod relay_tests;
+
 fn unhex(text: &str) -> Vec<u8> {
     hex::decode(text).expect("hex")
 }
@@ -2144,6 +2147,7 @@ fn computed_vectors() -> Value {
             "sealed_enc": h(rotation.request.sealed[0].key.enc.as_bytes()),
             "sealed_ciphertext": h(rotation.request.sealed[0].key.ciphertext.as_bytes()),
         },
+        "relay": relay_tests::relay_vectors(),
         "pairing": {
             "pairing_id": h(ids.pairing.as_bytes()),
             "joiner_id": h(ids.joiner.as_bytes()),
@@ -2323,6 +2327,8 @@ fn pinned_vectors_open() {
         "ciphertext": super::wire::Bytes::from(get(&["rotation", "sealed_ciphertext"])),
     });
     assert!(serde_json::from_value::<super::wire::SealedAccountKey>(short).is_err());
+
+    relay_tests::relay_vectors_open(&pinned["relay"]);
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! The cryptography of Chord's optional account, as the account design sets
 //! it out: the account key and what is derived from it, the keyring of epoch
 //! keys, the envelope every piece of content travels in, device certificates,
-//! a new account key, and pairing a new machine.
+//! a new account key, pairing a new machine, and the relay's handshake and
+//! sealing.
 //!
 //! Nothing here does I/O. Every function takes bytes and the wire types of
 //! `chord-account-wire` and returns them; the network, the keychain and the
@@ -16,6 +17,7 @@ pub mod envelope;
 pub mod key;
 pub mod keyring;
 pub mod pairing;
+pub mod relay;
 pub mod rotation;
 
 mod bytes;
@@ -55,6 +57,9 @@ pub enum Error {
     /// The newest key sealed to this machine is older than the chain's end:
     /// a later rotation left this machine out.
     Removed,
+    /// A signed time further from this machine's clock than the relay
+    /// allows.
+    Clock,
 }
 
 impl fmt::Display for Error {
@@ -74,6 +79,7 @@ impl fmt::Display for Error {
             Error::OtherAccount => f.write_str("it belongs to another account"),
             Error::OtherDevice => f.write_str("the certificate is for another device"),
             Error::Removed => f.write_str("this machine was left out of a later account key"),
+            Error::Clock => f.write_str("the time it was signed at is too far from this clock"),
         }
     }
 }
