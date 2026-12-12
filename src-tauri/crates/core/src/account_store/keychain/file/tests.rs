@@ -87,7 +87,7 @@ fn symbolic_links_are_not_followed() {
     symlink(&elsewhere, &linked).unwrap();
     assert!(matches!(
         FileKeychain::new(&linked),
-        Err(KeychainError::Failed(_))
+        Err(KeychainError::Files(_))
     ));
 
     // An item that is a link is not read through.
@@ -95,7 +95,7 @@ fn symbolic_links_are_not_followed() {
     let keychain = FileKeychain::new(&folder).unwrap();
     symlink(elsewhere.join("secret"), folder.join("index")).unwrap();
     let refused = keychain.get("index").unwrap_err();
-    assert!(matches!(refused, KeychainError::Failed(_)));
+    assert!(matches!(refused, KeychainError::Files(_)));
     assert!(!refused.to_string().contains("not the account's"));
 
     // Writing replaces the link and leaves what it pointed at alone.

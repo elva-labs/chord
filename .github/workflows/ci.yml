@@ -367,8 +367,8 @@ jobs:
             'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
 
   # The remote daemon as the release builds it for Linux: against musl,
-  # where the core leaves out what needs the operating system's keychain or
-  # an HTTPS client, and whose C library lacks some calls glibc has. Built
+  # where the core leaves out what needs the operating system's keychain,
+  # and whose C library lacks some calls glibc has. Built
   # and linked, since a missing C function fails only at the link, but in
   # the debug profile to keep it quick. One target stands for both, as musl
   # on x86_64 and aarch64 takes the same code.

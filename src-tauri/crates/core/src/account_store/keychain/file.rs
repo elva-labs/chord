@@ -55,13 +55,13 @@ impl FileKeychain {
         let meta =
             fs::symlink_metadata(folder).map_err(|error| failed("could not be read", error))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(KeychainError::Failed(format!(
+            return Err(KeychainError::Files(format!(
                 "the account's folder {} is not a folder",
                 folder.display()
             )));
         }
         if meta.uid() != effective_user() {
-            return Err(KeychainError::Failed(format!(
+            return Err(KeychainError::Files(format!(
                 "the account's folder {} belongs to another user",
                 folder.display()
             )));
@@ -101,7 +101,7 @@ impl Keychain for FileKeychain {
             .metadata()
             .map_err(|error| failed("holds an item that could not be read", error))?;
         if !meta.is_file() || meta.uid() != effective_user() {
-            return Err(KeychainError::Failed(format!(
+            return Err(KeychainError::Files(format!(
                 "the account's folder {} holds an item that is not a file of this user's",
                 self.folder.display()
             )));
@@ -177,7 +177,7 @@ fn effective_user() -> u32 {
 /// An error in words. The text names the folder and the system's reason,
 /// never an item's bytes.
 fn failed(what: &str, error: std::io::Error) -> KeychainError {
-    KeychainError::Failed(format!("the account's folder {what}: {error}"))
+    KeychainError::Files(format!("the account's folder {what}: {error}"))
 }
 
 #[cfg(test)]

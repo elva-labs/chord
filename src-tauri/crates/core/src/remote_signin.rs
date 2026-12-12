@@ -503,16 +503,43 @@ impl Terminal for StdTerminal {
             let mut quiet = saved;
             quiet.c_lflag &= !libc::ECHO;
             quiet.c_lflag |= libc::ECHONL;
+            let _ = ECHOED.set(saved);
+            // SAFETY: restore_and_exit is async-signal-safe: it reads a set
+            // OnceLock and calls tcsetattr and _exit.
+            let previous = unsafe {
+                libc::signal(
+                    libc::SIGINT,
+                    restore_and_exit as extern "C" fn(libc::c_int) as *const ()
+                        as libc::sighandler_t,
+                )
+            };
             // SAFETY: quiet is a copy of the terminal's own settings.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
+            let line = self.read_line();
+            // SAFETY: saved holds the settings read above, and previous is
+            // the handler signal returned.
+            unsafe {
+                libc::tcsetattr(fd, libc::TCSANOW, &saved);
+                libc::signal(libc::SIGINT, previous);
+            }
+            return line;
         }
-        let line = self.read_line();
-        if tty {
-            // SAFETY: saved holds the settings read above.
-            unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
-        }
-        line
+        self.read_line()
     }
+}
+
+/// The terminal's settings while a secret is typed, put back by a Ctrl+C.
+static ECHOED: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+/// Ctrl+C while a secret is typed: turns echo back on and ends as an
+/// interrupt would.
+extern "C" fn restore_and_exit(_: libc::c_int) {
+    if let Some(saved) = ECHOED.get() {
+        // SAFETY: saved holds settings tcgetattr filled in.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
+    }
+    // SAFETY: _exit is async-signal-safe.
+    unsafe { libc::_exit(130) };
 }
 
 #[cfg(test)]

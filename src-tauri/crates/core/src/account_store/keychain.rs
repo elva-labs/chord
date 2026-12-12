@@ -57,6 +57,9 @@ pub enum KeychainError {
     Locked(String),
     /// Anything else the platform reports.
     Failed(String),
+    /// The folder `chord-remote` keeps its items in where it has no system
+    /// keychain could not be read or written, in words.
+    Files(String),
 }
 
 impl fmt::Display for KeychainError {
@@ -76,6 +79,7 @@ impl fmt::Display for KeychainError {
                 write!(f, "the system keychain is locked or refused access: {why}")
             }
             KeychainError::Failed(why) => write!(f, "the system keychain failed: {why}"),
+            KeychainError::Files(why) => f.write_str(why),
         }
     }
 }
@@ -164,7 +168,8 @@ mod system {
     fn unavailable(error: Error) -> KeychainError {
         let (KeychainError::Unavailable(why)
         | KeychainError::Locked(why)
-        | KeychainError::Failed(why)) = explain(error);
+        | KeychainError::Failed(why)
+        | KeychainError::Files(why)) = explain(error);
         KeychainError::Unavailable(why)
     }
 
