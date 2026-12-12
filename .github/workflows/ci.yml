@@ -256,7 +256,7 @@ jobs:
     name: Core (windows-latest, ${{ matrix.part }} of 2)
     runs-on: windows-latest
     needs: gate
-    if: needs.gate.outputs.rust == 'true' && github.event_name != 'pull_request'
+    if: needs.gate.outputs.rust == 'true'
     timeout-minutes: 35
     strategy:
       fail-fast: false
