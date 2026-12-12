@@ -8,7 +8,9 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use crate::account_crypto::device::{verify_certificate, DeviceKeys};
-use crate::account_crypto::relay::{accept, sign_here, verify_here, Here, ProtocolRange, SessionEnds};
+use crate::account_crypto::relay::{
+    accept, sign_here, verify_here, Here, ProtocolRange, SessionEnds,
+};
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
     here_flags, CloseReason, DeviceCertificate, DeviceList, FrameHeader, FrameKind, Id, Purpose,
@@ -160,7 +162,13 @@ impl Host {
     /// A new connection is up with this number: say so to every device,
     /// asking each to answer unless `renewing`, when the connection before
     /// it was still open and nothing was missed.
-    pub fn connected(&mut self, connection: u64, unix: u64, renewing: bool, now: Instant) -> Vec<Out> {
+    pub fn connected(
+        &mut self,
+        connection: u64,
+        unix: u64,
+        renewing: bool,
+        now: Instant,
+    ) -> Vec<Out> {
         self.connection = connection;
         let frame = self.here_frame(unix, !renewing);
         self.queue(None, frame);
@@ -406,7 +414,10 @@ impl Host {
             // not sync.
             return self.refuse(from, session, CloseReason::NotAllowed);
         }
-        self.queue(Some(from), handshake_frame(FrameKind::Accept, session, &answer));
+        self.queue(
+            Some(from),
+            handshake_frame(FrameKind::Accept, session, &answer),
+        );
         self.sessions.insert(
             session,
             Held {
@@ -425,7 +436,13 @@ impl Host {
         Vec::new()
     }
 
-    fn session_frame(&mut self, from: Id, header: &FrameHeader, body: &[u8], now: Instant) -> Vec<Out> {
+    fn session_frame(
+        &mut self,
+        from: Id,
+        header: &FrameHeader,
+        body: &[u8],
+        now: Instant,
+    ) -> Vec<Out> {
         let Some(held) = self.sessions.get_mut(&header.session) else {
             return Vec::new();
         };

@@ -122,7 +122,11 @@ fn a_remover_certified_by_another_account_key_is_refused() {
     let statement = removal(&stranger, &id(3), &RemovalHead::EMPTY);
 
     let mut log = RemovalLog::default();
-    let taken = log.take(&account(), &[ours.public()], std::slice::from_ref(&statement));
+    let taken = log.take(
+        &account(),
+        &[ours.public()],
+        std::slice::from_ref(&statement),
+    );
     assert_eq!(taken.refused, Some(Error::Signature));
     assert!(!log.removes(&id(3)));
 

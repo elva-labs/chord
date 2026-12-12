@@ -4,7 +4,6 @@
 // subscribes only to its own frames and its account's, and publishes only
 // as itself.
 
-
 use rumqttc::QoS;
 
 use crate::account_crypto::wire::{FrameHeader, FrameKind, Id, Topic, NO_SESSION, TOPIC_PREFIX};

@@ -188,7 +188,11 @@ impl Place {
 fn answer_line(message: Message, hosting: bool) -> Option<String> {
     let mut line = serde_json::to_value(message).ok()?;
     if let Some(how) = installed() {
-        let how = if hosting && how == "script" { "relay" } else { how };
+        let how = if hosting && how == "script" {
+            "relay"
+        } else {
+            how
+        };
         line["about"] = json!({ "installed": how });
     }
     serde_json::to_string(&line).ok()
@@ -1254,6 +1258,12 @@ pub fn stop(home: &Path) -> Result<bool, String> {
 /// `chord-remote status`: what the running daemon says of itself, or None.
 pub fn status(home: &Path) -> Result<Option<Value>, String> {
     ask(&Place::of(home)?, STATUS)
+}
+
+/// `chord-remote status`: what the running daemon says of its hosting over
+/// the relay, or None where no daemon runs.
+pub fn relay_status(home: &Path) -> Result<Option<Value>, String> {
+    ask(&Place::of(home)?, RELAY_STATUS)
 }
 
 /// Whether the first line of a connection is a hello that asks for the

@@ -34,7 +34,9 @@ fn account() -> Id {
 }
 
 fn ask(seed: u8) -> AccountSigningKey {
-    AccountKey::from_bytes(&mut [seed; 16]).derive(&account()).ask
+    AccountKey::from_bytes(&mut [seed; 16])
+        .derive(&account())
+        .ask
 }
 
 struct Machine {
@@ -103,7 +105,12 @@ fn world() -> World {
         keys: DeviceKeys::from_secrets(&host_machine.keys.secrets()),
         aspks: vec![ask.public()],
     };
-    let host = Host::new(me, peers(&ask, &list, RemovalLog::default()), RANGE, "1.0.0");
+    let host = Host::new(
+        me,
+        peers(&ask, &list, RemovalLog::default()),
+        RANGE,
+        "1.0.0",
+    );
     World {
         ask,
         host_machine,
@@ -239,7 +246,10 @@ fn a_device_of_the_account_opens_the_host_and_lines_go_both_ways() {
         }]
     );
     let line: serde_json::Value = serde_json::from_str(&incoming_line(heard[0].clone())).unwrap();
-    assert_eq!(line, serde_json::from_str::<serde_json::Value>(output).unwrap());
+    assert_eq!(
+        line,
+        serde_json::from_str::<serde_json::Value>(output).unwrap()
+    );
     assert_eq!(world.host.attached(), vec![(world.client.id, 1)]);
 
     // The hub's client leaving closes the session.
@@ -271,7 +281,11 @@ fn a_device_whose_signed_removal_the_host_holds_is_refused_whatever_the_list_say
     );
     statement.by_certificate = Some(remover.certificate.clone());
     let mut log = RemovalLog::default();
-    assert_eq!(log.take(&account(), &[world.ask.public()], &[statement]).added, 1);
+    assert_eq!(
+        log.take(&account(), &[world.ask.public()], &[statement])
+            .added,
+        1
+    );
 
     // The server still lists the client.
     let list = listed(&[&world.host_machine, &world.client, &remover]);
@@ -307,7 +321,9 @@ fn a_removal_closes_the_removed_devices_sessions_at_once() {
     let list = listed(&[&world.host_machine, &world.client, &remover]);
 
     let now = world.t0 + Duration::from_secs(1);
-    let out = world.host.set_peers(peers(&world.ask, &list, log), false, now);
+    let out = world
+        .host
+        .set_peers(peers(&world.ask, &list, log), false, now);
     assert!(out.contains(&Out::Detach {
         session: session_id
     }));
@@ -326,20 +342,28 @@ fn a_device_not_listed_or_certified_under_another_key_is_refused() {
     let unlisted = machine(0xc3, &world.ask);
     for device in [&stranger, &unlisted] {
         let (_, frame) = opening(device, &world.host_machine, id(0x5e), world.t0);
-        let out = world
-            .host
-            .heard(&to_host(device, &world.host_machine), &frame, world.t0, UNIX);
+        let out = world.host.heard(
+            &to_host(device, &world.host_machine),
+            &frame,
+            world.t0,
+            UNIX,
+        );
         assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
     }
     // Listed, a device certified under another key is still refused.
     let list = listed(&[&world.host_machine, &world.client, &stranger]);
-    world
-        .host
-        .set_peers(peers(&world.ask, &list, RemovalLog::default()), false, world.t0);
+    world.host.set_peers(
+        peers(&world.ask, &list, RemovalLog::default()),
+        false,
+        world.t0,
+    );
     let (_, frame) = opening(&stranger, &world.host_machine, id(0x5f), world.t0);
-    let out = world
-        .host
-        .heard(&to_host(&stranger, &world.host_machine), &frame, world.t0, UNIX);
+    let out = world.host.heard(
+        &to_host(&stranger, &world.host_machine),
+        &frame,
+        world.t0,
+        UNIX,
+    );
     assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
 }
 
@@ -367,7 +391,9 @@ fn an_open_sent_again_is_refused_and_a_forged_one_fails_the_handshake() {
 #[test]
 fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
     let mut world = world();
-    let out = world.host.connected(1_800_000_000_000, UNIX, false, world.t0);
+    let out = world
+        .host
+        .connected(1_800_000_000_000, UNIX, false, world.t0);
     let (to, header, body) = &published(&out)[0];
     assert_eq!(*to, None);
     assert_eq!(header.kind, FrameKind::Here);
@@ -415,13 +441,18 @@ fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
 
     // Withheld, the host accepts nothing.
     let list = listed(&[&world.host_machine, &world.client]);
-    world
-        .host
-        .set_peers(peers(&world.ask, &list, RemovalLog::default()), true, world.t0);
+    world.host.set_peers(
+        peers(&world.ask, &list, RemovalLog::default()),
+        true,
+        world.t0,
+    );
     let (_, open) = opening(&world.client, &world.host_machine, id(0x5e), world.t0);
-    let out = world
-        .host
-        .heard(&to_host(&world.client, &world.host_machine), &open, world.t0, UNIX);
+    let out = world.host.heard(
+        &to_host(&world.client, &world.host_machine),
+        &open,
+        world.t0,
+        UNIX,
+    );
     assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
 }
 
@@ -435,15 +466,19 @@ fn a_nudge_from_the_api_reads_the_devices_again() {
     }
     .frame(&[])
     .unwrap();
-    let out = world
-        .host
-        .heard(&Topic::Server { account: account() }, &frame, world.t0, UNIX);
+    let out = world.host.heard(
+        &Topic::Server { account: account() },
+        &frame,
+        world.t0,
+        UNIX,
+    );
     assert_eq!(out, vec![Out::ReadDevices]);
 }
 
 #[test]
 fn only_plain_terminal_output_goes_as_bytes() {
-    let truncated = r#"{"event":"pty_output","payload":{"data":"aGk=","id":"t1","offset":7,"truncated":true}}"#;
+    let truncated =
+        r#"{"event":"pty_output","payload":{"data":"aGk=","id":"t1","offset":7,"truncated":true}}"#;
     assert!(matches!(outgoing(truncated), Outgoing::Event(_)));
     assert!(matches!(
         outgoing(r#"{"event":"clients","payload":[]}"#),

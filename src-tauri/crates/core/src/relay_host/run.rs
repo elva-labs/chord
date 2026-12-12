@@ -210,15 +210,25 @@ impl Running {
             .set_identity(&me.account, &me.device, Some(&config.host));
         match config.state {
             RelayState::On => {}
-            RelayState::Off => return Err(Unready::Failed("off:the relay is not on for this account".into())),
-            RelayState::Blocked => return Err(Unready::Failed("off:the account is cut off from the relay".into())),
+            RelayState::Off => {
+                return Err(Unready::Failed(
+                    "off:the relay is not on for this account".into(),
+                ))
+            }
+            RelayState::Blocked => {
+                return Err(Unready::Failed(
+                    "off:the account is cut off from the relay".into(),
+                ))
+            }
             RelayState::UpgradeRequired => {
                 return Err(Unready::Failed(format!(
                     "off:the relay needs Chord {} or later",
                     config.min_chord_version
                 )))
             }
-            RelayState::Unknown => return Err(Unready::Failed("off:the relay is not available".into())),
+            RelayState::Unknown => {
+                return Err(Unready::Failed("off:the relay is not available".into()))
+            }
         }
         self.config = Some(config.clone());
         self.runner.status.set("connecting", None);
@@ -463,15 +473,18 @@ impl Running {
                 self.keep_removals(&account, peers.removals());
                 if withheld {
                     eprintln!("the server withholds a removal another device holds: no session is accepted until it gives it");
-                    self.runner
-                        .status
-                        .set("connected", Some("the server withholds a removal another device holds"));
+                    self.runner.status.set(
+                        "connected",
+                        Some("the server withholds a removal another device holds"),
+                    );
                 }
                 let out = self.host_mut().set_peers(peers, withheld, Instant::now());
                 self.apply(out);
             }
             Err(Unready::SignedOut) => {
-                let out = self.host_mut().close_all(CloseReason::Removed, Instant::now());
+                let out = self
+                    .host_mut()
+                    .close_all(CloseReason::Removed, Instant::now());
                 self.apply(out);
             }
             Err(Unready::Failed(why)) => eprintln!("reading the account's devices: {why}"),

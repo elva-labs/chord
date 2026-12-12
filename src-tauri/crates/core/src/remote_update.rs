@@ -385,18 +385,12 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 
 /// [`Fetch`] over ureq and rustls, trusting the certificates the operating
 /// system trusts, following up to five redirects and only to HTTPS.
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub struct Https {
     agent: ureq::Agent,
 }
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Https {
     pub fn new() -> Self {
         let tls = ureq::tls::TlsConfig::builder()
@@ -417,20 +411,14 @@ impl Https {
     }
 }
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Default for Https {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl Fetch for Https {
     fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, String> {
         let mut answer = self

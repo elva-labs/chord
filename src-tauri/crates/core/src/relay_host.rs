@@ -16,12 +16,13 @@
 //! closed at once. When another device holds removals the server does not
 //! give this host, the host accepts no session until it can read them.
 
+mod account;
 mod bridge;
 pub mod host;
 mod run;
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
@@ -30,6 +31,7 @@ use zeroize::Zeroizing;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalHead, RemovalPage};
 
+pub use account::{machine_id, machine_path, ClientAccount};
 pub use host::{Host, Identity, Out, Peers};
 pub use run::{Carriers, Handle, Runner};
 
@@ -64,6 +66,46 @@ pub trait HostAccount: Send + Sync {
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
     /// The devices this machine removed itself.
     fn removed_here(&self) -> Vec<Id>;
+}
+
+/// Starts hosting over the relay for the account `chord-remote` is signed
+/// in to under `home`, beside the daemon that `served` is, and names the
+/// machine in `hello`. `restart` ends the daemon so that its service starts
+/// the build on the disk. Says why on stderr and starts nothing when the
+/// machine has no sign-in client or machine id.
+pub fn start(
+    home: &Path,
+    served: &Arc<crate::daemon::Served>,
+    restart: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> Option<Handle> {
+    let client = match crate::remote_signin::client(home) {
+        Ok(client) => client,
+        Err(error) => {
+            eprintln!("not hosting over the relay: {error}");
+            return None;
+        }
+    };
+    let machine = match machine_id(home) {
+        Ok(machine) => machine,
+        Err(error) => {
+            eprintln!("not hosting over the relay: no machine id: {error}");
+            return None;
+        }
+    };
+    let status = Arc::new(Status::default());
+    served.host_over_relay(&machine, Arc::clone(&status));
+    let runner = Runner {
+        account: Arc::new(ClientAccount::new(client)),
+        served: Arc::clone(served),
+        status,
+        removals: removals_path(&crate::home::dir(home)),
+        carriers: vec![
+            crate::relay::mqtt::Carrier::Tls,
+            crate::relay::mqtt::Carrier::WebSocket,
+        ],
+        restart,
+    };
+    Some(runner.start())
 }
 
 /// Reads the device list, and the removal log past what `log` holds, and
@@ -186,7 +228,10 @@ impl Status {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Value> {
-        let mut value = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut value = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if value.is_null() {
             *value = json!({});
         }
@@ -203,4 +248,3 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 #[path = "relay_host/host_tests.rs"]
 mod host_tests;
-
