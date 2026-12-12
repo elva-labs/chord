@@ -1,0 +1,704 @@
+use std::time::{Duration, Instant};
+
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::relay::{accept, open, ProtocolRange, SessionEnds, SessionKeys};
+use crate::account_crypto::wire::{
+    write_record, CloseReason, FrameHeader, FrameKind, Id, Purpose, RecordType, FRAME_HEADER_BYTES,
+    MAX_FRAME_BYTES, MAX_FRAME_RECORDS_BYTES, MAX_RECORD_BYTES,
+};
+
+use super::batch::{Batcher, BATCH_WINDOW};
+use super::connect::{connection_number, Backoff, TokenLife};
+use super::order::{Gap, Reorder, HOLD_FRAMES, HOLD_TIME};
+use super::pace::Pacer;
+use super::records::{
+    data_plaintext, units, Incoming, Outgoing, Packer, Unpacker, FRAME_RECORDS_CAPACITY,
+};
+use super::session::{
+    handshake_frame, refusal_frame, End, Opening, Received, SeenOpens, Session, SESSION_LIFETIME,
+};
+
+const MS: Duration = Duration::from_millis(1);
+
+fn id(byte: u8) -> Id {
+    Id::from([byte; 16])
+}
+
+/// Bytes that zstd cannot shrink, from a fixed xorshift.
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+fn line(text: &str) -> Outgoing {
+    Outgoing::Message(text.into())
+}
+
+fn event(text: &str) -> Outgoing {
+    Outgoing::Event(text.into())
+}
+
+/// Reads frames' records in order, as a receiver does.
+fn unpack(frames: &[Vec<u8>]) -> Result<Vec<Incoming>, CloseReason> {
+    let mut unpacker = Unpacker::default();
+    let mut incoming = Vec::new();
+    for records in frames {
+        incoming.extend(unpacker.read(&data_plaintext(records))?);
+    }
+    Ok(incoming)
+}
+
+fn incoming(record: &Outgoing) -> Incoming {
+    match record {
+        Outgoing::Message(text) | Outgoing::Event(text) => Incoming::Line(text.clone()),
+        Outgoing::Terminal {
+            terminal,
+            offset,
+            bytes,
+        } => Incoming::Terminal {
+            terminal: terminal.clone(),
+            offset: *offset,
+            bytes: bytes.clone(),
+        },
+    }
+}
+
+// Records.
+
+#[test]
+fn records_are_written_as_the_design_lays_them_out() {
+    assert_eq!(
+        line(r#"{"id":1}"#).encode(),
+        [&[1u8, 0, 0, 0, 8][..], br#"{"id":1}"#].concat()
+    );
+    assert_eq!(
+        Outgoing::Terminal {
+            terminal: "t1".into(),
+            offset: 0x0102,
+            bytes: b"hi".to_vec(),
+        }
+        .encode(),
+        [
+            &[2u8, 0, 0, 0, 16][..],
+            &[0, 0, 0, 2],
+            b"t1",
+            &[0, 0, 0, 0, 0, 0, 1, 2],
+            b"hi",
+        ]
+        .concat()
+    );
+    assert!(!line("{}").streamed());
+    assert!(event("{}").streamed());
+}
+
+#[test]
+fn small_records_share_a_frame_and_one_that_does_not_fit_starts_the_next() {
+    let mut packer = Packer::default();
+    let small = line("{}").encode();
+    let big = Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: 0,
+        bytes: noise(FRAME_RECORDS_CAPACITY - 28),
+    };
+    packer.push(&small);
+    packer.push(&small);
+    packer.push(&big.encode());
+    assert_eq!(big.encode().len(), FRAME_RECORDS_CAPACITY - 10);
+    let frames = packer.take_all();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0], [small.clone(), small].concat());
+    assert_eq!(frames[1], big.encode());
+}
+
+#[test]
+fn a_record_too_large_for_a_frame_goes_in_parts_and_joins_again() {
+    let first = line(r#"{"event":"before"}"#);
+    let large = Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: 9,
+        bytes: noise(3 * FRAME_RECORDS_CAPACITY + 1234),
+    };
+    let after = line(r#"{"event":"after"}"#);
+    let mut packer = Packer::default();
+    for record in [&first, &large, &after] {
+        packer.push(&record.encode());
+    }
+    let frames = packer.take_all();
+    assert_eq!(frames.len(), 4);
+    for records in &frames {
+        assert!(records.len() <= FRAME_RECORDS_CAPACITY);
+        let sealed = FRAME_HEADER_BYTES + data_plaintext(records).len() + 16;
+        assert!(sealed <= MAX_FRAME_BYTES);
+    }
+    // The first part starts after the record before it, in the same frame,
+    // and every part but the last fills its frame.
+    assert_eq!(frames[0][0], 1);
+    assert_eq!(frames[0].len(), FRAME_RECORDS_CAPACITY);
+    let parts: Vec<_> = frames
+        .iter()
+        .flat_map(|records| crate::account_crypto::wire::read_records(records))
+        .map(|record| record.unwrap().kind)
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            RecordType::Line,
+            RecordType::Part,
+            RecordType::Part,
+            RecordType::Part,
+            RecordType::LastPart,
+            RecordType::Line,
+        ]
+    );
+    assert_eq!(
+        unpack(&frames).unwrap(),
+        [incoming(&first), incoming(&large), incoming(&after)]
+    );
+}
+
+#[test]
+fn compression_is_used_only_when_it_saves_a_unit() {
+    assert_eq!(units(1), 1);
+    assert_eq!(units(5120 - FRAME_HEADER_BYTES - 16), 1);
+    assert_eq!(units(5120 - FRAME_HEADER_BYTES - 16 + 1), 2);
+
+    // Small, or large but incompressible: plain.
+    let small = line(r#"{"id":1,"method":"ping"}"#).encode();
+    assert_eq!(data_plaintext(&small), [&[0u8][..], &small].concat());
+    let one_unit = event(&"x".repeat(4000)).encode();
+    assert_eq!(data_plaintext(&one_unit)[0], 0, "one unit cannot be fewer");
+    let noisy = noise(20_000);
+    assert_eq!(data_plaintext(&noisy)[0], 0);
+
+    // Large and compressible: zstd, and it reads back.
+    let output = Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: 0,
+        bytes: b"y\n".repeat(20_000),
+    };
+    let plaintext = data_plaintext(&output.encode());
+    assert_eq!(plaintext[0], 1);
+    assert!(units(plaintext.len()) < units(1 + output.encode().len()));
+    assert_eq!(
+        Unpacker::default().read(&plaintext).unwrap(),
+        [incoming(&output)]
+    );
+}
+
+#[test]
+fn a_receiver_closes_on_records_that_do_not_read() {
+    let read = |plaintext: &[u8]| Unpacker::default().read(plaintext);
+    let good = line("{}").encode();
+    assert_eq!(read(&[]), Err(CloseReason::Unreadable));
+    assert_eq!(
+        read(&[&[2u8][..], &good].concat()),
+        Err(CloseReason::Unreadable),
+        "an unknown compression byte"
+    );
+    assert_eq!(
+        read(&[1u8, 0x28, 0xb5, 0x2f, 0xfd, 0xff]),
+        Err(CloseReason::Unreadable),
+        "a zstd frame that does not decode"
+    );
+    assert_eq!(
+        read(&[&[0u8][..], &good[..good.len() - 1]].concat()),
+        Err(CloseReason::Unreadable),
+        "a record running past the end"
+    );
+    let mut part_then_line = vec![0u8];
+    write_record(&mut part_then_line, RecordType::Part, b"abc");
+    part_then_line.extend_from_slice(&good);
+    assert_eq!(read(&part_then_line), Err(CloseReason::Unreadable));
+    let mut lone_last = vec![0u8];
+    write_record(&mut lone_last, RecordType::LastPart, b"abc");
+    assert_eq!(read(&lone_last), Err(CloseReason::Unreadable));
+    let mut not_utf8 = vec![0u8];
+    write_record(&mut not_utf8, RecordType::Line, &[0xff, 0xfe]);
+    assert_eq!(read(&not_utf8), Err(CloseReason::Unreadable));
+
+    // A type it does not know is skipped.
+    let mut unknown = vec![0u8];
+    write_record(&mut unknown, RecordType::Unknown(42), b"later");
+    unknown.extend_from_slice(&good);
+    assert_eq!(read(&unknown), Ok(vec![Incoming::Line("{}".into())]));
+}
+
+#[test]
+fn a_receiver_refuses_records_larger_than_the_limits() {
+    // Records that decompress past a frame's 1 MiB.
+    let zeros = vec![0u8; MAX_FRAME_RECORDS_BYTES + 1];
+    let compressed = zstd::bulk::compress(&zeros, 3).unwrap();
+    assert_eq!(
+        Unpacker::default().read(&[&[1u8][..], &compressed].concat()),
+        Err(CloseReason::TooLarge)
+    );
+    // Parts that join past 16 MiB.
+    let mut unpacker = Unpacker::default();
+    let part = vec![b'a'; MAX_FRAME_RECORDS_BYTES - 8];
+    let mut result = Ok(Vec::new());
+    for _ in 0..=MAX_RECORD_BYTES / part.len() {
+        let mut plaintext = vec![0u8];
+        write_record(&mut plaintext, RecordType::Part, &part);
+        result = unpacker.read(&plaintext);
+        if result.is_err() {
+            break;
+        }
+    }
+    assert_eq!(result, Err(CloseReason::TooLarge));
+}
+
+// Batching, on a clock the test drives.
+
+#[test]
+fn a_request_and_the_first_output_after_a_quiet_spell_go_at_once() {
+    let t0 = Instant::now();
+    let mut batcher = Batcher::default();
+    assert_eq!(batcher.push(&line("a"), t0).len(), 1);
+    assert_eq!(batcher.deadline(), None);
+    // Output 150 ms after the last frame: at once.
+    assert_eq!(batcher.push(&event("b"), t0 + 150 * MS).len(), 1);
+    // A keystroke right after: at once, whatever went before.
+    assert_eq!(batcher.push(&line("c"), t0 + 151 * MS).len(), 1);
+}
+
+#[test]
+fn streamed_records_wait_for_the_window_and_go_together() {
+    let t0 = Instant::now();
+    let mut batcher = Batcher::default();
+    let first = event(r#"{"event":"delta","n":0}"#);
+    assert_eq!(batcher.push(&first, t0).len(), 1);
+    let deltas: Vec<_> = (1..=5)
+        .map(|n| event(&format!(r#"{{"event":"delta","n":{n}}}"#)))
+        .collect();
+    for (i, delta) in deltas.iter().enumerate() {
+        let at = t0 + (10 * (i as u32 + 1)) * MS;
+        assert!(batcher.push(delta, at).is_empty(), "delta {i} waits");
+    }
+    assert_eq!(batcher.deadline(), Some(t0 + BATCH_WINDOW));
+    assert!(batcher.poll(t0 + BATCH_WINDOW - MS).is_empty());
+    let frames = batcher.poll(t0 + BATCH_WINDOW);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        unpack(&frames).unwrap(),
+        deltas.iter().map(incoming).collect::<Vec<_>>()
+    );
+    assert_eq!(batcher.deadline(), None);
+}
+
+#[test]
+fn a_request_takes_the_waiting_output_with_it_in_order() {
+    let t0 = Instant::now();
+    let mut batcher = Batcher::default();
+    batcher.push(&event("0"), t0);
+    assert!(batcher.push(&event("1"), t0 + 20 * MS).is_empty());
+    let frames = batcher.push(&line("answer"), t0 + 30 * MS);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        unpack(&frames).unwrap(),
+        [incoming(&event("1")), incoming(&line("answer"))]
+    );
+}
+
+#[test]
+fn streamed_records_that_fill_a_frame_go_without_waiting() {
+    let t0 = Instant::now();
+    let mut batcher = Batcher::default();
+    batcher.push(&event("start"), t0);
+    let chunk = |n: u8| Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: 0,
+        bytes: vec![n; FRAME_RECORDS_CAPACITY / 2],
+    };
+    assert!(batcher.push(&chunk(1), t0 + MS).is_empty());
+    let frames = batcher.push(&chunk(2), t0 + 2 * MS);
+    assert_eq!(frames.len(), 1, "the full frame goes, the rest waits");
+    assert_eq!(unpack(&frames).unwrap(), [incoming(&chunk(1))]);
+    assert_eq!(batcher.flush(t0 + 3 * MS).len(), 1);
+}
+
+// Pace.
+
+#[test]
+fn a_connection_keeps_under_80_publishes_a_second() {
+    let t0 = Instant::now();
+    let mut pacer = Pacer::default();
+    for i in 0..80 {
+        let at = t0 + i * MS;
+        assert_eq!(pacer.ready_at(at, 100), None, "publish {i}");
+        pacer.sent(at, 100);
+    }
+    let at = t0 + 80 * MS;
+    assert_eq!(pacer.ready_at(at, 100), Some(t0 + Duration::from_secs(1)));
+    assert_eq!(pacer.ready_at(t0 + Duration::from_secs(1), 100), None);
+}
+
+#[test]
+fn a_connection_keeps_under_409600_bytes_a_second() {
+    let t0 = Instant::now();
+    let mut pacer = Pacer::default();
+    let frame = MAX_FRAME_BYTES;
+    for i in 0..3u32 {
+        let at = t0 + i * 10 * MS;
+        assert_eq!(pacer.ready_at(at, frame), None);
+        pacer.sent(at, frame);
+    }
+    // A fourth full frame would pass 409,600 bytes until the first one is
+    // a second old; a small one still fits.
+    let at = t0 + 30 * MS;
+    assert_eq!(pacer.ready_at(at, frame), Some(t0 + Duration::from_secs(1)));
+    assert_eq!(pacer.ready_at(at, 1000), None);
+}
+
+// Ordering, loss and duplicates.
+
+#[test]
+fn frames_are_delivered_in_counter_order() {
+    let t0 = Instant::now();
+    let mut reorder = Reorder::default();
+    assert_eq!(reorder.receive(1, 'a', t0), Ok(vec!['a']));
+    assert_eq!(reorder.receive(3, 'c', t0), Ok(vec![]));
+    assert_eq!(reorder.receive(4, 'd', t0), Ok(vec![]));
+    assert_eq!(reorder.deadline(), Some(t0 + HOLD_TIME));
+    assert_eq!(reorder.receive(2, 'b', t0 + MS), Ok(vec!['b', 'c', 'd']));
+    assert_eq!(reorder.deadline(), None);
+    assert_eq!(reorder.next(), 5);
+}
+
+#[test]
+fn duplicates_and_replays_are_dropped() {
+    let t0 = Instant::now();
+    let mut reorder = Reorder::default();
+    assert_eq!(reorder.receive(1, 1, t0), Ok(vec![1]));
+    assert_eq!(reorder.receive(1, 1, t0), Ok(vec![]), "delivered");
+    assert_eq!(reorder.receive(0, 0, t0), Ok(vec![]), "before the first");
+    assert_eq!(reorder.receive(3, 3, t0), Ok(vec![]));
+    assert_eq!(reorder.receive(3, 30, t0), Ok(vec![]), "held");
+    assert_eq!(reorder.receive(2, 2, t0), Ok(vec![2, 3]));
+}
+
+#[test]
+fn a_gap_that_does_not_fill_in_two_seconds_ends_the_session() {
+    let t0 = Instant::now();
+    let mut reorder = Reorder::default();
+    assert_eq!(reorder.receive(2, (), t0), Ok(vec![]));
+    assert_eq!(reorder.check(t0 + HOLD_TIME - MS), Ok(()));
+    assert_eq!(reorder.check(t0 + HOLD_TIME), Err(Gap));
+    // A frame that arrives later keeps no gap open longer: the oldest one
+    // held counts.
+    assert_eq!(reorder.receive(3, (), t0 + HOLD_TIME), Err(Gap));
+}
+
+#[test]
+fn more_than_256_frames_behind_a_gap_end_the_session() {
+    let t0 = Instant::now();
+    let mut reorder = Reorder::default();
+    for counter in 2..2 + HOLD_FRAMES as u64 {
+        assert_eq!(reorder.receive(counter, (), t0), Ok(vec![]));
+    }
+    assert_eq!(reorder.receive(2 + HOLD_FRAMES as u64, (), t0), Err(Gap));
+}
+
+#[test]
+fn the_gap_is_timed_from_the_oldest_frame_still_held() {
+    let t0 = Instant::now();
+    let mut reorder = Reorder::default();
+    reorder.receive(2, 2, t0).unwrap();
+    reorder.receive(4, 4, t0 + HOLD_TIME / 2).unwrap();
+    assert_eq!(reorder.receive(1, 1, t0 + HOLD_TIME / 2), Ok(vec![1, 2]));
+    // 4 still waits for 3, since it arrived.
+    assert_eq!(reorder.deadline(), Some(t0 + HOLD_TIME / 2 + HOLD_TIME));
+    assert_eq!(reorder.check(t0 + HOLD_TIME), Ok(()));
+}
+
+// Sessions.
+
+fn ends() -> SessionEnds {
+    SessionEnds {
+        account: id(0xa0),
+        client: id(0xc1),
+        host: id(0x40),
+        session: id(0x5e),
+    }
+}
+
+const RANGE: ProtocolRange = ProtocolRange {
+    oldest: 1,
+    newest: 1,
+};
+
+struct Pair {
+    client: Session,
+    host: Session,
+    t0: Instant,
+}
+
+fn session_keys() -> (SessionKeys, SessionKeys) {
+    let (client, host) = (DeviceKeys::generate(), DeviceKeys::generate());
+    let (pending, body) = open(
+        &client,
+        &ends(),
+        &host.dxk_public(),
+        1_800_000_000,
+        Purpose::Session,
+        RANGE,
+    )
+    .unwrap();
+    let (host_keys, _, answer) = accept(
+        &host,
+        &ends(),
+        &client.dsk_public(),
+        &body,
+        1_800_000_000,
+        RANGE,
+        "1.0.0",
+    )
+    .unwrap();
+    let (client_keys, _) = pending.finish(&host.dsk_public(), &answer).unwrap();
+    (client_keys, host_keys)
+}
+
+fn pair() -> Pair {
+    let t0 = Instant::now();
+    let (client, host) = session_keys();
+    Pair {
+        client: Session::new(client, t0),
+        host: Session::new(host, t0),
+        t0,
+    }
+}
+
+fn deliver(to: &mut Session, frames: &[Vec<u8>], now: Instant) -> Result<Vec<Incoming>, End> {
+    let mut incoming = Vec::new();
+    for frame in frames {
+        let (header, body) = FrameHeader::parse(frame).unwrap();
+        let received = to.receive(&header, body, now);
+        incoming.extend(received.incoming);
+        if let Some(end) = received.end {
+            return Err(end);
+        }
+    }
+    Ok(incoming)
+}
+
+#[test]
+fn a_session_carries_records_both_ways() {
+    let mut p = pair();
+    let request = line(r#"{"id":1,"method":"hello"}"#);
+    let frames = p.client.send(&request, p.t0).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        deliver(&mut p.host, &frames, p.t0).unwrap(),
+        [incoming(&request)]
+    );
+    let answer = line(r#"{"id":1,"result":{}}"#);
+    let frames = p.host.send(&answer, p.t0).unwrap();
+    assert_eq!(
+        deliver(&mut p.client, &frames, p.t0).unwrap(),
+        [incoming(&answer)]
+    );
+    // A record of several frames, compressed, arrives whole.
+    let file = line(&format!(
+        r#"{{"id":2,"result":"{}"}}"#,
+        "abc ".repeat(200_000)
+    ));
+    let frames = p.host.send(&file, p.t0).unwrap();
+    assert!(frames.len() > 1);
+    assert!(frames.iter().all(|frame| frame.len() <= MAX_FRAME_BYTES));
+    assert_eq!(
+        deliver(&mut p.client, &frames, p.t0).unwrap(),
+        [incoming(&file)]
+    );
+}
+
+#[test]
+fn a_host_sends_nothing_before_the_clients_first_frame() {
+    let mut p = pair();
+    let early = event(r#"{"event":"early"}"#);
+    assert!(p.host.send(&early, p.t0).unwrap().is_empty());
+    assert_eq!(p.host.deadline(), Some(p.t0 + SESSION_LIFETIME));
+    let frames = p.client.send(&line("{}"), p.t0).unwrap();
+    deliver(&mut p.host, &frames, p.t0).unwrap();
+    let now = p.host.deadline().unwrap().max(p.t0);
+    let frames = p.host.poll(now).unwrap();
+    assert_eq!(
+        deliver(&mut p.client, &frames, now).unwrap(),
+        [incoming(&early)]
+    );
+}
+
+#[test]
+fn a_session_reads_frames_out_of_order_twice_and_forged_as_one_stream() {
+    let mut p = pair();
+    let records: Vec<_> = (0..6).map(|n| line(&format!(r#"{{"id":{n}}}"#))).collect();
+    let mut frames: Vec<_> = records
+        .iter()
+        .flat_map(|record| p.client.send(record, p.t0).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 6);
+    // A frame no key sealed, under a counter still to come: dropped, and
+    // the real frame of that counter still counts.
+    let forged = FrameHeader {
+        kind: FrameKind::Data,
+        session: ends().session,
+        counter: 4,
+    }
+    .frame(&[0u8; 40])
+    .unwrap();
+    frames.swap(0, 3);
+    frames.insert(1, frames[2].clone());
+    frames.insert(2, forged);
+    frames.push(frames[0].clone());
+    assert_eq!(
+        deliver(&mut p.host, &frames, p.t0).unwrap(),
+        records.iter().map(incoming).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_lost_frame_ends_the_session_after_two_seconds() {
+    let mut p = pair();
+    let frames: Vec<_> = (0..3)
+        .flat_map(|n| p.client.send(&line(&n.to_string()), p.t0).unwrap())
+        .collect();
+    assert_eq!(
+        deliver(&mut p.host, &[frames[0].clone(), frames[2].clone()], p.t0).unwrap(),
+        [Incoming::Line("0".into())]
+    );
+    assert_eq!(p.host.deadline(), Some(p.t0 + HOLD_TIME));
+    assert_eq!(p.host.poll(p.t0 + HOLD_TIME - MS), Ok(vec![]));
+    assert_eq!(
+        p.host.poll(p.t0 + HOLD_TIME),
+        Err(End::Close(CloseReason::Gap))
+    );
+}
+
+#[test]
+fn a_close_ends_the_session_after_what_came_before_it() {
+    let mut p = pair();
+    let mut frames = p.client.send(&line("last"), p.t0).unwrap();
+    frames.push(p.client.close(CloseReason::Done));
+    frames.reverse();
+    let (header, body) = FrameHeader::parse(&frames[0]).unwrap();
+    assert_eq!(p.host.receive(&header, body, p.t0), Received::default());
+    let (header, body) = FrameHeader::parse(&frames[1]).unwrap();
+    assert_eq!(
+        p.host.receive(&header, body, p.t0),
+        Received {
+            incoming: vec![Incoming::Line("last".into())],
+            end: Some(End::Closed(CloseReason::Done)),
+        }
+    );
+
+    // A close in clear, once the keys exist, is dropped.
+    let mut p = pair();
+    let refusal = refusal_frame(ends().session, CloseReason::NotAllowed);
+    assert_eq!(deliver(&mut p.host, &[refusal], p.t0), Ok(vec![]));
+}
+
+#[test]
+fn a_session_ends_after_a_day() {
+    let mut p = pair();
+    assert_eq!(p.client.poll(p.t0 + SESSION_LIFETIME - MS), Ok(vec![]));
+    assert_eq!(
+        p.client.poll(p.t0 + SESSION_LIFETIME),
+        Err(End::Close(CloseReason::Expired))
+    );
+    assert_eq!(
+        p.client.send(&line("{}"), p.t0 + SESSION_LIFETIME),
+        Err(End::Close(CloseReason::Expired))
+    );
+}
+
+#[test]
+fn a_record_over_16_mib_is_not_sent() {
+    let mut p = pair();
+    let huge = Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: 0,
+        bytes: vec![0; MAX_RECORD_BYTES],
+    };
+    assert_eq!(
+        p.client.send(&huge, p.t0),
+        Err(End::Close(CloseReason::TooLarge))
+    );
+}
+
+#[test]
+fn an_opening_waits_ten_seconds_for_the_accept() {
+    let (client, host) = (DeviceKeys::generate(), DeviceKeys::generate());
+    let t0 = Instant::now();
+    let (pending, body) = open(
+        &client,
+        &ends(),
+        &host.dxk_public(),
+        1_800_000_000,
+        Purpose::Session,
+        RANGE,
+    )
+    .unwrap();
+    let frame = handshake_frame(FrameKind::Open, ends().session, &body);
+    assert_eq!(frame.len(), 5752);
+    let opening = Opening::new(pending, t0);
+    assert_eq!(opening.id(), ends().session);
+    assert_eq!(opening.deadline(), t0 + Duration::from_secs(10));
+    let (_, _, answer) = accept(
+        &host,
+        &ends(),
+        &client.dsk_public(),
+        &body,
+        1_800_000_000,
+        RANGE,
+        "1.0.0",
+    )
+    .unwrap();
+    let (session, accepted) = opening.finish(&host.dsk_public(), &answer, t0).unwrap();
+    assert_eq!(session.id(), ends().session);
+    assert_eq!(accepted.chord_version, "1.0.0");
+}
+
+#[test]
+fn a_host_refuses_a_session_id_it_has_seen_from_that_device() {
+    let t0 = Instant::now();
+    let mut seen = SeenOpens::default();
+    assert!(seen.first(id(1), id(9), t0));
+    assert!(!seen.first(id(1), id(9), t0 + Duration::from_secs(239)));
+    assert!(seen.first(id(2), id(9), t0), "another device");
+    assert!(seen.first(id(1), id(9), t0 + Duration::from_secs(240)));
+}
+
+// Connecting.
+
+#[test]
+fn the_backoff_doubles_to_a_minute_and_takes_off_up_to_half() {
+    let mut backoff = Backoff::default();
+    let waits: Vec<_> = (0..9).map(|_| backoff.wait(0).as_secs()).collect();
+    assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    backoff.reset();
+    assert_eq!(backoff.wait(u32::MAX), Duration::from_millis(500));
+    assert_eq!(backoff.wait(u32::MAX / 2).as_millis(), 1500);
+}
+
+#[test]
+fn a_token_is_used_while_it_has_ten_minutes_and_renewed_at_two() {
+    let t0 = Instant::now();
+    let life = TokenLife::new(t0, 1_000, 1_900);
+    let minute = Duration::from_secs(60);
+    assert!(life.fit_to_connect(t0));
+    assert!(life.fit_to_connect(t0 + 5 * minute));
+    assert!(!life.fit_to_connect(t0 + 5 * minute + MS));
+    assert_eq!(life.renew_at(), t0 + 13 * minute);
+}
+
+#[test]
+fn a_connections_number_always_goes_up() {
+    assert_eq!(connection_number(1_000, 0), 1_000);
+    assert_eq!(connection_number(1_000, 1_000), 1_001);
+    assert_eq!(connection_number(900, 1_000), 1_001);
+}

@@ -139,6 +139,7 @@ pub mod project;
 pub mod protocol;
 pub mod pty;
 pub mod records;
+pub mod relay;
 pub mod rewind;
 pub mod run;
 pub mod running;
