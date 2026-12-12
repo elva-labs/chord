@@ -450,6 +450,7 @@ impl Engine {
         let base = locked.state.clone();
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
+        let harnesses = self.local.harnesses();
         let mut outcome: Option<(super::state::State, Option<Lay>, Option<Fields>)> = None;
         let mut superseded = false;
         let written = self
@@ -464,6 +465,7 @@ impl Engine {
                     stored,
                     style: style.clone(),
                     plugins: plugins.clone(),
+                    harnesses: harnesses.clone(),
                 };
                 let mut state = base.clone();
                 engine::stamp(&mut state, &here, &ids, device, now, &|_, _| false);
@@ -570,6 +572,7 @@ impl Engine {
             let base = locked.state.clone();
             let style = self.local.style().ok();
             let plugins = self.local.plugins();
+            let harnesses = self.local.harnesses();
             let mut outcome: Option<(State, Option<Lay>)> = None;
             let mut moved = false;
             self.local
@@ -583,6 +586,7 @@ impl Engine {
                         stored,
                         style: style.clone(),
                         plugins: plugins.clone(),
+                        harnesses: harnesses.clone(),
                     };
                     let items_here = items::items(kind, &here, &ids);
                     if items::item_of(&items_here, id) != laid_then.as_ref() {

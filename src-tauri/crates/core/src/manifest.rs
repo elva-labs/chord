@@ -1667,6 +1667,19 @@ pub(crate) fn file_stem(file: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("{} is not a manifest's file name", code(file)))
 }
 
+/// Why `id`, the name of a manifest that arrives through the account, is
+/// not one this machine writes: it is not an id a manifest can have, or
+/// its file's name is not a plain name in the folder. None when it is.
+pub(crate) fn synced_id_problem(id: &str) -> Option<String> {
+    if !is_id(id) {
+        return Some(format!("{} is not a harness's id", code(id)));
+    }
+    if is_device(id) {
+        return Some(format!("{} is a name Windows keeps for a device", code(id)));
+    }
+    file_stem(&format!("{id}.{EXTENSION}")).err()
+}
+
 /// Turns the manifest in `file` on or off. A manifest is turned on only
 /// as it was shown: `hash` is the hash its listing gave, and bytes that
 /// hash differently now are refused with [`CHANGED`]. Only a manifest that
@@ -1754,7 +1767,7 @@ pub(crate) fn save_switches(home: &Path, switches: &Switches) -> Result<(), Stri
 }
 
 /// A manifest as the settings list it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {
     /// The file's name in the manifests' folder.
@@ -1809,6 +1822,19 @@ pub struct Listed {
     pub other: Option<String>,
     /// Why it adds no harness: it does not read, or its id is taken.
     pub error: Option<String>,
+    /// The name of the machine the file came from through the account,
+    /// for a file that is off and holds the text another machine wrote
+    /// last. Empty where that machine's name is not known. A label only:
+    /// records are not signed per machine.
+    pub from: Option<String>,
+    /// For a harness the running core offers whose file a removal from
+    /// the account deleted, the name of the machine it was removed on,
+    /// empty where it is not known. The file is gone, so nothing else is
+    /// listed of it but its name.
+    pub removed_by: Option<String>,
+    /// How many other machines of the account a removal reaches, where the
+    /// manifests sync.
+    pub others: Option<usize>,
 }
 
 /// Every manifest file on the machine whose home is `home`, as the settings
@@ -1886,6 +1912,7 @@ pub fn list(
                 error,
                 hash: found.hash,
                 file: found.file,
+                ..Listed::default()
             }
         })
         .collect()

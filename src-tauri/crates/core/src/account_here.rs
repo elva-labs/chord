@@ -66,7 +66,7 @@
 //!
 //! A build against musl, which is the daemon's, has none of this.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::{self, JoinHandle};
@@ -105,15 +105,27 @@ pub const WATCH_EVERY: Duration = Duration::from_millis(500);
 const KEYS_FILE: &str = "keys-of";
 
 /// This machine as the engine reads and changes it: the settings store,
-/// the user's style sheet and the plugins of the sources cloned here.
+/// the user's style sheet, the plugins of the sources cloned here and the
+/// harness manifests in the folder under the home.
 pub struct HereLocal {
     settings: Arc<settings::Store>,
     plugins: Option<Plugins>,
+    home: Option<PathBuf>,
 }
 
 impl HereLocal {
     pub fn new(settings: Arc<settings::Store>, plugins: Option<Plugins>) -> Self {
-        HereLocal { settings, plugins }
+        HereLocal {
+            settings,
+            plugins,
+            home: None,
+        }
+    }
+
+    /// Syncs the harness manifests of the machine whose home is `home`.
+    pub fn harnesses_in(mut self, home: &Path) -> Self {
+        self.home = Some(home.to_path_buf());
+        self
     }
 }
 
@@ -153,6 +165,33 @@ impl Local for HereLocal {
             .ok_or_else(|| format!("{id} is not a plugin's id"))?;
         plugins.enable(source, name, on).map(|_| ())
     }
+
+    fn harnesses(&self) -> Option<sync::items::Harnesses> {
+        self.home.as_deref().map(crate::manifest_sync::read)
+    }
+
+    fn set_harness(&self, id: &str, text: Option<&str>, was: Option<&str>) -> Result<(), String> {
+        let home = self
+            .home
+            .as_deref()
+            .ok_or("harness manifests are not synced here")?;
+        crate::manifest_sync::write(home, id, text, was)
+    }
+}
+
+/// What the account's sync says of the harness manifests on this machine,
+/// for the settings to show. The machines named are labels only: records
+/// are not signed per machine, so none is proof of who wrote a file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HarnessSync {
+    /// The manifests whose account text another machine wrote last, by id,
+    /// with the hash of that text and the machine's name where it is known.
+    pub from: BTreeMap<String, (String, Option<String>)>,
+    /// The harnesses of `offered` a deletion from the account removed
+    /// here, by id, with the machine's name where it is known.
+    pub removed: BTreeMap<String, Option<String>>,
+    /// How many other machines the account has.
+    pub others: usize,
 }
 
 /// The plugins of `sources` that sync, by `<source id>/<name>`: those of
@@ -800,7 +839,7 @@ impl AccountHere {
             inner: Arc::new(Inner {
                 home: home.to_path_buf(),
                 sink,
-                local: Arc::new(HereLocal::new(settings.clone(), plugins)),
+                local: Arc::new(HereLocal::new(settings.clone(), plugins).harnesses_in(home)),
                 settings,
                 time,
                 wiring: OnceLock::new(),
@@ -1045,6 +1084,45 @@ impl AccountHere {
         if let Some(runner) = self.inner.runner() {
             runner.changed();
         }
+    }
+
+    /// What the sync says of the harness manifests here, where it runs
+    /// and syncs agents and preferences; `offered` are the ids of the
+    /// harnesses this core offers from a manifest.
+    pub fn harness_sync(&self, offered: &[String]) -> Option<HarnessSync> {
+        let (engine, labels) = {
+            let slot = self.inner.slot();
+            (slot.engine.clone()?, slot.labels.clone())
+        };
+        self.inner.runner()?;
+        if !engine.switched_on(Part::AgentsAndPreferences).ok()? {
+            return None;
+        }
+        let this = engine.this_device().ok()?;
+        let label = |device: &Id| labels.get(device).cloned();
+        let from = engine
+            .harnesses_from_elsewhere()
+            .ok()?
+            .into_iter()
+            .map(|(id, (text, device))| {
+                (id, (crate::manifest::hash(text.as_bytes()), label(&device)))
+            })
+            .collect();
+        let removed_records = engine.harnesses_removed();
+        let mut removed = BTreeMap::new();
+        for id in offered {
+            let Ok(Some(record)) = engine.record_id(sync::kinds::HARNESS.kind, id) else {
+                continue;
+            };
+            if let Some(device) = removed_records.get(&record) {
+                removed.insert(id.clone(), label(device));
+            }
+        }
+        Some(HarnessSync {
+            from,
+            removed,
+            others: labels.keys().filter(|device| **device != this).count(),
+        })
     }
 
     /// The app's window gained focus.

@@ -8,7 +8,7 @@
 //! `hooks` holds whether hooks are on for every project, and `plugins`
 //! which plugins are on, by plugin id. A named kind has one record per
 //! thing the user names: a saved theme, the style sheet, an agent of the
-//! user's own, a team or a workflow. How each maps onto the machine is in
+//! user's own, a team, a workflow or a harness manifest. How each maps onto the machine is in
 //! [`super::items`]. The `project`, `session`, `note` and `work` kinds are
 //! kept in the mirror alone and read from there; see [`super::sessions`].
 //!
@@ -16,7 +16,8 @@
 //! mode, the harness accounts, everything kept for a project by its folder
 //! (hook and workflow choices among them), the default workflow, plugin
 //! sources and their paths, the shipped agents, and the entries the
-//! settings file holds that do not read.
+//! settings file holds that do not read, and which harness manifests are
+//! turned on: each machine has its own switches.
 
 use serde_json::{Map, Value};
 
@@ -29,7 +30,7 @@ pub enum Part {
     /// `look`, `theme`, `style` and assets.
     Look,
     /// `prefs`, `key-chords`, `plugins`, `hooks`, `project-hooks`, `agent`,
-    /// `team` and `workflow`.
+    /// `team`, `workflow` and `harness`.
     AgentsAndPreferences,
     /// `project` records and, for projects switched on, sessions, notes and
     /// work in progress.
@@ -55,6 +56,8 @@ pub enum Shape {
     Team,
     /// A record per workflow.
     Workflow,
+    /// A record per harness manifest, by its id.
+    Harness,
     /// A record per synced project, keyed by its normalised remote identity.
     Project,
     /// A record per session of a project that syncs, by its token.
@@ -86,6 +89,7 @@ impl Kind {
                 | Shape::Agent
                 | Shape::Team
                 | Shape::Workflow
+                | Shape::Harness
                 | Shape::Project
                 | Shape::Session
                 | Shape::Note
@@ -210,6 +214,16 @@ pub const WORKFLOW: Kind = Kind {
     approval: true,
 };
 
+/// Harness manifests arrive off: the switch that turns one on is kept on
+/// each machine apart from the file, bound to its bytes, and never syncs.
+/// It is the approval, so the record does not wait for another.
+pub const HARNESS: Kind = Kind {
+    kind: "harness",
+    part: Part::AgentsAndPreferences,
+    shape: Shape::Harness,
+    approval: false,
+};
+
 pub const PROJECT: Kind = Kind {
     kind: "project",
     part: Part::Sessions,
@@ -241,9 +255,9 @@ pub const WORK: Kind = Kind {
 /// Every kind this build syncs. Themes come before the look, so a palette
 /// that names a theme finds it, agents before teams and workflows, and
 /// projects before the sessions, notes and work that name them.
-pub const KINDS: [Kind; 14] = [
-    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, PROJECT, SESSION,
-    NOTE, WORK,
+pub const KINDS: [Kind; 15] = [
+    THEME, STYLE, LOOK, KEY_CHORDS, PREFS, PLUGINS, HOOKS, AGENT, TEAM, WORKFLOW, HARNESS, PROJECT,
+    SESSION, NOTE, WORK,
 ];
 
 /// The kind called `kind`, when this build knows it.

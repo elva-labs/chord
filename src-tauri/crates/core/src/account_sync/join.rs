@@ -26,8 +26,8 @@
 //!   the account's under its own name. [`Keep::Account`] sets this
 //!   machine's aside and takes the account's. [`Keep::ThisMachine`] writes
 //!   this machine's over the account's, every field fresh. The style sheet
-//!   is one per machine, so both is the account's, with this machine's set
-//!   aside.
+//!   is one per machine, and a harness manifest's id is its file's name,
+//!   so for either both is the account's, with this machine's set aside.
 //!
 //! The account's things of a kind that waits for approval wait here as
 //! anywhere: what the account holds is laid only once approved, and this
@@ -169,7 +169,7 @@ impl Names {
             .copied()
             .unwrap_or_default();
         match (keep, kinds::find(clash.kind).map(|kind| kind.shape)) {
-            (Keep::Both, Some(Shape::Style)) => Keep::Account,
+            (Keep::Both, Some(Shape::Style | Shape::Harness)) => Keep::Account,
             (keep, _) => keep,
         }
     }
@@ -422,6 +422,7 @@ impl Engine {
     ) -> Result<(), Error> {
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
+        let harnesses = self.local.harnesses();
         self.local
             .update(&mut |current, stored| {
                 let mut here = Here {
@@ -430,6 +431,7 @@ impl Engine {
                     stored,
                     style: style.clone(),
                     plugins: plugins.clone(),
+                    harnesses: harnesses.clone(),
                 };
                 let mut change = Map::new();
                 for clash in both {

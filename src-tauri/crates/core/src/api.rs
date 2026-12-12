@@ -1686,11 +1686,72 @@ impl Core {
     /// the manifest module.
     pub fn manifest_harnesses(&self) -> Result<Vec<crate::manifest::Listed>, String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        Ok(crate::manifest::list(
-            home,
-            &self.registry,
-            &env::environment().vars,
-        ))
+        let listed = crate::manifest::list(home, &self.registry, &env::environment().vars);
+        self.synced(Ok(self.with_harness_sync(listed)))
+    }
+
+    /// `listed` with what the account's sync says of each manifest: where
+    /// one that arrived came from, which the sync removed while this core
+    /// still offers them, and how many machines a removal reaches.
+    #[allow(unused_mut)]
+    fn with_harness_sync(
+        &self,
+        mut listed: Vec<crate::manifest::Listed>,
+    ) -> Vec<crate::manifest::Listed> {
+        #[cfg(all(
+            any(target_os = "macos", target_os = "windows", target_os = "linux"),
+            not(target_env = "musl")
+        ))]
+        {
+            let offered: Vec<(String, String, String)> = self
+                .registry
+                .adapters()
+                .filter_map(|harness| {
+                    let file = harness.source()?.to_string();
+                    Some((
+                        harness.id().to_string(),
+                        file,
+                        harness.describe().product.to_string(),
+                    ))
+                })
+                .collect();
+            let ids: Vec<String> = offered.iter().map(|(id, _, _)| id.clone()).collect();
+            let Some(sync) = self
+                .account
+                .as_ref()
+                .and_then(|account| account.harness_sync(&ids))
+            else {
+                return listed;
+            };
+            for row in &mut listed {
+                row.others = Some(sync.others);
+                let Some(id) = row.id.as_deref().filter(|_| !row.on) else {
+                    continue;
+                };
+                if let Some((hash, label)) = sync.from.get(id) {
+                    if row.hash.as_deref() == Some(hash.as_str()) {
+                        row.from = Some(label.clone().unwrap_or_default());
+                    }
+                }
+            }
+            for (id, file, product) in offered {
+                let Some(by) = sync.removed.get(&id) else {
+                    continue;
+                };
+                if listed.iter().any(|row| row.file == file) {
+                    continue;
+                }
+                listed.push(crate::manifest::Listed {
+                    file,
+                    id: Some(id),
+                    product: Some(product),
+                    running: true,
+                    removed_by: Some(by.clone().unwrap_or_default()),
+                    ..Default::default()
+                });
+            }
+        }
+        listed
     }
 
     /// The folder the manifest files are kept in on this machine, made
@@ -1714,14 +1775,20 @@ impl Core {
         hash: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest::set(home, file, on, hash, &env::environment().vars)
+        self.synced(crate::manifest::set(
+            home,
+            file,
+            on,
+            hash,
+            &env::environment().vars,
+        ))
     }
 
     /// Removes the manifest in `file` from this machine and drops its
     /// switch, where the file still has `hash`, the hash its listing gave.
     pub fn manifest_harness_remove(&self, file: &str, hash: &str) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest::remove(home, file, hash)
+        self.synced(crate::manifest::remove(home, file, hash))
     }
 
     /// Checks a manifest an agent asked to save, as its keys, on this
@@ -1747,7 +1814,9 @@ impl Core {
         previous: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest_save::write(home, file, text, hash, previous)
+        self.synced(crate::manifest_save::write(
+            home, file, text, hash, previous,
+        ))
     }
 
     /// Takes back a manifest written as `hash`: removes it, or puts back
@@ -1759,7 +1828,7 @@ impl Core {
         previous: Option<&str>,
     ) -> Result<(), String> {
         let home = self.home.as_deref().ok_or("no home folder")?;
-        crate::manifest_save::undo(home, file, hash, previous)
+        self.synced(crate::manifest_save::undo(home, file, hash, previous))
     }
 
     pub fn detect(&self, id: &str) -> Result<DetectReport, String> {
