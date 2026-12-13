@@ -628,6 +628,7 @@ pub enum Probe {
 
 /// The name of the item in `chord-remote`'s folder that says its account
 /// was kept in the system keychain. It holds no secret.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const SYSTEM_MARK: &str = "system";
 
 /// Where `chord-remote`'s items are, given whether the files hold an
