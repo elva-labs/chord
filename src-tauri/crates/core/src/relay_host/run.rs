@@ -383,6 +383,9 @@ impl Running {
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
         loop {
+            if self.up.is_none() {
+                return Ended::Dropped(Ending::Disconnected);
+            }
             let now = Instant::now();
             let mut deadline = self.peers_read + PEERS_EVERY;
             if let Some(up) = &self.up {
@@ -544,14 +547,16 @@ impl Running {
                 let out = self.host_mut().set_peers(peers, withheld, Instant::now());
                 self.apply(out);
             }
-            // No session goes on, and none opens on the peers held until the
-            // next bring-up reads the account afresh.
+            // No session goes on, and the connection ends, so none opens
+            // again before a bring-up reads the account afresh.
             Err(Unready::SignedOut) => {
                 let now = Instant::now();
                 let mut out = self.host_mut().close_all(CloseReason::Removed, now);
                 out.extend(self.host_mut().withhold(now));
                 self.apply(out);
-                self.runner.status.set("signed_out", None);
+                if let Some(up) = self.up.take() {
+                    up.connection.disconnect();
+                }
             }
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
