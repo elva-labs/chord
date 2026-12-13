@@ -509,7 +509,11 @@ Last, it installs a service that keeps the daemon running. On macOS that
 is a launchd agent in the user's background domain, which runs while any
 session of the user stands, an ssh login or none, so a Mac nobody logs in
 to at the desktop keeps hosting once someone has logged in after it
-started. On Linux it is a systemd user unit, which asks first to turn
+started. An ssh login does not unlock the login keychain, so a Mac whose
+record is in the keychain, as after a sign-in made while it was unlocked,
+reads it only once the user has logged in at the desktop, or unlocked the
+keychain, since it started; until then `chord-remote status` says the
+keychain is locked. On Linux it is a systemd user unit, which asks first to turn
 lingering on so the service outlives its user's login.
 
 The service runs `chord-remote daemon --service`. That daemon never ends
