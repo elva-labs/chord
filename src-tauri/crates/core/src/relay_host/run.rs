@@ -209,12 +209,15 @@ impl Running {
     /// connects.
     fn bring_up(&mut self) -> Result<(), Unready> {
         let account = Arc::clone(&self.runner.account);
-        match account.follow_keys() {
+        let followed = match account.follow_keys() {
             // Read again at the next bring-up; the keys held stand meanwhile.
-            Err(Unready::Failed(why)) => eprintln!("reading the account's keys: {why}"),
+            Err(Unready::Failed(why)) => {
+                eprintln!("reading the account's keys: {why}");
+                None
+            }
             Err(error) => return Err(error),
-            Ok(()) => {}
-        }
+            Ok(followed) => followed,
+        };
         let mut me = account.identity()?;
         let config = match self.config.clone() {
             Some(config) => config,
@@ -275,7 +278,12 @@ impl Running {
         };
         let (log, aspks) = held
             .and_then(|held| {
-                let aspks = carried((&held.device, &held.aspks), &me.device, &aspk)?;
+                let aspks = carried(
+                    (&held.device, &held.aspks),
+                    &me.device,
+                    &aspk,
+                    followed.as_ref(),
+                )?;
                 Some((held.log, aspks))
             })
             .unwrap_or_else(|| (RemovalLog::default(), vec![aspk]));
@@ -536,11 +544,14 @@ impl Running {
                 let out = self.host_mut().set_peers(peers, withheld, Instant::now());
                 self.apply(out);
             }
+            // No session goes on, and none opens on the peers held until the
+            // next bring-up reads the account afresh.
             Err(Unready::SignedOut) => {
-                let out = self
-                    .host_mut()
-                    .close_all(CloseReason::Removed, Instant::now());
+                let now = Instant::now();
+                let mut out = self.host_mut().close_all(CloseReason::Removed, now);
+                out.extend(self.host_mut().withhold(now));
                 self.apply(out);
+                self.runner.status.set("signed_out", None);
             }
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
@@ -560,13 +571,14 @@ impl Running {
     /// that could not be read leaves the host as it is.
     fn follow_keys(&mut self) -> Result<(), Unready> {
         let account = Arc::clone(&self.runner.account);
-        if let Err(error) = account.follow_keys() {
-            if let Unready::Failed(why) = &error {
+        let followed = match account.follow_keys() {
+            Ok(followed) => followed,
+            Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's keys: {why}");
                 return Ok(());
             }
-            return Err(error);
-        }
+            Err(error) => return Err(error),
+        };
         let now = account.identity()?;
         let host = self.host_mut();
         let latest = now
@@ -574,13 +586,14 @@ impl Running {
             .first()
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
         let held = (&host.identity().device, host.identity().aspks.as_slice());
-        match carried(held, &now.device, latest) {
+        match carried(held, &now.device, latest, followed.as_ref()) {
             Some(aspks) => {
                 host.set_aspks(aspks);
                 Ok(())
             }
-            // Signed in again as another device: the next bring-up starts
-            // afresh.
+            // Signed in again as another device, or trusting a key no chain
+            // led to from the host's: no session goes on, and the next
+            // bring-up starts afresh.
             None => Err(Unready::SignedOut),
         }
     }

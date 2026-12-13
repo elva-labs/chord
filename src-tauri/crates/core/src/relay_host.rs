@@ -71,8 +71,9 @@ pub trait HostAccount: Send + Sync {
     fn removed_here(&self) -> Vec<Id>;
     /// Reads the account's keys and takes up a new account key that a chain
     /// of rotation statements leads to from the ASPK this machine trusts,
-    /// so that [`identity`](Self::identity) trusts the new ASPK.
-    fn follow_keys(&self) -> Result<(), Unready>;
+    /// so that [`identity`](Self::identity) trusts the new ASPK. Says the
+    /// ASPK it moved from when it took one up.
+    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready>;
 }
 
 /// Starts hosting over the relay for the account `chord-remote` is signed
@@ -147,22 +148,30 @@ pub fn read_peers(
 
 /// The ASPKs the removals a host holds stand under once `device`, this
 /// machine's device now, trusts `now`, given `held`, the device they were
-/// kept for and the ASPKs they were verified under, the latest first. The
-/// same device trusts a new ASPK only by taking up a new account key
-/// through a chain of rotation statements from the one before, so its
-/// removals are kept, under `now` and every ASPK before it. Another device,
-/// as after a new sign-in, reads them again from the start: `None`.
+/// kept for and the ASPKs they were verified under, the latest first, and
+/// `followed`, the ASPK a chain of rotation statements just led from to
+/// `now`. They are kept when the same device still trusts the ASPK they
+/// were verified under, and, under `now` and every ASPK before it, when it
+/// followed a chain from that ASPK. Otherwise, as after a reset or a new
+/// sign-in, `None`: they are read again from the start, which after a
+/// rotation loses nothing, since a device the rotation left out has no
+/// certificate under the new ASPK.
 pub fn carried(
     held: (&Id, &[SigningPublicKey]),
     device: &Id,
     now: &SigningPublicKey,
+    followed: Option<&SigningPublicKey>,
 ) -> Option<Vec<SigningPublicKey>> {
     let (held_device, aspks) = held;
-    if held_device != device || aspks.is_empty() {
+    let latest = aspks.first()?;
+    if held_device != device {
         return None;
     }
-    if aspks.first() == Some(now) {
+    if latest == now {
         return Some(aspks.to_vec());
+    }
+    if followed != Some(latest) {
+        return None;
     }
     let mut carried = vec![now.clone()];
     carried.extend(aspks.iter().cloned());

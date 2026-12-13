@@ -60,11 +60,14 @@ impl HostAccount for FakeAccount {
         })
     }
 
-    fn follow_keys(&self) -> Result<(), Unready> {
-        if let Some(rotated) = self.rotated.lock().unwrap().take() {
-            *self.aspk.lock().unwrap() = rotated;
-        }
-        Ok(())
+    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready> {
+        let Some(rotated) = self.rotated.lock().unwrap().take() else {
+            return Ok(None);
+        };
+        Ok(Some(std::mem::replace(
+            &mut *self.aspk.lock().unwrap(),
+            rotated,
+        )))
     }
 
     fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
@@ -460,17 +463,30 @@ fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     let held = [two.clone(), one.clone()];
     // Verified under the ASPK trusted now.
     assert_eq!(
-        super::carried((&device, &held), &device, &two),
+        super::carried((&device, &held), &device, &two, None),
         Some(held.to_vec())
     );
-    // The same device took up a new key.
+    // The same device followed a chain from the key they stand under.
     assert_eq!(
-        super::carried((&device, &held), &device, &three),
+        super::carried((&device, &held), &device, &three, Some(&two)),
         Some(vec![three.clone(), two.clone(), one.clone()])
     );
+    // A new key no chain led to from theirs, as after a reset that kept
+    // the device id, or a chain from another key: read from the start.
+    assert_eq!(
+        super::carried((&device, &held), &device, &three, None),
+        None
+    );
+    assert_eq!(
+        super::carried((&device, &held), &device, &three, Some(&one)),
+        None
+    );
     // Another device, as after a new sign-in, reads them from the start.
-    assert_eq!(super::carried((&device, &held), &id(0x41), &two), None);
-    assert_eq!(super::carried((&device, &[]), &device, &two), None);
+    assert_eq!(
+        super::carried((&device, &held), &id(0x41), &two, None),
+        None
+    );
+    assert_eq!(super::carried((&device, &[]), &device, &two, None), None);
 }
 
 #[test]
@@ -503,7 +519,8 @@ fn after_a_rotation_the_host_takes_devices_certified_under_the_new_key() {
     assert!(peers.allowed(&client.id).is_err());
 
     *fake.rotated.lock().unwrap() = Some(new.public());
-    fake.follow_keys().unwrap();
+    assert_eq!(fake.follow_keys().unwrap(), Some(old.public()));
+    assert_eq!(fake.follow_keys().unwrap(), None);
     let me = fake.identity().unwrap();
     assert_eq!(me.aspks, vec![new.public()]);
     let (peers, _) =

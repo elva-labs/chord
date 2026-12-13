@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 use crate::account_api::Error as ApiError;
 use crate::account_crypto::device::DeviceKeys;
-use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage};
+use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage, SigningPublicKey};
 use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
 
@@ -27,6 +27,20 @@ pub struct ClientAccount {
 impl ClientAccount {
     pub fn new(client: Client) -> Self {
         ClientAccount { client }
+    }
+}
+
+impl ClientAccount {
+    /// The account the store is signed in to and the ASPK it trusts.
+    fn trusted(&self) -> Result<(Id, Option<SigningPublicKey>), Unready> {
+        let record = self
+            .client
+            .store()
+            .load()
+            .map_err(|error| Unready::Failed(error.to_string()))?
+            .ok_or(Unready::SignedOut)?;
+        let aspk = record.trusted().map(|trusted| trusted.aspk.clone());
+        Ok((*record.id(), aspk))
     }
 }
 
@@ -78,17 +92,14 @@ impl HostAccount for ClientAccount {
             .map_err(api_unready)
     }
 
-    fn follow_keys(&self) -> Result<(), Unready> {
-        let account = *self
-            .client
-            .store()
-            .load()
-            .map_err(|error| Unready::Failed(error.to_string()))?
-            .ok_or(Unready::SignedOut)?
-            .id();
+    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready> {
+        let (account, before) = self.trusted()?;
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
         match account_keys::ask(&api, self.client.store(), &account) {
-            Ok(Keys::Held | Keys::Made) => Ok(()),
+            Ok(Keys::Held | Keys::Made) => {
+                let (_, after) = self.trusted()?;
+                Ok(before.filter(|before| after.as_ref() != Some(before)))
+            }
             // Keys this machine cannot follow: the account was reset, and
             // nothing it trusted stands. It reads as signed out until it
             // signs out and in again.
