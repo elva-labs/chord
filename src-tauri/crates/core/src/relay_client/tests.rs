@@ -12,6 +12,7 @@ fn heard(openable: bool, online: bool, oldest: u32, newest: u32) -> Heard {
     Heard {
         openable,
         online,
+        asleep: false,
         protocol: ProtocolRange { oldest, newest },
         chord_version: "1.0.0".into(),
     }
@@ -41,6 +42,7 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         listed(5, "nuc", false),
         listed(6, "MacBook Pro", false),
         listed(7, "pi", false),
+        listed(8, "air", false),
     ];
     let heard = HashMap::from([
         (id(2), heard(true, true, RANGE.oldest, RANGE.newest)),
@@ -48,6 +50,13 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         (id(4), heard(true, true, 0, RANGE.oldest.saturating_sub(1))),
         (id(6), heard(false, true, RANGE.oldest, RANGE.newest)),
         (id(7), heard(true, true, RANGE.newest + 1, RANGE.newest + 2)),
+        (
+            id(8),
+            Heard {
+                asleep: true,
+                ..heard(true, false, RANGE.oldest, RANGE.newest)
+            },
+        ),
     ]);
 
     let rows = rows(&listed, &heard, &map);
@@ -64,6 +73,7 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         ("lab", "online", true),
         ("buildbox", update, update == "online"),
         ("pi", "app_update", false),
+        ("air", "asleep", false),
         ("nuc", "offline", false),
         ("studio", "offline", false),
         ("MacBook Pro", "closed", false),
@@ -810,6 +820,13 @@ mod through_the_broker {
                 .unwrap()
                 .iter()
                 .any(|(event, _)| event == HOST_SLEEPING)
+        });
+        until("the other counts this one asleep", || {
+            world
+                .opening
+                .heard()
+                .get(&world.here.id)
+                .is_some_and(|heard| heard.asleep)
         });
         world.hosting.quit(PATIENCE);
         let why = closed_why(&events);

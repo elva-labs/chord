@@ -31,7 +31,7 @@ use crate::relay_host::{
     Unready,
 };
 
-use super::{lock, Heard, Hosting, Shared, Standing, RANGE};
+use super::{lock, Heard, Hosting, Shared, Standing, HOST_SLEEPING, RANGE};
 
 #[path = "run/hosting.rs"]
 mod hosting;
@@ -630,6 +630,7 @@ impl Running {
         let heard = Heard {
             openable: here.flags & here_flags::OPENABLE != 0,
             online: true,
+            asleep: false,
             protocol: here.protocol,
             chord_version: here.chord_version,
         };
@@ -775,8 +776,23 @@ impl Running {
             return;
         }
         let received = held.session.receive(header, body, now);
+        let mut sleeping = false;
         for incoming in received.incoming {
-            let _ = held.lines.send(incoming_line(incoming));
+            let line = incoming_line(incoming);
+            sleeping |= says_sleeping(&line);
+            let _ = held.lines.send(line);
+        }
+        if sleeping {
+            let fell = match lock(&self.shared).heard.get_mut(&from) {
+                Some(heard) if !heard.asleep => {
+                    heard.asleep = true;
+                    true
+                }
+                _ => false,
+            };
+            if fell {
+                (self.changed)();
+            }
         }
         if let Some(end) = received.end {
             let why = match end {
@@ -1106,6 +1122,13 @@ fn closed_why(reason: CloseReason) -> &'static str {
         CloseReason::Expired => "the session through the relay reached its end",
         _ => "the machine closed the session",
     }
+}
+
+/// Whether a line a host sent says it is going to sleep.
+fn says_sleeping(line: &str) -> bool {
+    line.contains(HOST_SLEEPING)
+        && serde_json::from_str::<serde_json::Value>(line)
+            .is_ok_and(|said| said["event"] == HOST_SLEEPING)
 }
 
 fn unix_now() -> u64 {

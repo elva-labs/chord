@@ -119,6 +119,8 @@ pub struct Heard {
     /// It is connected: no `gone` since its last `here`, and this desktop's
     /// own connection has not dropped since.
     pub online: bool,
+    /// It said it is going to sleep, and has not said it is here since.
+    pub asleep: bool,
     pub protocol: ProtocolRange,
     pub chord_version: String,
 }
@@ -470,9 +472,10 @@ pub struct Listed {
 
 /// The picker's rows: every machine of the account but this one, those
 /// that can be opened now first, then the rest, each by name. A machine
-/// heard letting itself be opened that is no longer connected, or one this
-/// app opened before, is offline; any other that never said it may be
-/// opened does not let itself be.
+/// heard letting itself be opened that is no longer connected is asleep
+/// where it said it was going to sleep, and offline otherwise, as is one
+/// this app opened before; any other that never said it may be opened does
+/// not let itself be.
 pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> Vec<Row> {
     let mut rows: Vec<Row> = listed
         .iter()
@@ -489,6 +492,7 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                         "online"
                     }
                 }
+                Some(h) if h.openable && h.asleep => "asleep",
                 Some(h) if h.openable => "offline",
                 _ if known.is_some() => "offline",
                 _ => "closed",
@@ -512,7 +516,7 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
     let order = |state: &str| match state {
         "online" => 0,
         "update" | "app_update" => 1,
-        "offline" => 2,
+        "asleep" | "offline" => 2,
         _ => 3,
     };
     rows.sort_by(|a, b| {
