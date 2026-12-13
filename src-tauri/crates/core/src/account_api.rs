@@ -348,6 +348,13 @@ impl<'a> ApiClient<'a> {
         Api::new(&issuer, http, client)
     }
 
+    /// The same client, pausing for nothing between attempts.
+    #[cfg(test)]
+    pub(crate) fn pausing_for_nothing(mut self) -> Self {
+        self.pause = Arc::new(|_| {});
+        self
+    }
+
     /// The origin the calls go to.
     pub fn base(&self) -> &str {
         &self.base
