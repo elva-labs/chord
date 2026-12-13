@@ -2157,7 +2157,8 @@ export interface RelayMachine {
   /** Whether choosing it opens it. */
   choosable: boolean;
   chordVersion: string;
-  /** When the account last saw it, in seconds. */
+  /** When the account last saw it, or when it said it was going to
+      sleep where that is later, in seconds. */
   lastSeen: number;
 }
 

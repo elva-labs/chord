@@ -12,9 +12,9 @@ fn heard(openable: bool, online: bool, oldest: u32, newest: u32) -> Heard {
     Heard {
         openable,
         online,
-        asleep: false,
         protocol: ProtocolRange { oldest, newest },
         chord_version: "1.0.0".into(),
+        asleep: None,
     }
 }
 
@@ -42,7 +42,6 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         listed(5, "nuc", false),
         listed(6, "MacBook Pro", false),
         listed(7, "pi", false),
-        listed(8, "air", false),
     ];
     let heard = HashMap::from([
         (id(2), heard(true, true, RANGE.oldest, RANGE.newest)),
@@ -50,13 +49,6 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         (id(4), heard(true, true, 0, RANGE.oldest.saturating_sub(1))),
         (id(6), heard(false, true, RANGE.oldest, RANGE.newest)),
         (id(7), heard(true, true, RANGE.newest + 1, RANGE.newest + 2)),
-        (
-            id(8),
-            Heard {
-                asleep: true,
-                ..heard(true, false, RANGE.oldest, RANGE.newest)
-            },
-        ),
     ]);
 
     let rows = rows(&listed, &heard, &map);
@@ -73,7 +65,6 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
         ("lab", "online", true),
         ("buildbox", update, update == "online"),
         ("pi", "app_update", false),
-        ("air", "asleep", false),
         ("nuc", "offline", false),
         ("studio", "offline", false),
         ("MacBook Pro", "closed", false),
@@ -90,6 +81,37 @@ fn the_picker_lists_every_other_machine_with_whether_it_can_be_opened() {
     assert_eq!(
         rows[0].chord_version, "1.0.0",
         "the version a here said wins"
+    );
+}
+
+#[test]
+fn a_machine_that_said_it_went_to_sleep_is_asleep_since_then() {
+    let scratch = crate::scratch::Scratch::new("relay-client-asleep");
+    let map = MachineMap::load(map_path(scratch.path()));
+    let listed = [listed(2, "studio", false), listed(3, "nuc", false)];
+    let slept = 1_800_000_600;
+    let heard = HashMap::from([
+        (
+            id(2),
+            Heard {
+                asleep: Some(slept),
+                ..heard(true, false, RANGE.oldest, RANGE.newest)
+            },
+        ),
+        (id(3), heard(true, false, RANGE.oldest, RANGE.newest)),
+    ]);
+
+    let rows = rows(&listed, &heard, &map);
+    let seen: Vec<(&str, &str, u64)> = rows
+        .iter()
+        .map(|row| (row.name.as_deref().unwrap(), row.state, row.last_seen))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("nuc", "offline", 1_800_000_000),
+            ("studio", "asleep", slept)
+        ]
     );
 }
 
@@ -398,6 +420,34 @@ mod through_the_broker {
         assert_eq!(world.client.identify(world.host.id).unwrap(), MACHINE);
         assert_eq!(world.client.machines().device(MACHINE), Some(world.host.id));
         assert_eq!(world.client.device_of(MACHINE).unwrap(), world.host.id);
+    }
+
+    #[test]
+    fn a_host_that_said_it_went_to_sleep_is_asleep_until_it_is_here_again() {
+        let world = world(RelayState::On);
+        world.heard_host();
+        assert_eq!(world.client.take_back(), vec![world.host.id], "first heard");
+        assert!(!world.client.slept(&world.desktop.id), "never heard");
+
+        assert!(world.client.slept(&world.host.id));
+        let heard = world.client.heard()[&world.host.id].clone();
+        assert!(!heard.online);
+        let since = heard.asleep.expect("asleep");
+        assert!(!world.client.slept(&world.host.id), "already asleep");
+        assert_eq!(world.client.heard()[&world.host.id].asleep, Some(since));
+
+        assert!(world.client.take_back().is_empty(), "nothing is back yet");
+
+        // Asking who is there hears the host again: it is awake, and back.
+        world.client.look();
+        until("the host's here after its sleep", || {
+            world
+                .client
+                .heard()
+                .get(&world.host.id)
+                .is_some_and(|h| h.online && h.asleep.is_none())
+        });
+        assert_eq!(world.client.take_back(), vec![world.host.id]);
     }
 
     #[test]
@@ -851,13 +901,6 @@ mod through_the_broker {
                 .unwrap()
                 .iter()
                 .any(|(event, _)| event == HOST_SLEEPING)
-        });
-        until("the other counts this one asleep", || {
-            world
-                .opening
-                .heard()
-                .get(&world.here.id)
-                .is_some_and(|heard| heard.asleep)
         });
         world.hosting.quit(PATIENCE);
         let why = closed_why(&events);

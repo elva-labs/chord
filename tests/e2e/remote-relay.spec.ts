@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { installFakeCore, remoteCalls } from "./fake";
+import { dropped, installFakeCore, remoteCalls, startNew, tellRemote } from "./fake";
 
 /**
  * The account's machines the relay reaches, in the "Open a project on
@@ -15,6 +15,7 @@ const LISTED = {
   machines: [
     { device: "d-lab", machine: "m-lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: NOW },
     { device: "d-build", machine: "m-build", name: "buildbox", platform: "linux", state: "update", choosable: false, chordVersion: "0.9.0", lastSeen: NOW },
+    { device: "d-studio", machine: "m-studio", name: "studio", platform: "macos", state: "asleep", choosable: false, chordVersion: "1.0.0", lastSeen: NOW - 40 * 60 },
     { device: "d-nuc", machine: "m-nuc", name: "nuc", platform: "linux", state: "offline", choosable: false, chordVersion: "1.0.0", lastSeen: NOW - 3 * 86400 },
     { device: "d-mbp", machine: null, name: "MacBook Pro", platform: "macos", state: "closed", choosable: false, chordVersion: "1.0.0", lastSeen: NOW },
   ],
@@ -44,7 +45,7 @@ test.describe("opening one of the account's machines", () => {
   test("lists the machines, greying the ones it cannot open", async ({ page }) => {
     await open(page, LISTED);
     const rows = page.getByTestId("relay-machine");
-    await expect(rows).toHaveCount(4);
+    await expect(rows).toHaveCount(5);
     await expect(rows.nth(0)).toContainText("lab");
     await expect(rows.nth(0)).toContainText("Linux");
     await expect(rows.nth(0)).toContainText("Online");
@@ -54,18 +55,19 @@ test.describe("opening one of the account's machines", () => {
     const background = (n: number) => rows.nth(n).evaluate((row) => getComputedStyle(row).backgroundColor);
     expect(await background(0)).not.toBe(await background(1));
     await expect(rows.nth(1)).toContainText("Needs an update");
-    await expect(rows.nth(2)).toContainText("Offline, last seen 3 days ago");
-    await expect(rows.nth(3)).toContainText("MacBook Pro");
-    await expect(rows.nth(3)).toContainText("Mac");
-    await expect(rows.nth(3)).toContainText("Doesn't let others open it");
-    for (const n of [1, 2, 3]) await expect(rows.nth(n)).toBeDisabled();
+    await expect(rows.nth(2)).toContainText("Asleep, last seen 40 min ago");
+    await expect(rows.nth(3)).toContainText("Offline, last seen 3 days ago");
+    await expect(rows.nth(4)).toContainText("MacBook Pro");
+    await expect(rows.nth(4)).toContainText("Mac");
+    await expect(rows.nth(4)).toContainText("Doesn't let others open it");
+    for (const n of [1, 2, 3, 4]) await expect(rows.nth(n)).toBeDisabled();
   });
 
   test("lists what arrives once the relay comes on", async ({ page }) => {
     await open(page, null);
     await expect(page.getByTestId("relay-machines")).toHaveCount(0);
     await page.evaluate((read) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(read), LISTED);
-    await expect(page.getByTestId("relay-machine")).toHaveCount(4);
+    await expect(page.getByTestId("relay-machine")).toHaveCount(5);
   });
 
   test("opens a folder on the picked machine, its project named by the machine", async ({ page }) => {
@@ -82,5 +84,77 @@ test.describe("opening one of the account's machines", () => {
     expect(await remoteCalls(page)).toContain("relay open d-lab");
     const stored = await page.evaluate(() => localStorage.getItem("chord.workspace"));
     expect(stored).toContain("chord://m-lab/home/ada/dev/demo");
+  });
+});
+
+test.describe("a project on one of the account's machines out of reach", () => {
+  const STUDIO = "chord://m-studio";
+  const NOTES = `${STUDIO}/home/ada/notes`;
+  const studio = (over: Record<string, unknown>) => ({
+    relay: { state: "connected" },
+    machines: [
+      { device: "d-studio", machine: "m-studio", name: "studio", platform: "macos", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: NOW, ...over },
+    ],
+  });
+
+  async function onStudio(page: Page, relay: unknown) {
+    await installFakeCore(page, { open: [NOTES] });
+    await page.addInitScript((read) => localStorage.setItem("fake.relay", JSON.stringify(read)), relay);
+    await page.goto("/");
+    await expect(page.getByTestId("project-host")).toHaveText("studio");
+    await page.getByTestId("new-session").click();
+    await startNew(page);
+    await expect(page.getByTestId("session-row")).toHaveCount(1);
+  }
+
+  const setRelay = (page: Page, read: unknown) =>
+    page.evaluate((r) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(r), read);
+
+  test("says it is asleep under the project at once, with Try now", async ({ page }) => {
+    await onStudio(page, studio({ state: "asleep", choosable: false, lastSeen: NOW - 60 }));
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    const line = page.getByTestId("reach-line");
+    await expect(line).toBeVisible();
+    await expect(line).toContainText("studio is asleep. Its sessions wait there and come back when it wakes.");
+    await expect(page.getByTestId("reach-status")).toHaveText(/^Last seen /);
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Asleep");
+    // It sits right under its project's row.
+    const head = await page.locator(`[data-row="project:${NOTES}"]`).boundingBox();
+    const under = await line.boundingBox();
+    expect(under!.y).toBeGreaterThanOrEqual(head!.y + head!.height - 1);
+    expect(under!.y).toBeLessThan(head!.y + head!.height + 12);
+
+    await page.getByTestId("reach-action").click();
+    expect(await remoteCalls(page)).toContain(`retry ${STUDIO}`);
+
+    // Once it wakes and the relay lists it there, it is tried as any is.
+    await setRelay(page, studio({}));
+    await tellRemote(page, { host: STUDIO, state: "connected", resumed: true, ended: [] });
+    await expect(line).toHaveCount(0);
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveCount(0);
+  });
+
+  test("says offline, and not open, each in its own words", async ({ page }) => {
+    await onStudio(page, studio({ state: "offline", choosable: false, lastSeen: NOW - 3 * 86400 }));
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    await expect(page.getByTestId("reach-line")).toContainText("studio is offline.");
+    await expect(page.getByTestId("reach-status")).toHaveText("Last seen 3 days ago");
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Offline");
+
+    await setRelay(page, studio({ state: "closed", choosable: false }));
+    await expect(page.getByTestId("reach-line")).toContainText("studio doesn't let other machines open it.");
+    await expect(page.getByTestId("reach-status")).toHaveCount(0);
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Not open");
+  });
+
+  test("with the relay off, points at Settings › Remote machines", async ({ page }) => {
+    await onStudio(page, studio({}));
+    await setRelay(page, { relay: { state: "off" }, machines: [] });
+    await tellRemote(page, dropped(STUDIO, { trying: false }));
+    await expect(page.getByTestId("reach-line")).toContainText("Opening machines through your Chord account is off");
+    await expect(page.getByTestId("session-row").getByTestId("session-off")).toHaveText("Relay off");
+    await page.getByTestId("reach-action").click();
+    await expect(page.getByTestId("settings")).toBeVisible();
+    expect(await remoteCalls(page)).not.toContain(`retry ${STUDIO}`);
   });
 });

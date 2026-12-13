@@ -30,7 +30,7 @@ use chord_core::remote_path::relay_host;
 use chord_core::served::Served;
 use chord_core::Core;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Where the relay stands or which machines are there changed: the window
 /// asks for the list again.
@@ -118,6 +118,7 @@ impl Relay {
                     let attached = client.attached();
                     lock(&keep_awake).attached(!attached.is_empty());
                     note_since(&mut lock(&since), &attached, unix_now());
+                    try_back(&app, client);
                 }
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
                 let _ = app.emit(HOSTING_CHANGED, Value::Null);
@@ -349,6 +350,20 @@ impl Relay {
         Ok(result.clone())
     }
 
+    /// The machine `machine` said it is going to sleep: it is listed asleep
+    /// until it is there again.
+    pub fn slept(&self, app: &AppHandle, machine: &str) {
+        let Some(client) = self.client.get() else {
+            return;
+        };
+        let Some(device) = client.machines().device(machine) else {
+            return;
+        };
+        if client.slept(&device) {
+            let _ = app.emit(RELAY_CHANGED, Value::Null);
+        }
+    }
+
     /// Says the machine woke, so a client that is running connects again.
     pub fn woke(&self) {
         if let Some(client) = self.client.get() {
@@ -398,6 +413,23 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// Each machine the relay heard again after it was asleep, gone or never
+/// heard: a lost connection to it is tried now rather than after its wait.
+fn try_back(app: &AppHandle, client: &RelayClient) {
+    let back = client.take_back();
+    if back.is_empty() {
+        return;
+    }
+    let Some(remotes) = app.try_state::<Arc<crate::remote::Remotes>>() else {
+        return;
+    };
+    for device in back {
+        if let Some(machine) = client.machines().machine(&device) {
+            remotes.there_again(&relay_host(&machine));
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
