@@ -91,7 +91,9 @@ import { sessions, type Session } from "$lib/sessions.svelte";
 import { create, reset as resetShells, started, terminals } from "$lib/terminals.svelte";
 import { workspace } from "$lib/workspace.svelte";
 import { heardDaemon, machines, resetMachines } from "$lib/machines.svelte";
-import type { RemoteDaemon } from "$lib/core";
+import type { RelayMachine, RemoteDaemon } from "$lib/core";
+import { relay, resetRelay } from "$lib/relay.svelte";
+import { settings } from "$lib/settings.svelte";
 
 const HOST = "ada@box";
 const PROJECT = `ssh://${HOST}/home/ada/api`;
@@ -137,6 +139,8 @@ beforeEach(() => {
   now = 1_000_000;
   resetReconnect(() => now);
   resetMachines();
+  resetRelay();
+  settings.open = settings.machines = settings.chordAccount = false;
   resetShells();
   sessions.all = [];
   sessions.active = null;
@@ -202,6 +206,134 @@ describe("a machine whose connection went away", () => {
     await tryNow(HOST);
     await disconnect(HOST);
     expect(calls).toEqual([`retry ${HOST}`, `disconnect ${HOST}`]);
+  });
+});
+
+describe("one of the account's machines out of reach", () => {
+  const STUDIO = "chord://m-studio";
+  const ON_STUDIO = `${STUDIO}/home/ada/notes`;
+  const at = (hour: number, minute: number) => new Date(2026, 11, 13, hour, minute).getTime();
+
+  function listed(over: Partial<RelayMachine>) {
+    relay.standing = { state: "connected" };
+    relay.names["m-studio"] = "studio";
+    relay.machines = [
+      {
+        device: "d-studio",
+        machine: "m-studio",
+        name: "studio",
+        platform: "macos",
+        state: "online",
+        choosable: true,
+        chordVersion: "1.0.0",
+        lastSeen: at(14, 2) / 1000,
+        ...over,
+      },
+    ];
+  }
+
+  function droppedStudio(extra: Record<string, unknown> = {}) {
+    heardState({
+      host: STUDIO,
+      state: "reconnecting",
+      kept: true,
+      tries: 0,
+      trying: false,
+      nextIn: null,
+      offline: false,
+      ...extra,
+    } as Parameters<typeof heardState>[0]);
+  }
+
+  beforeEach(() => {
+    now = at(14, 40);
+    resetReconnect(() => now);
+  });
+
+  it("says it is asleep from the first try, with when it was last seen and Try now", () => {
+    listed({ state: "asleep", choosable: false });
+    droppedStudio();
+    expect(reachOf(ON_STUDIO)).toMatchObject({
+      text: "studio is asleep. Its sessions wait there and come back when it wakes.",
+      action: "try",
+      turning: false,
+      resting: false,
+    });
+    const clock = new Date(at(14, 2)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    expect(reachOf(ON_STUDIO)?.status).toBe(`Last seen ${clock}`);
+    expect(offWord("reconnecting", ON_STUDIO)).toBe("Asleep");
+    expect(offTurns("reconnecting", ON_STUDIO)).toBe(false);
+    expect(composerOff(ON_STUDIO)).toBe("studio is asleep. You can write once it wakes.");
+    expect(terminalOff(`${STUDIO}#pty-2`)).toBe("studio is asleep. Typing is off until it wakes.");
+  });
+
+  it("says a try is running in place of when it was seen", () => {
+    listed({ state: "asleep", choosable: false });
+    droppedStudio({ tries: 1, trying: true });
+    expect(reachOf(ON_STUDIO)).toMatchObject({ status: "Trying now", turning: true, resting: true });
+  });
+
+  it("says offline apart from asleep, and how long ago where it was not today", () => {
+    listed({ state: "offline", choosable: false, lastSeen: (at(14, 40) - 3 * 86_400_000) / 1000 });
+    droppedStudio();
+    expect(reachOf(ON_STUDIO)).toMatchObject({
+      text: "studio is offline. Once it is on and Chord runs there, its sessions come back here.",
+      status: "Last seen 3 days ago",
+    });
+    expect(offWord("reconnecting", ON_STUDIO)).toBe("Offline");
+    expect(composerOff(ON_STUDIO)).toBe("studio is offline. You can write once it is back.");
+  });
+
+  it("says how to let a machine be opened that does not", () => {
+    listed({ state: "closed", choosable: false });
+    droppedStudio();
+    expect(reachOf(ON_STUDIO)).toMatchObject({
+      text: "studio doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.",
+      status: null,
+      action: "try",
+    });
+    expect(offWord("reconnecting", ON_STUDIO)).toBe("Not open");
+  });
+
+  it("points at the settings where the relay is off or this app is signed out", async () => {
+    const { actOnReach, REACH_ACTION } = await import("$lib/reconnect.svelte");
+    listed({});
+    relay.standing = { state: "off" };
+    droppedStudio({ trying: true });
+    const off = reachOf(ON_STUDIO)!;
+    expect(off).toMatchObject({
+      text: "Opening machines through your Chord account is off for now, so studio can't be reached. Its sessions keep running there.",
+      action: "machines",
+      status: null,
+      resting: false,
+    });
+    expect(REACH_ACTION[off.action]).toBe("Settings");
+    expect(offWord("reconnecting", ON_STUDIO)).toBe("Relay off");
+    actOnReach(off);
+    expect(settings).toMatchObject({ open: true, machines: true });
+
+    relay.standing = { state: "signed_out" };
+    const out = reachOf(ON_STUDIO)!;
+    expect(out.action).toBe("account");
+    actOnReach(out);
+    expect(settings.chordAccount).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("is tried as any machine is while the relay lists it there", () => {
+    listed({});
+    droppedStudio();
+    expect(reachOf(ON_STUDIO)).toBeNull();
+    expect(offWord("reconnecting", ON_STUDIO)).toBe("Reconnecting");
+    droppedStudio({ tries: 1, nextIn: 5_000 });
+    expect(reachOf(ON_STUDIO)?.text).toBe("Can't reach studio. Its sessions keep running there.");
+  });
+
+  it("offers Connect once let go of, whatever the relay says", () => {
+    listed({ state: "asleep", choosable: false });
+    heardState({ host: STUDIO, state: "disconnected" });
+    expect(reachOf(ON_STUDIO)?.action).toBe("connect");
+    expect(offWord("disconnected", ON_STUDIO)).toBe("Disconnected");
   });
 });
 
