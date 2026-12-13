@@ -147,7 +147,9 @@ connected for ten minutes, the daemon exits.
 ### Stopping it
 
 `chord-remote stop`, run on the machine, stops the daemon and every session
-and terminal it runs. `chord-remote status` says whether it runs, and
+and terminal it runs. On a machine signed in to the account, the service
+then starts the daemon again with nothing running; `chord-remote sign-out`
+is what stops it for good. `chord-remote status` says whether it runs, and
 when it does, its version and protocol range, how many clients are
 connected, how many sessions and terminals it runs, and its idle limit.
 From the desktop, Stop sessions in the menu of any project on the machine
@@ -527,8 +529,8 @@ install script put the build, since `chord-remote update` updates it.
 and which devices have sessions open, then the daemon's own status.
 `chord-remote update` replaces the binary with the latest release, or the
 one `--version` names, after checking its digest, and restarts the service,
-asking first when sessions run. `chord-remote sign-out` removes the service,
-which stops the daemon and its sessions, and signs the machine out.
+asking first when sessions run. `chord-remote sign-out` stops the daemon and
+its sessions, removes the service and signs the machine out.
 
 ## What is not there yet
 
