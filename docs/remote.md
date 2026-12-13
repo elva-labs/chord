@@ -491,7 +491,9 @@ side by side, and the desktop does not use the relay yet.
 `chord-remote sign-in` signs the machine in with a device code: it prints
 a page to open in a browser on any computer and a code to enter there,
 waits for the sign-in, and asks its user to confirm the login it signed in
-as. It then takes the account key by pairing, printing a code to type in
+as. When they do not, or the account has no keys yet, it signs out again,
+installs nothing and exits with an error. A machine that is signed in
+already is refused, to be signed out first. It then takes the account key by pairing, printing a code to type in
 Chord on a computer signed in to the account, or, with `--key`, by having
 the account key typed, registers itself as a device of the
 account under the machine's host name, and keeps a machine id of its own
@@ -513,7 +515,10 @@ under the account signing key the machine trusts and no removal the
 machine verified names it. The machine reads the account's signed removals
 itself, verifying each statement's chain and signatures, keeps what it
 verified in `~/.chord/remote/removals.json`, and refuses a removed device
-whatever the device list says, closing its sessions at once.
+whatever the device list says, closing its sessions at once. When another
+device says it holds a removal the server does not give this machine, or a
+different one at the same place in the log, the machine accepts no session
+until the log it reads holds what that device holds.
 
 `hello`'s answer says `machine`, the machine id, and `account`, the account
 it hosts for, and `about` says `relay` for how the daemon was installed where the

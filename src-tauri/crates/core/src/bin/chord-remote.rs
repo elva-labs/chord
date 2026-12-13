@@ -300,8 +300,11 @@ fn sign_in(args: impl Iterator<Item = String>) {
         }
     }
     let home = home_or_exit();
-    if let Err(error) = chord_core::remote_signin::run_sign_in(&home, key) {
-        fail(error);
+    match chord_core::remote_signin::run_sign_in(&home, key) {
+        Ok(true) => {}
+        // Signed out again, having said why: no service to install.
+        Ok(false) => std::process::exit(1),
+        Err(error) => fail(error),
     }
     if let Err(error) = chord_core::relay_host::machine_id(&home) {
         fail(format!("could not keep this machine's id: {error}"));

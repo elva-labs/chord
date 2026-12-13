@@ -377,3 +377,26 @@ fn errors_read_as_sentences() {
     );
     assert_eq!(Error::from(signin::Error::Cancelled), Error::Cancelled);
 }
+
+#[test]
+fn a_machine_signed_in_already_is_not_signed_in_again() {
+    let w = world(true);
+    let terminal = Scripted::answering(&[true]);
+    terminal
+        .secrets
+        .lock()
+        .unwrap()
+        .push_back(w.key.to_text().to_string());
+    assert!(matches!(
+        w.sign_in(&terminal, Options { key: true }),
+        Ok(Outcome::Registered { .. })
+    ));
+
+    let again = Scripted::answering(&[false]);
+    assert_eq!(
+        w.sign_in(&again, Options::default()),
+        Err(Error::SignedInAlready)
+    );
+    assert!(again.asked.lock().unwrap().is_empty(), "nothing was asked");
+    w.assert_registered();
+}

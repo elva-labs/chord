@@ -111,6 +111,9 @@ pub enum Error {
     Terminal(String),
     /// The sign-in was cancelled.
     Cancelled,
+    /// The machine is signed in already, so a sign-in that the person then
+    /// declined would sign it out of that account too.
+    SignedInAlready,
 }
 
 impl fmt::Display for Error {
@@ -140,6 +143,11 @@ impl fmt::Display for Error {
             Error::WrongKey => "That is not the account key. Sign in again to retry.".into(),
             Error::Terminal(why) => format!("The terminal could not be read: {why}."),
             Error::Cancelled => "The sign-in was cancelled.".into(),
+            Error::SignedInAlready => {
+                "This machine is signed in already. Run chord-remote sign-out first to sign it \
+                 in again."
+                    .into()
+            }
         };
         f.write_str(&text)
     }
@@ -211,6 +219,13 @@ pub fn sign_in(
     options: Options,
     name: &str,
 ) -> Result<Outcome, Error> {
+    if client
+        .store()
+        .load()?
+        .is_some_and(|record| record.tokens().is_some())
+    {
+        return Err(Error::SignedInAlready);
+    }
     let platform = account_keys::this_platform();
     let signed = client.sign_in_with_code(clock, cancel, |code| show_code(terminal, code))?;
     let login = signed.profile.login.clone();
@@ -427,8 +442,11 @@ pub fn host_name() -> String {
     }
 }
 
-/// `chord-remote sign-in`, with `--key` as `key`.
-pub fn run_sign_in(home: &Path, key: bool) -> Result<(), Error> {
+/// `chord-remote sign-in`, with `--key` as `key`: whether the machine
+/// ended signed in and registered. It did not when the person said the
+/// account was not theirs or the account has no keys yet, and was signed
+/// out again.
+pub fn run_sign_in(home: &Path, key: bool) -> Result<bool, Error> {
     let client = client(home)?;
     let mut terminal = StdTerminal;
     sign_in(
@@ -439,7 +457,7 @@ pub fn run_sign_in(home: &Path, key: bool) -> Result<(), Error> {
         Options { key },
         &host_name(),
     )
-    .map(drop)
+    .map(|outcome| matches!(outcome, Outcome::Registered { .. }))
 }
 
 /// `chord-remote sign-out`.
