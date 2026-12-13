@@ -110,9 +110,36 @@ fn a_statement_must_continue_the_head_it_is_read_after() {
     assert!(matches!(taken.refused, Some(Error::Chain(_))));
 
     // Kept from before, the log reads on past its head.
-    let mut kept = RemovalLog::from_parts(next(&first), [id(3)]);
+    let mut kept = RemovalLog::from_parts(vec![next(&first).hash], [id(3)]);
+    assert_eq!(kept.head(), next(&first));
     assert_eq!(kept.take(&account(), &[ask.public()], &[skipped]).added, 1);
     assert!(kept.removes(&id(4)));
+}
+
+#[test]
+fn a_log_holds_a_head_only_at_its_seq_with_the_same_hash() {
+    let ask = ask(1);
+    let one = machine(1, &ask);
+    let first = removal(&one, &id(3), &RemovalHead::EMPTY);
+    let second = removal(&one, &id(4), &next(&first));
+    let other = removal(&one, &id(5), &next(&first));
+
+    let mut log = RemovalLog::default();
+    assert!(log.holds(&RemovalHead::EMPTY));
+    assert!(!log.holds(&next(&first)));
+    log.take(
+        &account(),
+        &[ask.public()],
+        &[first.clone(), second.clone()],
+    );
+    assert!(log.holds(&RemovalHead::EMPTY));
+    assert!(log.holds(&next(&first)));
+    assert!(log.holds(&next(&second)));
+    // A fork: another statement at a seq this log reaches.
+    assert!(!log.holds(&next(&other)));
+    // A head beyond this log.
+    let third = removal(&one, &id(6), &next(&second));
+    assert!(!log.holds(&next(&third)));
 }
 
 #[test]

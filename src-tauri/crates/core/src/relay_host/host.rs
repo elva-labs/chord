@@ -92,9 +92,11 @@ pub enum Out {
     Lines { session: Id, lines: Vec<String> },
     /// The session ended: the hub's client for it leaves.
     Detach { session: Id },
-    /// A device said, in a `here` that verified, that it holds removals
-    /// past the ones this host holds: read the log again.
-    ReadRemovals(RemovalHead),
+    /// A device said, in a `here` that verified, that it holds a head of
+    /// the removal log this host does not: one beyond this host's, or one
+    /// whose hash is not that of this host's statement at its `seq`. Read
+    /// the log again, wanting that head.
+    ReadRemovals { from: Id, head: RemovalHead },
     /// The API nudged: read the device list and the removals again.
     ReadDevices,
 }
@@ -175,6 +177,13 @@ impl Host {
         self.flush(now)
     }
 
+    /// Accepts no session and closes those open, keeping the peers, as when
+    /// a head another device holds could not be checked against the log.
+    pub fn withhold(&mut self, now: Instant) -> Vec<Out> {
+        let peers = self.peers.clone();
+        self.set_peers(peers, true, now)
+    }
+
     /// Takes in new peers, and closes the sessions of every device that may
     /// no longer open this host.
     pub fn set_peers(&mut self, peers: Peers, withheld: bool, now: Instant) -> Vec<Out> {
@@ -212,6 +221,12 @@ impl Host {
             return Vec::new();
         };
         let mut out = Vec::new();
+        if let Topic::All { from, .. } | Topic::Device { from, .. } = topic {
+            // The broker delivers this host's own frames on `all` back to it.
+            if *from == self.me.device {
+                return out;
+            }
+        }
         match (topic, header.kind) {
             (Topic::Server { .. }, FrameKind::Feed) => out.push(Out::ReadDevices),
             (Topic::All { from, .. } | Topic::Device { from, .. }, FrameKind::Here) => {
@@ -339,7 +354,7 @@ impl Host {
     }
 
     /// A `here` from `from`: answered when it asks, and its removals head
-    /// compared with this host's.
+    /// checked against the log this host holds.
     fn here(&mut self, from: Id, connection: u64, body: &[u8], unix: u64) -> Vec<Out> {
         let Ok(certificate) = self.peers.allowed(&from) else {
             return Vec::new();
@@ -355,11 +370,11 @@ impl Host {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let held = self.peers.removals().head();
-        if here.removals.seq > held.seq
-            || (here.removals.seq == held.seq && here.removals.hash != held.hash)
-        {
-            out.push(Out::ReadRemovals(here.removals));
+        if !self.peers.removals().holds(&here.removals) {
+            out.push(Out::ReadRemovals {
+                from,
+                head: here.removals,
+            });
         }
         if here.flags & here_flags::ANSWER != 0 {
             let frame = self.here_frame(unix, false);

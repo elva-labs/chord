@@ -11,14 +11,17 @@ use sha2::{Digest, Sha256 as Sha256Hash};
 
 use super::device::{unsigned, verify_certificate, DeviceKeys};
 use super::hybrid::verify_hybrid;
-use super::wire::{Fixed, Id, RemovalHead, RemovalStatement, SigningPublicKey};
+use super::wire::{Fixed, Id, RemovalHead, RemovalStatement, Sha256, SigningPublicKey};
 use super::Error;
 
 /// The statements of an account's log this machine has verified, as the
-/// head they reach and the devices they removed.
+/// hash of each statement's signed bytes in order and the devices they
+/// removed. The hashes let another device's head be checked against the
+/// statement this machine holds at that `seq`, which is how a fork of the
+/// log shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemovalLog {
-    head: RemovalHead,
+    hashes: Vec<Sha256>,
     removed: BTreeSet<Id>,
 }
 
@@ -33,10 +36,11 @@ pub struct Taken {
 }
 
 impl RemovalLog {
-    /// A log kept from before: its head and the devices it removed.
-    pub fn from_parts(head: RemovalHead, removed: impl IntoIterator<Item = Id>) -> Self {
+    /// A log kept from before: the hash of each statement, from `seq` 1,
+    /// and the devices it removed.
+    pub fn from_parts(hashes: Vec<Sha256>, removed: impl IntoIterator<Item = Id>) -> Self {
         RemovalLog {
-            head,
+            hashes,
             removed: removed.into_iter().collect(),
         }
     }
@@ -44,7 +48,28 @@ impl RemovalLog {
     /// The head of what has been verified: its last `seq` and the SHA-256
     /// of that statement's signed bytes.
     pub fn head(&self) -> RemovalHead {
-        self.head
+        match self.hashes.last() {
+            Some(hash) => RemovalHead {
+                seq: u32::try_from(self.hashes.len()).unwrap_or(u32::MAX),
+                hash: *hash,
+            },
+            None => RemovalHead::EMPTY,
+        }
+    }
+
+    /// The hash of each verified statement, from `seq` 1.
+    pub fn hashes(&self) -> &[Sha256] {
+        &self.hashes
+    }
+
+    /// Whether this log holds `head`: it reaches that `seq`, and the
+    /// statement it holds there has that hash. A head beyond this log, or
+    /// one whose hash differs from this log's at its `seq`, is not held.
+    pub fn holds(&self, head: &RemovalHead) -> bool {
+        match head.seq.checked_sub(1) {
+            None => head.hash == RemovalHead::EMPTY.hash,
+            Some(index) => self.hashes.get(index as usize) == Some(&head.hash),
+        }
     }
 
     /// Whether a verified statement removed `device`.
@@ -77,7 +102,7 @@ impl RemovalLog {
                     refused: Some(refused),
                 };
             }
-            self.head = statement.head(statement_hash(account, statement));
+            self.hashes.push(statement_hash(account, statement));
             self.removed.insert(statement.removed);
         }
         Taken {
@@ -92,7 +117,7 @@ impl RemovalLog {
         aspks: &[SigningPublicKey],
         statement: &RemovalStatement,
     ) -> Result<(), Error> {
-        if !statement.follows(&self.head) {
+        if !statement.follows(&self.head()) {
             return Err(Error::Chain("a removal does not continue the log"));
         }
         if self.removed.contains(&statement.by) {

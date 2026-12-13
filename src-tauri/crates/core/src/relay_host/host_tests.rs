@@ -332,7 +332,10 @@ fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
         from: world.client.id,
     };
     let out = world.host.heard(&topic, &frame, world.t0, UNIX);
-    assert!(out.contains(&Out::ReadRemovals(ahead)));
+    assert!(out.contains(&Out::ReadRemovals {
+        from: world.client.id,
+        head: ahead
+    }));
     let sent = published(&out);
     assert_eq!(sent[0].0, Some(world.client.id));
     assert_eq!(sent[0].1.kind, FrameKind::Here);
@@ -386,4 +389,25 @@ fn only_plain_terminal_output_goes_as_bytes() {
         outgoing(r#"{"id":3,"ok":null}"#),
         Outgoing::Message(_)
     ));
+}
+
+#[test]
+fn the_hosts_own_here_delivered_back_is_dropped() {
+    let mut world = world();
+    let out = world
+        .host
+        .connected(1_800_000_000_000, UNIX, false, world.t0);
+    let (_, _, body) = &published(&out)[0];
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 1_800_000_000_000,
+    }
+    .frame(body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.host_machine.id,
+    };
+    assert!(world.host.heard(&topic, &frame, world.t0, UNIX).is_empty());
 }

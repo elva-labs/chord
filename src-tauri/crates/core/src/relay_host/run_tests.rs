@@ -356,3 +356,86 @@ fn stopping_the_runner_closes_its_sessions_and_leaves_its_will() {
     assert_eq!(header.kind, FrameKind::Gone);
     hosting.connection.disconnect();
 }
+
+/// A fake account that reads no relay, for reading peers alone.
+fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>) -> FakeAccount {
+    FakeAccount {
+        device: host.id,
+        keys: DeviceKeys::from_secrets(&host.keys.secrets()),
+        aspk: ask(1).public(),
+        port: 0,
+        devices,
+        removals,
+    }
+}
+
+#[test]
+fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
+    use crate::account_crypto::removals::{statement_hash, RemovalLog};
+    use std::collections::HashMap;
+
+    let ask = ask(1);
+    let (host, client, remover) = (
+        machine(0x40, &ask),
+        machine(0xc1, &ask),
+        machine(0x02, &ask),
+    );
+    let list = listed(&[&host, &client, &remover]);
+    let theirs = removal(&remover, &id(0x77));
+    let head = theirs.head(statement_hash(&account(), &theirs));
+    let fake = reading(&host, list.clone(), Vec::new());
+    let me = fake.identity().unwrap();
+
+    // The client holds a removal the server does not give: withheld, and
+    // still withheld on a later read that wants nothing new.
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let (_, withheld) = super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+    let (_, withheld) = super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+    assert_eq!(wanted.get(&client.id), Some(&head));
+
+    // The server gives another statement at that seq: a fork, still withheld.
+    let fork = removal(&remover, &id(0x78));
+    let forked = reading(&host, list.clone(), vec![fork]);
+    let (_, withheld) =
+        super::read_peers(&forked, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+
+    // The log reaches the head: no longer withheld, and the head is dropped.
+    let given = reading(&host, list.clone(), vec![theirs.clone()]);
+    let (peers, withheld) =
+        super::read_peers(&given, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(!withheld);
+    assert!(wanted.is_empty());
+    assert!(peers.removals().removes(&id(0x77)));
+
+    // A head said by a device that has since been removed does not count.
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let gone = reading(&host, list, vec![removal(&remover, &client.id)]);
+    let (_, withheld) = super::read_peers(&gone, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(!withheld);
+    assert!(wanted.is_empty());
+}
+
+#[test]
+fn kept_removals_are_read_again_under_another_account_signing_key() {
+    use crate::account_crypto::removals::RemovalLog;
+
+    let scratch = Scratch::new("relay-host-kept-removals");
+    let path = super::removals_path(scratch.path());
+    let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
+    super::save_removals(&path, &account(), &ask(1).public(), &log).unwrap();
+    assert_eq!(
+        super::load_removals(&path, &account(), &ask(1).public()),
+        log
+    );
+    assert_eq!(
+        super::load_removals(&path, &account(), &ask(2).public()),
+        RemovalLog::default()
+    );
+    assert_eq!(
+        super::load_removals(&path, &id(0x99), &ask(1).public()),
+        RemovalLog::default()
+    );
+}

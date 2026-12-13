@@ -21,6 +21,7 @@ mod bridge;
 pub mod host;
 mod run;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -29,7 +30,9 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 use crate::account_crypto::removals::RemovalLog;
-use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalHead, RemovalPage};
+use crate::account_crypto::wire::{
+    DeviceList, Id, RelayConfig, RemovalHead, RemovalPage, Sha256, SigningPublicKey,
+};
 
 pub use account::{machine_id, machine_path, ClientAccount};
 pub use host::{Host, Identity, Out, Peers};
@@ -109,13 +112,16 @@ pub fn start(
 }
 
 /// Reads the device list, and the removal log past what `log` holds, and
-/// says whether a removal is withheld: whether the log the server gives
-/// does not reach `wanted`, a head another device holds.
+/// says whether a removal is withheld. `wanted` holds the heads other
+/// devices said they hold, each by the device that said it; a head counts
+/// while its device may open this host and is dropped once the log holds
+/// it. A removal is withheld while any head is left: the log the server
+/// gives does not reach it, or forks from it.
 pub fn read_peers(
     account: &dyn HostAccount,
     me: &Identity,
     mut log: RemovalLog,
-    wanted: Option<RemovalHead>,
+    wanted: &mut HashMap<Id, RemovalHead>,
 ) -> Result<(Peers, bool), Unready> {
     let list = account.devices()?;
     loop {
@@ -125,43 +131,51 @@ pub fn read_peers(
             break;
         }
     }
-    let held = log.head();
-    let withheld = wanted.is_some_and(|wanted| {
-        held.seq < wanted.seq || (held.seq == wanted.seq && held.hash != wanted.hash)
-    });
     let aspk = me
         .aspks
         .first()
         .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
     let peers = Peers::new(&me.account, aspk, &list, log, account.removed_here());
+    wanted.retain(|from, head| peers.allowed(from).is_ok() && !peers.removals().holds(head));
+    let withheld = !wanted.is_empty();
     Ok((peers, withheld))
 }
 
 /// Where the host keeps the removals it verified, so that it reads only
-/// past them: the head and the devices removed, as JSON.
+/// past them: the account and the ASPK they were verified under, the hash
+/// of each statement and the devices removed, as JSON.
 pub fn removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("removals.json")
 }
 
-/// The removals kept at `path` for `account`, or none.
-pub fn load_removals(path: &Path, account: &Id) -> RemovalLog {
+/// The removals kept at `path` for `account` under `aspk`, or none. A log
+/// kept for another account or another ASPK, as after a reset, or one
+/// whose form this build does not read, is read again from the start.
+pub fn load_removals(path: &Path, account: &Id, aspk: &SigningPublicKey) -> RemovalLog {
     let read = || -> Option<RemovalLog> {
         let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        if value["account"] != json!(account) {
+        if value["account"] != json!(account) || value["aspk"] != json!(aspk) {
             return None;
         }
-        let head: RemovalHead = serde_json::from_value(value["head"].clone()).ok()?;
+        let hashes: Vec<Sha256> = serde_json::from_value(value["hashes"].clone()).ok()?;
         let removed: Vec<Id> = serde_json::from_value(value["removed"].clone()).ok()?;
-        Some(RemovalLog::from_parts(head, removed))
+        Some(RemovalLog::from_parts(hashes, removed))
     };
     read().unwrap_or_default()
 }
 
-/// Keeps `log` for `account` at `path`, replacing what was there whole.
-pub fn save_removals(path: &Path, account: &Id, log: &RemovalLog) -> std::io::Result<()> {
+/// Keeps `log` for `account` under `aspk` at `path`, replacing what was
+/// there whole.
+pub fn save_removals(
+    path: &Path,
+    account: &Id,
+    aspk: &SigningPublicKey,
+    log: &RemovalLog,
+) -> std::io::Result<()> {
     let value = json!({
         "account": account,
-        "head": log.head(),
+        "aspk": aspk,
+        "hashes": log.hashes(),
         "removed": log.removed().collect::<Vec<_>>(),
     });
     if let Some(folder) = path.parent() {

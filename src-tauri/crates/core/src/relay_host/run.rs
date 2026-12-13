@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::removals::RemovalLog;
-use crate::account_crypto::wire::{CloseReason, Id, RelayConfig, RelayState, RemovalHead};
+use crate::account_crypto::wire::{
+    CloseReason, Id, RelayConfig, RelayState, RemovalHead, SigningPublicKey,
+};
 use crate::daemon::Served;
 use crate::hub::Closer;
 use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
@@ -137,6 +139,10 @@ struct Running {
     carrier: usize,
     peers_read: Instant,
     config: Option<RelayConfig>,
+    /// Heads of the removal log other devices said they hold and the log
+    /// this host read did not, by the device that said each. While any is
+    /// left the host accepts no session.
+    wanted: HashMap<Id, RemovalHead>,
 }
 
 impl Running {
@@ -154,6 +160,7 @@ impl Running {
             carrier: 0,
             peers_read: Instant::now(),
             config: None,
+            wanted: HashMap::new(),
         }
     }
 
@@ -233,12 +240,29 @@ impl Running {
         self.config = Some(config.clone());
         self.runner.status.set("connecting", None);
 
+        if self
+            .host
+            .as_ref()
+            .is_some_and(|host| host.identity().device != me.device)
+        {
+            // Signed in again as another device: nothing of the old one goes on.
+            if let Some(mut old) = self.host.take() {
+                let out = old.close_all(CloseReason::Removed, Instant::now());
+                self.apply(out);
+            }
+            self.wanted.clear();
+        }
+        let aspk = me
+            .aspks
+            .first()
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
         let log = match &self.host {
             Some(host) => host.removals().clone(),
-            None => super::load_removals(&self.runner.removals, &me.account),
+            None => super::load_removals(&self.runner.removals, &me.account, &aspk),
         };
-        let (peers, withheld) = read_peers(&*account, &me, log, None)?;
-        self.keep_removals(&me.account, peers.removals());
+        let (peers, withheld) = read_peers(&*account, &me, log, &mut self.wanted)?;
+        self.keep_removals(&me.account, &aspk, peers.removals());
         self.peers_read = Instant::now();
 
         let mut token = account.token(None)?;
@@ -460,17 +484,22 @@ impl Running {
         }
     }
 
-    /// Reads the device list and the removals again, wanting `wanted` when
-    /// a device said it holds that head.
-    fn reread(&mut self, wanted: Option<RemovalHead>) {
+    /// Reads the device list and the removals again, wanting `wanted` too
+    /// when a device said it holds that head.
+    fn reread(&mut self, wanted: Option<(Id, RemovalHead)>) {
         self.peers_read = Instant::now();
+        if let Some((from, head)) = wanted {
+            self.wanted.insert(from, head);
+        }
         let Some(host) = &self.host else { return };
         let me = host.identity();
         let log: RemovalLog = host.removals().clone();
-        match read_peers(&*self.runner.account, me, log, wanted) {
+        match read_peers(&*self.runner.account, me, log, &mut self.wanted) {
             Ok((peers, withheld)) => {
                 let account = me.account;
-                self.keep_removals(&account, peers.removals());
+                if let Some(aspk) = me.aspks.first().cloned() {
+                    self.keep_removals(&account, &aspk, peers.removals());
+                }
                 if withheld {
                     eprintln!("the server withholds a removal another device holds: no session is accepted until it gives it");
                     self.runner.status.set(
@@ -487,12 +516,19 @@ impl Running {
                     .close_all(CloseReason::Removed, Instant::now());
                 self.apply(out);
             }
-            Err(Unready::Failed(why)) => eprintln!("reading the account's devices: {why}"),
+            Err(Unready::Failed(why)) => {
+                eprintln!("reading the account's devices: {why}");
+                if !self.wanted.is_empty() {
+                    // A head another device holds is not checked yet.
+                    let out = self.host_mut().withhold(Instant::now());
+                    self.apply(out);
+                }
+            }
         }
     }
 
-    fn keep_removals(&self, account: &Id, log: &RemovalLog) {
-        if let Err(error) = save_removals(&self.runner.removals, account, log) {
+    fn keep_removals(&self, account: &Id, aspk: &SigningPublicKey, log: &RemovalLog) {
+        if let Err(error) = save_removals(&self.runner.removals, account, aspk, log) {
             eprintln!("keeping the removals: {error}");
         }
     }
@@ -532,7 +568,7 @@ impl Running {
                     self.fresh.remove(&session);
                     attached_changed = true;
                 }
-                Out::ReadRemovals(head) => self.reread(Some(head)),
+                Out::ReadRemovals { from, head } => self.reread(Some((from, head))),
                 Out::ReadDevices => {
                     if self.peers_read.elapsed() >= NUDGE_GAP {
                         self.reread(None);
