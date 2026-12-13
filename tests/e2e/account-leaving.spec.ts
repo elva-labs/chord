@@ -190,6 +190,15 @@ test.describe("delete account", () => {
     await call(page, "__setAccountLeaving", { delete: { outcome: "deleted", cleared: true }, deleteWaits: true });
     await dialog.getByTestId("account-delete-confirm").click();
     await expect(dialog.getByTestId("account-delete-waiting")).toBeVisible();
+    // The keyboard stays in the dialog, on nothing the wait disabled.
+    await expect
+      .poll(() =>
+        dialog.evaluate((box) => {
+          const held = document.activeElement;
+          return held !== null && box.contains(held) && !held.matches(":disabled");
+        }),
+      )
+      .toBe(true);
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     // The settings stay open under it.
