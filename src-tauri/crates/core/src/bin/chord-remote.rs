@@ -106,7 +106,23 @@ fn front(hello: &str, stdin: std::io::StdinLock<'static>) {
     // Stdin's buffer is the process's own, so the pipe's own lock on it
     // reads on from where this one stopped.
     drop(stdin);
-    match chord_core::daemon::front(&exe, &home, hello) {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let service = || {
+        with_service(&home, |setup| {
+            if !setup.is_installed() {
+                return Ok(false);
+            }
+            let runner = chord_core::remote_service::System;
+            setup
+                .start(&runner)
+                .map(|()| true)
+                .map_err(|e| e.to_string())
+        })
+        .and_then(|started| started)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let service = || Ok(false);
+    match chord_core::daemon::front(&exe, &home, hello, &service) {
         Ok((stream, heard)) => chord_core::daemon::pipe(stream, &heard),
         Err(error) => {
             eprintln!("{error}");
@@ -499,7 +515,8 @@ fn update(args: impl Iterator<Item = String>) {
 }
 
 /// `daemon [--service]`: the daemon, run by the service with `--service`,
-/// hosting over the relay while the machine is signed in.
+/// hosting over the relay while the machine is signed in. One an ssh login
+/// started hosts when the service's daemon, waiting for its lock, asks.
 #[cfg(unix)]
 fn daemon(args: impl Iterator<Item = String>) -> i32 {
     let mut service = false;
@@ -518,9 +535,8 @@ fn daemon(args: impl Iterator<Item = String>) -> i32 {
         migrate(&registry, false);
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let host: Option<chord_core::daemon::StartHost> = chord_core::api::home_directory()
-        .filter(|_| service)
-        .map(|home| -> chord_core::daemon::StartHost {
+    let host: Option<chord_core::daemon::StartHost> =
+        chord_core::api::home_directory().map(|home| -> chord_core::daemon::StartHost {
             Box::new(move |served| {
                 let restart = {
                     let served = std::sync::Arc::clone(served);
