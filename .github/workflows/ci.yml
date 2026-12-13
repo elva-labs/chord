@@ -389,6 +389,28 @@ jobs:
             'npx vitest run' \
             'for run in $(seq 20); do echo "Run $run of 20"; npx vitest run $FILES || exit 1; done'
 
+  # The account-contract crate is its own workspace, so the steps above never
+  # build it. It runs when the Rust area does, which covers the crate and the
+  # wire dependency's pin. Its tests need DynamoDB Local and are ignored, so
+  # this builds them all, which catches a broken include or a wire change the
+  # crate no longer compiles against, and runs the ones that need nothing.
+  account-contract:
+    name: Account contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: gate
+    if: needs.gate.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri/crates/account-contract
+      - run: cargo test --no-run
+        working-directory: src-tauri/crates/account-contract
+      - run: cargo test
+        working-directory: src-tauri/crates/account-contract
+
   # The remote daemon as the release builds it for Linux: against musl,
   # where the core leaves out what needs the operating system's keychain,
   # and whose C library lacks some calls glibc has. Built
@@ -519,7 +541,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, account-contract, daemon, driver, driver-windows]
     if: always()
     steps:
       - env:

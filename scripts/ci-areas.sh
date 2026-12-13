@@ -41,7 +41,7 @@ inert() {
 rust_reads() {
   case "$1" in
     known-plugins.toml | tests/fixtures/* | src/lib/agents.svelte.ts) return 0 ;;
-    docs/design/tombstones.md | docs/grok.md | docs/manifests.md) return 0 ;;
+    docs/grok.md | docs/manifests.md) return 0 ;;
   esac
   return 1
 }
