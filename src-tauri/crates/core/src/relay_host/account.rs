@@ -89,10 +89,15 @@ impl HostAccount for ClientAccount {
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
         match account_keys::ask(&api, self.client.store(), &account) {
             Ok(Keys::Held | Keys::Made) => Ok(()),
-            Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => Err(Unready::Failed(
-                "the account was reset on another machine; sign this machine out and in again"
-                    .into(),
-            )),
+            // Keys this machine cannot follow: the account was reset, and
+            // nothing it trusted stands. It reads as signed out until it
+            // signs out and in again.
+            Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => {
+                eprintln!(
+                    "the account was reset on another machine: sign this machine out and in again"
+                );
+                Err(Unready::SignedOut)
+            }
             Err(account_keys::Error::Api(error)) => Err(api_unready(error)),
             Err(error) => Err(Unready::Failed(error.to_string())),
         }

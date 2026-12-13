@@ -28,7 +28,9 @@ use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Endi
 
 use super::bridge::{Lines, Writer};
 use super::host::{Host, Out};
-use super::{carried, read_peers, save_removals, HostAccount, Identity, Status, Token, Unready};
+use super::{
+    carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
+};
 
 /// How long the host waits before it reads the account again when the
 /// relay is off for it or the machine is not signed in.
@@ -207,7 +209,13 @@ impl Running {
     /// connects.
     fn bring_up(&mut self) -> Result<(), Unready> {
         let account = Arc::clone(&self.runner.account);
-        let (mut me, before) = follow(&*account)?;
+        match account.follow_keys() {
+            // Read again at the next bring-up; the keys held stand meanwhile.
+            Err(Unready::Failed(why)) => eprintln!("reading the account's keys: {why}"),
+            Err(error) => return Err(error),
+            Ok(()) => {}
+        }
+        let mut me = account.identity()?;
         let config = match self.config.clone() {
             Some(config) => config,
             None => account.relay()?,
@@ -258,18 +266,25 @@ impl Running {
             .cloned()
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
         let held = match &self.host {
-            Some(host) => Some((host.removals().clone(), host.identity().aspks.clone())),
+            Some(host) => Some(KeptRemovals {
+                log: host.removals().clone(),
+                device: host.identity().device,
+                aspks: host.identity().aspks.clone(),
+            }),
             None => super::load_removals(&self.runner.removals, &me.account),
         };
         let (log, aspks) = held
-            .and_then(|(log, held)| Some((log, carried(&held, before.as_ref(), &aspk)?)))
+            .and_then(|held| {
+                let aspks = carried((&held.device, &held.aspks), &me.device, &aspk)?;
+                Some((held.log, aspks))
+            })
             .unwrap_or_else(|| (RemovalLog::default(), vec![aspk]));
         me.aspks = aspks;
         if let Some(host) = &mut self.host {
             host.set_aspks(me.aspks.clone());
         }
         let (peers, withheld) = read_peers(&*account, &me, log, &mut self.wanted)?;
-        self.keep_removals(&me.account, &me.aspks, peers.removals());
+        self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
 
         let mut token = account.token(None)?;
@@ -501,27 +516,7 @@ impl Running {
         if self.host.is_none() {
             return;
         }
-        let followed = follow(&*self.runner.account).and_then(|(now, before)| {
-            let host = self.host_mut();
-            if now.device != host.identity().device {
-                // Signed in again as another device: the next bring-up
-                // starts afresh.
-                return Err(Unready::SignedOut);
-            }
-            let latest = now.aspks.first().ok_or_else(|| {
-                Unready::Failed("no account signing key is trusted".into())
-            })?;
-            match carried(&host.identity().aspks, before.as_ref(), latest) {
-                Some(aspks) => {
-                    host.set_aspks(aspks);
-                    Ok(())
-                }
-                None => {
-                    eprintln!("the account signing key changed without a chain from the one trusted: no session goes on");
-                    Err(Unready::SignedOut)
-                }
-            }
-        });
+        let followed = self.follow_keys();
         let Some(host) = &self.host else { return };
         let me = host.identity();
         let log: RemovalLog = host.removals().clone();
@@ -529,9 +524,8 @@ impl Running {
             followed.and_then(|()| read_peers(&*self.runner.account, me, log, &mut self.wanted));
         match read {
             Ok((peers, withheld)) => {
-                let account = me.account;
-                let aspks = me.aspks.clone();
-                self.keep_removals(&account, &aspks, peers.removals());
+                let (account, device, aspks) = (me.account, me.device, me.aspks.clone());
+                self.keep_removals(&account, &device, &aspks, peers.removals());
                 if withheld {
                     eprintln!("the server withholds a removal another device holds: no session is accepted until it gives it");
                     self.runner.status.set(
@@ -559,8 +553,46 @@ impl Running {
         }
     }
 
-    fn keep_removals(&self, account: &Id, aspks: &[SigningPublicKey], log: &RemovalLog) {
-        if let Err(error) = save_removals(&self.runner.removals, account, aspks, log) {
+    /// Takes up a new account key the account may hold, and has the host
+    /// trust its ASPK, keeping those before it for the removals verified
+    /// under them. A machine that is no longer the device the host runs
+    /// as, or whose account was reset, is [`Unready::SignedOut`]. A key
+    /// that could not be read leaves the host as it is.
+    fn follow_keys(&mut self) -> Result<(), Unready> {
+        let account = Arc::clone(&self.runner.account);
+        if let Err(error) = account.follow_keys() {
+            if let Unready::Failed(why) = &error {
+                eprintln!("reading the account's keys: {why}");
+                return Ok(());
+            }
+            return Err(error);
+        }
+        let now = account.identity()?;
+        let host = self.host_mut();
+        let latest = now
+            .aspks
+            .first()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let held = (&host.identity().device, host.identity().aspks.as_slice());
+        match carried(held, &now.device, latest) {
+            Some(aspks) => {
+                host.set_aspks(aspks);
+                Ok(())
+            }
+            // Signed in again as another device: the next bring-up starts
+            // afresh.
+            None => Err(Unready::SignedOut),
+        }
+    }
+
+    fn keep_removals(
+        &self,
+        account: &Id,
+        device: &Id,
+        aspks: &[SigningPublicKey],
+        log: &RemovalLog,
+    ) {
+        if let Err(error) = save_removals(&self.runner.removals, account, device, aspks, log) {
             eprintln!("keeping the removals: {error}");
         }
     }
@@ -649,19 +681,6 @@ impl Running {
 }
 
 /// Whether a session's first line is a hello asking for a restart.
-/// Takes up a new account key the account may hold, and reads who this
-/// machine is after it, with the ASPK it trusted before.
-pub(super) fn follow(
-    account: &dyn HostAccount,
-) -> Result<(Identity, Option<SigningPublicKey>), Unready> {
-    let before = account
-        .identity()
-        .ok()
-        .and_then(|me| me.aspks.first().cloned());
-    account.follow_keys()?;
-    Ok((account.identity()?, before))
-}
-
 fn asks_restart(line: &str) -> bool {
     serde_json::from_str::<Value>(line)
         .is_ok_and(|value| value["method"] == "hello" && value["params"]["restart"] == true)

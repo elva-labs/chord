@@ -431,32 +431,46 @@ fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
 }
 
 #[test]
-fn kept_removals_carry_across_a_chain_of_rotations_and_not_across_a_reset() {
+fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     use crate::account_crypto::removals::RemovalLog;
 
     let (one, two, three) = (ask(1).public(), ask(2).public(), ask(3).public());
     let scratch = Scratch::new("relay-host-kept-removals");
     let path = super::removals_path(scratch.path());
     let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
-    super::save_removals(&path, &account(), &[two.clone(), one.clone()], &log).unwrap();
+    let device = id(0x40);
+    super::save_removals(
+        &path,
+        &account(),
+        &device,
+        &[two.clone(), one.clone()],
+        &log,
+    )
+    .unwrap();
     assert_eq!(
         super::load_removals(&path, &account()),
-        Some((log, vec![two.clone(), one.clone()]))
+        Some(super::KeptRemovals {
+            log,
+            device,
+            aspks: vec![two.clone(), one.clone()],
+        })
     );
     assert_eq!(super::load_removals(&path, &id(0x99)), None);
 
     let held = [two.clone(), one.clone()];
     // Verified under the ASPK trusted now.
-    assert_eq!(super::carried(&held, Some(&two), &two), Some(held.to_vec()));
-    // A chain led from the ASPK they were verified under to a new one.
     assert_eq!(
-        super::carried(&held, Some(&two), &three),
+        super::carried((&device, &held), &device, &two),
+        Some(held.to_vec())
+    );
+    // The same device took up a new key.
+    assert_eq!(
+        super::carried((&device, &held), &device, &three),
         Some(vec![three.clone(), two.clone(), one.clone()])
     );
-    // Another ASPK with no chain from theirs, as after a reset.
-    assert_eq!(super::carried(&held, Some(&one), &three), None);
-    assert_eq!(super::carried(&held, None, &three), None);
-    assert_eq!(super::carried(&[], Some(&two), &two), None);
+    // Another device, as after a new sign-in, reads them from the start.
+    assert_eq!(super::carried((&device, &held), &id(0x41), &two), None);
+    assert_eq!(super::carried((&device, &[]), &device, &two), None);
 }
 
 #[test]
@@ -480,20 +494,19 @@ fn after_a_rotation_the_host_takes_devices_certified_under_the_new_key() {
         ),
     };
     let list = listed(&[&recertified(&host), &recertified(&client)]);
-    let fake = reading(&host, list, Vec::new());
-    *fake.rotated.lock().unwrap() = Some(new.public());
 
-    let (me, before) = super::run::follow(&fake).unwrap();
-    assert_eq!(before, Some(old.public()));
+    // Before following the keys, the new certificates do not verify.
+    let fake = reading(&host, list, Vec::new());
+    let me = fake.identity().unwrap();
+    let (peers, _) =
+        super::read_peers(&fake, &me, RemovalLog::default(), &mut Default::default()).unwrap();
+    assert!(peers.allowed(&client.id).is_err());
+
+    *fake.rotated.lock().unwrap() = Some(new.public());
+    fake.follow_keys().unwrap();
+    let me = fake.identity().unwrap();
     assert_eq!(me.aspks, vec![new.public()]);
     let (peers, _) =
         super::read_peers(&fake, &me, RemovalLog::default(), &mut Default::default()).unwrap();
     assert!(peers.allowed(&client.id).is_ok());
-
-    // Before following, the same list holds no device the host may take.
-    let stale = reading(&host, listed(&[&recertified(&client)]), Vec::new());
-    let me = stale.identity().unwrap();
-    let (peers, _) =
-        super::read_peers(&stale, &me, RemovalLog::default(), &mut Default::default()).unwrap();
-    assert!(peers.allowed(&client.id).is_err());
 }
