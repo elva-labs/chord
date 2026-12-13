@@ -42,6 +42,10 @@ const SIGNED_OUT_WAIT: Duration = Duration::from_secs(60);
 /// How often the client reads the device list again while connected.
 const PEERS_EVERY: Duration = Duration::from_secs(5 * 60);
 
+/// The least time between reads of the account that a device's `here`
+/// prompts.
+const REREAD_SOONEST: Duration = Duration::from_secs(1);
+
 /// How long a connection may take to come up.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -521,8 +525,13 @@ impl Running {
         if before.as_ref() != Some(&heard) {
             (self.changed)();
         }
-        if !self.peers.removals().holds(&head) {
-            self.reread(Some((from, head)));
+        if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
+            if self.peers_read.elapsed() < REREAD_SOONEST {
+                // Read with the next look or the periodic read.
+                self.wanted.insert(from, head);
+            } else {
+                self.reread(Some((from, head)));
+            }
         }
     }
 
@@ -589,6 +598,19 @@ impl Running {
         };
         if pending.peer != from {
             self.opening.insert(session, pending);
+            return;
+        }
+        if self.withheld || self.peers.allowed(&from).is_err() {
+            let why = if self.withheld {
+                WITHHELD.to_string()
+            } else {
+                refusal(CloseReason::Removed)
+            };
+            let _ = pending.reply.send(Err(why));
+            if let Ok((mut opened, _)) = pending.opening.finish(&pending.dsk, body, now) {
+                let frame = opened.close(CloseReason::NotAllowed);
+                self.outbox.push_back((from, frame));
+            }
             return;
         }
         let (opened, _) = match pending.opening.finish(&pending.dsk, body, now) {
@@ -792,9 +814,10 @@ impl Running {
         }
     }
 
-    /// Ends every session while the server withholds a removal, since any
-    /// of their machines may be the one removed, and otherwise the sessions
-    /// of every device the account no longer lets this one open.
+    /// Ends every session and every open while the server withholds a
+    /// removal, since any of their machines may be the one removed, and
+    /// otherwise those of every device the account no longer lets this one
+    /// open.
     fn end_unallowed(&mut self) {
         let ending: Vec<(Id, CloseReason)> = self
             .sessions
@@ -810,6 +833,22 @@ impl Running {
                 }
             })
             .collect();
+        let pending: Vec<Id> = self
+            .opening
+            .iter()
+            .filter(|(_, pending)| self.withheld || self.peers.allowed(&pending.peer).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pending {
+            if let Some(pending) = self.opening.remove(&id) {
+                let why = if self.withheld {
+                    WITHHELD.to_string()
+                } else {
+                    refusal(CloseReason::Removed)
+                };
+                let _ = pending.reply.send(Err(why));
+            }
+        }
         for (id, reason) in ending {
             let why = if reason == CloseReason::Removed {
                 "the machine was removed from your account"
