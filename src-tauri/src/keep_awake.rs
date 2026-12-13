@@ -120,16 +120,17 @@ mod win {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, ChildStdin, Command, Stdio};
 
     use chord_core::desktop_host::PowerHold;
 
     /// A `systemd-inhibit` child holding an idle lock for as long as it
-    /// runs. Where there is no `systemd-inhibit`, nothing is
-    /// held.
+    /// runs. What it runs reads the app's end of a pipe, so the lock goes
+    /// with the app even where the app is killed. Where there is no
+    /// `systemd-inhibit`, nothing is held.
     #[derive(Default)]
     pub struct Inhibitor {
-        child: Option<Child>,
+        child: Option<(Child, ChildStdin)>,
     }
 
     impl PowerHold for Inhibitor {
@@ -143,18 +144,24 @@ mod linux {
                     "--who=Chord",
                     &format!("--why={}", super::WHY),
                     "--mode=block",
-                    "sleep",
-                    "infinity",
+                    "cat",
                 ])
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();
             match spawned {
-                Ok(child) => {
-                    self.child = Some(child);
-                    true
-                }
+                Ok(mut child) => match child.stdin.take() {
+                    Some(stdin) => {
+                        self.child = Some((child, stdin));
+                        true
+                    }
+                    None => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        false
+                    }
+                },
                 Err(error) => {
                     eprintln!("keep awake: systemd-inhibit: {error}");
                     false
@@ -163,7 +170,8 @@ mod linux {
         }
 
         fn release(&mut self) {
-            if let Some(mut child) = self.child.take() {
+            if let Some((mut child, stdin)) = self.child.take() {
+                drop(stdin);
                 let _ = child.kill();
                 let _ = child.wait();
             }
