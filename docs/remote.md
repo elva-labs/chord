@@ -322,7 +322,9 @@ in Settings say what to do:
   again: Homebrew's upgrade where its daemon said Homebrew installed it,
   the install line where it said anything else, and from a daemon too old
   to say, both, labelled. Pairing with such a machine shows the same under
-  Connect.
+  Connect. A machine reached through the account shows `chord-remote
+  update`, and Update there, which asks first since it stops what runs
+  there, then asks the machine to update itself and says how it went.
 - **Needs this app updated.** The machine runs a newer Chord than this app,
   so Chord here is the one to update.
 
@@ -569,6 +571,15 @@ kept after each update, so a beta build that updates to a stable release
 stays on the beta channel. `chord-remote sign-out` stops the daemon and
 its sessions, removes the service and signs the machine out.
 
+A desktop asks for the same with Update there: it opens a session to the
+machine and sends a `hello` with `update: true`. Whatever protocol either
+end speaks, the host answers it itself rather than handing it to its hub:
+it puts the latest build of its channel in place, answers `{ updated }`
+with that version, `{ current }` with its own where it already ran the
+latest, or why not, such as Homebrew keeping it, and once updated ends the
+daemon for its service to start the new build. A desktop opened through the
+account updates as the app does, and is not updated this way.
+
 ### Opening one from the desktop
 
 A desktop signed in to the account reads `GET /v1/relay` when the app
@@ -617,7 +628,9 @@ session other machines have open to it.
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window
 starts sends its bytes to the window and to the hub's history, so a machine
-that attaches later sees what came before. Each session another machine
+that attaches later sees what came before. A terminal another machine
+starts in a project open here shows in the window as one of its own, from
+what the hub's history holds of it, then as it comes. Each session another machine
 opens is one client of the hub, served as a daemon serves a connection,
 except that it cannot ask the app itself to stop, retire or restart, as
 `chord-remote` can ask a daemon. The desktop's own window carries out every conductor's call made
