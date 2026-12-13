@@ -1,0 +1,247 @@
+import { expect, test, type Page } from "@playwright/test";
+import { PROJECT, installFakeCore } from "./fake";
+
+/**
+ * Settings › Remote machines with the account's machines through the
+ * relay, this machine as a host at the tab's foot, and the chip in the
+ * status bar while another machine is attached. The fake core lists what
+ * a test puts in `fake.relay` and hosts as `fake.hosting` says.
+ */
+
+const NOW = Math.floor(Date.now() / 1000);
+const GARDEN = "chord://m-pi/home/ada/garden";
+
+const LISTED = {
+  relay: { state: "connected" },
+  machines: [
+    { device: "d-lab", machine: "m-lab", name: "lab", platform: "linux", state: "online", choosable: true, chordVersion: "1.0.0", lastSeen: NOW },
+    { device: "d-build", machine: "m-build", name: "buildbox", platform: "linux", state: "update", choosable: false, chordVersion: "0.9.0", lastSeen: NOW },
+    { device: "d-studio", machine: "m-studio", name: "studio", platform: "macos", state: "asleep", choosable: false, chordVersion: "1.0.0", lastSeen: NOW - 40 * 60 },
+    { device: "d-nuc", machine: "m-nuc", name: "nuc", platform: "linux", state: "offline", choosable: false, chordVersion: "1.0.0", lastSeen: NOW - 3 * 86400 },
+    { device: "d-mbp", machine: null, name: "MacBook Pro", platform: "macos", state: "closed", choosable: false, chordVersion: "1.0.0", lastSeen: NOW },
+  ],
+};
+
+const ATTACHED = { open: true, keepAwake: false, heldAwake: false, attached: [{ device: "d-studio", sessions: 1, since: NOW - 600 }] };
+
+async function boot(
+  page: Page,
+  o: { relay?: unknown; hosting?: unknown; open?: string[]; width?: number; signedIn?: boolean } = {},
+) {
+  if (o.width !== undefined) await page.setViewportSize({ width: o.width, height: 900 });
+  await installFakeCore(page, { open: o.open ?? [PROJECT] });
+  await page.addInitScript(
+    ([relay, hosting]) => {
+      if (relay !== null) localStorage.setItem("fake.relay", JSON.stringify(relay));
+      if (hosting !== null) localStorage.setItem("fake.hosting", JSON.stringify(hosting));
+    },
+    [o.relay ?? null, o.hosting ?? null] as const,
+  );
+  await page.goto("/");
+  await expect(page.getByTestId("status-bar")).toBeVisible();
+  if (o.signedIn !== false) {
+    await page.evaluate((now) => {
+      const w = window as unknown as Record<string, (value: unknown) => void>;
+      w.__setAccountOverview({ signedIn: true, login: "maja-lind", keys: "held", sync: { state: "running" } });
+      w.__setAccountMachines([
+        { id: "d-here", label: "MacBook Air", platform: "macos", version: "1.0.0", registered: 0, lastSeen: now, current: true },
+      ]);
+    }, NOW);
+  }
+}
+
+async function openTab(page: Page) {
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("settings-tab-machines").click();
+  await expect(page.getByTestId("settings-machines")).toBeVisible();
+}
+
+const row = (page: Page, device: string) => page.locator(`[data-testid="machine-row"][data-device="${device}"]`);
+
+function hostingCalls(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { __hostingCalls?: string[] }).__hostingCalls ?? []);
+}
+
+test.describe("the account's machines in Settings", () => {
+  test("lists each by name with where it stands, the ones it cannot open greyed", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    await expect(page.getByTestId("relay-head")).toContainText("Through your Chord account");
+    await expect(page.getByTestId("relay-head")).toContainText("Signed in as maja-lind");
+    await expect(page.getByTestId("relay-head-word")).toHaveText("On");
+
+    await expect(row(page, "d-lab").getByTestId("machine-line")).toHaveText("Online · through your account · Linux · Chord 1.0.0");
+    await expect(row(page, "d-lab").getByTestId("machine-state")).toHaveText("Up to date");
+
+    const build = row(page, "d-build");
+    await expect(build.getByTestId("machine-state")).toHaveText("Too old");
+    await expect(build.getByTestId("machine-inset")).toContainText("It runs Chord 0.9.0, too old for this app.");
+    await expect(build.getByTestId("update-command").first()).toHaveText("chord-remote update");
+
+    await expect(row(page, "d-studio").getByTestId("machine-line")).toHaveText(
+      "Asleep · through your account · Mac · last seen 40 min ago",
+    );
+    await expect(row(page, "d-studio").getByTestId("machine-state")).toHaveText("Asleep");
+    await expect(row(page, "d-nuc").getByTestId("machine-line")).toHaveText(
+      "Offline · through your account · Linux · last seen 3 days ago",
+    );
+    await expect(row(page, "d-nuc").getByTestId("machine-state")).toHaveText("Offline");
+
+    const closed = row(page, "d-mbp");
+    await expect(closed.getByTestId("machine-state")).toHaveText("Not open");
+    await expect(closed.getByTestId("machine-inset")).toContainText("Let your other machines open this one");
+    // Greyed beside one it can open.
+    const opacity = (n: string) =>
+      row(page, n).locator(".s-name").first().evaluate((el) => Number(getComputedStyle(el).opacity));
+    expect(await opacity("d-mbp")).toBeLessThan(0.7);
+    expect(await opacity("d-lab")).toBe(1);
+
+    await expect(page.getByTestId("machine-add")).toHaveText("Open a project on another machine…");
+  });
+
+  test("says a project here is on a machine the account no longer lists", async ({ page }) => {
+    await boot(page, { relay: LISTED, open: [PROJECT, GARDEN] });
+    await openTab(page);
+    const gone = page.locator(`[data-testid="machine-row"][data-host="chord://m-pi"]`);
+    await expect(gone.getByTestId("machine-state")).toHaveText("Signed out");
+    await expect(gone.getByTestId("machine-line")).toHaveText("No longer in your account · the project garden here is on it");
+    await expect(gone.getByTestId("machine-inset")).toContainText("chord-remote sign-in");
+  });
+
+  test("says why when the relay is not on for the account, and lists what arrives once it is", async ({ page }) => {
+    await boot(page, { relay: { relay: { state: "off" }, machines: [] } });
+    await openTab(page);
+    await expect(page.getByTestId("relay-head-word")).toHaveText("Off");
+    await expect(page.getByTestId("relay-head")).toContainText("not on for your account yet");
+    await expect(page.locator('[data-testid="machine-row"][data-device]')).toHaveCount(0);
+    await page.evaluate((read) => (window as unknown as { __setRelay: (r: unknown) => void }).__setRelay(read), LISTED);
+    await expect(page.locator('[data-testid="machine-row"][data-device]')).toHaveCount(5);
+    await expect(page.getByTestId("relay-head-word")).toHaveText("On");
+  });
+});
+
+test.describe("this machine at the tab's foot", () => {
+  test("asks in the row before letting other machines open it, then offers keeping it awake", async ({ page }) => {
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    const group = page.getByTestId("this-machine");
+    await expect(group).toContainText("This machine");
+    await expect(page.getByTestId("this-machine-name")).toHaveText("MacBook Air");
+    await expect(page.getByTestId("host-open-line")).toContainText("Off. Your other machines can't open this");
+    await expect(page.getByTestId("host-awake")).toHaveCount(0);
+    // At the foot, below the machines.
+    const machines = (await page.getByTestId("machine-add").boundingBox())!;
+    const foot = (await group.boundingBox())!;
+    expect(foot.y).toBeGreaterThan(machines.y + machines.height);
+
+    await page.getByTestId("host-open").click();
+    const ask = page.getByTestId("host-open-ask");
+    await expect(ask).toBeVisible();
+    await expect(ask).toContainText("run commands and read and change files");
+    // Nothing is changed until the ask is answered.
+    expect(await hostingCalls(page)).toEqual([]);
+    await page.getByTestId("host-open-cancel").click();
+    await expect(ask).toHaveCount(0);
+    await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
+
+    await page.getByTestId("host-open").click();
+    await page.getByTestId("host-open-confirm").click();
+    await expect(ask).toHaveCount(0);
+    await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "true");
+    await expect(page.getByTestId("host-open-line")).toContainText("On. Your other machines can start sessions here");
+    await expect(page.getByTestId("host-awake")).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("host-awake").click();
+    await expect(page.getByTestId("host-awake")).toHaveAttribute("aria-checked", "true");
+    expect(await hostingCalls(page)).toEqual(["open true", "keep awake true"]);
+
+    // Turning it off asks nothing.
+    await page.getByTestId("host-open").click();
+    await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
+    await expect(page.getByTestId("host-open-ask")).toHaveCount(0);
+    expect(await hostingCalls(page)).toEqual(["open true", "keep awake true", "open false"]);
+  });
+
+  test("is not offered signed out of the account", async ({ page }) => {
+    await boot(page, { signedIn: false });
+    await openTab(page);
+    await expect(page.getByTestId("this-machine")).toHaveCount(0);
+  });
+
+  test("lists the machines attached by name, each with Disconnect", async ({ page }) => {
+    await boot(page, { relay: LISTED, hosting: ATTACHED });
+    await openTab(page);
+    const attached = page.getByTestId("attached-row");
+    await expect(attached).toHaveCount(1);
+    await expect(attached).toContainText("studio");
+    await expect(attached.getByTestId("attached-line")).toContainText("Mac · 1 session");
+    await expect(attached.getByTestId("attached-line")).toContainText("Since ");
+    await attached.getByTestId("attached-disconnect").click();
+    await expect(page.getByTestId("attached-now")).toHaveCount(0);
+    expect(await hostingCalls(page)).toEqual(["disconnect d-studio"]);
+  });
+});
+
+test.describe("the chip while a machine is attached", () => {
+  test("names it in the status bar before the account mark, with Disconnect in its popover", async ({ page }) => {
+    await boot(page, { relay: LISTED, hosting: ATTACHED });
+    const chip = page.getByTestId("attached-chip");
+    await expect(chip).toHaveText("studio is attached");
+    const at = (await chip.boundingBox())!;
+    const mark = (await page.getByTestId("account-mark").boundingBox())!;
+    expect(at.x + at.width).toBeLessThanOrEqual(mark.x);
+    const bar = (await page.getByTestId("status-bar").boundingBox())!;
+    expect(at.y).toBeGreaterThanOrEqual(bar.y);
+    expect(at.y + at.height).toBeLessThanOrEqual(bar.y + bar.height);
+
+    await chip.click();
+    const popover = page.getByTestId("attached-popover");
+    await expect(popover).toBeVisible();
+    await expect(popover).toContainText("Through your Chord account, end to end encrypted.");
+    await expect(popover.getByTestId("attached-popover-row")).toContainText("studio");
+    // Above the bar, inside the window.
+    const pop = (await popover.boundingBox())!;
+    expect(pop.y + pop.height).toBeLessThanOrEqual(bar.y);
+    expect(pop.x + pop.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+
+    await chip.click();
+    await page.getByTestId("attached-popover-disconnect").click();
+    await expect(chip).toHaveCount(0);
+    await expect(popover).toHaveCount(0);
+    expect(await hostingCalls(page)).toEqual(["disconnect d-studio"]);
+  });
+
+  test("says how many when more than one is attached, and opens Remote machines from its popover", async ({ page }) => {
+    await boot(page, {
+      relay: LISTED,
+      hosting: { ...ATTACHED, attached: [...ATTACHED.attached, { device: "d-lab", sessions: 2, since: NOW }] },
+    });
+    await expect(page.getByTestId("attached-chip")).toHaveText("2 machines attached");
+    await page.getByTestId("attached-chip").click();
+    await expect(page.getByTestId("attached-popover-row")).toHaveCount(2);
+    await page.getByTestId("attached-popover-settings").click();
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+    await expect(page.getByTestId("attached-row")).toHaveCount(2);
+  });
+
+  test("comes and goes as machines attach and leave", async ({ page }) => {
+    await boot(page, { relay: LISTED, hosting: { ...ATTACHED, attached: [] } });
+    await expect(page.getByTestId("attached-chip")).toHaveCount(0);
+    await page.evaluate((state) => (window as unknown as { __setHosting: (s: unknown) => void }).__setHosting(state), ATTACHED);
+    await expect(page.getByTestId("attached-chip")).toHaveText("studio is attached");
+    await page.evaluate(
+      (state) => (window as unknown as { __setHosting: (s: unknown) => void }).__setHosting(state),
+      { ...ATTACHED, attached: [] },
+    );
+    await expect(page.getByTestId("attached-chip")).toHaveCount(0);
+  });
+
+  test("fits the status bar at 800 wide", async ({ page }) => {
+    await boot(page, { relay: LISTED, hosting: ATTACHED, width: 800 });
+    const chip = (await page.getByTestId("attached-chip").boundingBox())!;
+    const mark = (await page.getByTestId("account-mark").boundingBox())!;
+    expect(chip.x + chip.width).toBeLessThanOrEqual(mark.x);
+    expect(chip.x).toBeGreaterThan(0);
+  });
+});

@@ -87,9 +87,11 @@ export function stateWords(machine: RelayMachine, now: number): string {
       return "Needs an update";
     case "app_update":
       return "Needs this app updated";
+    case "asleep":
     case "offline": {
+      const word = machine.state === "asleep" ? "Asleep" : "Offline";
       const seen = seenWords(machine.lastSeen, now);
-      return seen === "Active now" ? "Offline" : `Offline, ${seen[0].toLowerCase()}${seen.slice(1)}`;
+      return seen === "Active now" ? word : `${word}, ${seen[0].toLowerCase()}${seen.slice(1)}`;
     }
     default:
       return "Doesn't let others open it";
