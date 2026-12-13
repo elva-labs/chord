@@ -1564,14 +1564,14 @@ export function answerSaid(answer: AccountAnswer, now: number = Date.now()): Ans
             icon: "warn",
             title: "Someone else signed in to your GitHub account",
             sub: "That machine was turned away",
-            body: "Another of your machines had already answered it, so it may have your account key. Make a new key to keep it out, and change your GitHub password.",
+            body: "Another of your machines had already answered it, so it may have your account key. Any connection it had to your machines through Chord's relay closed at once. Make a new key to keep it out, and change your GitHub password.",
             buttons: ["later", "makeNewKey"],
           }
         : {
             icon: "warn",
             title: "Someone else signed in to your GitHub account",
             sub: "That machine was turned away",
-            body: "It cannot open anything you sync. Change your GitHub password and sign out its other sessions, so it cannot sign in again.",
+            body: "It cannot open anything you sync, nor any of your machines. Change your GitHub password and sign out its other sessions, so it cannot sign in again.",
             buttons: ["close", "openGitHub"],
           };
   }

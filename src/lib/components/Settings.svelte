@@ -19,7 +19,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import {
     ACTIONS,
@@ -303,6 +303,14 @@
     if (!settings.machines) return;
     settings.machines = false;
     remembered = "machines";
+  });
+
+  /** Asked for the Remote machines tab while open, as from the Chord
+      account tab's machines. */
+  $effect(() => {
+    if (!settings.machines) return;
+    settings.machines = false;
+    untrack(() => show("machines"));
   });
 
   /** Opened on the Chord account tab, from the status bar's mark. */

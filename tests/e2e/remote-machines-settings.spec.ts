@@ -245,3 +245,31 @@ test.describe("the chip while a machine is attached", () => {
     expect(chip.x).toBeGreaterThan(0);
   });
 });
+
+test.describe("the machines in Settings › Chord account", () => {
+  test("say whether each can be opened, link to Remote machines, and removing one closes its relay connections", async ({
+    page,
+  }) => {
+    await boot(page, { relay: LISTED });
+    await page.evaluate((now) => {
+      (window as unknown as Record<string, (value: unknown) => void>).__setAccountMachines([
+        { id: "d-here", label: "MacBook Air", platform: "macos", version: "1.0.0", registered: 0, lastSeen: now, current: true },
+        { id: "d-lab", label: "lab", platform: "linux", version: "1.0.0", registered: 0, lastSeen: now, current: false },
+        { id: "d-mbp", label: "MacBook Pro", platform: "macos", version: "1.0.0", registered: 0, lastSeen: now, current: false },
+      ]);
+    }, NOW);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByTestId("settings-tab-chordAccount").click();
+    const machine = (id: string) => page.locator(`[data-testid="machine-row"][data-machine="${id}"]`);
+    await expect(machine("d-lab").getByTestId("machine-open")).toHaveText(" · Can be opened from here");
+    await expect(machine("d-mbp").getByTestId("machine-open")).toHaveText(" · Doesn't let other machines open it");
+    await expect(machine("d-here").getByTestId("machine-open")).toHaveText(" · Doesn't let other machines open it");
+
+    await machine("d-lab").getByTestId("machine-remove").click();
+    await expect(page.getByTestId("machine-remove-ask")).toContainText("relay close at once");
+    await page.getByTestId("machine-remove-cancel").click();
+
+    await page.getByTestId("machines-remote-link").click();
+    await expect(page.getByTestId("settings-machines")).toBeVisible();
+  });
+});
