@@ -92,14 +92,14 @@ impl HostAccount for ClientAccount {
             .map_err(api_unready)
     }
 
-    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready> {
-        let (account, before) = self.trusted()?;
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        let (account, _) = self.trusted()?;
         let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
         match account_keys::ask(&api, self.client.store(), &account) {
-            Ok(Keys::Held | Keys::Made) => {
-                let (_, after) = self.trusted()?;
-                Ok(before.filter(|before| after.as_ref() != Some(before)))
-            }
+            Ok(Keys::Held | Keys::Made) => {}
             // Keys this machine cannot follow: the account was reset, and
             // nothing it trusted stands. It reads as signed out until it
             // signs out and in again.
@@ -107,11 +107,25 @@ impl HostAccount for ClientAccount {
                 eprintln!(
                     "the account was reset on another machine: sign this machine out and in again"
                 );
-                Err(Unready::SignedOut)
+                return Err(Unready::SignedOut);
             }
-            Err(account_keys::Error::Api(error)) => Err(api_unready(error)),
-            Err(error) => Err(Unready::Failed(error.to_string())),
+            Err(account_keys::Error::Api(error)) => return Err(api_unready(error)),
+            Err(error) => return Err(Unready::Failed(error.to_string())),
         }
+        let (_, now) = self.trusted()?;
+        let now = now.ok_or(Unready::SignedOut)?;
+        if now == *from {
+            return Ok(Some(Vec::new()));
+        }
+        // The store took up `now` along a chain it verified from the ASPK
+        // it trusted; the host checks the chain from its own.
+        let keys = api.account_keys(None).map_err(api_unready)?;
+        if keys.aspk != now {
+            return Err(Unready::Failed(
+                "the account's keys changed while they were read".into(),
+            ));
+        }
+        Ok(super::chain_between(from, &now, &account, &keys.rotations))
     }
 
     fn removed_here(&self) -> Vec<Id> {

@@ -16,7 +16,7 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::wire::{
     CloseReason, DeviceList, FrameHeader, FrameKind, Id, RelayConfig, RelayState, RemovalPage,
-    RemovalStatement, SigningPublicKey, Topic, MAX_FRAME_BYTES, TOPIC_PREFIX,
+    RemovalStatement, RotationStatement, SigningPublicKey, Topic, MAX_FRAME_BYTES, TOPIC_PREFIX,
 };
 use crate::daemon::Served;
 use crate::hub::{Hub, Limits};
@@ -41,10 +41,9 @@ const MACHINE: &str = "machine-under-test";
 struct FakeAccount {
     device: Id,
     keys: DeviceKeys,
-    aspk: Mutex<SigningPublicKey>,
-    /// The ASPK a chain of rotation statements leads to, which following
-    /// the account's keys takes up.
-    rotated: Mutex<Option<SigningPublicKey>>,
+    /// The ASPKs the account had, the first first: the last is the one
+    /// trusted, and each leads to the next by a rotation statement.
+    aspks: Mutex<Vec<SigningPublicKey>>,
     port: u16,
     devices: DeviceList,
     removals: Vec<RemovalStatement>,
@@ -56,18 +55,19 @@ impl HostAccount for FakeAccount {
             account: account(),
             device: self.device,
             keys: DeviceKeys::from_secrets(&self.keys.secrets()),
-            aspks: vec![self.aspk.lock().unwrap().clone()],
+            aspks: vec![self.aspks.lock().unwrap().last().unwrap().clone()],
         })
     }
 
-    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready> {
-        let Some(rotated) = self.rotated.lock().unwrap().take() else {
-            return Ok(None);
-        };
-        Ok(Some(std::mem::replace(
-            &mut *self.aspk.lock().unwrap(),
-            rotated,
-        )))
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        let aspks = self.aspks.lock().unwrap();
+        Ok(aspks
+            .iter()
+            .position(|aspk| aspk == from)
+            .map(|at| aspks[at + 1..].iter().rev().cloned().collect()))
     }
 
     fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
@@ -167,8 +167,7 @@ fn hosting(removed: bool) -> (Hosting, Handle) {
     let fake = FakeAccount {
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
-        aspk: Mutex::new(ask.public()),
-        rotated: Mutex::new(None),
+        aspks: Mutex::new(vec![ask.public()]),
         port: broker.port,
         devices: listed(&[&host, &client, &remover]),
         removals,
@@ -376,8 +375,7 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
     FakeAccount {
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
-        aspk: Mutex::new(ask(1).public()),
-        rotated: Mutex::new(None),
+        aspks: Mutex::new(vec![ask(1).public()]),
         port: 0,
         devices,
         removals,
@@ -437,7 +435,12 @@ fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
 fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     use crate::account_crypto::removals::RemovalLog;
 
-    let (one, two, three) = (ask(1).public(), ask(2).public(), ask(3).public());
+    let (one, two, three, four) = (
+        ask(1).public(),
+        ask(2).public(),
+        ask(3).public(),
+        ask(4).public(),
+    );
     let scratch = Scratch::new("relay-host-kept-removals");
     let path = super::removals_path(scratch.path());
     let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
@@ -461,47 +464,118 @@ fn kept_removals_carry_across_rotations_and_not_to_another_device() {
     assert_eq!(super::load_removals(&path, &id(0x99)), None);
 
     let held = [two.clone(), one.clone()];
-    // Verified under the ASPK trusted now.
+    // Still trusting the ASPK they were verified under.
     assert_eq!(
-        super::carried((&device, &held), &device, &two, None),
+        super::carried((&device, &held), &device, Some(&[])),
         Some(held.to_vec())
     );
-    // The same device followed a chain from the key they stand under.
+    // The same device followed a chain through every ASPK on it.
     assert_eq!(
-        super::carried((&device, &held), &device, &three, Some(&two)),
-        Some(vec![three.clone(), two.clone(), one.clone()])
+        super::carried(
+            (&device, &held),
+            &device,
+            Some(&[four.clone(), three.clone()])
+        ),
+        Some(vec![four.clone(), three.clone(), two.clone(), one.clone()])
     );
-    // A new key no chain led to from theirs, as after a reset that kept
-    // the device id, or a chain from another key: read from the start.
-    assert_eq!(
-        super::carried((&device, &held), &device, &three, None),
-        None
-    );
-    assert_eq!(
-        super::carried((&device, &held), &device, &three, Some(&one)),
-        None
-    );
+    // A key no chain led to from theirs: read from the start.
+    assert_eq!(super::carried((&device, &held), &device, None), None);
     // Another device, as after a new sign-in, reads them from the start.
-    assert_eq!(
-        super::carried((&device, &held), &id(0x41), &two, None),
-        None
+    assert_eq!(super::carried((&device, &held), &id(0x41), Some(&[])), None);
+    assert_eq!(super::carried((&device, &[]), &device, Some(&[])), None);
+}
+
+/// The statement that rotates the account from `old` at `from` to `new`.
+fn rotation(
+    old: &crate::account_crypto::AccountSigningKey,
+    new: &SigningPublicKey,
+    from: u32,
+) -> RotationStatement {
+    let mut statement = RotationStatement {
+        account_id: account(),
+        from_epoch: from,
+        to_epoch: from + 1,
+        aspk: new.clone(),
+        created: UNIX,
+        signature: crate::account_crypto::device::unsigned(),
+    };
+    statement.signature = old.sign_with(
+        &mut rand_core::UnwrapErr(getrandom::SysRng),
+        &statement.signing_bytes(),
     );
-    assert_eq!(super::carried((&device, &[]), &device, &two, None), None);
+    statement
 }
 
 #[test]
-fn after_a_rotation_the_host_takes_devices_certified_under_the_new_key() {
+fn a_chain_of_rotations_is_followed_only_where_it_verifies() {
+    let (one, two, three) = (ask(1), ask(2), ask(3));
+    let chain = [
+        rotation(&one, &two.public(), 1),
+        rotation(&two, &three.public(), 2),
+    ];
+    let between = |from: &SigningPublicKey, to: &SigningPublicKey, statements: &[_]| {
+        super::chain_between(from, to, &account(), statements)
+    };
+
+    // Through every ASPK on the way, the latest first.
+    assert_eq!(
+        between(&one.public(), &three.public(), &chain),
+        Some(vec![three.public(), two.public()])
+    );
+    assert_eq!(
+        between(&two.public(), &three.public(), &chain),
+        Some(vec![three.public()])
+    );
+    assert_eq!(
+        between(&three.public(), &three.public(), &chain),
+        Some(Vec::new())
+    );
+    // From a key the chain does not start at, or to one it never reaches.
+    assert_eq!(between(&ask(9).public(), &three.public(), &chain), None);
+    assert_eq!(between(&one.public(), &ask(9).public(), &chain), None);
+    // Backwards: an older key is not followed to.
+    assert_eq!(between(&three.public(), &one.public(), &chain), None);
+
+    // A statement signed by a key the server made up.
+    let forger = ask(8);
+    let forged = [chain[0].clone(), rotation(&forger, &forger.public(), 2)];
+    assert_eq!(between(&one.public(), &forger.public(), &forged), None);
+    // One whose key was swapped after it was signed.
+    let mut swapped = chain.clone();
+    swapped[1].aspk = forger.public();
+    assert_eq!(between(&one.public(), &forger.public(), &swapped), None);
+    // A statement of another account, replayed.
+    let mut other = rotation(&two, &forger.public(), 2);
+    other.account_id = id(0x99);
+    other.signature = two.sign_with(
+        &mut rand_core::UnwrapErr(getrandom::SysRng),
+        &other.signing_bytes(),
+    );
+    let replayed = [chain[0].clone(), other];
+    assert_eq!(between(&one.public(), &forger.public(), &replayed), None);
+    // An epoch skipped.
+    let skipping = [chain[0].clone(), rotation(&two, &three.public(), 3)];
+    assert_eq!(between(&one.public(), &three.public(), &skipping), None);
+}
+
+#[test]
+fn after_rotations_a_device_removed_under_an_earlier_key_stays_out() {
+    use crate::account_crypto::device::certify;
     use crate::account_crypto::removals::RemovalLog;
 
-    let (old, new) = (ask(1), ask(2));
-    let host = machine(0x40, &old);
-    let client = machine(0xc1, &old);
-    // The same device keys, certified again under the new ASPK.
-    let recertified = |m: &Machine| Machine {
+    let (one, two, three) = (ask(1), ask(2), ask(3));
+    let host = machine(0x40, &one);
+    let client = machine(0xc1, &one);
+    let removed = machine(0xd1, &one);
+    // Certified under the second key, the remover removes a machine that
+    // the third key's rotation still certified, as a server that withheld
+    // the removal from the rotating machine could have it.
+    let remover = machine(0xe1, &two);
+    let under = |m: &Machine, ask: &crate::account_crypto::AccountSigningKey| Machine {
         id: m.id,
         keys: DeviceKeys::from_secrets(&m.keys.secrets()),
-        certificate: crate::account_crypto::device::certify(
-            &new,
+        certificate: certify(
+            ask,
             &account(),
             &m.id,
             &m.keys.dsk_public(),
@@ -509,21 +583,36 @@ fn after_a_rotation_the_host_takes_devices_certified_under_the_new_key() {
             UNIX,
         ),
     };
-    let list = listed(&[&recertified(&host), &recertified(&client)]);
+    let list = listed(&[
+        &under(&host, &three),
+        &under(&client, &three),
+        &under(&removed, &three),
+    ]);
+    let fake = reading(&host, list, vec![removal(&remover, &removed.id)]);
+    let me = fake.identity().unwrap();
 
     // Before following the keys, the new certificates do not verify.
-    let fake = reading(&host, list, Vec::new());
-    let me = fake.identity().unwrap();
     let (peers, _) =
         super::read_peers(&fake, &me, RemovalLog::default(), &mut Default::default()).unwrap();
     assert!(peers.allowed(&client.id).is_err());
 
-    *fake.rotated.lock().unwrap() = Some(new.public());
-    assert_eq!(fake.follow_keys().unwrap(), Some(old.public()));
-    assert_eq!(fake.follow_keys().unwrap(), None);
-    let me = fake.identity().unwrap();
-    assert_eq!(me.aspks, vec![new.public()]);
+    // Two rotations while the host was not looking.
+    fake.aspks
+        .lock()
+        .unwrap()
+        .extend([two.public(), three.public()]);
+    let newer = fake.follow_keys(&one.public()).unwrap();
+    assert_eq!(newer.as_deref(), Some(&[three.public(), two.public()][..]));
+    let aspks = super::carried((&host.id, &[one.public()]), &host.id, newer.as_deref()).unwrap();
+    let me = Identity {
+        aspks,
+        ..fake.identity().unwrap()
+    };
     let (peers, _) =
         super::read_peers(&fake, &me, RemovalLog::default(), &mut Default::default()).unwrap();
     assert!(peers.allowed(&client.id).is_ok());
+    assert!(
+        peers.allowed(&removed.id).is_err(),
+        "the removal signed under the key between stands"
+    );
 }

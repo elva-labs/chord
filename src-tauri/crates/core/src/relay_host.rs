@@ -29,9 +29,11 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    DeviceList, Id, RelayConfig, RemovalHead, RemovalPage, Sha256, SigningPublicKey,
+    DeviceList, Id, RelayConfig, RemovalHead, RemovalPage, RotationStatement, Sha256,
+    SigningPublicKey,
 };
 
 pub use account::{machine_id, machine_path, ClientAccount};
@@ -71,9 +73,15 @@ pub trait HostAccount: Send + Sync {
     fn removed_here(&self) -> Vec<Id>;
     /// Reads the account's keys and takes up a new account key that a chain
     /// of rotation statements leads to from the ASPK this machine trusts,
-    /// so that [`identity`](Self::identity) trusts the new ASPK. Says the
-    /// ASPK it moved from when it took one up.
-    fn follow_keys(&self) -> Result<Option<SigningPublicKey>, Unready>;
+    /// so that [`identity`](Self::identity) trusts the new ASPK. Says which
+    /// ASPKs a chain of statements that verifies leads through from `from`
+    /// to the one trusted now, the latest first and `from` left out, none
+    /// when it trusts `from` still, and `None` when no such chain leads
+    /// there. An account that was reset is [`Unready::SignedOut`].
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready>;
 }
 
 /// Starts hosting over the relay for the account `chord-remote` is signed
@@ -147,35 +155,65 @@ pub fn read_peers(
 }
 
 /// The ASPKs the removals a host holds stand under once `device`, this
-/// machine's device now, trusts `now`, given `held`, the device they were
-/// kept for and the ASPKs they were verified under, the latest first, and
-/// `followed`, the ASPK a chain of rotation statements just led from to
-/// `now`. They are kept when the same device still trusts the ASPK they
-/// were verified under, and, under `now` and every ASPK before it, when it
-/// followed a chain from that ASPK. Otherwise, as after a reset or a new
-/// sign-in, `None`: they are read again from the start, which after a
-/// rotation loses nothing, since a device the rotation left out has no
-/// certificate under the new ASPK.
+/// machine's device now, follows the account's keys, given `held`, the
+/// device they were kept for and the ASPKs they were verified under, the
+/// latest first, and `newer`, the ASPKs a chain of rotation statements
+/// leads through from the latest of those, as
+/// [`HostAccount::follow_keys`] says them. They are kept when the same
+/// device followed such a chain, under every ASPK on it and every one
+/// before. Otherwise, as after a new sign-in, `None`: they are read again
+/// from the start.
 pub fn carried(
     held: (&Id, &[SigningPublicKey]),
     device: &Id,
-    now: &SigningPublicKey,
-    followed: Option<&SigningPublicKey>,
+    newer: Option<&[SigningPublicKey]>,
 ) -> Option<Vec<SigningPublicKey>> {
     let (held_device, aspks) = held;
-    let latest = aspks.first()?;
-    if held_device != device {
+    if held_device != device || aspks.is_empty() {
         return None;
     }
-    if latest == now {
-        return Some(aspks.to_vec());
-    }
-    if followed != Some(latest) {
-        return None;
-    }
-    let mut carried = vec![now.clone()];
+    let mut carried = newer?.to_vec();
     carried.extend(aspks.iter().cloned());
     Some(carried)
+}
+
+/// The ASPKs a chain of `statements` leads through from `from` to `to`,
+/// the latest first and `from` left out, or `None` when none does. Each
+/// statement on it is for `account`, goes up one epoch from the one before
+/// it, and is signed by the ASPK the one before it established, the first
+/// by `from`.
+pub fn chain_between(
+    from: &SigningPublicKey,
+    to: &SigningPublicKey,
+    account: &Id,
+    statements: &[RotationStatement],
+) -> Option<Vec<SigningPublicKey>> {
+    if from == to {
+        return Some(Vec::new());
+    }
+    let starts = (0..statements.len()).filter(|&at| at == 0 || statements[at - 1].aspk == *from);
+    'start: for start in starts {
+        let mut signer = from;
+        let mut epoch = statements[start].from_epoch;
+        let mut passed = Vec::new();
+        for statement in &statements[start..] {
+            let follows = statement.account_id == *account
+                && statement.from_epoch == epoch
+                && epoch.checked_add(1) == Some(statement.to_epoch)
+                && verify_hybrid(signer, &statement.signing_bytes(), &statement.signature).is_ok();
+            if !follows {
+                continue 'start;
+            }
+            signer = &statement.aspk;
+            epoch = statement.to_epoch;
+            passed.push(statement.aspk.clone());
+            if statement.aspk == *to {
+                passed.reverse();
+                return Some(passed);
+            }
+        }
+    }
+    None
 }
 
 /// Where the host keeps the removals it verified, so that it reads only
