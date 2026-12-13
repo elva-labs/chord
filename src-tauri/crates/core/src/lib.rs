@@ -155,6 +155,7 @@ pub mod scratch;
 pub mod secret_channel;
 pub mod secrets;
 pub mod selection;
+pub mod served;
 pub mod session_store;
 pub mod settings;
 pub mod setup;
