@@ -4399,12 +4399,15 @@ pub fn run() {
             }
             let relay = Arc::new(relay::Relay::default());
             relay.start(app.handle(), &core);
-            app.manage(relay);
+            app.manage(Arc::clone(&relay));
             app.manage(core);
             let remotes = Remotes::new(app.handle().clone());
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
-                move || remotes.woke()
+                move || {
+                    relay.woke();
+                    remotes.woke();
+                }
             });
             app.manage(remotes);
             app.manage(local_daemon);

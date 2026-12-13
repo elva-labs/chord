@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use chord_core::account_crypto::wire::Id;
 use chord_core::relay::mqtt::Carrier;
-use chord_core::relay_client::{map_path, rows, Listed, RelayClient, Standing};
+use chord_core::relay_client::{map_path, removals_path, rows, Listed, RelayClient, Standing};
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
 use chord_core::Core;
@@ -50,6 +50,7 @@ impl Relay {
             Arc::new(ClientAccount::new(sign_in)),
             vec![Carrier::Tls, Carrier::WebSocket],
             map_path(&chord_core::home::dir(&home)),
+            removals_path(&chord_core::home::dir(&home)),
             Arc::new(move || {
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
             }),
@@ -91,6 +92,13 @@ impl Relay {
             }
         }
         Ok(json!({ "relay": standing.json(), "machines": rows }))
+    }
+
+    /// Says the machine woke, so a client that is running connects again.
+    pub fn woke(&self) {
+        if let Some(client) = self.client.get() {
+            client.woke();
+        }
     }
 
     /// Reads the account again and asks who is there.

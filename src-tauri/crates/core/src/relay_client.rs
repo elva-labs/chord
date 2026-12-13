@@ -115,13 +115,15 @@ pub struct RelayClient {
 
 impl RelayClient {
     /// Starts the client for `account` on a thread of its own, trying
-    /// `carriers` in turn, and keeping the machine map at `map`.
+    /// `carriers` in turn, keeping the machine map at `map` and the
+    /// removals it verified at `removals`.
     /// `changed` runs whenever where the relay stands or what was heard of
     /// a device changes.
     pub fn start(
         account: Arc<dyn HostAccount>,
         carriers: Vec<Carrier>,
         map: PathBuf,
+        removals: PathBuf,
         changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -129,6 +131,7 @@ impl RelayClient {
         run::start(
             account,
             carriers,
+            removals,
             Arc::clone(&shared),
             changed,
             events.clone(),
@@ -215,6 +218,12 @@ impl RelayClient {
             Some(device) => Ok(device),
             None => Err("this machine is not one this app has opened through your account; open it again from Open a project on another machine".into()),
         }
+    }
+
+    /// Says the machine woke from sleep: the client connects again at once
+    /// rather than waiting for the old connection's keep-alive to fail.
+    pub fn woke(&self) {
+        let _ = self.events.send(Event::Woke);
     }
 
     /// Stops the client: every session ends and the connection closes.
@@ -345,6 +354,12 @@ fn keep(path: &Path, map: &BTreeMap<String, Id>) -> std::io::Result<()> {
 /// Where the desktop keeps its machine map, under the app's folder.
 pub fn map_path(app: &Path) -> PathBuf {
     app.join("remote").join("relay-machines.json")
+}
+
+/// Where the desktop keeps the removals its client of the relay verified,
+/// apart from those a host on this machine keeps.
+pub fn removals_path(app: &Path) -> PathBuf {
+    app.join("remote").join("relay-client-removals.json")
 }
 
 /// One of the account's machines as the picker lists it.

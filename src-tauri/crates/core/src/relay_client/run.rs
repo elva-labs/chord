@@ -8,6 +8,7 @@
 //! channel, so the sessions are only ever touched from that thread.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,7 +17,7 @@ use crate::account_crypto::relay::{open, sign_here, verify_here, Here, SessionEn
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
     here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RelayConfig, RelayState,
-    SigningPublicKey, Topic, NO_SESSION,
+    RemovalHead, SigningPublicKey, Topic, NO_SESSION,
 };
 use crate::client::Carried;
 use crate::relay::connect::{connection_number, Backoff, TokenLife};
@@ -25,7 +26,9 @@ use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
 use crate::relay::session::{handshake_frame, End, Opening, Session};
 use crate::relay_host::bridge::{incoming_line, Lines, Writer};
-use crate::relay_host::{read_peers, HostAccount, Identity, Peers, Unready};
+use crate::relay_host::{
+    load_removals, read_peers, save_removals, HostAccount, Identity, Peers, Unready,
+};
 
 use super::{lock, Heard, Shared, Standing, RANGE};
 
@@ -53,6 +56,8 @@ pub enum Event {
     Gone(Id),
     /// Read the account again now, and ask who is there.
     Look,
+    /// The machine woke: the connection may have died while it slept.
+    Woke,
     Stop,
 }
 
@@ -63,6 +68,7 @@ fn line_event(session: Id, line: String) -> Event {
 pub(super) fn start(
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
+    removals: PathBuf,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event>,
@@ -74,6 +80,9 @@ pub(super) fn start(
             Running {
                 account,
                 carriers,
+                removals,
+                wanted: HashMap::new(),
+                withheld: false,
                 shared,
                 changed,
                 events,
@@ -129,6 +138,15 @@ enum Ended {
 struct Running {
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
+    /// Where the removals this client verified are kept, so that a server
+    /// that later leaves one out cannot hide it.
+    removals: PathBuf,
+    /// Removal heads other devices said they hold that the log has not
+    /// reached yet.
+    wanted: HashMap<Id, RemovalHead>,
+    /// The server withholds a removal another device holds: nothing is
+    /// opened until it gives it.
+    withheld: bool,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event>,
@@ -230,13 +248,16 @@ impl Running {
             }
         }
         self.stand(Standing::Connecting);
-        let (peers, _) = read_peers(
-            &*self.account,
-            &me,
-            RemovalLog::default(),
-            &mut HashMap::new(),
-        )?;
+        if self.me.as_ref().is_some_and(|was| was.device != me.device) {
+            // Signed in again as another device: nothing of the old one goes on.
+            self.wanted.clear();
+            self.peers = Peers::default();
+        }
+        let log = self.held_log(&me);
+        let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
+        self.keep_removals(&me, peers.removals());
         self.peers = peers;
+        self.withheld = withheld;
         self.peers_read = Instant::now();
 
         let mut token = self.account.token(None)?;
@@ -356,10 +377,17 @@ impl Running {
                 }
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
                 Ok(Event::Look) => {
-                    self.reread();
+                    self.reread(None);
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
                         self.ask(number);
                     }
+                }
+                Ok(Event::Woke) => {
+                    // A connection made now takes the client id over from
+                    // one that may have died in the sleep, and the sessions
+                    // go on across it, so nothing waits for keep-alive to
+                    // notice.
+                    self.renew();
                 }
                 Ok(Event::Open(device, reply)) => self.open(device, reply, now),
                 Ok(Event::Line(session, line)) => self.send(session, &line, now),
@@ -369,7 +397,7 @@ impl Running {
                         self.renew();
                     }
                     if now >= self.peers_read + PEERS_EVERY {
-                        self.reread();
+                        self.reread(None);
                     }
                     self.poll(now);
                 }
@@ -412,7 +440,7 @@ impl Running {
             }
             match self.receiver.recv_timeout(left) {
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
-                Ok(Event::Look) => return false,
+                Ok(Event::Look | Event::Woke) => return false,
                 Ok(Event::Open(_, reply)) => {
                     let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
                 }
@@ -482,6 +510,7 @@ impl Running {
         ) else {
             return;
         };
+        let head = here.removals;
         let heard = Heard {
             openable: here.flags & here_flags::OPENABLE != 0,
             online: true,
@@ -492,6 +521,9 @@ impl Running {
         if before.as_ref() != Some(&heard) {
             (self.changed)();
         }
+        if !self.peers.removals().holds(&head) {
+            self.reread(Some((from, head)));
+        }
     }
 
     /// Sends `device` an `open`, when the account lets it be opened.
@@ -500,6 +532,10 @@ impl Running {
             let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
             return;
         };
+        if self.withheld {
+            let _ = reply.send(Err(WITHHELD.into()));
+            return;
+        }
         let certificate = match self.peers.allowed(&device) {
             Ok(certificate) => certificate.clone(),
             Err(reason) => {
@@ -700,32 +736,40 @@ impl Running {
         }
     }
 
-    /// Reads the device list again, and ends the sessions of every device
-    /// the account no longer lets this one open.
-    fn reread(&mut self) {
+    /// Reads the device list and the removals again, wanting `wanted` too
+    /// when a device said it holds that head, and ends the sessions of
+    /// every device the account no longer lets this one open.
+    fn reread(&mut self, wanted: Option<(Id, RemovalHead)>) {
         self.peers_read = Instant::now();
-        let Some(me) = &self.me else { return };
-        match read_peers(
-            &*self.account,
-            me,
-            RemovalLog::default(),
-            &mut HashMap::new(),
-        ) {
-            Ok((peers, _)) => {
-                self.peers = peers;
-                let gone: Vec<Id> = self
-                    .sessions
-                    .iter()
-                    .filter(|(_, held)| self.peers.allowed(&held.peer).is_err())
-                    .map(|(id, _)| *id)
-                    .collect();
-                for id in gone {
-                    self.end(
-                        id,
-                        End::Close(CloseReason::Removed),
-                        "the machine was removed from your account",
-                    );
+        if let Some((from, head)) = wanted {
+            self.wanted.insert(from, head);
+        }
+        let Some(me) = self.me.take() else { return };
+        let log = self.peers.removals().clone();
+        let read = read_peers(&*self.account, &me, log, &mut self.wanted);
+        if let Ok((peers, _)) = &read {
+            self.keep_removals(&me, peers.removals());
+        }
+        self.me = Some(me);
+        match read {
+            Ok((peers, withheld)) => {
+                if withheld && !self.withheld {
+                    eprintln!("the server withholds a removal another device holds: nothing is opened through the relay until it gives it");
                 }
+                self.withheld = withheld;
+                self.peers = peers;
+                let disallowed = {
+                    let mut shared = lock(&self.shared);
+                    let before = shared.heard.len();
+                    shared
+                        .heard
+                        .retain(|device, _| self.peers.allowed(device).is_ok());
+                    shared.heard.len() != before
+                };
+                if disallowed {
+                    (self.changed)();
+                }
+                self.end_unallowed();
             }
             Err(Unready::SignedOut) => {
                 let ids: Vec<Id> = self.sessions.keys().copied().collect();
@@ -737,7 +781,66 @@ impl Running {
                     );
                 }
             }
-            Err(Unready::Failed(_)) => {}
+            Err(Unready::Failed(why)) => {
+                eprintln!("reading the account's devices: {why}");
+                if !self.wanted.is_empty() {
+                    // A head another device holds is not checked yet.
+                    self.withheld = true;
+                    self.end_unallowed();
+                }
+            }
+        }
+    }
+
+    /// Ends every session while the server withholds a removal, since any
+    /// of their machines may be the one removed, and otherwise the sessions
+    /// of every device the account no longer lets this one open.
+    fn end_unallowed(&mut self) {
+        let ending: Vec<(Id, CloseReason)> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, held)| {
+                if self.withheld {
+                    Some((*id, CloseReason::NotAllowed))
+                } else {
+                    self.peers
+                        .allowed(&held.peer)
+                        .err()
+                        .map(|_| (*id, CloseReason::Removed))
+                }
+            })
+            .collect();
+        for (id, reason) in ending {
+            let why = if reason == CloseReason::Removed {
+                "the machine was removed from your account"
+            } else {
+                WITHHELD
+            };
+            self.end(id, End::Close(reason), why);
+        }
+    }
+
+    /// The removal log to read on from: the one in hand for this device
+    /// under the same ASPK, or else the one kept on the disk for the
+    /// account and ASPK.
+    fn held_log(&self, me: &Identity) -> RemovalLog {
+        if self.me.as_ref().is_some_and(|was| {
+            was.account == me.account
+                && was.device == me.device
+                && was.aspks.first() == me.aspks.first()
+        }) {
+            return self.peers.removals().clone();
+        }
+        match me.aspks.first() {
+            Some(aspk) => load_removals(&self.removals, &me.account, aspk),
+            None => RemovalLog::default(),
+        }
+    }
+
+    fn keep_removals(&self, me: &Identity, log: &RemovalLog) {
+        let Some(aspk) = me.aspks.first() else { return };
+        if let Err(error) = save_removals(&self.removals, &me.account, aspk, log) {
+            eprintln!("keeping the relay's removals: {error}");
         }
     }
 
@@ -790,6 +893,9 @@ impl Running {
         }
     }
 }
+
+/// Why nothing is opened while the server withholds a removal.
+const WITHHELD: &str = "the account's server leaves out a removal another of your machines holds, so nothing is opened through the relay until it gives it";
 
 /// The relay state a failure to bring the connection up names, where it is
 /// the account's state and not a failure to wait out.

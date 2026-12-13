@@ -143,13 +143,16 @@ mod through_the_broker {
     use super::super::*;
     use crate::account_crypto::device::DeviceKeys;
     use crate::account_crypto::wire::{
-        DeviceList, RelayConfig, RemovalPage, SigningPublicKey, MAX_FRAME_BYTES, TOPIC_PREFIX,
+        DeviceList, RelayConfig, RemovalPage, RemovalStatement, SigningPublicKey, MAX_FRAME_BYTES,
+        TOPIC_PREFIX,
     };
     use crate::client::Connection;
     use crate::daemon::Served;
     use crate::hub::{Hub, Limits};
     use crate::relay::fake_broker::{Broker, PATIENCE};
-    use crate::relay_host::test_support::{account, ask, id, listed, machine, Machine, UNIX};
+    use crate::relay_host::test_support::{
+        account, ask, id, listed, machine, removal, Machine, UNIX,
+    };
     use crate::relay_host::{Handle, Identity, Runner, Status, Token, Unready};
     use crate::scratch::Scratch;
     use crate::Core;
@@ -166,6 +169,7 @@ mod through_the_broker {
         port: u16,
         state: Mutex<RelayState>,
         devices: DeviceList,
+        removals: Vec<RemovalStatement>,
     }
 
     impl HostAccount for FakeAccount {
@@ -205,9 +209,14 @@ mod through_the_broker {
             Ok(self.devices.clone())
         }
 
-        fn removals(&self, _after: u32) -> Result<RemovalPage, Unready> {
+        fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
             Ok(RemovalPage {
-                removals: Vec::new(),
+                removals: self
+                    .removals
+                    .iter()
+                    .filter(|statement| statement.seq > after)
+                    .cloned()
+                    .collect(),
                 next: None,
             })
         }
@@ -232,6 +241,7 @@ mod through_the_broker {
             port,
             state: Mutex::new(state),
             devices,
+            removals: Vec::new(),
         }
     }
 
@@ -240,6 +250,9 @@ mod through_the_broker {
         _broker: Broker,
         _scratch: Scratch,
         host: Machine,
+        desktop: Machine,
+        devices: DeviceList,
+        port: u16,
         client: RelayClient,
         handle: Option<Handle>,
         changes: Arc<std::sync::atomic::AtomicUsize>,
@@ -255,6 +268,15 @@ mod through_the_broker {
     }
 
     fn world(state: RelayState) -> World {
+        world_with(state, |_, _| Vec::new())
+    }
+
+    /// A world whose desktop reads the removals `removals` makes of the
+    /// host and the desktop.
+    fn world_with(
+        state: RelayState,
+        removals: impl Fn(&Machine, &Machine) -> Vec<RemovalStatement>,
+    ) -> World {
         let ask = ask(1);
         let host = machine(0x40, &ask);
         let desktop = machine(0xd1, &ask);
@@ -290,10 +312,19 @@ mod through_the_broker {
         });
 
         let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut reading = fake(
+            &desktop,
+            "desktop-token",
+            broker.port,
+            state,
+            devices.clone(),
+        );
+        reading.removals = removals(&host, &desktop);
         let client = RelayClient::start(
-            Arc::new(fake(&desktop, "desktop-token", broker.port, state, devices)),
+            Arc::new(reading),
             vec![Carrier::PlainTcp],
             map_path(scratch.path()),
+            super::removals_path(scratch.path()),
             Arc::new({
                 let changes = Arc::clone(&changes);
                 move || {
@@ -301,10 +332,14 @@ mod through_the_broker {
                 }
             }),
         );
+        let port = broker.port;
         World {
             _broker: broker,
             _scratch: scratch,
             host,
+            desktop,
+            devices,
+            port,
             client,
             handle: Some(handle),
             changes,
@@ -448,5 +483,71 @@ mod through_the_broker {
             Err(error) => error,
         };
         assert!(error.contains("does not let this one open it"), "{error}");
+    }
+
+    #[test]
+    fn a_device_whose_signed_removal_the_client_holds_is_not_opened_though_listed() {
+        let mut world = world_with(RelayState::On, |host, desktop| {
+            vec![removal(desktop, &host.id)]
+        });
+        until("the client is connected", || {
+            world.client.standing() == Standing::Connected
+        });
+        let error = match world.client.open(world.host.id) {
+            Ok(_) => panic!("opened a device the account's log removes"),
+            Err(error) => error,
+        };
+        assert!(error.contains("no longer in your account"), "{error}");
+        assert!(!world.client.heard().contains_key(&world.host.id));
+
+        // A client started again against a server that now leaves the
+        // removal out still holds it.
+        world.client.stop();
+        let forgetting = fake(
+            &world.desktop,
+            "desktop-token",
+            world.port,
+            RelayState::On,
+            world.devices.clone(),
+        );
+        world.client = RelayClient::start(
+            Arc::new(forgetting),
+            vec![Carrier::PlainTcp],
+            map_path(world._scratch.path()),
+            super::removals_path(world._scratch.path()),
+            Arc::new(|| {}),
+        );
+        until("the client is connected again", || {
+            world.client.standing() == Standing::Connected
+        });
+        let error = match world.client.open(world.host.id) {
+            Ok(_) => panic!("opened a device whose removal the client kept"),
+            Err(error) => error,
+        };
+        assert!(error.contains("no longer in your account"), "{error}");
+    }
+
+    #[test]
+    fn waking_connects_again_at_once_and_the_session_goes_on() {
+        let world = world(RelayState::On);
+        world.heard_host();
+        let connection = Connection::unopened(Box::new(|_, _| {}));
+        connection.reopen_carried(world.client.open(world.host.id).unwrap());
+        connection
+            .hello(
+                json!({ "protocol": [RANGE.oldest, RANGE.newest] }),
+                PATIENCE,
+            )
+            .unwrap();
+        let desktop = world.desktop.id.to_string();
+        // What connected before the wake.
+        while world._broker.connected.try_recv().is_ok() {}
+
+        world.client.woke();
+
+        while world._broker.next_connected().client_id != desktop {}
+        let ping: Value = connection.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        connection.close();
     }
 }

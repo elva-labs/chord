@@ -69,7 +69,7 @@ struct State {
 pub(crate) struct Broker {
     pub(crate) port: u16,
     state: Arc<Mutex<State>>,
-    connected: mpsc::Receiver<Connected>,
+    pub(crate) connected: mpsc::Receiver<Connected>,
     published: mpsc::Receiver<Published>,
 }
 
