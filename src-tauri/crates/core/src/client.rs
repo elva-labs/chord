@@ -1,8 +1,8 @@
 //! The near end of the wire: a core somewhere else, as an object here.
 //!
-//! A [`Connection`] owns the process that carries the conversation, ssh or
-//! anything else that joins two stdios, and turns its lines back into
-//! answers and events. Calls block until their answer comes, which is how
+//! A [`Connection`] owns what carries the conversation, a process such as
+//! ssh that joins two stdios or a [`Carried`] stream such as a relay
+//! session, and turns its lines back into answers and events. Calls block until their answer comes, which is how
 //! the desktop app's blocking pool likes them. Events go to one callback,
 //! and a pty's bytes to the [`Output`] attached for that pty; bytes that
 //! arrive before anyone has attached wait for them.
@@ -18,7 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -94,11 +94,51 @@ pub struct Peer {
 /// the answer goes.
 type Waiting = (u64, mpsc::Sender<Result<Value, String>>);
 
-/// The process of one opening.
+/// A stream that carries one opening in place of a process: the lines the
+/// far end sends, where this end's lines go, what ends it, and what it says
+/// of why it ended, for an error.
+pub struct Carried {
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+    /// Ends the stream; the reader then reaches its end.
+    pub end: Box<dyn FnOnce() + Send>,
+    /// Why the stream ended, or nothing while it has not.
+    pub said: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+/// What carries one opening.
+enum Carrier {
+    Process(Child),
+    Carried(Option<Box<dyn FnOnce() + Send>>),
+}
+
+/// What carries one opening, where this end's lines go, and what it said.
 struct Link {
-    child: Child,
-    stdin: ChildStdin,
-    stderr: Arc<Stderr>,
+    carrier: Carrier,
+    input: Box<dyn Write + Send>,
+    said: Said,
+}
+
+enum Said {
+    Stderr(Arc<Stderr>),
+    Carried(Arc<dyn Fn() -> String + Send + Sync>),
+}
+
+impl Link {
+    /// Ends what carries the opening.
+    fn end(&mut self) {
+        match &mut self.carrier {
+            Carrier::Process(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Carrier::Carried(end) => {
+                if let Some(end) = end.take() {
+                    end();
+                }
+            }
+        }
+    }
 }
 
 /// Where this end is in the far end's events: the instance that numbered
@@ -288,7 +328,6 @@ impl Connection {
     /// has gone. Calls made from here go to it; nothing is said to the far
     /// end until the caller's hello.
     pub fn reopen(self: &Arc<Self>, command: &mut Command) -> Result<(), String> {
-        self.lacking.forget();
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -299,29 +338,52 @@ impl Connection {
         let stdout = child.stdout.take().ok_or("no stdout")?;
         let stderr = child.stderr.take().ok_or("no stderr")?;
         let kept = Arc::new(Stderr::default());
+        std::thread::spawn({
+            let kept = Arc::clone(&kept);
+            move || keep_tail(stderr, kept)
+        });
+        self.take_link(
+            Link {
+                carrier: Carrier::Process(child),
+                input: Box::new(stdin),
+                said: Said::Stderr(kept),
+            },
+            Box::new(stdout),
+        );
+        Ok(())
+    }
+
+    /// Opens the connection again over a stream that is already up, as
+    /// [`Self::reopen`] does with a process.
+    pub fn reopen_carried(self: &Arc<Self>, carried: Carried) {
+        self.take_link(
+            Link {
+                carrier: Carrier::Carried(Some(carried.end)),
+                input: carried.writer,
+                said: Said::Carried(carried.said),
+            },
+            carried.reader,
+        );
+    }
+
+    fn take_link(self: &Arc<Self>, link: Link, output: Box<dyn Read + Send>) {
+        self.lacking.forget();
         let opening = {
-            let mut link = self.link.lock().expect("link lock");
-            if let Some(mut old) = link.take() {
-                let _ = old.child.kill();
-                let _ = old.child.wait();
+            let mut held = self.link.lock().expect("link lock");
+            if let Some(mut old) = held.take() {
+                old.end();
             }
-            *link = Some(Link {
-                child,
-                stdin,
-                stderr: Arc::clone(&kept),
-            });
+            *held = Some(link);
             let opening = self.opening.fetch_add(1, Ordering::SeqCst) + 1;
             self.place.lock().expect("place lock").hello = None;
             *self.about.lock().expect("about lock") = None;
             self.alive.store(true, Ordering::SeqCst);
             opening
         };
-        std::thread::spawn(move || keep_tail(stderr, kept));
         std::thread::spawn({
             let connection = Arc::clone(self);
-            move || connection.read(stdout, opening)
+            move || connection.read(output, opening)
         });
-        Ok(())
     }
 
     fn read(&self, stdout: impl Read, opening: u64) {
@@ -430,18 +492,23 @@ impl Connection {
         self.alive.load(Ordering::SeqCst)
     }
 
-    /// What the process said on stderr, appended to a reason. Once the
-    /// process is gone this has all of it.
+    /// What the process said on stderr, or the stream of why it ended,
+    /// appended to a reason. Once the process is gone this has all of it.
     pub fn explain(&self, reason: &str) -> String {
-        let stderr = self
+        let said = self
             .link
             .lock()
             .expect("link lock")
             .as_ref()
-            .map(|link| Arc::clone(&link.stderr));
-        let said = stderr
-            .map(|stderr| stderr.said(!self.is_alive()))
-            .unwrap_or_default();
+            .map(|link| match &link.said {
+                Said::Stderr(stderr) => Said::Stderr(Arc::clone(stderr)),
+                Said::Carried(said) => Said::Carried(Arc::clone(said)),
+            });
+        let said = match said {
+            Some(Said::Stderr(stderr)) => stderr.said(!self.is_alive()),
+            Some(Said::Carried(said)) => said(),
+            None => String::new(),
+        };
         if said.is_empty() {
             reason.to_string()
         } else {
@@ -507,8 +574,8 @@ impl Connection {
                         self.place.lock().expect("place lock").hello = Some(id);
                     }
                     Some(
-                        writeln!(link.stdin, "{line}")
-                            .and_then(|_| link.stdin.flush())
+                        writeln!(link.input, "{line}")
+                            .and_then(|_| link.input.flush())
                             .is_ok(),
                     )
                 }
@@ -674,8 +741,7 @@ impl Connection {
         }
         self.alive.store(false, Ordering::SeqCst);
         if let Some(link) = link.as_mut() {
-            let _ = link.child.kill();
-            let _ = link.child.wait();
+            link.end();
         }
     }
 
@@ -685,8 +751,7 @@ impl Connection {
         self.alive.store(false, Ordering::SeqCst);
         let mut link = self.link.lock().expect("link lock");
         if let Some(link) = link.as_mut() {
-            let _ = link.child.kill();
-            let _ = link.child.wait();
+            link.end();
         }
     }
 }
@@ -719,8 +784,7 @@ impl Drop for Connection {
     fn drop(&mut self) {
         if let Ok(mut link) = self.link.lock() {
             if let Some(link) = link.as_mut() {
-                let _ = link.child.kill();
-                let _ = link.child.wait();
+                link.end();
             }
         }
     }

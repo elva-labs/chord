@@ -26,6 +26,7 @@ mod page_files;
 mod power;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod probe;
+mod relay;
 pub mod remote;
 pub mod ssh;
 mod welcome;
@@ -4089,6 +4090,53 @@ async fn remote_pair(remotes: State<'_, Arc<Remotes>>, token: String) -> Result<
     .await
 }
 
+/// Where the relay stands for the account this machine is signed in to,
+/// and the account's other machines with whether each can be opened:
+/// `{ relay: { state, detail? }, machines }`. No machine is listed while
+/// the relay is not connected.
+#[tauri::command]
+async fn relay_machines(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+) -> Result<Value, String> {
+    let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
+    blocking(move || relay.machines(&app, &core)).await
+}
+
+/// Reads the account again and asks which machines are there. What comes
+/// of it arrives as `relay_changed`.
+#[tauri::command]
+async fn relay_look(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+) -> Result<(), String> {
+    let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
+    blocking(move || relay.look(&app, &core)).await
+}
+
+/// Opens one of the account's machines through the relay, by its device
+/// id, and answers as `remote_connect` does with the host it is reached as,
+/// `chord://<machine id>`, under `host`.
+#[tauri::command]
+async fn relay_open(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+    remotes: State<'_, Arc<Remotes>>,
+    device: String,
+) -> Result<Value, String> {
+    let (core, relay, remotes) = (Arc::clone(&core), Arc::clone(&relay), Arc::clone(&remotes));
+    blocking(move || {
+        let host = relay.host_of(&app, &core, &device)?;
+        let mut opened = remotes.connect(&host)?;
+        opened["host"] = Value::String(host);
+        Ok(opened)
+    })
+    .await
+}
+
 /// Forgets a machine the app set up: its entry, not its key on the
 /// machine, which the user removes there if they want it gone.
 #[tauri::command]
@@ -4349,11 +4397,17 @@ pub fn run() {
                     tell_move_failed(app.handle(), error);
                 }
             }
+            let relay = Arc::new(relay::Relay::default());
+            relay.start(app.handle(), &core);
+            app.manage(Arc::clone(&relay));
             app.manage(core);
             let remotes = Remotes::new(app.handle().clone());
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
-                move || remotes.woke()
+                move || {
+                    relay.woke();
+                    remotes.woke();
+                }
             });
             app.manage(remotes);
             app.manage(local_daemon);
@@ -4613,6 +4667,9 @@ pub fn run() {
             remote_dirs,
             remote_hosts,
             remote_pair,
+            relay_machines,
+            relay_look,
+            relay_open,
             remote_forget,
             menu::app_menu,
             menu::menu_keys,

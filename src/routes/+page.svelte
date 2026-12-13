@@ -164,6 +164,7 @@
   import { hearRuns } from "$lib/runs.svelte";
   import { followReconnect, idleOn } from "$lib/reconnect.svelte";
   import { followMachines } from "$lib/machines.svelte";
+  import { followRelay } from "$lib/relay.svelte";
   import {
     activeShell,
     closeAsking as closeShell,
@@ -430,6 +431,8 @@
     void followSecrets().then((unlisten) => offs.push(unlisten));
     // What each machine runs of Chord, and an update waiting there.
     void followMachines(idleOn).then((unlisten) => offs.push(unlisten));
+    // The account's other machines the relay reaches, for the picker.
+    void followRelay();
     void loadOrchestratorFolder().then(settleFolder);
     void loadChats().then((dir) => {
       if (dir !== null) void loadHistory(dir);

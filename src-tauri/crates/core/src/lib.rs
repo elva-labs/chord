@@ -131,10 +131,13 @@ pub mod pty;
 pub mod records;
 pub mod relay;
 #[cfg(all(
-    unix,
-    any(target_os = "macos", target_os = "windows", target_os = "linux")
+    any(target_os = "macos", target_os = "windows", target_os = "linux"),
+    not(target_env = "musl")
 ))]
+pub mod relay_client;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod relay_host;
+pub mod remote_path;
 #[cfg(unix)]
 pub mod remote_service;
 #[cfg(all(

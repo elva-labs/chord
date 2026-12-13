@@ -1,0 +1,98 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AccountOverview, RelayMachine, RelayMachines } from "$lib/core";
+
+const fake = {
+  read: { relay: { state: "off" }, machines: [] } as RelayMachines,
+  looks: 0,
+  changed: null as (() => void) | null,
+  account: null as ((overview: AccountOverview) => void) | null,
+};
+
+vi.mock("$lib/core", () => ({
+  core: () => ({
+    relayMachines: async () => fake.read,
+    relayLook: async () => {
+      fake.looks += 1;
+    },
+    onRelayChanged: async (handler: () => void) => {
+      fake.changed = handler;
+      return () => {};
+    },
+    onAccountChanged: async (handler: (overview: AccountOverview) => void) => {
+      fake.account = handler;
+      return () => {};
+    },
+  }),
+}));
+
+const { followRelay, platformWord, relay, relayName, resetRelay, stateWords } = await import("$lib/relay.svelte");
+
+function machine(over: Partial<RelayMachine>): RelayMachine {
+  return {
+    device: "d-lab",
+    machine: "m-lab",
+    name: "lab",
+    platform: "linux",
+    state: "online",
+    choosable: true,
+    chordVersion: "1.0.0",
+    lastSeen: 0,
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  resetRelay();
+  fake.read = { relay: { state: "off" }, machines: [] };
+  fake.looks = 0;
+});
+
+describe("the relay list", () => {
+  it("lists nothing while the relay is off", async () => {
+    await followRelay();
+    expect(relay.standing.state).toBe("off");
+    expect(relay.machines).toEqual([]);
+  });
+
+  it("reads again when the app says it changed, keeping names once the list empties", async () => {
+    await followRelay();
+    fake.read = { relay: { state: "connected" }, machines: [machine({})] };
+    fake.changed!();
+    await vi.waitFor(() => expect(relay.machines).toHaveLength(1));
+    expect(relayName("m-lab")).toBe("lab");
+
+    fake.read = { relay: { state: "waiting" }, machines: [] };
+    fake.changed!();
+    await vi.waitFor(() => expect(relay.machines).toEqual([]));
+    expect(relayName("m-lab")).toBe("lab");
+  });
+
+  it("looks again on a sign-in, not on the first overview", async () => {
+    await followRelay();
+    fake.account!({ signedIn: false } as AccountOverview);
+    expect(fake.looks).toBe(0);
+    fake.account!({ signedIn: true } as AccountOverview);
+    expect(fake.looks).toBe(1);
+    fake.account!({ signedIn: true } as AccountOverview);
+    expect(fake.looks).toBe(1);
+  });
+});
+
+describe("what the picker says of a machine", () => {
+  const now = 1_000_000_000_000;
+
+  it("names the platform", () => {
+    expect(platformWord("macos")).toBe("Mac");
+    expect(platformWord("linux")).toBe("Linux");
+  });
+
+  it("says where it stands", () => {
+    expect(stateWords(machine({}), now)).toBe("Online");
+    expect(stateWords(machine({ state: "update" }), now)).toBe("Needs an update");
+    expect(stateWords(machine({ state: "app_update" }), now)).toBe("Needs this app updated");
+    expect(stateWords(machine({ state: "closed" }), now)).toBe("Doesn't let others open it");
+    expect(stateWords(machine({ state: "offline", lastSeen: now / 1000 - 3 * 86400 }), now)).toBe(
+      "Offline, last seen 3 days ago",
+    );
+  });
+});

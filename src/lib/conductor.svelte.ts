@@ -1149,7 +1149,7 @@ function idsOf(token: string): string[] {
 
 /** Whether a list is kept under a folder rather than a caller's token: an
     earlier version's, for a caller whose calls named no session. */
-const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|[A-Za-z]:[\\/])/.test(caller);
+const byFolder = (caller: string) => /^(?:\/|ssh:\/\/|chord:\/\/|[A-Za-z]:[\\/])/.test(caller);
 
 /** The caller of each remembered session, by the session's id: the first
     caller listed where two remember one, a caller's own list before one

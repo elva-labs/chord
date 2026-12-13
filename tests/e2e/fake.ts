@@ -1309,7 +1309,8 @@ export async function installFakeCore(
         seq: number;
         /** The changes answered, by digest, so an answer can be taken back. */
         answered: Map<string, unknown>;
-        handler?: (overview: unknown) => void;
+        /** Every listener, as the app tells each window's listeners. */
+        handlers: Set<(overview: unknown) => void>;
         set: (overview: Record<string, unknown>) => void;
         key: AccountKey;
       };
@@ -1319,10 +1320,11 @@ export async function installFakeCore(
         signOut: { outcome: "signedOut", removed: true, revoked: true },
         seq: 0,
         answered: new Map(),
+        handlers: new Set(),
         set(overview) {
           heldAccount.seq += 1;
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
-          heldAccount.handler?.(heldAccount.overview);
+          for (const handler of heldAccount.handlers) handler(heldAccount.overview);
         },
         key: {
           key: "CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA",
@@ -3037,8 +3039,35 @@ export async function installFakeCore(
           remotes.reachable.add("ada@lab.example");
           return { host: "ada@lab.example", version: "0.1.0" };
         },
+        // The relay, as the account has it for a test: off unless a test
+        // puts `{ relay, machines }` in `fake.relay` before the window
+        // loads, or changes it later with `__setRelay`. Each look is
+        // counted in `__relayLooks`, and each opening in `__remoteCalls`.
+        relayMachines: async () =>
+          JSON.parse(localStorage.getItem("fake.relay") ?? '{"relay":{"state":"off"},"machines":[]}'),
+        relayLook: async () => {
+          const w = window as unknown as { __relayLooks?: number };
+          w.__relayLooks = (w.__relayLooks ?? 0) + 1;
+        },
+        relayOpen: async (device: string) => {
+          const read = JSON.parse(localStorage.getItem("fake.relay") ?? '{"machines":[]}');
+          const machine = read.machines.find((m: { device: string }) => m.device === device);
+          if (machine === undefined || !machine.choosable) throw new Error(`${device} is not there to open`);
+          const host = `chord://${machine.machine}`;
+          remoteCalls().push(`relay open ${device}`);
+          remotes.reachable.add(host);
+          return { host, version: machine.chordVersion };
+        },
+        onRelayChanged: async (handler: () => void) => {
+          (window as unknown as Record<string, unknown>).__setRelay = (read: unknown) => {
+            localStorage.setItem("fake.relay", JSON.stringify(read));
+            handler();
+          };
+          return () => {};
+        },
         remoteDirs: async (target: string, path: string) => {
-          const base = path === "" ? `ssh://${target}/home/ada` : path;
+          const root = target.startsWith("chord://") ? target : `ssh://${target}`;
+          const base = path === "" ? `${root}/home/ada` : path;
           const names = base.endsWith("/home/ada")
             ? ["dev", "notes"]
             : base.endsWith("/dev")
@@ -4431,8 +4460,8 @@ export async function installFakeCore(
           return { result: "made", overview: heldAccount.overview };
         },
         onAccountChanged: async (handler: (overview: unknown) => void) => {
-          heldAccount.handler = handler;
-          return () => {};
+          heldAccount.handlers.add(handler);
+          return () => heldAccount.handlers.delete(handler);
         },
         // A test edits the file behind the window's back through this.
         onSettingsChanged: async (handler: (settings: unknown) => void) => {

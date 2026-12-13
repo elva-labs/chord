@@ -2123,6 +2123,50 @@ export interface RemoteDirs {
   dirs: { name: string; path: string }[];
 }
 
+/** Where the relay stands for the account this machine is signed in to.
+    `off`, `blocked`, `upgrade` and `unavailable` are what the account says;
+    `waiting` is a try that failed and is tried again. */
+export type RelayStanding = {
+  state:
+    | "starting"
+    | "signed_out"
+    | "off"
+    | "blocked"
+    | "upgrade"
+    | "unavailable"
+    | "connecting"
+    | "connected"
+    | "waiting";
+  detail?: string;
+};
+
+/** One of the account's other machines, as the machine picker lists it. */
+export interface RelayMachine {
+  /** Its device id, which opens it. */
+  device: string;
+  /** The machine id it last said it is, where it has said: a project
+      there has a path that starts with `chord://<machine>`. */
+  machine: string | null;
+  /** Its name from the device list, none when its label does not open. */
+  name: string | null;
+  platform: string;
+  /** `online`, `update` (its Chord is too old for this app), `app_update`
+      (this app is too old for it), `offline`, or `closed` (it does not let
+      itself be opened). */
+  state: "online" | "update" | "app_update" | "offline" | "closed";
+  /** Whether choosing it opens it. */
+  choosable: boolean;
+  chordVersion: string;
+  /** When the account last saw it, in seconds. */
+  lastSeen: number;
+}
+
+export interface RelayMachines {
+  relay: RelayStanding;
+  /** None while the relay is not connected. */
+  machines: RelayMachine[];
+}
+
 /** Where a host's connection stands, as the app says each time it moves.
     Ids carry the host. */
 export type RemoteState =
@@ -4886,6 +4930,16 @@ export interface Core {
   remotePair(token: string): Promise<{ host: string; version: string }>;
   /** Directories under a path on the target, or under its home for "". */
   remoteDirs(target: string, path: string): Promise<RemoteDirs>;
+  /** Where the relay stands, and the account's other machines. */
+  relayMachines(): Promise<RelayMachines>;
+  /** Reads the account again and asks which machines are there; what
+      comes of it arrives through `onRelayChanged`. */
+  relayLook(): Promise<void>;
+  /** Opens one of the account's machines by its device id: `host` is the
+      `chord://<machine>` it is reached as. */
+  relayOpen(device: string): Promise<{ host: string; version: string }>;
+  /** Where the relay stands or which machines are there changed. */
+  onRelayChanged(handler: () => void): Promise<() => void>;
   /** Lets go of a host, leaving its sessions running there. */
   remoteDisconnect(target: string): Promise<void>;
   remoteForget(target: string): Promise<void>;
@@ -5608,6 +5662,12 @@ const tauriCore: Core = {
   remotePair: (token) =>
     invoke<{ host: string; version: string }>("remote_pair", { token }),
   remoteDirs: (host, path) => invoke<RemoteDirs>("remote_dirs", { host, path }),
+  relayMachines: () => invoke<RelayMachines>("relay_machines"),
+  relayLook: () => invoke<void>("relay_look"),
+  relayOpen: (device) => invoke<{ host: string; version: string }>("relay_open", { device }),
+  async onRelayChanged(handler) {
+    return listen("relay_changed", () => handler());
+  },
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
   remoteRetry: (host) => invoke<void>("remote_retry", { host }),
@@ -6410,6 +6470,16 @@ const detachedCore: Core = {
   },
   async remoteDirs() {
     throw new Error("no core to reach a machine with");
+  },
+  async relayMachines() {
+    return { relay: { state: "signed_out" }, machines: [] };
+  },
+  async relayLook() {},
+  async relayOpen() {
+    throw new Error("no core to reach a machine with");
+  },
+  async onRelayChanged() {
+    return () => {};
   },
   async remoteDisconnect() {},
   async remoteForget() {},

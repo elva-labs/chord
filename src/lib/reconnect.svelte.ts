@@ -95,11 +95,10 @@ export function standingOf(path: string | null | undefined): Standing | null {
   return host === null ? null : (reconnect.hosts[host] ?? null);
 }
 
-/** The host of a remote pty id, `ssh://user@host#pty-N`. */
+/** The host of a remote pty id, `ssh://user@host#pty-N` or
+    `chord://<machine>#pty-N`. */
 function ptyHost(id: string): string | null {
-  if (!id.startsWith("ssh://")) return null;
-  const hash = id.indexOf("#");
-  return hash === -1 ? null : id.slice("ssh://".length, hash);
+  return id.includes("#") ? hostOf(id) : null;
 }
 
 /** The host of a path or a pty id, or null for one here. */

@@ -1985,7 +1985,7 @@ test.describe("the palettes", () => {
         "New session in one",
         "Collapse all folders",
         "Open project",
-        "Open remote project",
+        "Open a project on another machine",
       ]);
       expect(all).toContain("Open settings");
       expect(all).toContain("Go to a session or project");
@@ -2058,9 +2058,9 @@ test.describe("the palettes", () => {
       await expect.poll(() => writtenTo(page, "pty-2")).toBe("k");
     });
 
-    test("open project reaches the folder picker, and open remote project the remote list", async ({ page }) => {
+    test("open project reaches the folder picker, and open a project on another machine the remote list", async ({ page }) => {
       await page.keyboard.press(COMMANDS);
-      await page.keyboard.type("open remote");
+      await page.keyboard.type("another machine");
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("palette")).toHaveCount(0);
       await expect(page.getByTestId("remote")).toBeVisible();

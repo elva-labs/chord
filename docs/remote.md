@@ -488,7 +488,7 @@ reads which names each session holds again when the machine is back.
 
 A machine with no window can also be reached through the Chord account's
 relay rather than over ssh. Nothing about ssh changes for it; the two run
-side by side, and the desktop does not use the relay yet.
+side by side.
 
 `chord-remote sign-in` signs the machine in with a device code: it prints
 a page to open in a browser on any computer and a code to enter there,
@@ -567,6 +567,29 @@ else beta for a pre-release build and stable for a release; the channel is
 kept after each update, so a beta build that updates to a stable release
 stays on the beta channel. `chord-remote sign-out` stops the daemon and
 its sessions, removes the service and signs the machine out.
+
+### Opening one from the desktop
+
+A desktop signed in to the account reads `GET /v1/relay` when the app
+starts, again after a sign-in and each time the "Open a project on
+another machine" dialog opens. When the relay is on for the account it
+connects and asks which of the account's machines are there; when it is
+off, blocked or wants a newer build, the dialog lists none and offers only
+the ssh ways in. The list shows each machine by its name from the device
+list, with its platform and where it stands: online, needing an update on
+either side, offline with when it was last seen, or not letting others
+open it. Only an online machine can be chosen; the others are greyed.
+
+Choosing one opens a sealed session to it through the relay and browses
+its folders as over ssh. A project there has a path that starts with
+`chord://<machine id>`, and the sessions pane shows the machine's name
+beside it. The machine id is the machine's own and outlives its device id,
+which changes each time it signs in again, so the desktop keeps the device
+it last heard each machine id as in `~/.chord/remote/relay-machines.json`,
+learned from the `machine` in each `hello` answer. Everything a project on
+the machine asks goes through that session, which carries the same
+protocol as an ssh connection, so sessions, terminals and files there work
+as they do over ssh, and a session that goes away reconnects the same way.
 
 ## What is not there yet
 

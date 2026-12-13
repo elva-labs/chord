@@ -111,7 +111,7 @@
     type Woken,
   } from "$lib/conductor.svelte";
   import { isInstalled } from "$lib/hook.svelte";
-  import { hostOf, openRemote } from "$lib/remote.svelte";
+  import { hostLabel, hostOf, openRemote } from "$lib/remote.svelte";
   import {
     askStopSessions,
     awayNote,
@@ -416,8 +416,8 @@
     { id: "open-project", label: "Open project…", disabled: workspace.opening, run: () => void pick() },
     {
       id: "open-remote",
-      label: "Open remote project…",
-      title: "A project on another machine, over ssh",
+      label: "Open a project on another machine…",
+      title: "A project on one of your account's machines, or one ssh reaches",
       disabled: workspace.opening,
       run: openRemote,
     },
@@ -3080,7 +3080,7 @@
       {#if accountOf(project.path) !== null}<span class="tag account" data-testid="project-account"
           >{accountOf(project.path)}</span
         >{/if}
-      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{hostOf(project.path)}</span>{/if}
+      {#if hostOf(project.path) !== null}<span class="host" data-testid="project-host">{hostLabel(hostOf(project.path)!)}</span>{/if}
       {#if !project.isGit}<span class="flag" title="Not a git repository">no git</span>{/if}
     </button>
     {@render moreButton(project.path)}
@@ -3531,7 +3531,7 @@
         >
       {/if}
                   {#if accountOf(project.path) !== null}<span class="tag account">{accountOf(project.path)}</span>{/if}
-                  {#if hostOf(project.path) !== null}<span class="host">{hostOf(project.path)}</span>{/if}
+                  {#if hostOf(project.path) !== null}<span class="host">{hostLabel(hostOf(project.path)!)}</span>{/if}
                   <span class="when" data-testid="inactive-when">{used === null ? "" : since(used, now)}</span>
                 </button>
                 <span class="actions">{@render moreButton(project.path)}</span>

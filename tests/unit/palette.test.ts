@@ -585,7 +585,7 @@ describe("commands", () => {
     expect(items.slice(1, 6).map((item) => item.label)).toEqual([
       "New session",
       "Open project",
-      "Open remote project",
+      "Open a project on another machine",
       "Check setup",
       "Show welcome",
     ]);
@@ -644,7 +644,7 @@ describe("commands", () => {
       "Zoom the terminal out",
       "Reset the terminal's zoom",
     ]);
-    expect(commandItems("remote").map((item) => item.label)).toEqual(["Open remote project"]);
+    expect(commandItems("another machine").map((item) => item.label)).toEqual(["Open a project on another machine"]);
   });
 
   it("shows each action's chord", () => {

@@ -3,6 +3,7 @@ import { untrack } from "svelte";
 import { core, type HarnessId, type ProjectInfo, type Workflow } from "$lib/core";
 import { closeOwner } from "$lib/browser.svelte";
 import { lastSegment } from "$lib/paths";
+import { isRemote } from "$lib/remotePath";
 import { capsOf, harnessLoad } from "$lib/harness.svelte";
 import { accountToStart } from "$lib/accounts.svelte";
 import { focusPane, layout } from "$lib/layout.svelte";
@@ -164,7 +165,7 @@ export function projectLabel(path: string): string {
   if (others.length === 0) return project.name;
   const segments = (of: string) =>
     of
-      .replace(/^ssh:\/\/[^/]+/, "")
+      .replace(/^(?:ssh|chord):\/\/[^/]+/, "")
       .split(/[\\/]+/)
       .filter((segment) => segment !== "");
   const own = segments(path);
@@ -243,7 +244,7 @@ export async function openProject(path: string): Promise<string | null> {
     const info = await core().projectInfo(path);
     if (isOrchestratorFolder(info.path)) return showFolder(info.path) ? info.path : null;
     if (isChatsFolder(info.path)) return showChats(info.path) ? info.path : null;
-    if (info.path.startsWith("ssh://")) await ensureSessionStore(info.path);
+    if (isRemote(info.path)) await ensureSessionStore(info.path);
     if (!isOpen(info.path)) workspace.open.push(info);
     bringForward(info.path);
     return info.path;
@@ -633,7 +634,7 @@ export async function restore(): Promise<Map<string, Promise<void>>> {
     ? stored.open.filter((path): path is string => typeof path === "string")
     : [];
   const wanted = typeof stored.active === "string" ? stored.active : null;
-  const remote = (path: string) => path.startsWith("ssh://");
+  const remote = (path: string) => isRemote(path);
 
   const state = {
     paths,

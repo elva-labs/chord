@@ -30,8 +30,8 @@ import {
 } from "$lib/core";
 import { takeStoredForks } from "$lib/forkStore.svelte";
 import { takeStoredGoals } from "$lib/goals.svelte";
+import { hostOf, rootOf } from "$lib/remotePath";
 
-const SSH_SCHEME = "ssh://";
 const HANDED_OVER_KEY = "chord.sessionStoreHandedOver";
 const SEED_KEY = "chord.sessionStoreSeed";
 const ACKED_KEY = "chord.sessionStoreAcked";
@@ -39,12 +39,6 @@ const ACKED_KEY = "chord.sessionStoreAcked";
 const RETRY_BASE_MS = 1000;
 const RETRY_MAX_MS = 15000;
 
-function hostOf(path: string): string | null {
-  if (!path.startsWith(SSH_SCHEME)) return null;
-  const rest = path.slice(SSH_SCHEME.length);
-  const end = rest.search(/[/#]/);
-  return end === -1 ? rest : rest.slice(0, end);
-}
 
 export interface LegacyPresence {
   any: boolean;
@@ -952,7 +946,7 @@ function streamFor(host: string | null): HostStream {
       connectAgain: false,
       retryTimer: null,
       retryDelayMs: RETRY_BASE_MS,
-      retryTarget: host === null ? "" : `ssh://${host}/`,
+      retryTarget: host === null ? "" : `${rootOf(host)}/`,
       initErrorSurfaced: false,
     };
     streams.set(host, stream);

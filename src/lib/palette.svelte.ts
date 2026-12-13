@@ -469,7 +469,7 @@ const COMMAND_LABELS = {
   wrapOff: "Turn word wrap off",
   collapseFolders: "Collapse all folders",
   open: "Open project",
-  remote: "Open remote project",
+  remote: "Open a project on another machine",
   setup: "Check setup",
   welcome: "Show welcome",
 };

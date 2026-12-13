@@ -1,0 +1,1055 @@
+//! The client's runner: it reads the account and the relay's state,
+//! connects with a token fit to connect with, renews the connection before
+//! the token runs out, connects again with a backoff after a drop, and
+//! carries each session between the broker and the stream the router reads.
+//!
+//! One thread runs it. What the connection hears, the lines the router
+//! writes, a stream ending, an open asked for and a stop all come in on one
+//! channel, so the sessions are only ever touched from that thread.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::account_crypto::relay::{open, sign_here, verify_here, Here, SessionEnds};
+use crate::account_crypto::removals::RemovalLog;
+use crate::account_crypto::wire::{
+    here_flags, CloseReason, FrameHeader, FrameKind, Id, Purpose, RelayConfig, RelayState,
+    RemovalHead, SigningPublicKey, Topic, NO_SESSION,
+};
+use crate::client::Carried;
+use crate::relay::connect::{connection_number, Backoff, TokenLife};
+use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
+use crate::relay::pace::Pacer;
+use crate::relay::records::Outgoing;
+use crate::relay::session::{handshake_frame, End, Opening, Session};
+use crate::relay_host::bridge::{incoming_line, Lines, Writer};
+use crate::relay_host::{
+    carried, load_removals, read_peers, save_removals, HostAccount, Identity, KeptRemovals, Peers,
+    Unready,
+};
+
+use super::{lock, Heard, Shared, Standing, RANGE};
+
+/// How long the client waits before it reads the account again when the
+/// relay is off for it, unless asked to look sooner.
+const LONG_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// How long a desktop that is not signed in waits before it looks again.
+const SIGNED_OUT_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the client reads the device list again while connected.
+const PEERS_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// The least time between reads of the account that a device's `here`
+/// prompts.
+const REREAD_SOONEST: Duration = Duration::from_secs(1);
+
+/// How long a connection may take to come up.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the runner is told.
+pub enum Event {
+    Heard(u64, Got),
+    /// Open a session to the device, and answer with its stream.
+    Open(Id, mpsc::Sender<Result<Carried, String>>),
+    /// A line the router wrote to a session.
+    Line(Id, String),
+    /// The router ended a session's stream.
+    Gone(Id),
+    /// Read the account again now, and ask who is there.
+    Look,
+    /// The machine woke: the connection may have died while it slept.
+    Woke,
+    Stop,
+}
+
+fn line_event(session: Id, line: String) -> Event {
+    Event::Line(session, line)
+}
+
+pub(super) fn start(
+    account: Arc<dyn HostAccount>,
+    carriers: Vec<Carrier>,
+    removals: PathBuf,
+    shared: Arc<Mutex<Shared>>,
+    changed: Arc<dyn Fn() + Send + Sync>,
+    events: mpsc::Sender<Event>,
+    receiver: mpsc::Receiver<Event>,
+) {
+    thread::Builder::new()
+        .name("relay-client".into())
+        .spawn(move || {
+            Running {
+                account,
+                carriers,
+                removals,
+                wanted: HashMap::new(),
+                withheld: false,
+                reread_due: false,
+                shared,
+                changed,
+                events,
+                receiver,
+                me: None,
+                peers: Peers::default(),
+                up: None,
+                seq: 0,
+                number: 0,
+                carrier: 0,
+                peers_read: Instant::now(),
+                opening: HashMap::new(),
+                sessions: HashMap::new(),
+                pacer: Pacer::default(),
+                outbox: VecDeque::new(),
+            }
+            .run()
+        })
+        .expect("a thread for the relay client");
+}
+
+/// The connection that is up.
+struct Up {
+    seq: u64,
+    connection: Connection,
+    number: u64,
+    renew_at: Instant,
+    token: String,
+    config: RelayConfig,
+}
+
+/// An `open` sent, waiting for its `accept`.
+struct Pending {
+    peer: Id,
+    opening: Opening,
+    dsk: SigningPublicKey,
+    reply: mpsc::Sender<Result<Carried, String>>,
+}
+
+/// A session that is open, and the stream the router reads it from.
+struct Held {
+    peer: Id,
+    session: Session,
+    lines: mpsc::Sender<String>,
+    why: Arc<Mutex<String>>,
+}
+
+enum Ended {
+    Stop,
+    Dropped(Ending),
+}
+
+struct Running {
+    account: Arc<dyn HostAccount>,
+    carriers: Vec<Carrier>,
+    /// Where the removals this client verified are kept, so that a server
+    /// that later leaves one out cannot hide it.
+    removals: PathBuf,
+    /// Removal heads other devices said they hold that the log has not
+    /// reached yet.
+    wanted: HashMap<Id, RemovalHead>,
+    /// The server withholds a removal another device holds: nothing is
+    /// opened until it gives it.
+    withheld: bool,
+    /// A device showed a removals head not read for yet, and the account is
+    /// read for it within [`REREAD_SOONEST`], or before anything opens.
+    reread_due: bool,
+    shared: Arc<Mutex<Shared>>,
+    changed: Arc<dyn Fn() + Send + Sync>,
+    events: mpsc::Sender<Event>,
+    receiver: mpsc::Receiver<Event>,
+    me: Option<Identity>,
+    peers: Peers,
+    up: Option<Up>,
+    seq: u64,
+    number: u64,
+    carrier: usize,
+    peers_read: Instant,
+    opening: HashMap<Id, Pending>,
+    sessions: HashMap<Id, Held>,
+    pacer: Pacer,
+    outbox: VecDeque<(Id, Vec<u8>)>,
+}
+
+impl Running {
+    fn run(mut self) {
+        let mut backoff = Backoff::default();
+        loop {
+            let wait = match self.bring_up() {
+                Ok(()) => {
+                    backoff.reset();
+                    match self.serve() {
+                        Ended::Stop => {
+                            self.quit();
+                            return;
+                        }
+                        Ended::Dropped(ending) => {
+                            self.dropped(&format!("the relay connection dropped ({ending:?})"));
+                            self.stand(Standing::Connecting);
+                            backoff.wait(random())
+                        }
+                    }
+                }
+                Err(Unready::SignedOut) => {
+                    self.stand(Standing::SignedOut);
+                    SIGNED_OUT_WAIT
+                }
+                Err(Unready::Failed(why)) => match off_state(&why) {
+                    Some(state) => {
+                        self.stand(Standing::Off(
+                            state,
+                            why[why.find(':').map_or(0, |at| at + 1)..].to_string(),
+                        ));
+                        LONG_WAIT
+                    }
+                    None => {
+                        self.stand(Standing::Waiting(why));
+                        backoff.wait(random())
+                    }
+                },
+            };
+            if self.idle(wait) {
+                self.quit();
+                return;
+            }
+        }
+    }
+
+    fn stand(&self, standing: Standing) {
+        let differs = {
+            let mut shared = lock(&self.shared);
+            let differs = shared.standing.as_ref() != Some(&standing);
+            shared.standing = Some(standing);
+            differs
+        };
+        if differs {
+            (self.changed)();
+        }
+    }
+
+    /// Reads the account, the relay's state and the device list, connects,
+    /// and asks who is there.
+    fn bring_up(&mut self) -> Result<(), Unready> {
+        let before = self.account.identity()?;
+        let held = self.held_removals(&before);
+        let from = held
+            .as_ref()
+            .and_then(|held| held.aspks.first())
+            .or(before.aspks.first())
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let newer = match self.account.follow_keys(&from) {
+            Ok(newer) => newer,
+            // The removals held stand while the desktop trusts the key they
+            // stand under; otherwise the chain to the one it trusts is read
+            // at the next bring-up.
+            Err(Unready::Failed(why)) if before.aspks.first() == Some(&from) => {
+                eprintln!("reading the account's keys: {why}");
+                Some(Vec::new())
+            }
+            Err(error) => return Err(error),
+        };
+        let mut me = self.account.identity()?;
+        let config = self.account.relay()?;
+        match config.state {
+            RelayState::On => {}
+            RelayState::Off => {
+                return Err(Unready::Failed(
+                    "off:the relay is not on for this account".into(),
+                ))
+            }
+            RelayState::Blocked => {
+                return Err(Unready::Failed(
+                    "blocked:the account is cut off from the relay".into(),
+                ))
+            }
+            RelayState::UpgradeRequired => {
+                return Err(Unready::Failed(format!(
+                    "upgrade:the relay needs Chord {} or later",
+                    config.min_chord_version
+                )))
+            }
+            RelayState::Unknown => {
+                return Err(Unready::Failed("unknown:the relay is not available".into()))
+            }
+        }
+        self.stand(Standing::Connecting);
+        if self.me.as_ref().is_some_and(|was| was.device != me.device) {
+            // Signed in again as another device: nothing of the old one goes on.
+            self.wanted.clear();
+            self.peers = Peers::default();
+        }
+        let aspk = me
+            .aspks
+            .first()
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let (log, aspks) = held
+            .and_then(|held| {
+                let aspks = carried((&held.device, &held.aspks), &me.device, newer.as_deref())?;
+                Some((held.log, aspks))
+            })
+            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()]));
+        if aspks.first() != Some(&aspk) {
+            return Err(Unready::Failed(
+                "the account's keys changed while they were read".into(),
+            ));
+        }
+        me.aspks = aspks;
+        let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
+        self.keep_removals(&me, peers.removals());
+        self.peers = peers;
+        self.withheld = withheld;
+        self.peers_read = Instant::now();
+
+        let mut token = self.account.token(None)?;
+        let received = Instant::now();
+        if !TokenLife::new(received, token.iat, token.exp).fit_to_connect(received) {
+            token = self.account.token(Some(&token.access))?;
+        }
+        let up = self.connect(&me, config, token)?;
+        let number = up.number;
+        self.up = Some(up);
+        self.me = Some(me);
+        self.ask(number);
+        self.stand(Standing::Connected);
+        Ok(())
+    }
+
+    fn connect(
+        &mut self,
+        me: &Identity,
+        config: RelayConfig,
+        token: crate::relay_host::Token,
+    ) -> Result<Up, Unready> {
+        let received = Instant::now();
+        self.number = connection_number(unix_millis(), self.number);
+        let carrier = self.carriers[self.carrier % self.carriers.len().max(1)];
+        let options = ConnectOptions {
+            host: config.host.clone(),
+            port: config.port,
+            websocket_path: config.websocket_path.clone(),
+            carrier,
+            account: me.account,
+            device: me.device,
+            chord_version: env!("CARGO_PKG_VERSION").to_string(),
+            token: token.access.to_string(),
+            connection: self.number,
+            timeout: CONNECT_TIMEOUT,
+        };
+        let mut connection = match Connection::connect(&options) {
+            Ok(connection) => connection,
+            Err(ConnectError::NotAuthorized) => {
+                let _ = self.account.token(Some(&token.access));
+                return Err(Unready::Failed("the relay refused the connection".into()));
+            }
+            Err(error) => {
+                self.carrier += 1;
+                return Err(Unready::Failed(error.to_string()));
+            }
+        };
+        self.seq += 1;
+        let seq = self.seq;
+        let heard = connection.take_heard();
+        let events = self.events.clone();
+        thread::spawn(move || {
+            for item in heard {
+                if events.send(Event::Heard(seq, item)).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Up {
+            seq,
+            connection,
+            number: self.number,
+            renew_at: TokenLife::new(received, token.iat, token.exp).renew_at(),
+            token: token.access.to_string(),
+            config,
+        })
+    }
+
+    /// Says to every device that this one is here, asking each to answer.
+    /// This desktop does not let itself be opened.
+    fn ask(&mut self, connection: u64) {
+        let (Some(me), Some(up)) = (&self.me, &self.up) else {
+            return;
+        };
+        let here = Here {
+            flags: here_flags::ANSWER,
+            frames_oldest: 1,
+            frames_newest: 1,
+            protocol: RANGE,
+            chord_version: env!("CARGO_PKG_VERSION").to_string(),
+            time: unix_now(),
+            removals: self.peers.removals().head(),
+        };
+        let body = sign_here(&me.keys, &me.account, &me.device, connection, &here);
+        let frame = FrameHeader {
+            kind: FrameKind::Here,
+            session: NO_SESSION,
+            counter: connection,
+        }
+        .frame(&body)
+        .expect("a here fits in a frame");
+        let _ = up.connection.publish(None, frame);
+    }
+
+    /// Serves the connection that is up until it drops or the runner stops.
+    fn serve(&mut self) -> Ended {
+        loop {
+            let now = Instant::now();
+            let deadline = self.deadline(now);
+            let event = self
+                .receiver
+                .recv_timeout(deadline.saturating_duration_since(now));
+            let now = Instant::now();
+            match event {
+                Ok(Event::Heard(seq, heard)) => {
+                    if self.up.as_ref().is_none_or(|up| up.seq != seq) {
+                        continue;
+                    }
+                    match heard {
+                        Got::Frame { topic, frame } => self.heard(&topic, &frame, now),
+                        Got::Ended(ending) => {
+                            self.up = None;
+                            return Ended::Dropped(ending);
+                        }
+                    }
+                }
+                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
+                Ok(Event::Look) => {
+                    self.reread(None);
+                    if let Some(number) = self.up.as_ref().map(|up| up.number) {
+                        self.ask(number);
+                    }
+                }
+                Ok(Event::Woke) => {
+                    // A connection made now takes the client id over from
+                    // one that may have died in the sleep, and the sessions
+                    // go on across it, so nothing waits for keep-alive to
+                    // notice.
+                    self.renew();
+                }
+                Ok(Event::Open(device, reply)) => self.open(device, reply, now),
+                Ok(Event::Line(session, line)) => self.send(session, &line, now),
+                Ok(Event::Gone(session)) => self.end(session, End::Close(CloseReason::Done), ""),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
+                        self.renew();
+                    }
+                    if now >= self.peers_read + PEERS_EVERY
+                        || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
+                    {
+                        self.reread(None);
+                    }
+                    self.poll(now);
+                }
+            }
+            self.flush(Instant::now());
+        }
+    }
+
+    fn deadline(&mut self, now: Instant) -> Instant {
+        let mut deadline = self.peers_read
+            + if self.reread_due {
+                REREAD_SOONEST
+            } else {
+                PEERS_EVERY
+            };
+        if let Some(up) = &self.up {
+            deadline = deadline.min(up.renew_at);
+        }
+        for pending in self.opening.values() {
+            deadline = deadline.min(pending.opening.deadline());
+        }
+        for held in self.sessions.values() {
+            if let Some(due) = held.session.deadline() {
+                deadline = deadline.min(due);
+            }
+        }
+        if let Some(paced) = self
+            .outbox
+            .front()
+            .and_then(|(_, frame)| self.pacer.ready_at(now, frame.len()))
+        {
+            deadline = deadline.min(paced);
+        }
+        deadline
+    }
+
+    /// Waits `period` without a connection, refusing the opens asked for
+    /// meanwhile; whether a stop came. A look ends the wait at once.
+    fn idle(&mut self, period: Duration) -> bool {
+        let until = Instant::now() + period;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            match self.receiver.recv_timeout(left) {
+                Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Ok(Event::Look | Event::Woke) => return false,
+                Ok(Event::Open(_, reply)) => {
+                    let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return false,
+            }
+        }
+    }
+
+    /// A frame the connection heard.
+    fn heard(&mut self, topic: &Topic, frame: &[u8], now: Instant) {
+        let Ok((header, body)) = FrameHeader::parse(frame) else {
+            return;
+        };
+        let Some(me) = &self.me else { return };
+        let from = match topic {
+            Topic::All { from, .. } => *from,
+            Topic::Device { from, to, .. } if *to == me.device => *from,
+            _ => return,
+        };
+        if from == me.device {
+            return;
+        }
+        match header.kind {
+            FrameKind::Here => self.here(from, header.counter, body),
+            FrameKind::Gone => {
+                let went = match lock(&self.shared).heard.get_mut(&from) {
+                    Some(heard) if heard.online => {
+                        heard.online = false;
+                        true
+                    }
+                    _ => false,
+                };
+                if went {
+                    (self.changed)();
+                }
+            }
+            FrameKind::Accept => self.accepted(from, header.session, body, now),
+            FrameKind::Close if header.counter == 0 => {
+                if let Some(pending) = self.opening.remove(&header.session) {
+                    if pending.peer == from {
+                        let reason = CloseReason::from(body.first().copied().unwrap_or(0));
+                        let _ = pending.reply.send(Err(refusal(reason)));
+                    } else {
+                        self.opening.insert(header.session, pending);
+                    }
+                }
+            }
+            FrameKind::Data | FrameKind::Close => self.session_frame(from, &header, body, now),
+            _ => {}
+        }
+    }
+
+    /// A `here` from `from`, verified against its certificate.
+    fn here(&mut self, from: Id, connection: u64, body: &[u8]) {
+        let Some(me) = &self.me else { return };
+        let Ok(certificate) = self.peers.allowed(&from) else {
+            return;
+        };
+        let Ok(here) = verify_here(
+            &certificate.dsk,
+            &me.account,
+            &from,
+            connection,
+            body,
+            unix_now(),
+        ) else {
+            return;
+        };
+        let head = here.removals;
+        let heard = Heard {
+            openable: here.flags & here_flags::OPENABLE != 0,
+            online: true,
+            protocol: here.protocol,
+            chord_version: here.chord_version,
+        };
+        let before = lock(&self.shared).heard.insert(from, heard.clone());
+        if before.as_ref() != Some(&heard) {
+            (self.changed)();
+        }
+        if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
+            if self.peers_read.elapsed() < REREAD_SOONEST {
+                self.wanted.insert(from, head);
+                self.reread_due = true;
+            } else {
+                self.reread(Some((from, head)));
+            }
+        }
+    }
+
+    /// Sends `device` an `open`, when the account lets it be opened.
+    fn open(&mut self, device: Id, reply: mpsc::Sender<Result<Carried, String>>, now: Instant) {
+        if self.reread_due {
+            self.reread(None);
+        }
+        let (Some(me), Some(up)) = (&self.me, &self.up) else {
+            let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
+            return;
+        };
+        if self.withheld {
+            let _ = reply.send(Err(WITHHELD.into()));
+            return;
+        }
+        let certificate = match self.peers.allowed(&device) {
+            Ok(certificate) => certificate.clone(),
+            Err(reason) => {
+                let _ = reply.send(Err(refusal(reason)));
+                return;
+            }
+        };
+        let session = Id::from(random_bytes());
+        let ends = SessionEnds {
+            account: me.account,
+            client: me.device,
+            host: device,
+            session,
+        };
+        let opened = open(
+            &me.keys,
+            &ends,
+            &certificate.dxk,
+            unix_now(),
+            Purpose::Session,
+            RANGE,
+        );
+        let (pending, body) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                let _ = reply.send(Err(error.to_string()));
+                return;
+            }
+        };
+        let frame = handshake_frame(FrameKind::Open, session, &body);
+        if let Err(error) = up.connection.publish(Some(device), frame) {
+            let _ = reply.send(Err(error.to_string()));
+            return;
+        }
+        self.opening.insert(
+            session,
+            Pending {
+                peer: device,
+                opening: Opening::new(pending, now),
+                dsk: certificate.dsk,
+                reply,
+            },
+        );
+    }
+
+    /// The host's `accept`: the session is open, and its stream goes to
+    /// whoever asked.
+    fn accepted(&mut self, from: Id, session: Id, body: &[u8], now: Instant) {
+        let Some(pending) = self.opening.remove(&session) else {
+            return;
+        };
+        if pending.peer != from {
+            self.opening.insert(session, pending);
+            return;
+        }
+        if self.withheld || self.peers.allowed(&from).is_err() {
+            let why = if self.withheld {
+                WITHHELD.to_string()
+            } else {
+                refusal(CloseReason::Removed)
+            };
+            let _ = pending.reply.send(Err(why));
+            if let Ok((mut opened, _)) = pending.opening.finish(&pending.dsk, body, now) {
+                let frame = opened.close(CloseReason::NotAllowed);
+                self.outbox.push_back((from, frame));
+            }
+            return;
+        }
+        let (opened, _) = match pending.opening.finish(&pending.dsk, body, now) {
+            Ok(finished) => finished,
+            Err(error) => {
+                let _ = pending
+                    .reply
+                    .send(Err(format!("the machine's answer did not verify: {error}")));
+                return;
+            }
+        };
+        let (lines, from_session) = mpsc::channel();
+        let why = Arc::new(Mutex::new(String::new()));
+        let gone = self.events.clone();
+        let said = Arc::clone(&why);
+        let carried = Carried {
+            reader: Box::new(Lines::new(from_session)),
+            writer: Box::new(Writer::new(session, self.events.clone(), line_event)),
+            end: Box::new(move || {
+                let _ = gone.send(Event::Gone(session));
+            }),
+            said: Arc::new(move || lock(&said).clone()),
+        };
+        if pending.reply.send(Ok(carried)).is_err() {
+            // Whoever asked gave up waiting: the session goes at once.
+            let mut session_now = opened;
+            let frame = session_now.close(CloseReason::Done);
+            self.outbox.push_back((from, frame));
+            return;
+        }
+        self.sessions.insert(
+            session,
+            Held {
+                peer: from,
+                session: opened,
+                lines,
+                why,
+            },
+        );
+    }
+
+    fn session_frame(&mut self, from: Id, header: &FrameHeader, body: &[u8], now: Instant) {
+        let Some(held) = self.sessions.get_mut(&header.session) else {
+            return;
+        };
+        if held.peer != from {
+            return;
+        }
+        let received = held.session.receive(header, body, now);
+        for incoming in received.incoming {
+            let _ = held.lines.send(incoming_line(incoming));
+        }
+        if let Some(end) = received.end {
+            let why = match end {
+                End::Closed(reason) => closed_why(reason),
+                End::Close(_) => "the session through the relay broke off",
+            };
+            self.end(header.session, end, why);
+        }
+    }
+
+    /// A line the router wrote, sealed and sent.
+    fn send(&mut self, session: Id, line: &str, now: Instant) {
+        let Some(held) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let peer = held.peer;
+        match held.session.send(&Outgoing::Message(line.to_string()), now) {
+            Ok(frames) => self
+                .outbox
+                .extend(frames.into_iter().map(|frame| (peer, frame))),
+            Err(end) => self.end(session, end, "the session through the relay broke off"),
+        }
+    }
+
+    /// What is due at `now`: batched records, gaps that did not fill,
+    /// sessions at their day, and opens no answer came to.
+    fn poll(&mut self, now: Instant) {
+        let late: Vec<Id> = self
+            .opening
+            .iter()
+            .filter(|(_, pending)| now >= pending.opening.deadline())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in late {
+            if let Some(pending) = self.opening.remove(&id) {
+                let _ = pending.reply.send(Err(
+                    "the machine did not answer through the relay: it is asleep, offline, or its Chord is not running".into(),
+                ));
+            }
+        }
+        let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        for id in ids {
+            let Some(held) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let peer = held.peer;
+            match held.session.poll(now) {
+                Ok(frames) => self
+                    .outbox
+                    .extend(frames.into_iter().map(|frame| (peer, frame))),
+                Err(end) => self.end(id, end, "the session through the relay broke off"),
+            }
+        }
+    }
+
+    /// Ends a session: a `close` goes when this side ends it, and the
+    /// stream the router reads ends with `why`.
+    fn end(&mut self, session: Id, end: End, why: &str) {
+        let Some(mut held) = self.sessions.remove(&session) else {
+            return;
+        };
+        if let End::Close(reason) = end {
+            let frame = held.session.close(reason);
+            self.outbox.push_back((held.peer, frame));
+        }
+        *lock(&held.why) = why.to_string();
+    }
+
+    /// The connection dropped: every session and every open with it.
+    fn dropped(&mut self, why: &str) {
+        for (_, held) in self.sessions.drain() {
+            *lock(&held.why) = why.to_string();
+        }
+        for (_, pending) in self.opening.drain() {
+            let _ = pending.reply.send(Err(why.to_string()));
+        }
+        self.outbox.clear();
+        for heard in lock(&self.shared).heard.values_mut() {
+            heard.online = false;
+        }
+        (self.changed)();
+    }
+
+    /// Publishes what the pace lets go at `now`, in order.
+    fn flush(&mut self, now: Instant) {
+        let Some(up) = &self.up else { return };
+        while let Some((_, frame)) = self.outbox.front() {
+            if self.pacer.ready_at(now, frame.len()).is_some() {
+                break;
+            }
+            let (to, frame) = self.outbox.pop_front().expect("there is a front");
+            self.pacer.sent(now, frame.len());
+            let _ = up.connection.publish(Some(to), frame);
+        }
+    }
+
+    /// Reads the device list and the removals again, wanting `wanted` too
+    /// when a device said it holds that head, and ends the sessions of
+    /// every device the account no longer lets this one open.
+    fn reread(&mut self, wanted: Option<(Id, RemovalHead)>) {
+        self.peers_read = Instant::now();
+        self.reread_due = false;
+        if let Some((from, head)) = wanted {
+            self.wanted.insert(from, head);
+        }
+        let Some(me) = self.me.take() else { return };
+        let log = self.peers.removals().clone();
+        let read = read_peers(&*self.account, &me, log, &mut self.wanted);
+        if let Ok((peers, _)) = &read {
+            self.keep_removals(&me, peers.removals());
+        }
+        self.me = Some(me);
+        match read {
+            Ok((peers, withheld)) => {
+                if withheld && !self.withheld {
+                    eprintln!("the server withholds a removal another device holds: nothing is opened through the relay until it gives it");
+                }
+                self.withheld = withheld;
+                self.peers = peers;
+                let disallowed = {
+                    let mut shared = lock(&self.shared);
+                    let before = shared.heard.len();
+                    shared
+                        .heard
+                        .retain(|device, _| self.peers.allowed(device).is_ok());
+                    shared.heard.len() != before
+                };
+                if disallowed {
+                    (self.changed)();
+                }
+                self.end_unallowed();
+            }
+            Err(Unready::SignedOut) => {
+                let ids: Vec<Id> = self.sessions.keys().copied().collect();
+                for id in ids {
+                    self.end(
+                        id,
+                        End::Close(CloseReason::Done),
+                        "this app signed out of your account",
+                    );
+                }
+            }
+            Err(Unready::Failed(why)) => {
+                eprintln!("reading the account's devices: {why}");
+                if !self.wanted.is_empty() {
+                    // A head another device holds is not checked yet.
+                    self.withheld = true;
+                    self.end_unallowed();
+                }
+            }
+        }
+    }
+
+    /// Ends every session and every open while the server withholds a
+    /// removal, since any of their machines may be the one removed, and
+    /// otherwise those of every device the account no longer lets this one
+    /// open.
+    fn end_unallowed(&mut self) {
+        let ending: Vec<(Id, CloseReason)> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, held)| {
+                if self.withheld {
+                    Some((*id, CloseReason::NotAllowed))
+                } else {
+                    self.peers
+                        .allowed(&held.peer)
+                        .err()
+                        .map(|_| (*id, CloseReason::Removed))
+                }
+            })
+            .collect();
+        let pending: Vec<Id> = self
+            .opening
+            .iter()
+            .filter(|(_, pending)| self.withheld || self.peers.allowed(&pending.peer).is_err())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pending {
+            if let Some(pending) = self.opening.remove(&id) {
+                let why = if self.withheld {
+                    WITHHELD.to_string()
+                } else {
+                    refusal(CloseReason::Removed)
+                };
+                let _ = pending.reply.send(Err(why));
+            }
+        }
+        for (id, reason) in ending {
+            let why = if reason == CloseReason::Removed {
+                "the machine was removed from your account"
+            } else {
+                WITHHELD
+            };
+            self.end(id, End::Close(reason), why);
+        }
+    }
+
+    /// The removals to read on from, with the device they were kept for and
+    /// the ASPKs they stand under: the ones in hand for this account, or
+    /// else the ones kept on the disk for it. [`carried`] says whether they
+    /// still hold.
+    fn held_removals(&self, me: &Identity) -> Option<KeptRemovals> {
+        match &self.me {
+            Some(was) if was.account == me.account => Some(KeptRemovals {
+                log: self.peers.removals().clone(),
+                device: was.device,
+                aspks: was.aspks.clone(),
+            }),
+            _ => load_removals(&self.removals, &me.account),
+        }
+    }
+
+    fn keep_removals(&self, me: &Identity, log: &RemovalLog) {
+        if let Err(error) = save_removals(&self.removals, &me.account, &me.device, &me.aspks, log) {
+            eprintln!("keeping the relay's removals: {error}");
+        }
+    }
+
+    /// Connects again with a fresh token before the one the connection was
+    /// made with runs out. The new connection takes the client id over;
+    /// the sessions go on across the change.
+    fn renew(&mut self) {
+        let Some(old) = self.up.as_ref() else { return };
+        let stale = old.token.clone();
+        let config = old.config.clone();
+        let retry = |up: &mut Option<Up>| {
+            if let Some(up) = up {
+                up.renew_at = Instant::now() + Duration::from_secs(15);
+            }
+        };
+        let Ok(token) = self.account.token(Some(&stale)) else {
+            retry(&mut self.up);
+            return;
+        };
+        let Some(me) = self.me.take() else { return };
+        let connected = self.connect(&me, config, token);
+        self.me = Some(me);
+        match connected {
+            Ok(up) => {
+                let number = up.number;
+                self.up = Some(up);
+                self.ask(number);
+            }
+            Err(_) => retry(&mut self.up),
+        }
+    }
+
+    fn quit(&mut self) {
+        let ids: Vec<Id> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.end(
+                id,
+                End::Close(CloseReason::Done),
+                "this app's relay client stopped",
+            );
+        }
+        self.flush(Instant::now());
+        for (_, pending) in self.opening.drain() {
+            let _ = pending
+                .reply
+                .send(Err("this app's relay client stopped".into()));
+        }
+        if let Some(up) = self.up.take() {
+            up.connection.disconnect();
+        }
+    }
+}
+
+/// Why nothing is opened while the server withholds a removal.
+const WITHHELD: &str = "the account's server leaves out a removal another of your machines holds, so nothing is opened through the relay until it gives it";
+
+/// The relay state a failure to bring the connection up names, where it is
+/// the account's state and not a failure to wait out.
+fn off_state(why: &str) -> Option<RelayState> {
+    let (state, _) = why.split_once(':')?;
+    match state {
+        "off" => Some(RelayState::Off),
+        "blocked" => Some(RelayState::Blocked),
+        "upgrade" => Some(RelayState::UpgradeRequired),
+        "unknown" => Some(RelayState::Unknown),
+        _ => None,
+    }
+}
+
+/// Why nothing can be opened while the client is not connected.
+fn unreachable_why(standing: &Option<Standing>) -> String {
+    match standing {
+        Some(Standing::SignedOut) => "this app is not signed in to your Chord account".into(),
+        Some(Standing::Off(_, detail)) => detail.clone(),
+        Some(Standing::Waiting(why)) => format!("this app cannot reach the relay: {why}"),
+        _ => "this app is still connecting to the relay".into(),
+    }
+}
+
+/// A host's refusal of an `open`, or the account's, in words.
+fn refusal(reason: CloseReason) -> String {
+    match reason {
+        CloseReason::NotAllowed => "the machine does not let this one open it".into(),
+        CloseReason::Removed => "the machine is no longer in your account".into(),
+        CloseReason::Quitting => "the machine's Chord is quitting".into(),
+        CloseReason::HandshakeFailed => "the machine could not verify this one".into(),
+        _ => "the machine refused the session".into(),
+    }
+}
+
+/// Why a session the host closed ended, in words.
+fn closed_why(reason: CloseReason) -> &'static str {
+    match reason {
+        CloseReason::Quitting => "the machine's Chord quit",
+        CloseReason::Removed | CloseReason::NotAllowed => {
+            "the machine no longer lets this one open it"
+        }
+        CloseReason::Expired => "the session through the relay reached its end",
+        _ => "the machine closed the session",
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+fn random_bytes() -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    let _ = getrandom::fill(&mut bytes);
+    bytes
+}
+
+fn random() -> u32 {
+    let mut bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut bytes);
+    u32::from_le_bytes(bytes)
+}
