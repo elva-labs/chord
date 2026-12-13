@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { PROJECT, installFakeCore, startNew } from "./fake";
 
 // Find in an integrated session's conversation, in WebKit as well as
@@ -100,6 +100,15 @@ const currentInView = (page: Page) =>
     return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom;
   });
 
+/** Sets the field's words and presses Enter in the same task, before the
+    search for the words has had a turn. */
+const typeThenEnter = (input: Locator, words: string) =>
+  input.evaluate((field: HTMLInputElement, text) => {
+    field.value = text;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  }, words);
+
 test.describe("find in the conversation", () => {
   test("opens over the thread on the chord, counts and marks every match, and steps round them", async ({ page }) => {
     await openIntegrated(page);
@@ -175,6 +184,27 @@ test.describe("find in the conversation", () => {
     await input.fill("the cache lives");
     await expect(page.getByTestId("conversation-find-count")).toHaveText("1 of 1");
     await expect.poll(async () => (await painted(page)).current).toEqual(["The cache lives"]);
+  });
+
+  test("takes an Enter pressed before the words are counted once they are, and leaves none behind for other words", async ({ page }) => {
+    await openIntegrated(page);
+    await aboutTheCache(page);
+    await page.getByTestId("composer-input").focus();
+    await findChord(page);
+    const input = page.getByTestId("conversation-find-input");
+    const count = page.getByTestId("conversation-find-count");
+    // Typed and stepped in one go: the step waits for the count, then goes
+    // from the first match to the second, once.
+    await typeThenEnter(input, "cache");
+    await expect(count).toHaveText("2 of 5");
+    // A step held for words that are then changed is dropped, and so is
+    // one held when the words are cleared.
+    await typeThenEnter(input, "cache");
+    await input.fill("restart");
+    await expect(count).toHaveText(/^1 of \d+$/);
+    await typeThenEnter(input, "");
+    await input.fill("cache");
+    await expect(count).toHaveText("1 of 5");
   });
 
   test("opens the fold and the step that hold a match, and closes them again when find moves on or closes", async ({ page }) => {
