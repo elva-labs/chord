@@ -17,8 +17,9 @@
 //! give this host, the host accepts no session until it can read them.
 
 mod account;
-mod bridge;
+pub(crate) mod bridge;
 pub mod host;
+#[cfg(unix)]
 mod run;
 
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ use crate::account_crypto::wire::{
 
 pub use account::{machine_id, machine_path, ClientAccount};
 pub use host::{Host, Identity, Out, Peers};
+#[cfg(unix)]
 pub use run::{Carriers, Handle, Runner};
 
 /// An access token, with the times it was issued at and expires at.
@@ -76,6 +78,7 @@ pub trait HostAccount: Send + Sync {
 /// machine in `hello`. `restart` ends the daemon so that its service starts
 /// the build on the disk. Says why on stderr and starts nothing when the
 /// machine has no sign-in client or machine id.
+#[cfg(unix)]
 pub fn start(
     home: &Path,
     served: &Arc<crate::daemon::Served>,
@@ -265,8 +268,8 @@ mod host_tests;
 
 #[cfg(test)]
 #[path = "relay_host/test_support.rs"]
-mod test_support;
+pub(crate) mod test_support;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "relay_host/run_tests.rs"]
 mod run_tests;
