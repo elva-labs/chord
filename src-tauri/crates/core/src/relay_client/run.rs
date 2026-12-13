@@ -632,8 +632,16 @@ impl Running {
             online: true,
             protocol: here.protocol,
             chord_version: here.chord_version,
+            asleep: None,
         };
-        let before = lock(&self.shared).heard.insert(from, heard.clone());
+        let before = {
+            let mut shared = lock(&self.shared);
+            let before = shared.heard.insert(from, heard.clone());
+            if !before.as_ref().is_some_and(|was| was.online) && !shared.back.contains(&from) {
+                shared.back.push(from);
+            }
+            before
+        };
         if before.as_ref() != Some(&heard) {
             (self.changed)();
         }
@@ -1108,7 +1116,7 @@ fn closed_why(reason: CloseReason) -> &'static str {
     }
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

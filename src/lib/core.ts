@@ -2151,13 +2151,14 @@ export interface RelayMachine {
   name: string | null;
   platform: string;
   /** `online`, `update` (its Chord is too old for this app), `app_update`
-      (this app is too old for it), `offline`, or `closed` (it does not let
-      itself be opened). */
-  state: "online" | "update" | "app_update" | "offline" | "closed";
+      (this app is too old for it), `asleep` (it said it was going to
+      sleep), `offline`, or `closed` (it does not let itself be opened). */
+  state: "online" | "update" | "app_update" | "asleep" | "offline" | "closed";
   /** Whether choosing it opens it. */
   choosable: boolean;
   chordVersion: string;
-  /** When the account last saw it, in seconds. */
+  /** When the account last saw it, or when it said it was going to
+      sleep where that is later, in seconds. */
   lastSeen: number;
 }
 

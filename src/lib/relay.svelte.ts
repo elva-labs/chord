@@ -71,6 +71,20 @@ export function relayName(machine: string): string | null {
   return relay.names[machine] ?? null;
 }
 
+/** The listed machine with this machine id, where the relay lists it. */
+export function relayMachine(machine: string): RelayMachine | null {
+  return relay.machines.find((listed) => listed.machine === machine) ?? null;
+}
+
+/** When a machine was last seen, as a line under what is wrong with it:
+    the time of day where that was today, else how long ago. */
+export function lastSeenLine(seconds: number, now: number): string {
+  const seen = new Date(seconds * 1000);
+  if (seen.toDateString() === new Date(now).toDateString())
+    return `Last seen ${seen.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  return seenWords(seconds, now);
+}
+
 /** What the picker says of a machine's platform: `Mac` for macOS, as the
     machine's own row would. */
 export function platformWord(platform: string): string | null {
@@ -87,9 +101,11 @@ export function stateWords(machine: RelayMachine, now: number): string {
       return "Needs an update";
     case "app_update":
       return "Needs this app updated";
+    case "asleep":
     case "offline": {
+      const word = machine.state === "asleep" ? "Asleep" : "Offline";
       const seen = seenWords(machine.lastSeen, now);
-      return seen === "Active now" ? "Offline" : `Offline, ${seen[0].toLowerCase()}${seen.slice(1)}`;
+      return seen === "Active now" ? word : `${word}, ${seen[0].toLowerCase()}${seen.slice(1)}`;
     }
     default:
       return "Doesn't let others open it";

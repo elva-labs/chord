@@ -113,6 +113,7 @@
   import { isInstalled } from "$lib/hook.svelte";
   import { hostLabel, hostOf, openRemote } from "$lib/remote.svelte";
   import {
+    actOnReach,
     askStopSessions,
     awayNote,
     disconnect,
@@ -121,6 +122,7 @@
     offTurns,
     offWord,
     reachOf,
+    REACH_ACTION,
     stopLine,
     tryNow,
     updateNote,
@@ -1243,7 +1245,7 @@
       // The quiet line of a machine out of reach is a stop of its own, so
       // Try now and Connect are in the keyboard's reach.
       const reach = reachOf(path);
-      if (reach !== null) out.push({ id: `reach:${path}`, run: () => void (reach.resting || tryNow(reach.host)) });
+      if (reach !== null) out.push({ id: `reach:${path}`, run: () => actOnReach(reach) });
       out.push(...body(path));
     }
     if (split.inactive.length > 0) {
@@ -3116,8 +3118,8 @@
           class="reach-act"
           tabindex="-1"
           disabled={reach.resting}
-          onclick={() => void tryNow(reach.host)}
-          data-testid="reach-action">{reach.action === "try" ? "Try now" : "Connect"}</button
+          onclick={() => actOnReach(reach)}
+          data-testid="reach-action">{REACH_ACTION[reach.action]}</button
         >
       </div>
     </div>

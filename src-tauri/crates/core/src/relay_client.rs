@@ -121,6 +121,9 @@ pub struct Heard {
     pub online: bool,
     pub protocol: ProtocolRange,
     pub chord_version: String,
+    /// When it said it was going to sleep, in seconds since the epoch,
+    /// where it has said so since its last `here`.
+    pub asleep: Option<u64>,
 }
 
 /// What the client shares with whoever asks: where it stands and what it
@@ -131,6 +134,8 @@ struct Shared {
     heard: HashMap<Id, Heard>,
     /// The devices attached to this desktop while it hosts.
     attached: Vec<(Id, usize)>,
+    /// The devices heard here that were not online before, until taken.
+    back: Vec<Id>,
 }
 
 /// The desktop's client of the relay. Clones are the same client.
@@ -183,6 +188,13 @@ impl RelayClient {
     /// What was heard of each device.
     pub fn heard(&self) -> HashMap<Id, Heard> {
         lock(&self.shared).heard.clone()
+    }
+
+    /// The devices heard here since the last call that were not online
+    /// before: asleep, gone, or never heard. A connection to one being
+    /// tried again can try it now.
+    pub fn take_back(&self) -> Vec<Id> {
+        std::mem::take(&mut lock(&self.shared).back)
     }
 
     pub fn machines(&self) -> &MachineMap {
@@ -246,6 +258,20 @@ impl RelayClient {
             Some(device) => Ok(device),
             None => Err("this machine is not one this app has opened through your account; open it again from Open a project on another machine".into()),
         }
+    }
+
+    /// `device` said it is going to sleep: it is no longer online, and is
+    /// asleep until its next `here`. Says whether anything changed, as
+    /// nothing does for a device never heard.
+    pub fn slept(&self, device: &Id) -> bool {
+        let mut shared = lock(&self.shared);
+        let Some(heard) = shared.heard.get_mut(device) else {
+            return false;
+        };
+        let was = heard.clone();
+        heard.online = false;
+        heard.asleep.get_or_insert_with(run::unix_now);
+        *heard != was
     }
 
     /// Says the machine woke from sleep: the client connects again at once
@@ -448,13 +474,14 @@ pub struct Row {
     pub name: Option<String>,
     pub platform: String,
     /// `online`, `update` (its Chord is too old for this app), `app_update`
-    /// (this app is too old for it), `offline`, or `closed` (it does not
-    /// let itself be opened).
+    /// (this app is too old for it), `asleep` (it said it was going to
+    /// sleep), `offline`, or `closed` (it does not let itself be opened).
     pub state: &'static str,
     /// Whether choosing it opens it.
     pub choosable: bool,
     pub chord_version: String,
-    /// When the account last saw it, in seconds.
+    /// When the account last saw it, or when it said it was going to
+    /// sleep where that is later, in seconds.
     pub last_seen: u64,
 }
 
@@ -470,9 +497,10 @@ pub struct Listed {
 
 /// The picker's rows: every machine of the account but this one, those
 /// that can be opened now first, then the rest, each by name. A machine
-/// heard letting itself be opened that is no longer connected, or one this
-/// app opened before, is offline; any other that never said it may be
-/// opened does not let itself be.
+/// heard letting itself be opened that said it was going to sleep is
+/// asleep; one that is no longer connected otherwise, or one this app
+/// opened before, is offline; any other that never said it may be opened
+/// does not let itself be.
 pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> Vec<Row> {
     let mut rows: Vec<Row> = listed
         .iter()
@@ -489,6 +517,7 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                         "online"
                     }
                 }
+                Some(h) if h.openable && h.asleep.is_some() => "asleep",
                 Some(h) if h.openable => "offline",
                 _ if known.is_some() => "offline",
                 _ => "closed",
@@ -497,6 +526,7 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                 .get(&machine.device)
                 .map(|h| h.chord_version.clone())
                 .unwrap_or_else(|| machine.chord_version.clone());
+            let slept = heard.get(&machine.device).and_then(|h| h.asleep);
             Row {
                 device: machine.device.to_string(),
                 machine: known,
@@ -505,14 +535,14 @@ pub fn rows(listed: &[Listed], heard: &HashMap<Id, Heard>, map: &MachineMap) -> 
                 state,
                 choosable: state == "online",
                 chord_version,
-                last_seen: machine.last_seen,
+                last_seen: slept.map_or(machine.last_seen, |at| at.max(machine.last_seen)),
             }
         })
         .collect();
     let order = |state: &str| match state {
         "online" => 0,
         "update" | "app_update" => 1,
-        "offline" => 2,
+        "asleep" | "offline" => 2,
         _ => 3,
     };
     rows.sort_by(|a, b| {

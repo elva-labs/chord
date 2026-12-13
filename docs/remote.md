@@ -578,8 +578,10 @@ connects and asks which of the account's machines are there; when it is
 off, blocked or wants a newer build, the dialog lists none and offers only
 the ssh ways in. The list shows each machine by its name from the device
 list, with its platform and where it stands: online, needing an update on
-either side, offline with when it was last seen, or not letting others
-open it. Only an online machine can be chosen; the others are greyed.
+either side, asleep or offline with when it was last seen, or not letting
+others open it. A machine is asleep once it said so on its way to sleep,
+until it is there again. Only an online machine can be chosen; the others
+are greyed.
 
 Choosing one opens a sealed session to it through the relay and browses
 its folders as over ssh. A project there has a path that starts with
@@ -591,6 +593,17 @@ learned from the `machine` in each `hello` answer. Everything a project on
 the machine asks goes through that session, which carries the same
 protocol as an ssh connection, so sessions, terminals and files there work
 as they do over ssh, and a session that goes away reconnects the same way.
+
+While such a machine is out of reach for a reason the relay knows, its
+rows say so in place of Reconnecting, and the line under its projects says
+why from the first try: Asleep, with when it was last seen and that its
+sessions wait there; Offline, with when it was last seen; Not open, with
+where to turn opening on there; or Relay off, when the relay is off for
+the account, wants a newer build or this app is signed out, with Settings
+to see why. Its composer and terminals say the same. A machine the relay
+lists as there is tried and shown as any other. The moment the relay hears
+an asleep or offline machine again, its connection is tried at once rather
+than after the wait between tries.
 
 ### Letting other machines open the desktop
 

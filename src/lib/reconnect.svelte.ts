@@ -37,7 +37,9 @@ import {
 import { refresh as refreshFiles } from "$lib/files.svelte";
 import { projectLabel, refreshProject, workspace } from "$lib/workspace.svelte";
 import { sessionStoreDisconnected } from "$lib/sessionStore";
-import { hostOf, machineName } from "$lib/remote.svelte";
+import { CHORD, hostOf, isRelayHost, machineName } from "$lib/remote.svelte";
+import { lastSeenLine, relay, relayMachine } from "$lib/relay.svelte";
+import { openChordAccount, openRemoteMachines } from "$lib/settings.svelte";
 import { machineBack } from "$lib/secrets.svelte";
 import { adoptFrom } from "$lib/clients.svelte";
 import { othersNamed, othersOn } from "$lib/computers.svelte";
@@ -118,11 +120,37 @@ export function offFor(path: string | null | undefined): "reconnecting" | "disco
 /** Why a machine that is away cannot be used from this app, where its
     hello was refused: which side needs updating. Null for any other. */
 export function blockedOn(host: string | null): Exclude<MachineState, "waiting" | "current"> | null {
-  if (host === null || restartingOn(host)) return null;
+  if (host === null || restartingOn(host) || relayWhy(host) !== null) return null;
   if (reconnect.hosts[host]?.state !== "reconnecting") return null;
   const state = stateOf(host);
   return state === "restart" || state === "update" || state === "newer" ? state : null;
 }
+
+/** Why one of the account's machines, being tried again, is out of reach,
+    where the relay says: it said it went to sleep, it is not connected to
+    the relay, it does not let itself be opened, or the relay is not on for
+    this app. Null for any other machine, and for one the relay lists as
+    there, which is tried as any other is. */
+export type RelayWhy =
+  | { why: "asleep" | "offline"; since: number }
+  | { why: "closed" }
+  | { why: "relay"; standing: "signed_out" | "off" | "blocked" | "upgrade" };
+
+export function relayWhy(host: string | null): RelayWhy | null {
+  if (host === null || !isRelayHost(host) || restartingOn(host)) return null;
+  if (reconnect.hosts[host]?.state !== "reconnecting") return null;
+  const standing = relay.standing.state;
+  if (standing === "signed_out" || standing === "off" || standing === "blocked" || standing === "upgrade")
+    return { why: "relay", standing };
+  const machine = relayMachine(host.slice(CHORD.length));
+  if (machine === null) return null;
+  if (machine.state === "asleep" || machine.state === "offline") return { why: machine.state, since: machine.lastSeen };
+  return machine.state === "closed" ? { why: "closed" } : null;
+}
+
+/** The word a row of a machine out of reach for a reason of the relay's
+    says. */
+const RELAY_WORD = { asleep: "Asleep", offline: "Offline", closed: "Not open", relay: "Relay off" } as const;
 
 /** What a blocked machine's rows say. */
 const BLOCKED_WORD = {
@@ -137,15 +165,18 @@ const BLOCKED_WORD = {
 export function offWord(off: "reconnecting" | "disconnected", path?: string | null): string {
   const host = hostAt(path);
   if (off === "reconnecting" && restartingOn(host)) return "Restarting";
+  const why = relayWhy(host);
+  if (why !== null) return RELAY_WORD[why.why];
   const blocked = blockedOn(host);
   if (blocked !== null) return BLOCKED_WORD[blocked];
   return off === "reconnecting" ? "Reconnecting" : "Disconnected";
 }
 
 /** Whether the word turns: while the app tries the machine again, not
-    while it waits on an update. */
+    while it waits on an update or on what the relay says is wrong. */
 export function offTurns(off: "reconnecting" | "disconnected" | null, path?: string | null): boolean {
-  return off === "reconnecting" && blockedOn(hostAt(path)) === null;
+  const host = hostAt(path);
+  return off === "reconnecting" && blockedOn(host) === null && relayWhy(host) === null;
 }
 
 /** What the composer says in place of its prompt while it is off. */
@@ -155,6 +186,8 @@ export function composerOff(path: string): string | null {
   if (off === null || host === null) return null;
   const name = machineName(host);
   if (off === "reconnecting" && restartingOn(host)) return `Restarting Chord on ${name}. You can write once it is back.`;
+  const why = relayWhy(host);
+  if (why !== null) return relayComposer(why, name);
   const blocked = blockedOn(host);
   if (blocked !== null) return blockedFoot(path)?.text ?? null;
   return off === "reconnecting"
@@ -199,6 +232,8 @@ export function terminalOff(ptyId: string | null): string | null {
   if (off === null || host === null) return null;
   const name = machineName(host);
   if (off === "reconnecting" && restartingOn(host)) return `Restarting Chord on ${name}. This shell closes.`;
+  const why = relayWhy(host);
+  if (why !== null) return relayTerminal(why, name);
   const blocked = blockedOn(host);
   if (blocked === "newer") return `${name} runs a newer Chord than this app. Typing is off.`;
   if (blocked !== null) return `Chord on ${name} is too old for this app. Typing is off.`;
@@ -217,7 +252,8 @@ export interface Reach {
   status: string | null;
   /** The status turns, as a try runs. */
   turning: boolean;
-  action: "try" | "connect";
+  /** Try now, Connect, or the settings tab that says more. */
+  action: "try" | "connect" | "account" | "machines";
   /** The action rests while a try runs. */
   resting: boolean;
 }
@@ -228,6 +264,8 @@ export function reachOf(path: string): Reach | null {
   const standing = reconnect.hosts[host];
   if (standing === undefined || restartingOn(host) || blockedOn(host) !== null) return null;
   const name = machineName(host);
+  const why = relayWhy(host);
+  if (why !== null && standing.state === "reconnecting") return relayReach(host, why, name, standing.trying);
   if (standing.state === "disconnected")
     return {
       host,
@@ -250,6 +288,75 @@ export function reachOf(path: string): Reach | null {
     status = `Next try in ${seconds} s`;
   }
   return { host, text, status, turning: standing.trying, action: "try", resting: standing.trying };
+}
+
+/** What a reach line's button says. */
+export const REACH_ACTION = { try: "Try now", connect: "Connect", account: "Settings", machines: "Settings" } as const;
+
+/** Presses a reach line's button: tries the machine again, or opens the
+    settings tab that says what to do. Nothing while a try runs. */
+export function actOnReach(reach: Reach) {
+  if (reach.resting) return;
+  if (reach.action === "account") openChordAccount();
+  else if (reach.action === "machines") openRemoteMachines();
+  else void tryNow(reach.host);
+}
+
+/** What the composer of a machine out of reach for a reason of the
+    relay's says. */
+function relayComposer(why: RelayWhy, name: string): string {
+  if (why.why === "asleep") return `${name} is asleep. You can write once it wakes.`;
+  if (why.why === "offline") return `${name} is offline. You can write once it is back.`;
+  if (why.why === "closed") return `${name} doesn't let other machines open it. You can write once it does.`;
+  return "Opening machines through your Chord account is off here. You can write once it is on.";
+}
+
+/** What a terminal of such a machine says along its foot. */
+function relayTerminal(why: RelayWhy, name: string): string {
+  if (why.why === "asleep") return `${name} is asleep. Typing is off until it wakes.`;
+  if (why.why === "offline") return `${name} is offline. Typing is off until it is back.`;
+  if (why.why === "closed") return `${name} doesn't let other machines open it. Typing is off.`;
+  return "Opening machines through your Chord account is off here. Typing is off.";
+}
+
+/** The line under a project of such a machine: what is wrong, what to do,
+    and when it was last seen where that says anything. A try under way
+    shows in place of when. */
+function relayReach(host: string, why: RelayWhy, name: string, trying: boolean): Reach {
+  const reach = (text: string, status: string | null, action: Reach["action"] = "try"): Reach => {
+    const turning = trying && action === "try";
+    return { host, text, status: turning ? "Trying now" : status, turning, action, resting: turning };
+  };
+  switch (why.why) {
+    case "asleep":
+      return reach(
+        `${name} is asleep. Its sessions wait there and come back when it wakes.`,
+        lastSeenLine(why.since, reconnect.now),
+      );
+    case "offline":
+      return reach(
+        `${name} is offline. Once it is on and Chord runs there, its sessions come back here.`,
+        lastSeenLine(why.since, reconnect.now),
+      );
+    case "closed":
+      return reach(
+        `${name} doesn't let other machines open it. To open it from here, turn it on there: Settings › Remote machines › Let your other machines open this one.`,
+        null,
+      );
+  }
+  if (why.standing === "signed_out")
+    return reach(
+      `This app is signed out of your Chord account, which ${name} is opened through. Sign in to reach it.`,
+      null,
+      "account",
+    );
+  if (why.standing === "upgrade")
+    return reach(`This Chord is too old to open machines through your account. Update it to reach ${name}.`, null, "machines");
+  return reach(
+    `Opening machines through your Chord account is off for now, so ${name} can't be reached. Its sessions keep running there.`,
+    null,
+    "machines",
+  );
 }
 
 /** The row's note while its machine is away, or for a row that ended

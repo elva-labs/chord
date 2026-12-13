@@ -170,7 +170,7 @@
                 data-testid="relay-machine"
                 data-state={machine.state}
               >
-                <span class="dot" class:on={machine.state !== "offline" && machine.state !== "closed"}></span>
+                <span class="dot" class:on={machine.state !== "asleep" && machine.state !== "offline" && machine.state !== "closed"}></span>
                 <span class="label"
                   ><span class="name">{machine.name ?? "Unnamed machine"}</span
                   >{#if platform !== null}<span class="platform">{" · "}{platform}</span>{/if}</span

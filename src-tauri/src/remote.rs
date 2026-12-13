@@ -917,6 +917,16 @@ impl Remotes {
         Ok(answer["retired"] == true)
     }
 
+    /// The machine at `host` is there again: a lost connection to it waiting
+    /// between tries is tried now. One the user let go of stays let go of.
+    pub fn there_again(&self, host: &str) {
+        if let Some(known) = self.hosts.lock().expect("hosts lock").get(host) {
+            if known.standing == Standing::Reconnecting {
+                known.nudge.nudge();
+            }
+        }
+    }
+
     /// Tries a lost connection again now, or one let go of, without
     /// waiting for the answer: the window hears how it goes. A connection
     /// that went away unheard is lost from here.
@@ -1477,11 +1487,19 @@ fn switches(registry: &chord_core::adapter::Registry, home: &std::path::Path) ->
 
 /// What a connection does with what the far end says: events go to the
 /// window with the host put back on, and the connection going away is the
-/// host lost.
+/// host lost. One of the account's machines that says it is going to sleep
+/// is listed asleep from then on.
 fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEvent {
     Box::new(move |event, payload| {
         if event == CLOSED {
             lost(&payload);
+        } else if event == chord_core::relay_client::HOST_SLEEPING {
+            let relay = app.try_state::<Arc<crate::relay::Relay>>();
+            if let (Some(relay), Some(machine)) =
+                (relay, chord_core::remote_path::machine_of(&host))
+            {
+                relay.slept(&app, machine);
+            }
         } else if event == chord_core::settings::SETTINGS_CHANGED
             || event == chord_core::settings::SETTINGS_MISSING
             || event == chord_core::styles::USER_STYLES_CHANGED
@@ -3093,6 +3111,45 @@ mod standing_tests {
             .collect();
         assert_eq!(waits.len(), 1, "{waits:?}");
         assert_eq!(waits[0]["reason"], "again");
+        remotes.forget("lab");
+    }
+
+    #[test]
+    fn a_machine_there_again_is_tried_now_unless_let_go_of() {
+        let (remotes, told, opens) = remotes(vec![
+            Plan::Answers,
+            Plan::Fails("asleep"),
+            Plan::Fails("still asleep"),
+        ]);
+        let nudges = || remotes.hosts.lock().unwrap()["lab"].nudge.now();
+        remotes.connection("lab").unwrap();
+        drop_connection(&remotes);
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["reason"] == "asleep" && !state["nextIn"].is_null())
+        });
+        let waiting = nudges();
+        remotes.there_again("lab");
+        assert_eq!(nudges(), waiting + 1, "the wait between tries ends");
+        until(|| {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|state| state["reason"] == "still asleep" && !state["nextIn"].is_null())
+        });
+
+        remotes.disconnect("lab");
+        let tried = opens.load(Ordering::SeqCst);
+        let let_go = nudges();
+        remotes.there_again("lab");
+        assert_eq!(nudges(), let_go);
+        assert_eq!(
+            told.lock().unwrap().last().unwrap()["state"],
+            "disconnected"
+        );
+        assert_eq!(opens.load(Ordering::SeqCst), tried);
         remotes.forget("lab");
     }
 

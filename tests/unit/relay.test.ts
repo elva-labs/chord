@@ -94,5 +94,9 @@ describe("what the picker says of a machine", () => {
     expect(stateWords(machine({ state: "offline", lastSeen: now / 1000 - 3 * 86400 }), now)).toBe(
       "Offline, last seen 3 days ago",
     );
+    expect(stateWords(machine({ state: "asleep", lastSeen: now / 1000 - 40 * 60 }), now)).toBe(
+      "Asleep, last seen 40 min ago",
+    );
+    expect(stateWords(machine({ state: "asleep", lastSeen: now / 1000 }), now)).toBe("Asleep");
   });
 });
