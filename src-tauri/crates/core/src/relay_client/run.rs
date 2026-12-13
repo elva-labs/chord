@@ -27,7 +27,8 @@ use crate::relay::records::Outgoing;
 use crate::relay::session::{handshake_frame, End, Opening, Session};
 use crate::relay_host::bridge::{incoming_line, Lines, Writer};
 use crate::relay_host::{
-    load_removals, read_peers, save_removals, HostAccount, Identity, Peers, Unready,
+    carried, load_removals, read_peers, save_removals, HostAccount, Identity, KeptRemovals, Peers,
+    Unready,
 };
 
 use super::{lock, Heard, Shared, Standing, RANGE};
@@ -231,7 +232,26 @@ impl Running {
     /// Reads the account, the relay's state and the device list, connects,
     /// and asks who is there.
     fn bring_up(&mut self) -> Result<(), Unready> {
-        let me = self.account.identity()?;
+        let before = self.account.identity()?;
+        let held = self.held_removals(&before);
+        let from = held
+            .as_ref()
+            .and_then(|held| held.aspks.first())
+            .or(before.aspks.first())
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let newer = match self.account.follow_keys(&from) {
+            Ok(newer) => newer,
+            // The removals held stand while the desktop trusts the key they
+            // stand under; otherwise the chain to the one it trusts is read
+            // at the next bring-up.
+            Err(Unready::Failed(why)) if before.aspks.first() == Some(&from) => {
+                eprintln!("reading the account's keys: {why}");
+                Some(Vec::new())
+            }
+            Err(error) => return Err(error),
+        };
+        let mut me = self.account.identity()?;
         let config = self.account.relay()?;
         match config.state {
             RelayState::On => {}
@@ -261,7 +281,23 @@ impl Running {
             self.wanted.clear();
             self.peers = Peers::default();
         }
-        let log = self.held_log(&me);
+        let aspk = me
+            .aspks
+            .first()
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let (log, aspks) = held
+            .and_then(|held| {
+                let aspks = carried((&held.device, &held.aspks), &me.device, newer.as_deref())?;
+                Some((held.log, aspks))
+            })
+            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()]));
+        if aspks.first() != Some(&aspk) {
+            return Err(Unready::Failed(
+                "the account's keys changed while they were read".into(),
+            ));
+        }
+        me.aspks = aspks;
         let (peers, withheld) = read_peers(&*self.account, &me, log, &mut self.wanted)?;
         self.keep_removals(&me, peers.removals());
         self.peers = peers;
@@ -874,26 +910,23 @@ impl Running {
         }
     }
 
-    /// The removal log to read on from: the one in hand for this device
-    /// under the same ASPK, or else the one kept on the disk for the
-    /// account and ASPK.
-    fn held_log(&self, me: &Identity) -> RemovalLog {
-        if self.me.as_ref().is_some_and(|was| {
-            was.account == me.account
-                && was.device == me.device
-                && was.aspks.first() == me.aspks.first()
-        }) {
-            return self.peers.removals().clone();
-        }
-        match me.aspks.first() {
-            Some(aspk) => load_removals(&self.removals, &me.account, aspk),
-            None => RemovalLog::default(),
+    /// The removals to read on from, with the device they were kept for and
+    /// the ASPKs they stand under: the ones in hand for this account, or
+    /// else the ones kept on the disk for it. [`carried`] says whether they
+    /// still hold.
+    fn held_removals(&self, me: &Identity) -> Option<KeptRemovals> {
+        match &self.me {
+            Some(was) if was.account == me.account => Some(KeptRemovals {
+                log: self.peers.removals().clone(),
+                device: was.device,
+                aspks: was.aspks.clone(),
+            }),
+            _ => load_removals(&self.removals, &me.account),
         }
     }
 
     fn keep_removals(&self, me: &Identity, log: &RemovalLog) {
-        let Some(aspk) = me.aspks.first() else { return };
-        if let Err(error) = save_removals(&self.removals, &me.account, aspk, log) {
+        if let Err(error) = save_removals(&self.removals, &me.account, &me.device, &me.aspks, log) {
             eprintln!("keeping the relay's removals: {error}");
         }
     }

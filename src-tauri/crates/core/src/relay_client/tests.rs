@@ -182,6 +182,13 @@ mod through_the_broker {
             })
         }
 
+        fn follow_keys(
+            &self,
+            from: &SigningPublicKey,
+        ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+            Ok((*from == self.aspk).then(Vec::new))
+        }
+
         fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
             Ok(Token {
                 access: Zeroizing::new(self.token.clone()),
