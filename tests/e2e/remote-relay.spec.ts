@@ -50,6 +50,9 @@ test.describe("opening one of the account's machines", () => {
     await expect(rows.nth(0)).toContainText("Online");
     await expect(rows.nth(0)).toBeFocused();
     await expect(rows.nth(0)).toBeEnabled();
+    // The row Enter opens is lit from the moment the dialog opens.
+    const background = (n: number) => rows.nth(n).evaluate((row) => getComputedStyle(row).backgroundColor);
+    expect(await background(0)).not.toBe(await background(1));
     await expect(rows.nth(1)).toContainText("Needs an update");
     await expect(rows.nth(2)).toContainText("Offline, last seen 3 days ago");
     await expect(rows.nth(3)).toContainText("MacBook Pro");

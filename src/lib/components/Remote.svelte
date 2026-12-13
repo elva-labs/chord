@@ -171,8 +171,10 @@
                 data-state={machine.state}
               >
                 <span class="dot" class:on={machine.state !== "offline" && machine.state !== "closed"}></span>
-                <span class="name">{machine.name ?? "Unnamed machine"}</span>
-                {#if platform !== null}<span class="platform">· {platform}</span>{/if}
+                <span class="label"
+                  ><span class="name">{machine.name ?? "Unnamed machine"}</span
+                  >{#if platform !== null}<span class="platform">{" · "}{platform}</span>{/if}</span
+                >
                 <span class="state">{stateWords(machine, now)}</span>
               </button>
             {/each}
@@ -528,8 +530,10 @@
     border-bottom: 0;
   }
 
+  /* The row the keyboard is on is lit as the pointer lights one, from the
+     moment the dialog opens, since Enter opens it. */
   .machine:hover:not(:disabled),
-  .machine:focus-visible {
+  .machine:focus {
     color: var(--accent);
     background: var(--accent-soft);
     outline: none;
@@ -554,6 +558,13 @@
 
   .dot.on {
     background: var(--add);
+  }
+
+  .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .platform {
