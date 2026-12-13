@@ -766,8 +766,10 @@ starts, and the plugin is told nothing.
   that has since been deleted gives way to the plugin's `agent`. An agent
   installed for a project is kept by its name, so a review in any project
   begins on the installed agent of that name there. The pick is kept on a
-  yes when the session runs in a terminal too, which works as no agent,
-  and the next review in a conversation begins on it. Any other value is
+  yes when the session runs in a terminal too, which works as no agent
+  unless it is one that [runs as itself](reference/settings.md#agents) on
+  the terminal's harness, and the next review in a conversation begins on
+  it. Any other value is
   no purpose.
 - `agent` suggests the agent by its title, as listed in Settings, ignoring
   the case of A to Z: the user's own first, then those Chord ships, then

@@ -297,7 +297,12 @@ a reader of the harness's own agents that its adapter gives, harness by
 harness in the order harnesses are offered: Claude Code's own and the
 project's, then Codex's roles, then Antigravity CLI's. The call that asks
 for them gives the account's directories by harness id; a harness the
-account names none for reads its own.
+account names none for reads its own. The reader also says which of them
+run as themselves: the harness is started as such an agent, by the name the
+reader gives, rather than told it. A start that asks for one is refused
+unless the reader, read again for the session's folder, still gives it as
+one that runs as itself. Only Antigravity CLI's own agents under its folder
+in the home do.
 
 
 ## Hooks and the tool server
@@ -855,7 +860,9 @@ resume too, so the session runs at it, when it is one `agy` takes: `low`,
 `medium`, `high`, `xhigh` or `max`. With none named, or one it does not take,
 the session runs at what its model and the user's settings say. A resume
 sets back an effort the user changed inside the terminal. A resume names
-the conversation with `--conversation`.
+the conversation with `--conversation`. A session that works as one of the
+user's own `agy` agents, a start and a resume alike, names it with
+`--agent`, as [the agents](reference/settings.md#agents) describes.
 
 The user's `toolPermission` setting changes what each mode does, and Chord
 reads it from the same settings file and shows each mode's standing under
@@ -907,9 +914,11 @@ What a terminal session does:
   `_agents` and `_agent` in the session's folder and in each folder above
   it up to the repository's root, or every folder above it outside a
   repository. None of them may name a server `chord` in any case, and none
-  of them, nor the global configuration, may hold a custom agent that names
-  servers or agents of its own. A file there that cannot be read counts as
-  naming one, and so does an agent whose frontmatter strays from plain
+  of them may hold a custom agent that names servers or agents of its own.
+  The custom agents in `config/agents` under `agy`'s folder in the home are
+  the user's own, installed by them, and are trusted with whatever servers
+  and agents they name. A file in a project folder that cannot be read
+  counts as naming one, and so does an agent whose frontmatter strays from plain
   YAML: top-level `key: value` lines with indented or listed lines under
   them, and no flow mapping, escape, quoted or complex key, anchor, alias,
   merge key, tab or unclosed `[`. A file that opens with no `---` line has

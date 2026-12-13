@@ -207,6 +207,11 @@ JSON-RPC in lines on stdio, for as long as its stdin is open.
 agy acp
 ```
 
+A session that works as one of the user's own `agy` agents adds `--agent`
+and the agent's name, so `agy` runs that agent with its own tools, servers,
+agents and model, and lists that agent's commands and skills. See
+[the agents](reference/settings.md#agents) for which agents run so.
+
 Everything else is said in messages. Chord opens the conversation with
 `session/new`, or resumes one with `session/resume` and, where `agy` offers
 no resume, `session/load`, and closes it with `session/close` where it
