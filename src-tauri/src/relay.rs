@@ -21,7 +21,7 @@ use chord_core::account_crypto::wire::Id;
 use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
 use chord_core::relay_client::{
-    map_path, removals_path, rows, Hosting, Listed, RelayClient, Standing,
+    map_path, removals_path, rows, Attached, Hosting, Listed, RelayClient, Standing,
 };
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
@@ -57,6 +57,8 @@ pub struct Relay {
     settings_path: Option<PathBuf>,
     settings: Mutex<HostingSettings>,
     keep_awake: Arc<Mutex<KeepAwake>>,
+    /// When each device attached now was first seen attached, in seconds.
+    since: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl Relay {
@@ -76,6 +78,7 @@ impl Relay {
             settings_path,
             keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, settings.keep_awake))),
             settings: Mutex::new(settings),
+            since: Arc::default(),
         }
     }
 
@@ -93,10 +96,11 @@ impl Relay {
         }
         let sign_in = core.account()?.sign_in_client()?;
         let home = chord_core::api::home_directory().ok_or("no home directory")?;
-        let (app, started, keep_awake) = (
+        let (app, started, keep_awake, since) = (
             app.clone(),
             Arc::clone(&self.client),
             Arc::clone(&self.keep_awake),
+            Arc::clone(&self.since),
         );
         let client = RelayClient::start(
             Arc::new(ClientAccount::new(sign_in)),
@@ -105,7 +109,9 @@ impl Relay {
             removals_path(&chord_core::home::dir(&home)),
             Arc::new(move || {
                 if let Some(client) = started.get() {
-                    lock(&keep_awake).attached(!client.attached().is_empty());
+                    let attached = client.attached();
+                    lock(&keep_awake).attached(!attached.is_empty());
+                    note_since(&mut lock(&since), &attached, unix_now());
                 }
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
                 let _ = app.emit(HOSTING_CHANGED, Value::Null);
@@ -133,8 +139,9 @@ impl Relay {
 
     /// Whether this desktop may be opened, whether it keeps the machine
     /// awake while it is, whether it holds it awake now, and the machines
-    /// attached: `{ open, keepAwake, heldAwake, attached: [{ device,
-    /// sessions }] }`.
+    /// attached with when each was first seen attached, in seconds:
+    /// `{ open, keepAwake, heldAwake, attached: [{ device, sessions, since
+    /// }] }`.
     pub fn hosting_state(&self) -> Value {
         let settings = *lock(&self.settings);
         let attached = self
@@ -142,6 +149,20 @@ impl Relay {
             .get()
             .map(RelayClient::attached)
             .unwrap_or_default();
+        let attached: Vec<Value> = {
+            let mut since = lock(&self.since);
+            note_since(&mut since, &attached, unix_now());
+            attached
+                .iter()
+                .map(|one| {
+                    json!({
+                        "device": one.device,
+                        "sessions": one.sessions,
+                        "since": since.get(&one.device).copied().unwrap_or_default(),
+                    })
+                })
+                .collect()
+        };
         json!({
             "open": settings.open,
             "keepAwake": settings.keep_awake,
@@ -293,8 +314,52 @@ impl Relay {
     }
 }
 
+/// Keeps when each device attached now was first seen attached, and
+/// forgets those no longer attached.
+fn note_since(since: &mut HashMap<String, u64>, attached: &[Attached], now: u64) {
+    since.retain(|device, _| attached.iter().any(|one| &one.device == device));
+    for one in attached {
+        since.entry(one.device.clone()).or_insert(now);
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attached(devices: &[&str]) -> Vec<Attached> {
+        devices
+            .iter()
+            .map(|device| Attached {
+                device: (*device).to_string(),
+                sessions: 1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_device_keeps_when_it_first_attached_until_it_leaves() {
+        let mut since = HashMap::new();
+        note_since(&mut since, &attached(&["a"]), 10);
+        note_since(&mut since, &attached(&["a", "b"]), 20);
+        assert_eq!(since.get("a"), Some(&10));
+        assert_eq!(since.get("b"), Some(&20));
+        note_since(&mut since, &attached(&["b"]), 30);
+        assert_eq!(since.get("a"), None);
+        note_since(&mut since, &attached(&["a", "b"]), 40);
+        assert_eq!(since.get("a"), Some(&40));
+        assert_eq!(since.get("b"), Some(&20));
+    }
 }
