@@ -288,12 +288,14 @@
     }
   }
 
-  /** The switch asks first before it lets other machines in. */
+  /** The switch asks first before it lets other machines in, and stays
+      off until the ask is answered; pressed again, it closes the ask. */
   let asking = $state(false);
 
   function flip(next: boolean) {
     if (next) {
-      asking = true;
+      asking = !asking;
+      hosting.error = null;
       return;
     }
     asking = false;
@@ -515,7 +517,7 @@
           >
           <div class="s-ctl">
             <Switch
-              on={hosting.open || asking}
+              on={hosting.open}
               onchange={flip}
               busy={hosting.changing}
               disabled={hosting.changing}

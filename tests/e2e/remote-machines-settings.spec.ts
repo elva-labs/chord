@@ -164,8 +164,15 @@ test.describe("this machine at the tab's foot", () => {
     const ask = page.getByTestId("host-open-ask");
     await expect(ask).toBeVisible();
     await expect(ask).toContainText("run commands and read and change files");
-    // Nothing is changed until the ask is answered.
+    // Nothing is changed until the ask is answered, and the switch shows
+    // it is still off.
     expect(await hostingCalls(page)).toEqual([]);
+    await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
+    // Pressing the switch again closes the ask.
+    await page.getByTestId("host-open").click();
+    await expect(ask).toHaveCount(0);
+    await page.getByTestId("host-open").click();
+    await expect(ask).toBeVisible();
     await page.getByTestId("host-open-cancel").click();
     await expect(ask).toHaveCount(0);
     await expect(page.getByTestId("host-open")).toHaveAttribute("aria-checked", "false");
