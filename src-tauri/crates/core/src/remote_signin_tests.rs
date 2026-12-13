@@ -336,6 +336,32 @@ fn an_account_without_keys_signs_out_and_says_to_set_it_up_on_a_computer() {
 }
 
 #[test]
+fn an_account_reset_since_this_machine_held_its_key_says_it_was_reset() {
+    let w = world(false);
+    // The key this machine held before the account was reset elsewhere.
+    w.store.enter(&id(1)).unwrap();
+    w.store
+        .update(&id(1), |r| {
+            r.set_key(AccountKey::from_bytes(&mut w.key.as_bytes().clone()));
+            Ok(())
+        })
+        .unwrap();
+    let terminal = Scripted::answering(&[true]);
+
+    let _ = w.sign_in(&terminal, Options::default());
+
+    let said = terminal.said();
+    assert!(
+        said.iter().any(|line| line.contains("This account was reset")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|line| line.contains("has not been set up yet")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn status_reads_the_store_and_sign_out_wipes_it() {
     let w = world(true);
     assert_eq!(status(&w.client).unwrap(), None);
