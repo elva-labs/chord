@@ -13,21 +13,18 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::Value;
-
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
     CloseReason, Id, RelayConfig, RelayState, RemovalHead, SigningPublicKey,
 };
 use crate::daemon::Served;
-use crate::hub::Closer;
 use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
 use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
 
-use super::bridge::{Lines, Writer};
 use super::host::{Host, Out};
+use super::link::Link;
 use super::{
     carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
 };
@@ -62,6 +59,10 @@ enum Event {
 
 fn line_event(session: Id, line: String) -> Event {
     Event::Line(session, line)
+}
+
+fn gone_event(session: Id) -> Event {
+    Event::Gone(session)
 }
 
 /// Stops a runner and waits for it to end.
@@ -133,9 +134,7 @@ struct Running {
     receiver: mpsc::Receiver<Event>,
     host: Option<Host>,
     up: Option<Up>,
-    clients: HashMap<Id, mpsc::Sender<String>>,
-    /// Sessions whose first line has not come yet.
-    fresh: std::collections::HashSet<Id>,
+    link: Link<Event>,
     seq: u64,
     number: u64,
     carrier: usize,
@@ -149,14 +148,19 @@ struct Running {
 
 impl Running {
     fn new(runner: Runner, events: mpsc::Sender<Event>, receiver: mpsc::Receiver<Event>) -> Self {
+        let link = Link::new(
+            Arc::clone(&runner.served),
+            events.clone(),
+            line_event,
+            gone_event,
+        );
         Running {
             runner,
             events,
             receiver,
             host: None,
             up: None,
-            clients: HashMap::new(),
-            fresh: Default::default(),
+            link,
             seq: 0,
             number: 0,
             carrier: 0,
@@ -455,7 +459,7 @@ impl Running {
                 }
             }
             Event::Gone(session) => {
-                self.clients.remove(&session);
+                self.link.detach(session);
                 if let Some(host) = &mut self.host {
                     let out = host.client_gone(session, now);
                     self.apply(out);
@@ -642,24 +646,18 @@ impl Running {
                     }
                 }
                 Out::Attach { session, .. } => {
-                    self.attach(session);
+                    self.link.attach(session);
                     attached_changed = true;
                 }
                 Out::Lines { session, lines } => {
-                    for line in lines {
-                        if self.fresh.remove(&session) && asks_restart(&line) {
-                            if let Some(restart) = &self.runner.restart {
-                                restart();
-                            }
-                        }
-                        if let Some(client) = self.clients.get(&session) {
-                            let _ = client.send(line);
+                    if self.link.lines(session, lines) {
+                        if let Some(restart) = &self.runner.restart {
+                            restart();
                         }
                     }
                 }
                 Out::Detach { session } => {
-                    self.clients.remove(&session);
-                    self.fresh.remove(&session);
+                    self.link.detach(session);
                     attached_changed = true;
                 }
                 Out::ReadRemovals { from, head } => self.reread(Some((from, head))),
@@ -677,43 +675,17 @@ impl Running {
         }
     }
 
-    /// Joins a client of the hub for a session just accepted.
-    fn attach(&mut self, session: Id) {
-        let (lines, from) = mpsc::channel();
-        self.clients.insert(session, lines);
-        self.fresh.insert(session);
-        let writer = Writer::new(session, self.events.clone(), line_event);
-        let gone = self.events.clone();
-        let closer: Closer = Box::new(move || {
-            let _ = gone.send(Event::Gone(session));
-        });
-        let served = Arc::clone(&self.runner.served);
-        let left = self.events.clone();
-        thread::spawn(move || {
-            if let Some(client) = served.client(Lines::new(from), Box::new(writer), Some(closer)) {
-                served.hub.leave(client);
-            }
-            let _ = left.send(Event::Gone(session));
-        });
-    }
-
     /// Closes every session, saying the host is quitting, and disconnects.
     fn quit(&mut self) {
         if let Some(host) = &mut self.host {
             let out = host.close_all(CloseReason::Quitting, Instant::now());
             self.apply(out);
         }
-        self.clients.clear();
+        self.link.clear();
         if let Some(up) = self.up.take() {
             up.connection.disconnect();
         }
     }
-}
-
-/// Whether a session's first line is a hello asking for a restart.
-fn asks_restart(line: &str) -> bool {
-    serde_json::from_str::<Value>(line)
-        .is_ok_and(|value| value["method"] == "hello" && value["params"]["restart"] == true)
 }
 
 fn unix_now() -> u64 {

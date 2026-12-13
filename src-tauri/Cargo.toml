@@ -47,9 +47,10 @@ objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKContentWorld", "W
 block2 = "0.6"
 objc2-local-authentication = { version = "0.3.2", features = ["LAContext", "block2"] }
 # The system's sleep, heard from the root power domain on a run loop of its
-# own, so a refresh of the account's tokens is not cut off by it.
+# own, so a refresh of the account's tokens is not cut off by it, and the
+# power assertion that keeps the machine awake while another is attached.
 objc2-io-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "pwr_mgt"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFString"] }
 # Whether the display is awake when the system has powered on, a full wake
 # that did not post the workspace's own.
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
@@ -72,6 +73,8 @@ libc = "0.2"
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 tauri-plugin-single-instance = "2"
 
-# Windows Hello asks who is at the machine before the account key shows.
+# Windows Hello asks who is at the machine before the account key shows,
+# and the thread's execution state keeps the machine awake while another
+# is attached.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows = { version = "0.101", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_Power", "Win32_System_WinRT"] }

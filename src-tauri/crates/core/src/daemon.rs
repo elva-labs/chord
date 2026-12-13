@@ -35,7 +35,7 @@
 //! are never stopped by it. With no session, no terminal and nobody
 //! attached for a while, the daemon exits.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -43,18 +43,17 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 
-use crate::caller::By;
-use crate::events::{Output, Sink};
-use crate::hub::{ClientId, Closer, Hello, Hub, Replay};
-use crate::protocol::{agreed, dispatch, Message, Request, PROTOCOL, PROTOCOL_OLDEST};
+use crate::events::Sink;
+use crate::hub::{Closer, Hub};
+use crate::protocol::{Message, Request, PROTOCOL, PROTOCOL_OLDEST};
+pub use crate::served::{Quit, Served};
 use crate::Core;
 
 /// How long an integrated session not at work, a terminal at its prompt, or
@@ -85,7 +84,7 @@ const START_PATIENCE: Duration = Duration::from_secs(30);
 const END_PATIENCE: Duration = Duration::from_secs(10);
 
 /// How long a terminal hung up on has to go before it is killed outright.
-const HANGUP_GRACE: Duration = Duration::from_secs(3);
+pub(crate) const HANGUP_GRACE: Duration = Duration::from_secs(3);
 
 /// How often a front tries again where the daemon it reached closed the
 /// connection before answering, as one that is ending does.
@@ -103,12 +102,12 @@ const LOG_MOST: u64 = 1024 * 1024;
 const STOPPED_KEPT: usize = 64;
 
 /// The requests only the daemon answers, from `chord-remote` itself.
-const STOP: &str = "daemon_stop";
-const RETIRE: &str = "daemon_retire";
-const STATUS: &str = "daemon_status";
+pub(crate) const STOP: &str = "daemon_stop";
+pub(crate) const RETIRE: &str = "daemon_retire";
+pub(crate) const STATUS: &str = "daemon_status";
 /// Asks the daemon to host over the relay, as a service's daemon waiting
 /// for the lock asks the one that holds it.
-const HOST: &str = "daemon_host";
+pub(crate) const HOST: &str = "daemon_host";
 
 /// How often a service's daemon waiting for the daemon's lock asks the
 /// daemon that holds it to host over the relay meanwhile.
@@ -116,6 +115,12 @@ const HOST_ASK_EVERY: Duration = Duration::from_secs(30);
 /// What the daemon says of its connection to the relay, for
 /// `chord-remote status`.
 pub const RELAY_STATUS: &str = "relay_status";
+
+/// Whether `method` is one only the daemon answers, from `chord-remote`
+/// itself.
+pub(crate) fn own_request(method: &str) -> bool {
+    matches!(method, STOP | RETIRE | STATUS | RELAY_STATUS | HOST)
+}
 
 /// Where the daemon for a home keeps its socket, locks, record and log.
 #[derive(Debug, Clone)]
@@ -185,44 +190,6 @@ impl Place {
             let _ = writeln!(log, "[{at}] {line}");
         }
     }
-}
-
-/// The answer to a hello as its line, with `about.installed` saying how
-/// this build was put where it runs from, so the desktop offers the one
-/// command that updates it: `relay` for a build that hosts over the relay
-/// and updates itself with `chord-remote update`, which is any build but
-/// Homebrew's on a machine signed in to an account.
-fn answer_line(message: Message, hosting: bool) -> Option<String> {
-    let mut line = serde_json::to_value(message).ok()?;
-    if let Some(how) = installed() {
-        let how = if hosting && how == "script" {
-            "relay"
-        } else {
-            how
-        };
-        line["about"] = json!({ "installed": how });
-    }
-    serde_json::to_string(&line).ok()
-}
-
-/// How this build was put where it runs from, where its path is known:
-/// `brew` for Homebrew's, `script` for anything else, as the install
-/// script's, the desktop's or a build from source.
-fn installed() -> Option<&'static str> {
-    static HOW: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
-    *HOW.get_or_init(|| {
-        let exe = std::env::current_exe().ok()?;
-        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
-        Some(if by_homebrew(&real) { "brew" } else { "script" })
-    })
-}
-
-/// Whether a build's own path is one Homebrew keeps: in its cellar, or
-/// under one of its prefixes.
-fn by_homebrew(path: &Path) -> bool {
-    path.components().any(|part| part.as_os_str() == "Cellar")
-        || path.starts_with("/opt/homebrew")
-        || path.starts_with("/home/linuxbrew/.linuxbrew")
 }
 
 /// What the running daemon writes about itself once it listens.
@@ -455,479 +422,7 @@ fn admits(peer: io::Result<u32>, own: u32) -> bool {
     matches!(peer, Ok(uid) if uid == own)
 }
 
-/// Why the daemon ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quit {
-    /// `chord-remote stop` asked, or a front replacing it with a newer
-    /// build.
-    Asked,
-    /// Nothing ran and nobody was attached for [`EMPTY_LIMIT`].
-    Empty,
-}
-
-/// The core and its hub, served to whoever connects.
-pub struct Served {
-    pub hub: Arc<Hub>,
-    pub core: Arc<Core>,
-    instance: String,
-    /// Set once a client has joined. The first is sent every event from
-    /// the core's start, as stdout was before there was a daemon.
-    joined: AtomicBool,
-    idle: Mutex<Duration>,
-    /// What the idle limit stopped, latest last, for a client that was
-    /// away.
-    stopped: Mutex<VecDeque<Value>>,
-    gate: Mutex<Gate>,
-    quitting: Condvar,
-    log: Option<PathBuf>,
-    /// What the host over the relay says of itself, while one runs.
-    relay: Mutex<Option<Arc<crate::relay_host::Status>>>,
-    /// What starts the host over the relay, and the host once it runs.
-    hosting: Mutex<Hosting>,
-    /// This machine's id, which its paths name it by, once it has one.
-    machine: Mutex<Option<String>>,
-    /// Whether a service keeps this daemon running: it then never ends for
-    /// being empty, and a restart asked for over the relay ends it so that
-    /// the service starts the build on the disk.
-    service: AtomicBool,
-}
-
-/// What starts the host over the relay, where this daemon may host, and
-/// the host while it runs.
-#[derive(Default)]
-struct Hosting {
-    start: Option<Arc<StartHost>>,
-    running: Option<crate::relay_host::Handle>,
-}
-
-/// Whether the daemon is to end, and the connections it has taken: it
-/// ends for being empty only with none, and takes none once it is to end.
-#[derive(Default)]
-struct Gate {
-    quit: Option<Quit>,
-    connections: usize,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct HelloParams {
-    #[serde(default)]
-    resume: Option<Resume>,
-    /// The idle limit the client asks for, in seconds.
-    #[serde(default)]
-    idle_limit: Option<u64>,
-    /// Whether the client carries out only the conductor's, browser's and
-    /// settings calls that name it conductor. One that does not say so is
-    /// never named, and is not told of a call that names another.
-    #[serde(default)]
-    conducts: bool,
-}
-
-#[derive(Deserialize)]
-struct Resume {
-    instance: String,
-    seq: u64,
-}
-
 impl Served {
-    /// Serves `core`, whose sink is `hub`, with the idle limit given.
-    pub fn new(core: Arc<Core>, hub: Arc<Hub>, idle: Duration, log: Option<PathBuf>) -> Arc<Self> {
-        Arc::new(Served {
-            hub,
-            core,
-            instance: uuid::Uuid::new_v4().simple().to_string(),
-            joined: AtomicBool::new(false),
-            idle: Mutex::new(idle),
-            stopped: Mutex::new(VecDeque::new()),
-            gate: Mutex::new(Gate::default()),
-            quitting: Condvar::new(),
-            log,
-            relay: Mutex::new(None),
-            hosting: Mutex::new(Hosting::default()),
-            machine: Mutex::new(None),
-            service: AtomicBool::new(false),
-        })
-    }
-
-    /// The id of this run of the daemon: another start has another.
-    pub fn instance(&self) -> &str {
-        &self.instance
-    }
-
-    /// Hands the hello this machine's id, and the host's status, which
-    /// says the account a hello names and what `relay_status` answers.
-    pub fn host_over_relay(&self, machine: &str, status: Arc<crate::relay_host::Status>) {
-        *self.machine.lock().expect("machine lock") = Some(machine.to_string());
-        *self.relay.lock().expect("relay lock") = Some(status);
-    }
-
-    /// Keeps what starts the host over the relay, for
-    /// [`host`](Self::host).
-    pub fn may_host(&self, start: StartHost) {
-        self.hosting.lock().expect("hosting lock").start = Some(Arc::new(start));
-    }
-
-    /// Starts hosting over the relay where it does not run yet and this
-    /// daemon may host; whether it hosts. A start that fails, as while the
-    /// machine is signed out, is tried again at the next call.
-    pub fn host(self: &Arc<Self>) -> bool {
-        let start = {
-            let hosting = self.hosting.lock().expect("hosting lock");
-            if hosting.running.is_some() {
-                return true;
-            }
-            match &hosting.start {
-                Some(start) => Arc::clone(start),
-                None => return false,
-            }
-        };
-        // Not under the lock: the start hands the daemon the host's status.
-        let Some(started) = start(self) else {
-            return false;
-        };
-        let mut hosting = self.hosting.lock().expect("hosting lock");
-        match hosting.running {
-            // Another call started one meanwhile.
-            Some(_) => {
-                drop(hosting);
-                started.stop();
-            }
-            None => hosting.running = Some(started),
-        }
-        true
-    }
-
-    /// Stops hosting over the relay, where it runs.
-    fn stop_hosting(&self) {
-        let running = self.hosting.lock().expect("hosting lock").running.take();
-        if let Some(running) = running {
-            running.stop();
-        }
-    }
-
-    /// Whether a service keeps this daemon running.
-    pub fn set_service(&self, service: bool) {
-        self.service.store(service, Ordering::SeqCst);
-    }
-
-    /// Whether a service keeps this daemon running.
-    pub fn service(&self) -> bool {
-        self.service.load(Ordering::SeqCst)
-    }
-
-    /// Stops every session and ends the daemon, so that its service starts
-    /// the build on the disk, as a hello with `restart: true` asks.
-    pub fn restart(&self) {
-        self.stop_all();
-        self.end(Quit::Asked);
-    }
-
-    fn relay_status(&self) -> Option<Arc<crate::relay_host::Status>> {
-        self.relay.lock().expect("relay lock").clone()
-    }
-
-    /// The idle limit, the longest any client asked for.
-    pub fn idle_limit(&self) -> Duration {
-        *self.idle.lock().expect("idle lock")
-    }
-
-    /// Where a client that asked for no replay starts.
-    fn fresh_start(&self) -> Option<u64> {
-        if self.joined.swap(true, Ordering::SeqCst) {
-            None
-        } else {
-            Some(0)
-        }
-    }
-
-    /// Serves one client: reads its requests from `reader` until it ends,
-    /// and sends its answers and every event to `writer`. Hands back the
-    /// client, still joined, or None where it said nothing.
-    pub fn client(
-        self: &Arc<Self>,
-        reader: impl BufRead,
-        writer: Box<dyn Write + Send>,
-        closer: Option<Closer>,
-    ) -> Option<ClientId> {
-        let mut requests = reader.lines().map_while(Result::ok).filter_map(|line| {
-            if line.trim().is_empty() {
-                return None;
-            }
-            match serde_json::from_str::<Request>(&line) {
-                Ok(request) => Some(request),
-                Err(error) => {
-                    eprintln!("not a request: {error}");
-                    None
-                }
-            }
-        });
-        let first = requests.next()?;
-        if matches!(
-            first.method.as_str(),
-            STOP | RETIRE | STATUS | RELAY_STATUS | HOST
-        ) {
-            // `chord-remote` asking about the daemon: not a client of the
-            // hub, so it neither takes the first client's replay nor counts
-            // as attached.
-            let mut writer = writer;
-            let (answer, quit) = self.own(&first.method);
-            if let Ok(line) = serde_json::to_string(&Message::ok(first.id, answer)) {
-                let _ = writeln!(writer, "{line}").and_then(|()| writer.flush());
-            }
-            if quit {
-                self.end(Quit::Asked);
-            }
-            return None;
-        }
-        let client = if first.method == "hello" {
-            match self.greet(first, writer, closer) {
-                Ok(client) => client,
-                Err(refused) => {
-                    // Refused: the answer says why, and nothing more is
-                    // taken from it.
-                    self.hub.flush(refused, Duration::from_secs(5));
-                    return Some(refused);
-                }
-            }
-        } else {
-            let (client, _) = self.hub.connect(writer, closer, self.fresh_start());
-            self.run(client, first);
-            client
-        };
-        for request in requests {
-            self.run(client, request);
-        }
-        Some(client)
-    }
-
-    /// Joins a client with its hello: resumed from where it was, where this
-    /// daemon still can, and told what runs where not. A client whose hello
-    /// is refused is joined only to be told why, and handed back as Err.
-    ///
-    /// The answer's `seq` is the number the events after the answer follow
-    /// on from: where it resumed, or the first client's replay from the
-    /// start, what it gave; otherwise the latest event.
-    fn greet(
-        self: &Arc<Self>,
-        hello: Request,
-        writer: Box<dyn Write + Send>,
-        closer: Option<Closer>,
-    ) -> Result<ClientId, ClientId> {
-        let params: HelloParams = serde_json::from_value(hello.params.clone()).unwrap_or_default();
-        if let Some(seconds) = params.idle_limit {
-            let mut idle = self.idle.lock().expect("idle lock");
-            *idle = (*idle).max(Duration::from_secs(seconds));
-        }
-        let no_output = |_: &str| -> Output { Box::new(|_: &[u8]| true) };
-        let who = By::from_hello(&hello.params);
-        let result = dispatch(&self.core, "hello", hello.params, no_output);
-        let mut answer = match result {
-            Ok(answer) => answer,
-            Err(error) => {
-                let line = answer_line(Message::err(hello.id, error), false);
-                return Err(self
-                    .hub
-                    .join(writer, closer, None, Hello::default(), |_| line)
-                    .0);
-            }
-        };
-        let protocol = agreed("hello", &Ok(answer.clone())).unwrap_or(0);
-        let wanted = params
-            .resume
-            .filter(|resume| resume.instance == self.instance)
-            .map(|resume| resume.seq);
-        let after = wanted.or_else(|| self.fresh_start());
-        // Read before joining: the core is not called under the hub's lock.
-        let running = self.core.running();
-        let integrated: Vec<Value> = running
-            .iter()
-            .filter(|entry| entry["kind"] == "integrated")
-            .cloned()
-            .collect();
-        let pty_entries: Vec<Value> = running
-            .into_iter()
-            .filter(|entry| entry["kind"] == "pty")
-            .collect();
-        let stopped: Vec<Value> = self
-            .stopped
-            .lock()
-            .expect("stopped lock")
-            .iter()
-            .cloned()
-            .collect();
-        let id = hello.id;
-        let instance = self.instance.clone();
-        let account = self.relay_status().and_then(|status| status.account());
-        let machine = self.machine.lock().expect("machine lock").clone();
-        let hosting = account.is_some();
-        let (client, _) = self.hub.join(
-            writer,
-            closer,
-            after,
-            Hello {
-                protocol,
-                who,
-                conducts: params.conducts,
-            },
-            |joined| {
-                let resumed = wanted.is_some() && matches!(joined.replay, Replay::Tail { .. });
-                let replayed = matches!(joined.replay, Replay::Tail { .. });
-                answer["instance"] = json!(instance);
-                answer["seq"] = json!(after.filter(|_| replayed).unwrap_or(joined.latest));
-                answer["resumed"] = json!(resumed);
-                answer["clients"] = json!(joined.clients);
-                if let Some(machine) = &machine {
-                    answer["machine"] = json!(machine);
-                }
-                if let Some(account) = &account {
-                    answer["account"] = json!(account);
-                }
-                if !resumed {
-                    // Each pty with the offsets its ring holds and what its
-                    // start said of it.
-                    let ptys: Vec<Value> = joined
-                        .ptys
-                        .iter()
-                        .map(|at| {
-                            let mut pty = json!(at);
-                            if let Some(entry) = pty_entries.iter().find(|e| e["id"] == at.id) {
-                                for field in ["about", "startedBy", "startedAt", "shell"] {
-                                    if let Some(value) = entry.get(field) {
-                                        pty[field] = value.clone();
-                                    }
-                                }
-                            }
-                            pty
-                        })
-                        .collect();
-                    answer["sessions"] = json!({
-                        "integrated": integrated,
-                        "ptys": ptys,
-                        "stopped": stopped,
-                    });
-                }
-                answer_line(Message::ok(id, answer), hosting)
-            },
-        );
-        Ok(client)
-    }
-
-    /// Runs one request of a client's on a thread of its own, so a slow
-    /// `git status` never holds up a keystroke bound for a pty.
-    fn run(self: &Arc<Self>, client: ClientId, request: Request) {
-        let served = Arc::clone(self);
-        std::thread::spawn(move || match request.method.as_str() {
-            STOP | RETIRE | STATUS | RELAY_STATUS | HOST => {
-                let (answer, quit) = served.own(&request.method);
-                served.hub.answer(client, &Message::ok(request.id, answer));
-                if quit {
-                    served.hub.flush(client, Duration::from_secs(5));
-                    served.end(Quit::Asked);
-                }
-            }
-            _ => served.hub.serve(&served.core, client, request),
-        });
-    }
-
-    /// Answers a request about the daemon itself, and says whether the
-    /// daemon is to end for it.
-    fn own(self: &Arc<Self>, method: &str) -> (Value, bool) {
-        match method {
-            STOP => {
-                self.stop_all();
-                (json!({ "stopped": true }), true)
-            }
-            RETIRE => {
-                let idle = self.core.integrated_standings().is_empty()
-                    && self.core.pty_standings().is_empty()
-                    && !self.core.sign_in_running();
-                (json!({ "retired": idle }), idle)
-            }
-            HOST => (json!({ "hosting": self.host() }), false),
-            RELAY_STATUS => (
-                self.relay_status()
-                    .map_or_else(|| json!({ "state": "off" }), |status| status.json()),
-                false,
-            ),
-            _ => (self.status(), false),
-        }
-    }
-
-    /// What `chord-remote status` prints.
-    pub fn status(&self) -> Value {
-        json!({
-            "pid": std::process::id(),
-            "instance": self.instance,
-            "version": env!("CARGO_PKG_VERSION"),
-            "protocol": [PROTOCOL_OLDEST, PROTOCOL],
-            "attached": self.hub.attached(),
-            "integrated": self.core.integrated_standings().len(),
-            "ptys": self.core.pty_standings().len(),
-            "idleLimit": self.idle_limit().as_secs(),
-        })
-    }
-
-    /// Stops every agent, sign-in and terminal.
-    pub fn stop_all(&self) {
-        self.core.sign_in_cancel_all();
-        self.core.integrated_stop_all();
-        self.core.pty_end_all(HANGUP_GRACE);
-    }
-
-    fn end(&self, why: Quit) {
-        let mut gate = self.gate.lock().expect("gate lock");
-        gate.quit.get_or_insert(why);
-        self.quitting.notify_all();
-    }
-
-    /// Ends the daemon for being empty, where no connection is open and
-    /// nobody is attached; whether it did.
-    fn end_if_empty(&self) -> bool {
-        let mut gate = self.gate.lock().expect("gate lock");
-        if self.service() || gate.connections > 0 || self.hub.attached() > 0 {
-            return false;
-        }
-        gate.quit.get_or_insert(Quit::Empty);
-        self.quitting.notify_all();
-        true
-    }
-
-    /// Takes a connection where the daemon is not ending; whether it did.
-    fn admit(&self) -> bool {
-        let mut gate = self.gate.lock().expect("gate lock");
-        if gate.quit.is_some() {
-            return false;
-        }
-        gate.connections += 1;
-        true
-    }
-
-    fn release(&self) {
-        let mut gate = self.gate.lock().expect("gate lock");
-        gate.connections = gate.connections.saturating_sub(1);
-    }
-
-    /// Waits until the daemon is to end, and says why.
-    pub fn wait_quit(&self) -> Quit {
-        let gate = self.gate.lock().expect("gate lock");
-        let gate = self
-            .quitting
-            .wait_while(gate, |gate| gate.quit.is_none())
-            .expect("gate lock");
-        gate.quit.expect("set")
-    }
-
-    /// Waits up to `period` for the daemon to be told to end; whether it
-    /// was.
-    fn ended_within(&self, period: Duration) -> bool {
-        let gate = self.gate.lock().expect("gate lock");
-        let (gate, _) = self
-            .quitting
-            .wait_timeout_while(gate, period, |gate| gate.quit.is_none())
-            .expect("gate lock");
-        gate.quit.is_some()
-    }
-
     /// Accepts clients on `listener`, each of the same user, on a thread
     /// of its own. One that comes once the daemon is ending is closed
     /// unanswered, and its front tries again.
@@ -1757,7 +1252,11 @@ fn relay(from: &mut impl io::Read, to: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::caller::By;
     use crate::scratch::Scratch;
+    use crate::served::by_homebrew;
+    use std::sync::atomic::Ordering;
+    use std::sync::{Condvar, Mutex};
 
     #[test]
     fn the_peer_of_a_socket_of_ones_own_is_ones_own_uid() {

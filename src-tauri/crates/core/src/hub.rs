@@ -237,6 +237,17 @@ pub struct Hub {
     core: std::sync::OnceLock<Weak<Core>>,
     /// The hub itself, for the threads and pty outputs it hands out.
     me: Weak<Hub>,
+    /// The window of the machine the hub serves, where that is a desktop:
+    /// who it is, which carries out every conducted call, and where the
+    /// events the hub makes itself go besides its clients.
+    here: std::sync::OnceLock<Here>,
+}
+
+/// The desktop's own window, which is no client of the hub: it calls the
+/// core directly and hears the core's events from its own sink.
+struct Here {
+    who: By,
+    events: Arc<dyn Sink>,
 }
 
 struct State {
@@ -370,6 +381,7 @@ impl Hub {
             starts: std::sync::OnceLock::new(),
             core: std::sync::OnceLock::new(),
             me: me.clone(),
+            here: std::sync::OnceLock::new(),
         })
     }
 
@@ -389,6 +401,29 @@ impl Hub {
     pub fn know_core(&self, core: &Arc<Core>) {
         let _ = self.starts.set(core.starts());
         let _ = self.core.set(Arc::downgrade(core));
+    }
+
+    /// Names the window of the desktop the hub serves, `who`, the
+    /// conductor of every call: a client never carries one out. The events
+    /// the hub makes itself, which clients are there, a terminal's size and
+    /// a question put to the user, go to `events` as well as to the
+    /// clients. The first one named is the one kept.
+    pub fn conduct_here(&self, who: By, events: Arc<dyn Sink>) {
+        let _ = self.here.set(Here { who, events });
+    }
+
+    /// The client id of the desktop's window, where the hub serves one.
+    fn here_id(&self) -> Option<&str> {
+        self.here.get().map(|here| here.who.client.as_str())
+    }
+
+    /// An event the hub makes itself: to every client, and to the
+    /// desktop's window.
+    fn tell(&self, event: &str, payload: Value) {
+        if let Some(here) = self.here.get() {
+            here.events.emit(event, payload.clone());
+        }
+        self.publish(event, payload);
     }
 
     /// Keeps the files `client`'s viewer shows and watches every client's.
@@ -414,16 +449,51 @@ impl Hub {
     /// it is drawn at another's.
     fn pty_resize(&self, core: &Core, client: ClientId, params: Value) -> Result<Value, String> {
         let asked: ResizeParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
+        let Some((key, who)) = self
+            .lock()
+            .clients
+            .get(&client)
+            .map(|c| (key_of(c), c.who.clone()))
+        else {
+            return Ok(Value::Null);
+        };
+        self.resize_as(core, key, who, asked)
+    }
+
+    /// Keeps the size the desktop's own window wants a pty at, by the
+    /// same rule as a client's, and answers as `pty_resize` does. Sizes it
+    /// outright where the hub serves no window.
+    pub fn resize_here(
+        &self,
+        core: &Core,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        active: bool,
+    ) -> Result<Value, String> {
+        let Some(here) = self.here.get() else {
+            core.pty_resize(id, cols, rows)?;
+            return Ok(Value::Null);
+        };
+        let asked = ResizeParams {
+            id: id.to_string(),
+            cols,
+            rows,
+            active: Some(active),
+        };
+        self.resize_as(core, here.who.client.clone(), here.who.clone(), asked)
+    }
+
+    fn resize_as(
+        &self,
+        core: &Core,
+        key: String,
+        who: By,
+        asked: ResizeParams,
+    ) -> Result<Value, String> {
         let _applying = self.apply();
         let (applied, runs) = {
             let mut state = self.lock();
-            let Some((key, who)) = state
-                .clients
-                .get(&client)
-                .map(|c| (key_of(c), c.who.clone()))
-            else {
-                return Ok(Value::Null);
-            };
             let sizes = state.sizes.entry(asked.id.clone()).or_default();
             sizes.each.insert(
                 key.clone(),
@@ -449,7 +519,7 @@ impl Hub {
         };
         if let Some(who) = applied {
             core.pty_resize(&asked.id, asked.cols, asked.rows)?;
-            self.emit(
+            self.tell(
                 PTY_SIZED,
                 json!({ "id": asked.id, "cols": asked.cols, "rows": asked.rows, "by": who }),
             );
@@ -466,6 +536,7 @@ impl Hub {
             let mut state = self.lock();
             let mut there: Vec<String> = state.clients.values().map(key_of).collect();
             there.extend(state.leaving.keys().cloned());
+            there.extend(self.here_id().map(str::to_string));
             let before = state.watched.len();
             state.watched.retain(|key, _| there.contains(key));
             let union = (state.watched.len() != before).then(|| watched_union(&state));
@@ -498,7 +569,7 @@ impl Hub {
         }
         for (pty, cols, rows, who) in resized {
             if core.pty_resize(&pty, cols, rows).is_ok() {
-                self.emit(
+                self.tell(
                     PTY_SIZED,
                     json!({ "id": pty, "cols": cols, "rows": rows, "by": who }),
                 );
@@ -515,6 +586,9 @@ impl Hub {
         session: Option<&str>,
         now: Instant,
     ) -> Option<String> {
+        if let Some(here) = self.here_id() {
+            return Some(here.to_string());
+        }
         let present: Vec<Present> = state
             .present(now)
             .into_iter()
@@ -603,6 +677,7 @@ impl Hub {
             .retain(|_, went| now.saturating_duration_since(*went) < grace);
         let mut kept: Vec<String> = state.present(now).into_iter().map(|p| p.client).collect();
         kept.extend(state.away.keys().cloned());
+        kept.extend(self.here_id().map(str::to_string));
         let orphans: Vec<String> = state
             .open
             .iter()
@@ -632,8 +707,15 @@ impl Hub {
 
     /// Why `client` may not answer the open call `params` names: another
     /// client carries it out. A client whose hello gave no id answers
-    /// anything, as it cannot tell.
+    /// anything, as it cannot tell. Where the hub serves a desktop's
+    /// window, no client answers any call, whatever id its hello gave.
     fn not_conductor(&self, client: ClientId, params: &Value) -> Option<String> {
+        if let Some(here) = self.here.get() {
+            let label = Some(here.who.label.as_str())
+                .filter(|label| !label.is_empty())
+                .unwrap_or("another computer");
+            return Some(format!("conducted from {label}"));
+        }
         let id = params.get("id").and_then(Value::as_str)?;
         let mut state = self.lock();
         let asker = state.clients.get(&client)?.who.client.clone();
@@ -641,11 +723,19 @@ impl Hub {
         if asker.is_empty() || conductor.is_empty() || conductor == asker {
             return None;
         }
-        let label = state
-            .present(Instant::now())
-            .into_iter()
-            .find(|p| p.client == conductor)
-            .map(|p| p.label)
+        let here = self
+            .here
+            .get()
+            .filter(|here| here.who.client == conductor)
+            .map(|here| here.who.label.clone());
+        let label = here
+            .or_else(|| {
+                state
+                    .present(Instant::now())
+                    .into_iter()
+                    .find(|p| p.client == conductor)
+                    .map(|p| p.label)
+            })
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "another computer".to_string());
         Some(format!("conducted from {label}"))
@@ -663,11 +753,39 @@ impl Hub {
             .get("asking")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if self.here.get().is_some() {
+            // The desktop's window conducts every call: a client's word is
+            // not taken, whatever id its hello gave.
+            return Ok(Value::Null);
+        }
+        let asker = self
+            .lock()
+            .clients
+            .get(&client)
+            .map(|c| c.who.client.clone());
+        self.tell_asking(asker.as_deref(), id, asking);
+        Ok(Value::Null)
+    }
+
+    /// The desktop's own window put the question of the open call `id` to
+    /// the user, or has it settled: every client is told, as when a
+    /// conductor among them says so.
+    pub fn asking_here(&self, id: &str, asking: bool) {
+        let here = self.here_id().map(str::to_string);
+        self.tell_asking(here.as_deref(), id, asking);
+    }
+
+    /// The desktop's own window answered the open call `id`: it is no
+    /// longer open.
+    pub fn answered_here(&self, id: &str) {
+        self.lock().open.remove(id);
+    }
+
+    fn tell_asking(&self, asker: Option<&str>, id: &str, asking: bool) {
         let told = {
             let state = self.lock();
-            let asker = state.clients.get(&client).map(|c| c.who.client.clone());
             match state.open.get(id) {
-                Some(open) if asker.as_deref() == Some(open.conductor.as_str()) => Some(json!({
+                Some(open) if asker == Some(open.conductor.as_str()) => Some(json!({
                     "id": id,
                     "asking": asking,
                     "conductor": open.conductor,
@@ -677,9 +795,8 @@ impl Hub {
             }
         };
         if let Some(told) = told {
-            self.publish(CONDUCT_ASKING, told);
+            self.tell(CONDUCT_ASKING, told);
         }
-        Ok(Value::Null)
     }
 
     /// Takes a client writing to `writer`. With `after`, the events the
@@ -877,7 +994,7 @@ impl Hub {
     /// Tells every client which clients are there, where that changed.
     fn tell_clients(&self, changed: Option<Vec<Present>>) {
         if let Some(clients) = changed {
-            self.emit(CLIENTS, json!({ "clients": clients }));
+            self.tell(CLIENTS, json!({ "clients": clients }));
         }
     }
 
@@ -1152,6 +1269,21 @@ impl Hub {
         for (pty, ring) in rings.iter_mut() {
             self.catch_up(pty, ring, client, queue, None, false);
         }
+    }
+
+    /// Keeps a ring for a pty the desktop's own window started, which no
+    /// client is attached to until one asks with `pty_attach`. Its bytes
+    /// go to [`Hub::output`].
+    pub fn ring_here(&self, pty: &str) {
+        self.lock().rings.entry(pty.to_string()).or_default();
+    }
+
+    /// Whether any client is attached to a pty's bytes.
+    pub fn followed(&self, pty: &str) -> bool {
+        self.lock()
+            .rings
+            .get(pty)
+            .is_some_and(|ring| !ring.attached.is_empty())
     }
 
     /// Makes the ring for a pty just started, with `client` attached.
@@ -3094,5 +3226,233 @@ mod tests {
                 })
             });
         }
+    }
+
+    /// A desktop's window named as the conductor, and what it hears of the
+    /// events the hub makes.
+    fn desktop() -> (Arc<Hub>, Arc<Core>, Arc<crate::events::testing::Recorder>) {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        let window = Arc::new(crate::events::testing::Recorder::default());
+        hub.conduct_here(named("desk"), window.clone());
+        (hub, core, window)
+    }
+
+    fn window_heard(window: &crate::events::testing::Recorder, event: &str) -> Vec<Value> {
+        window
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == event)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_desktop_s_window_conducts_every_call_and_no_client_does() {
+        let (hub, core, window) = desktop();
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        crate::caller::acting(Some(named("laptop")), || {
+            core.starts()
+                .started("integrated", "int-1", json!({ "token": "lead" }))
+        });
+        // Even a session the client started is conducted from the window.
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        let heard =
+            laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        assert_eq!(
+            conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1"),
+            ["client-desk"]
+        );
+        hub.serve(
+            &core,
+            on_laptop,
+            ask("conduct_answer", 7, json!({ "id": "c-1", "content": "x" })),
+        );
+        assert_eq!(answer_to(&laptop, 7)["error"], "conducted from desk");
+        // A client's word that it asks the user is not taken; the window's
+        // is told to the clients and to the window.
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(CONDUCT_ASKING, 8, json!({ "id": "c-1", "asking": true })),
+        );
+        answer_to(&laptop, 8);
+        hub.asking_here("c-1", true);
+        let heard =
+            laptop.until(|lines| events(lines).iter().any(|l| l["event"] == CONDUCT_ASKING));
+        let asked: Vec<_> = events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == CONDUCT_ASKING)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["payload"]["conductor"], "client-desk");
+        assert_eq!(window_heard(&window, CONDUCT_ASKING).len(), 1);
+        // The window's answer closes the call.
+        hub.answered_here("c-1");
+        assert!(!hub.lock().open.contains_key("c-1"));
+    }
+
+    #[test]
+    fn no_client_conducts_for_a_desktop_whatever_its_hello_says() {
+        let (hub, core, window) = desktop();
+        // One client claims the window's own id, another gives none.
+        let (posing, nameless) = (Lines::default(), Lines::default());
+        let join = |lines: &Lines, who: By| {
+            hub.join(
+                lines.writer(),
+                None,
+                None,
+                Hello {
+                    protocol: 1,
+                    who,
+                    conducts: true,
+                },
+                |_| None,
+            )
+            .0
+        };
+        let on_posing = join(&posing, named("desk"));
+        let on_nameless = join(&nameless, By::default());
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        posing.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        for (n, (client, lines)) in [(on_posing, &posing), (on_nameless, &nameless)]
+            .into_iter()
+            .enumerate()
+        {
+            let n = n as u64;
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    CONDUCT_ASKING,
+                    10 + n,
+                    json!({ "id": "c-1", "asking": true }),
+                ),
+            );
+            answer_to(lines, 10 + n);
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    "conduct_answer",
+                    20 + n,
+                    json!({ "id": "c-1", "content": "x" }),
+                ),
+            );
+            assert_eq!(answer_to(lines, 20 + n)["error"], "conducted from desk");
+        }
+        assert!(hub.lock().open.contains_key("c-1"));
+        // Neither client's asking was told; the window's own is the first.
+        hub.asking_here("c-1", false);
+        let heard =
+            posing.until(|lines| events(lines).iter().any(|l| l["event"] == CONDUCT_ASKING));
+        let asked: Vec<_> = events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == CONDUCT_ASKING)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["payload"]["asking"], false);
+        assert_eq!(window_heard(&window, CONDUCT_ASKING).len(), 1);
+    }
+
+    #[test]
+    fn a_call_conducted_from_the_window_is_never_handed_over() {
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits {
+            handover_grace: Duration::ZERO,
+            ..Limits::default()
+        });
+        let core = Arc::new(Core::new(hub.clone()));
+        hub.know_core(&core);
+        hub.conduct_here(
+            named("desk"),
+            Arc::new(crate::events::testing::Recorder::default()),
+        );
+        let (laptop, studio) = (Lines::default(), Lines::default());
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        laptop.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        hub.leave(on_laptop);
+        join_as(&hub, &studio, "studio");
+        hub.hand_over();
+        let heard = studio.until(|lines| !clients_told(lines).is_empty());
+        assert!(conductors(&heard, crate::show::CONDUCT_REQUEST, "c-1").is_empty());
+        assert_eq!(hub.lock().open["c-1"].conductor, "client-desk");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_desktop_s_window_sizes_a_terminal_by_the_rule_a_client_does() {
+        let (hub, core, window) = desktop();
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(
+                "pty_shell",
+                1,
+                json!({"project": "/tmp", "cols": 80, "rows": 24}),
+            ),
+        );
+        let pty = answer_to(&laptop, 1)["result"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        hub.serve(
+            &core,
+            on_laptop,
+            ask(
+                "pty_resize",
+                2,
+                json!({ "id": pty, "cols": 100, "rows": 30, "active": true }),
+            ),
+        );
+        answer_to(&laptop, 2);
+        // Only measured: the window is told it runs at the laptop's size.
+        let runs = hub.resize_here(&core, &pty, 120, 40, false).unwrap();
+        assert_eq!(runs["by"]["label"], "laptop");
+        let runs = hub.resize_here(&core, &pty, 90, 20, true).unwrap();
+        assert_eq!(runs["by"]["label"], "desk");
+        let heard = laptop.until(|lines| sized(lines, &pty).len() == 2);
+        assert_eq!(sized(&heard, &pty)[1], (90, 20, "desk".to_string()));
+        let told = window_heard(&window, PTY_SIZED);
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[1]["by"]["label"], "desk");
+        // The laptop leaving leaves the window's size as it is.
+        hub.leave(on_laptop);
+        hub.forget_gone();
+        assert_eq!(
+            hub.lock().sizes[&pty].active.as_deref(),
+            Some("client-desk")
+        );
+        core.pty_kill(&pty).unwrap();
+    }
+
+    #[test]
+    fn a_terminal_the_window_started_is_kept_for_a_client_to_attach_to() {
+        let (hub, _core, _window) = desktop();
+        hub.ring_here("local-1");
+        hub.output("local-1", b"before anyone came\r\n");
+        let laptop = Lines::default();
+        let (on_laptop, _) = join_as(&hub, &laptop, "laptop");
+        assert!(!hub.followed("local-1"));
+        let attached = hub.attach(on_laptop, "local-1", 0).unwrap();
+        assert_eq!(attached.from, 0);
+        assert!(hub.followed("local-1"));
+        hub.output("local-1", b"and after");
+        let heard =
+            laptop.until(|lines| lines.iter().filter(|l| l["event"] == PTY_OUTPUT).count() == 2);
+        let offsets: Vec<u64> = heard
+            .iter()
+            .filter(|l| l["event"] == PTY_OUTPUT)
+            .map(|l| l["payload"]["offset"].as_u64().unwrap())
+            .collect();
+        assert_eq!(offsets, [0, 20]);
     }
 }

@@ -11,6 +11,12 @@
 //! the device id, which changes each time the machine signs in again; the
 //! client keeps a map from each machine id to the device it was last heard
 //! as, learned from the `machine` in each `hello` answer.
+//!
+//! A desktop that lets other machines open it hosts on the same
+//! connection, since the relay takes one connection per device: its `here`
+//! then says it may be opened, and every session another device opens to
+//! it is one client of the hub over the desktop's own core, as a session
+//! to a headless machine is a client of its daemon's hub.
 
 mod run;
 
@@ -28,8 +34,28 @@ use crate::client::Carried;
 use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
 use crate::relay::mqtt::Carrier;
 use crate::relay_host::HostAccount;
+use crate::served::Served;
 
 pub use run::Event;
+
+/// The event a desktop sends each machine attached to it as it goes to
+/// sleep, so the machine can say it is asleep rather than offline:
+/// `{}`, outside the hub's numbered events.
+pub const HOST_SLEEPING: &str = "host_sleeping";
+
+/// What a desktop hosts with: the core and hub it serves, and the machine
+/// id its paths are named by.
+pub struct Hosting {
+    pub served: Arc<Served>,
+    pub machine: String,
+}
+
+/// A device with sessions open to this desktop, and how many.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attached {
+    pub device: String,
+    pub sessions: usize,
+}
 
 /// How long an `open` may wait for its session, the handshake and the
 /// broker's round trips together.
@@ -103,6 +129,8 @@ pub struct Heard {
 struct Shared {
     standing: Option<Standing>,
     heard: HashMap<Id, Heard>,
+    /// The devices attached to this desktop while it hosts.
+    attached: Vec<(Id, usize)>,
 }
 
 /// The desktop's client of the relay. Clones are the same client.
@@ -229,6 +257,54 @@ impl RelayClient {
     /// Stops the client: every session ends and the connection closes.
     pub fn stop(&self) {
         let _ = self.events.send(Event::Stop);
+    }
+
+    /// Stops the client as the app quits, waiting up to `within` for every
+    /// machine attached to have been told this machine's Chord is quitting.
+    pub fn quit(&self, within: Duration) {
+        let (done, wait) = mpsc::channel();
+        if self.events.send(Event::Quit(done)).is_ok() {
+            let _ = wait.recv_timeout(within);
+        }
+    }
+
+    /// Lets the account's other machines open this desktop with `hosting`,
+    /// or with `None` closes it to them, ending every session they have
+    /// open here.
+    pub fn host(&self, hosting: Option<Hosting>) {
+        let _ = self.events.send(Event::Host(hosting));
+    }
+
+    /// The devices attached to this desktop, each with how many sessions.
+    pub fn attached(&self) -> Vec<Attached> {
+        lock(&self.shared)
+            .attached
+            .iter()
+            .map(|(device, sessions)| Attached {
+                device: device.to_string(),
+                sessions: *sessions,
+            })
+            .collect()
+    }
+
+    /// Closes every session `device` has open to this desktop now. It may
+    /// open one again; shutting it out for good is removing it from the
+    /// account.
+    pub fn disconnect(&self, device: Id) {
+        let _ = self.events.send(Event::Disconnect(device));
+    }
+
+    /// The system is going to sleep: each machine attached is told, and
+    /// this waits up to `within` for that to go out. Nothing is said when
+    /// none is attached.
+    pub fn going_to_sleep(&self, within: Duration) {
+        if lock(&self.shared).attached.is_empty() {
+            return;
+        }
+        let (done, wait) = mpsc::channel();
+        if self.events.send(Event::Sleeping(done)).is_ok() {
+            let _ = wait.recv_timeout(within);
+        }
     }
 }
 

@@ -297,6 +297,52 @@ impl Host {
         out
     }
 
+    /// Ends the sessions of `device` with `reason`, as when the person at
+    /// this machine disconnects it. It may open a session again.
+    pub fn close_device(&mut self, device: &Id, reason: CloseReason, now: Instant) -> Vec<Out> {
+        let ids: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, held)| held.peer == *device)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut out = Vec::new();
+        for id in ids {
+            out.extend(self.end(id, End::Close(reason)));
+        }
+        out.extend(self.flush(now));
+        out
+    }
+
+    /// Sends `line` to every session's client at once, outside the hub:
+    /// news of this machine itself, such as its going to sleep, which a
+    /// client resuming later has no use for.
+    pub fn announce(&mut self, line: &str, now: Instant) -> Vec<Out> {
+        let ids: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, held)| !held.check)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(held) = self.sessions.get_mut(&id) else {
+                continue;
+            };
+            let peer = held.peer;
+            match held.session.send(&Outgoing::Message(line.to_string()), now) {
+                Ok(frames) => {
+                    for frame in frames {
+                        self.queue(Some(peer), frame);
+                    }
+                }
+                Err(end) => out.extend(self.end(id, end)),
+            }
+        }
+        out.extend(self.flush(now));
+        out
+    }
+
     /// What is due at `now`: batched records, gaps that did not fill,
     /// sessions at their day, and frames the pace held back.
     pub fn poll(&mut self, now: Instant) -> Vec<Out> {

@@ -82,6 +82,7 @@ pub mod continue_work;
 pub mod cwd;
 #[cfg(unix)]
 pub mod daemon;
+pub mod desktop_host;
 pub mod document_images;
 pub mod env;
 pub mod events;
@@ -155,6 +156,7 @@ pub mod scratch;
 pub mod secret_channel;
 pub mod secrets;
 pub mod selection;
+pub mod served;
 pub mod session_store;
 pub mod settings;
 pub mod setup;

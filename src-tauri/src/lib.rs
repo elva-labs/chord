@@ -18,6 +18,7 @@ mod chrome;
 mod ending;
 #[cfg(target_os = "macos")]
 mod frame_ipc;
+mod keep_awake;
 mod launch;
 mod leaving;
 mod menu;
@@ -36,6 +37,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chord_core::account::Dirs;
+use chord_core::events::Both;
+use chord_core::hub::Hub;
+use chord_core::served::Served;
 use chord_core::{Core, Output, Sink};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -53,6 +57,19 @@ impl Sink for TauriSink {
     }
 }
 
+/// Of the events the hub over this desktop's core makes itself, the one
+/// the window hears from it: the size a terminal runs at. Which machines
+/// are attached and the questions they put reach the window otherwise.
+struct SizesToWindow(Arc<dyn Sink>);
+
+impl Sink for SizesToWindow {
+    fn emit(&self, event: &str, payload: Value) {
+        if event == chord_core::hub::PTY_SIZED {
+            self.0.emit(event, payload);
+        }
+    }
+}
+
 /// A pty's bytes to the window on a Tauri `Channel`. Channels are built for
 /// ordered, high-throughput delivery and are what Tauri itself uses for child
 /// process output; the event system is explicitly not for low latency or high
@@ -62,6 +79,20 @@ fn to_channel(channel: Channel) -> Output {
         channel
             .send(InvokeResponseBody::Raw(bytes.to_vec()))
             .is_ok()
+    })
+}
+
+/// A pty this window started: its bytes to the window's channel and to the
+/// hub's ring, from which a machine attached to this desktop follows it.
+/// The pty is read for as long as either listens.
+fn to_window_and_hub(channel: Channel, hub: Arc<Hub>, id: &str) -> Output {
+    hub.ring_here(id);
+    let id = id.to_string();
+    let mut window = to_channel(channel);
+    Box::new(move |bytes| {
+        let shown = window(bytes);
+        hub.output(&id, bytes);
+        shown || hub.followed(&id)
     })
 }
 
@@ -221,6 +252,7 @@ async fn agent_detect(core: State<'_, Arc<Core>>, id: String) -> Result<Value, S
 #[tauri::command]
 async fn pty_spawn(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     app: AppHandle,
     agent: String,
@@ -249,6 +281,7 @@ async fn pty_spawn(
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
+    let hub = Arc::clone(&hub);
     let remotes = Arc::clone(&remotes);
     // A working directory is on the project's machine, with or without the
     // host on it.
@@ -281,7 +314,7 @@ async fn pty_spawn(
                 plugin_start.as_deref(),
                 cols,
                 rows,
-                |_| to_channel(on_output),
+                |id| to_window_and_hub(on_output, hub, id),
             )?;
             value(spawned)
         }
@@ -1159,6 +1192,7 @@ async fn integrated_stop(
 #[allow(clippy::too_many_arguments)]
 async fn pty_shell(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     app: AppHandle,
     project: String,
@@ -1168,10 +1202,13 @@ async fn pty_shell(
     on_output: Channel,
 ) -> Result<Value, String> {
     let core = Arc::clone(&core);
+    let hub = Arc::clone(&hub);
     let remotes = Arc::clone(&remotes);
     blocking(move || match route(&project) {
         Route::Local(project) => {
-            let id = core.shell(Path::new(&project), cols, rows, |_| to_channel(on_output))?;
+            let id = core.shell(Path::new(&project), cols, rows, |id| {
+                to_window_and_hub(on_output, hub, id)
+            })?;
             Ok(Value::String(id))
         }
         Route::Remote { host, rest } => {
@@ -2414,23 +2451,29 @@ async fn set_selection(
 
 /// Tells the other computers on the machine a conductor's call this
 /// window carries out put a question to the user, or has it answered, so
-/// they can say the calling session waits here. Nothing for a call on this
-/// computer's own core, which no other computer follows.
+/// they can say the calling session waits here. For a call on this
+/// computer's own core, the machines attached to it are told.
 #[tauri::command]
 async fn conduct_asking(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
     asking: bool,
 ) -> Result<Value, String> {
+    let hub = Arc::clone(&hub);
+    let asked = id.clone();
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&cwd),
         chord_core::hub::CONDUCT_ASKING,
         move |_| json!({ "id": id, "asking": asking }),
-        |_, _| Ok(Value::Null),
+        move |_, _| {
+            hub.asking_here(&asked, asking);
+            Ok(Value::Null)
+        },
     )
     .await
 }
@@ -2442,6 +2485,7 @@ async fn conduct_asking(
 #[tauri::command]
 async fn conduct_answer(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
@@ -2449,6 +2493,7 @@ async fn conduct_answer(
     error: Option<String>,
 ) -> Result<Value, String> {
     let sent = (id.clone(), content.clone(), error.clone());
+    let hub = Arc::clone(&hub);
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -2459,6 +2504,7 @@ async fn conduct_answer(
             json!({ "id": id, "content": content, "error": error })
         },
         move |core, _| {
+            hub.answered_here(&id);
             core.conduct_answer(&id, content, error)?;
             Ok(Value::Null)
         },
@@ -2473,6 +2519,7 @@ async fn conduct_answer(
 #[tauri::command]
 async fn browser_answer(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
@@ -2480,6 +2527,7 @@ async fn browser_answer(
     error: Option<String>,
 ) -> Result<Value, String> {
     let sent = (id.clone(), content.clone(), error.clone());
+    let hub = Arc::clone(&hub);
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -2490,6 +2538,7 @@ async fn browser_answer(
             json!({ "id": id, "content": content, "error": error })
         },
         move |core, _| {
+            hub.answered_here(&id);
             core.conduct_answer(&id, content, error)?;
             Ok(Value::Null)
         },
@@ -2503,6 +2552,7 @@ async fn browser_answer(
 #[tauri::command]
 async fn settings_answer(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cwd: String,
@@ -2510,6 +2560,7 @@ async fn settings_answer(
     error: Option<String>,
 ) -> Result<Value, String> {
     let sent = (id.clone(), content.clone(), error.clone());
+    let hub = Arc::clone(&hub);
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -2520,6 +2571,7 @@ async fn settings_answer(
             json!({ "id": id, "content": content, "error": error })
         },
         move |core, _| {
+            hub.answered_here(&id);
             core.conduct_answer(&id, content, error)?;
             Ok(Value::Null)
         },
@@ -2973,19 +3025,21 @@ async fn pty_write(
 #[tauri::command]
 async fn pty_resize(
     core: State<'_, Arc<Core>>,
+    hub: State<'_, Arc<Hub>>,
     remotes: State<'_, Arc<Remotes>>,
     id: String,
     cols: u16,
     rows: u16,
     active: Option<bool>,
 ) -> Result<Value, String> {
+    // A machine other computers' windows reach sizes a terminal to the
+    // window used last: whether this one was is said. This machine is one
+    // such where other machines are attached to it.
+    let active = active.unwrap_or(true);
     match route(&id) {
-        Route::Local(id) => core.pty_resize(&id, cols, rows).map(|()| Value::Null),
+        Route::Local(id) => hub.resize_here(&core, &id, cols, rows, active),
         Route::Remote { host, rest } => {
             let remotes = Arc::clone(&remotes);
-            // A machine other computers' windows reach sizes a terminal to
-            // the window used last: whether this one was is said.
-            let active = active.unwrap_or(true);
             blocking(move || {
                 remotes.connection(&host)?.call(
                     "pty_resize",
@@ -4137,6 +4191,47 @@ async fn relay_open(
     .await
 }
 
+/// Whether the account's other machines may open this desktop, whether it
+/// keeps the machine awake while one is attached, whether it holds it
+/// awake now, and the machines attached: `{ open, keepAwake, heldAwake,
+/// attached: [{ device, sessions }] }`. Changes arrive as
+/// `hosting_changed`.
+#[tauri::command]
+fn hosting_state(relay: State<'_, Arc<relay::Relay>>) -> Value {
+    relay.hosting_state()
+}
+
+/// Lets the account's other machines open this desktop, or closes it to
+/// them, ending every session they have open here.
+#[tauri::command]
+async fn hosting_set(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+    open: bool,
+) -> Result<(), String> {
+    let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
+    blocking(move || relay.set_open(&app, &core, open)).await
+}
+
+/// Whether to keep the machine awake while another machine is attached.
+#[tauri::command]
+fn hosting_keep_awake(
+    app: AppHandle,
+    relay: State<'_, Arc<relay::Relay>>,
+    on: bool,
+) -> Result<(), String> {
+    relay.set_keep_awake(&app, on)
+}
+
+/// Closes every session the machine `device` has open to this desktop. It
+/// may open one again; shutting it out for good is removing it from the
+/// account.
+#[tauri::command]
+fn hosting_disconnect(relay: State<'_, Arc<relay::Relay>>, device: String) -> Result<(), String> {
+    relay.disconnect(&device)
+}
+
 /// Forgets a machine the app set up: its entry, not its key on the
 /// machine, which the user removes there if they want it gone.
 #[tauri::command]
@@ -4367,10 +4462,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(move |app| {
+            // The core's events reach the window and the hub the machines
+            // attached to this desktop hear it from; the window conducts.
+            // The hub hears each event first, so a call the window answers
+            // at once is already open there.
+            let hub = Hub::new(chord_core::hub::Limits::default());
+            let window: Arc<dyn Sink> = Arc::new(TauriSink(app.handle().clone()));
             let core = Arc::new(Core::with_registry(
-                Arc::new(TauriSink(app.handle().clone())),
+                Arc::new(Both {
+                    first: hub.clone(),
+                    second: Arc::clone(&window),
+                }),
                 registry,
             ));
+            hub.know_core(&core);
+            hub.conduct_here(remote::client_by(), Arc::new(SizesToWindow(window)));
+            let served = Served::desktop(Arc::clone(&core), Arc::clone(&hub));
             if let Err(error) = core.start() {
                 eprintln!("session log: {error}");
             }
@@ -4397,10 +4504,15 @@ pub fn run() {
                     tell_move_failed(app.handle(), error);
                 }
             }
-            let relay = Arc::new(relay::Relay::default());
+            let relay = Arc::new(relay::Relay::new(served, keep_awake::power()));
             relay.start(app.handle(), &core);
+            power::on_sleep({
+                let relay = Arc::clone(&relay);
+                move || relay.going_to_sleep()
+            });
             app.manage(Arc::clone(&relay));
             app.manage(core);
+            app.manage(hub);
             let remotes = Remotes::new(app.handle().clone());
             power::on_wake({
                 let remotes = Arc::clone(&remotes);
@@ -4670,6 +4782,10 @@ pub fn run() {
             relay_machines,
             relay_look,
             relay_open,
+            hosting_state,
+            hosting_set,
+            hosting_keep_awake,
+            hosting_disconnect,
             remote_forget,
             menu::app_menu,
             menu::menu_keys,

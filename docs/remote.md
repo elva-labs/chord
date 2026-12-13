@@ -592,6 +592,42 @@ the machine asks goes through that session, which carries the same
 protocol as an ssh connection, so sessions, terminals and files there work
 as they do over ssh, and a session that goes away reconnects the same way.
 
+### Letting other machines open the desktop
+
+A desktop can be opened through the relay too, once the person lets other
+machines open it. That is off until turned on, and kept for the machine
+alone in `~/.chord/remote/hosting.json`, outside the settings, so settings
+sync never carries it to another machine. While it is on and the app runs,
+the desktop's connection to the relay says it may be opened, and any
+device of the account may open it on the same terms as a machine with no
+window. The relay takes one connection per device, so the desktop hosts on
+the connection it opens other machines with. Turning it off closes every
+session other machines have open to it.
+
+The desktop's core then has a hub in front of it, as a daemon's does. The
+core's events go to the window and to the hub, and a terminal the window
+starts sends its bytes to the window and to the hub's history, so a machine
+that attaches later sees what came before. Each session another machine
+opens is one client of the hub, served as a daemon serves a connection,
+except that it cannot ask the app itself to stop, retire or restart, as
+`chord-remote` can ask a daemon. The desktop's own window carries out every conductor's call made
+on it; another machine never does. Who typed in a terminal last sets its
+size, and the first answer to a question put to the user is the one taken,
+as between computers on one machine over ssh.
+
+The desktop knows which machines are attached and how many sessions each
+has open, and can disconnect one, which closes its sessions now; it may
+open them again, and shutting a machine out for good is removing it from
+the account. When the app quits, each attached machine is told before the
+connection closes. On macOS, where the system says it is going to sleep,
+each attached machine is told so it can show the desktop asleep rather
+than offline; nothing is said when none is attached. A second setting,
+also off until turned on and kept in the same file, keeps the machine from
+sleeping on its own while a machine is attached: a power assertion on
+macOS, the thread's execution state on Windows, and an idle inhibitor lock
+through `systemd-inhibit` on Linux where there is one. It is let go when
+the last machine leaves, and never stops a sleep the person asks for.
+
 ## What is not there yet
 
 - Harnesses are detected here, not there. The new-session choice offers the
