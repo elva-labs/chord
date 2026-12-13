@@ -1309,7 +1309,8 @@ export async function installFakeCore(
         seq: number;
         /** The changes answered, by digest, so an answer can be taken back. */
         answered: Map<string, unknown>;
-        handler?: (overview: unknown) => void;
+        /** Every listener, as the app tells each window's listeners. */
+        handlers: Set<(overview: unknown) => void>;
         set: (overview: Record<string, unknown>) => void;
         key: AccountKey;
       };
@@ -1319,10 +1320,11 @@ export async function installFakeCore(
         signOut: { outcome: "signedOut", removed: true, revoked: true },
         seq: 0,
         answered: new Map(),
+        handlers: new Set(),
         set(overview) {
           heldAccount.seq += 1;
           heldAccount.overview = { ...overview, seq: heldAccount.seq };
-          heldAccount.handler?.(heldAccount.overview);
+          for (const handler of heldAccount.handlers) handler(heldAccount.overview);
         },
         key: {
           key: "CHORD-7KQ2-M9XD-4TPH-W3NB-R8NC-5VJY-P6GA",
@@ -4458,8 +4460,8 @@ export async function installFakeCore(
           return { result: "made", overview: heldAccount.overview };
         },
         onAccountChanged: async (handler: (overview: unknown) => void) => {
-          heldAccount.handler = handler;
-          return () => {};
+          heldAccount.handlers.add(handler);
+          return () => heldAccount.handlers.delete(handler);
         },
         // A test edits the file behind the window's back through this.
         onSettingsChanged: async (handler: (settings: unknown) => void) => {
