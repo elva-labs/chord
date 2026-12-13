@@ -746,12 +746,17 @@
       pointer rather than a key moved it last. */
   let selected = { start: 0, end: 0 };
   let selectedByPointer = false;
+  /** A button is down on the field, so a caret may still become a drag. */
+  let pressing = false;
 
   /** Keeps the field's caret and selection out of the inside of a secret's
-      placeholder, which is one thing however many letters it has. */
+      placeholder, which is one thing however many letters it has. A caret
+      the pointer put inside one stays until the button is let go: moved
+      while the button is down, it would become where a drag starts. */
   function keepWhole() {
     if (field === null || composing || document.activeElement !== field) return;
     const now = { start: field.selectionStart, end: field.selectionEnd };
+    if (pressing && now.start === now.end) return;
     const kept = keptWhole(field.value, selected, now, selectedByPointer);
     selected = kept;
     if (kept.start !== now.start || kept.end !== now.end)
@@ -813,6 +818,21 @@
 
   function scrolled() {
     if (backdrop !== null && field !== null) backdrop.scrollTop = field.scrollTop;
+  }
+
+  /** The button goes up wherever the pointer is by then, on the field or
+      off it, and the selection is settled once it has. */
+  function pressed() {
+    selectedByPointer = true;
+    pressing = true;
+    const released = () => {
+      window.removeEventListener("pointerup", released, true);
+      window.removeEventListener("pointercancel", released, true);
+      pressing = false;
+      seen();
+    };
+    window.addEventListener("pointerup", released, true);
+    window.addEventListener("pointercancel", released, true);
   }
 
   function seen() {
@@ -2043,8 +2063,7 @@
       {onbeforeinput}
       {oninput}
       onkeyup={seen}
-      onpointerdown={() => (selectedByPointer = true)}
-      onpointerup={seen}
+      onpointerdown={pressed}
       onselect={seen}
       onfocus={() => {
         focused = true;

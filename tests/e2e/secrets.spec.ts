@@ -430,6 +430,24 @@ test.describe("an ask in an integrated session", () => {
     await page.mouse.up();
     await expect.poll(async () => (await selection(field)).start).toBe(2);
     await expect.poll(async () => (await selection(field)).end).toBe(26);
+
+    // So does one whose press the field has seen before the pointer moves,
+    // as a hand's always is: the caret stays where it was pressed until the
+    // button goes up or the drag begins.
+    await field.fill(text);
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    );
+    const pressed = await selection(field);
+    expect(pressed.start).toBe(pressed.end);
+    expect(pressed.start).toBeGreaterThan(2);
+    expect(pressed.start).toBeLessThan(24);
+    await page.mouse.move(fieldAt.x + fieldAt.width - 4, at.y + at.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await selection(field)).start).toBe(2);
+    await expect.poll(async () => (await selection(field)).end).toBe(26);
   });
 
   test("forgets a secret from the palette", async ({ page }) => {
