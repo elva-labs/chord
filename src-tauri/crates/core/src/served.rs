@@ -11,9 +11,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
