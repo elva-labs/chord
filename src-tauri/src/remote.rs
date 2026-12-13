@@ -1477,11 +1477,19 @@ fn switches(registry: &chord_core::adapter::Registry, home: &std::path::Path) ->
 
 /// What a connection does with what the far end says: events go to the
 /// window with the host put back on, and the connection going away is the
-/// host lost.
+/// host lost. One of the account's machines that says it is going to sleep
+/// is listed asleep from then on.
 fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEvent {
     Box::new(move |event, payload| {
         if event == CLOSED {
             lost(&payload);
+        } else if event == chord_core::relay_client::HOST_SLEEPING {
+            let relay = app.try_state::<Arc<crate::relay::Relay>>();
+            if let (Some(relay), Some(machine)) =
+                (relay, chord_core::remote_path::machine_of(&host))
+            {
+                relay.slept(&app, machine);
+            }
         } else if event == chord_core::settings::SETTINGS_CHANGED
             || event == chord_core::settings::SETTINGS_MISSING
             || event == chord_core::styles::USER_STYLES_CHANGED

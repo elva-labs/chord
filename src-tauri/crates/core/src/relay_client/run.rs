@@ -632,6 +632,7 @@ impl Running {
             online: true,
             protocol: here.protocol,
             chord_version: here.chord_version,
+            asleep: None,
         };
         let before = lock(&self.shared).heard.insert(from, heard.clone());
         if before.as_ref() != Some(&heard) {
@@ -1108,7 +1109,7 @@ fn closed_why(reason: CloseReason) -> &'static str {
     }
 }
 
-fn unix_now() -> u64 {
+pub(super) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

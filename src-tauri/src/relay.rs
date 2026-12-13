@@ -257,6 +257,20 @@ impl Relay {
         Ok(json!({ "relay": standing.json(), "machines": rows }))
     }
 
+    /// The machine `machine` said it is going to sleep: it is listed asleep
+    /// until it is there again.
+    pub fn slept(&self, app: &AppHandle, machine: &str) {
+        let Some(client) = self.client.get() else {
+            return;
+        };
+        let Some(device) = client.machines().device(machine) else {
+            return;
+        };
+        if client.slept(&device) {
+            let _ = app.emit(RELAY_CHANGED, Value::Null);
+        }
+    }
+
     /// Says the machine woke, so a client that is running connects again.
     pub fn woke(&self) {
         if let Some(client) = self.client.get() {
