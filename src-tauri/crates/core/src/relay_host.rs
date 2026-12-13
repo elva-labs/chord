@@ -24,7 +24,9 @@ mod run;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+#[cfg(unix)]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
