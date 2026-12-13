@@ -9,7 +9,9 @@ use rumqttc::QoS;
 use crate::account_crypto::wire::{FrameHeader, FrameKind, Id, Topic, NO_SESSION, TOPIC_PREFIX};
 
 use super::fake_broker::{id, Broker, Published, PATIENCE};
-use super::mqtt::{gone_frame, Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
+use super::mqtt::{
+    gone_frame, Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got,
+};
 
 fn options(
     broker: &Broker,
@@ -32,11 +34,25 @@ fn options(
     }
 }
 
+/// What a connection heard, with a frame's bytes copied out of it.
+#[derive(Debug, PartialEq, Eq)]
+enum Heard {
+    Frame { topic: Topic, frame: Vec<u8> },
+    Ended(Ending),
+}
+
 fn heard(connection: &Connection) -> Heard {
-    connection
+    match connection
         .heard()
         .recv_timeout(PATIENCE)
         .expect("something heard")
+    {
+        Got::Frame { topic, frame } => Heard::Frame {
+            topic,
+            frame: frame.to_vec(),
+        },
+        Got::Ended(ending) => Heard::Ended(ending),
+    }
 }
 
 fn frame(kind: FrameKind, counter: u64) -> Vec<u8> {

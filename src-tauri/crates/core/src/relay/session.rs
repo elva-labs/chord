@@ -16,6 +16,7 @@ use crate::account_crypto::wire::{
 
 use super::batch::Batcher;
 use super::order::Reorder;
+use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 use super::records::{data_plaintext, Incoming, Outgoing, Unpacker};
 
 /// How long a session lasts before the client must open another.
@@ -59,8 +60,10 @@ pub struct Session {
     /// Whether a `data` frame from the other side has opened. A host sends
     /// nothing before, since its first frame could overtake the `accept`.
     heard: bool,
-    /// Frames' records a host made before it heard from the client.
+    /// Frames' records a host made before it heard from the client, at
+    /// most [`BEHIND_FRAMES`] of them and [`BEHIND_BYTES`] together.
     held_back: Vec<Vec<u8>>,
+    held_back_bytes: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -83,6 +86,7 @@ impl Session {
             unpacker: Unpacker::default(),
             heard: false,
             held_back: Vec::new(),
+            held_back_bytes: 0,
         }
     }
 
@@ -196,11 +200,21 @@ impl Session {
         Ok(())
     }
 
+    /// The frames of `records` and of those held back. A host that has not
+    /// heard from the client holds them instead, and ends the session
+    /// rather than hold more than [`BEHIND_FRAMES`] or [`BEHIND_BYTES`].
     fn frames(&mut self, records: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, End> {
+        self.held_back_bytes += records.iter().map(Vec::len).sum::<usize>();
         self.held_back.extend(records);
         if !self.may_send() {
+            if self.held_back.len() > BEHIND_FRAMES || self.held_back_bytes > BEHIND_BYTES {
+                self.held_back = Vec::new();
+                self.held_back_bytes = 0;
+                return Err(End::Close(CloseReason::TooLarge));
+            }
             return Ok(Vec::new());
         }
+        self.held_back_bytes = 0;
         let records = std::mem::take(&mut self.held_back);
         let mut frames = Vec::with_capacity(records.len());
         for records in records {
