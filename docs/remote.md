@@ -577,8 +577,10 @@ end speaks, the host answers it itself rather than handing it to its hub:
 it puts the latest build of its channel in place, answers `{ updated }`
 with that version, `{ current }` with its own where it already ran the
 latest, or why not, such as Homebrew keeping it, and once updated ends the
-daemon for its service to start the new build. A desktop opened through the
-account updates as the app does, and is not updated this way.
+daemon for its service to start the new build. It runs one update at a
+time: one asked for while another runs, or before the daemon has ended for
+it, is refused. A desktop opened through the account updates as the app
+does, and refuses such a `hello` at once, saying so.
 
 ### Opening one from the desktop
 
