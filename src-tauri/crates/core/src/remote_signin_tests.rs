@@ -352,11 +352,14 @@ fn an_account_reset_since_this_machine_held_its_key_says_it_was_reset() {
 
     let said = terminal.said();
     assert!(
-        said.iter().any(|line| line.contains("This account was reset")),
+        said.iter()
+            .any(|line| line.contains("This account was reset")),
         "{said:?}"
     );
     assert!(
-        !said.iter().any(|line| line.contains("has not been set up yet")),
+        !said
+            .iter()
+            .any(|line| line.contains("has not been set up yet")),
         "{said:?}"
     );
 }

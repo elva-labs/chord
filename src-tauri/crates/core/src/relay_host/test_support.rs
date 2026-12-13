@@ -107,6 +107,19 @@ pub(crate) fn opening(
     unix: u64,
     range: ProtocolRange,
 ) -> (Opening, Vec<u8>) {
+    opening_for(client, host, session, t0, unix, range, Purpose::Session)
+}
+
+/// [`opening`] for a session of `purpose`.
+pub(crate) fn opening_for(
+    client: &Machine,
+    host: &Machine,
+    session: Id,
+    t0: Instant,
+    unix: u64,
+    range: ProtocolRange,
+    purpose: Purpose,
+) -> (Opening, Vec<u8>) {
     let ends = SessionEnds {
         account: account(),
         client: client.id,
@@ -118,7 +131,7 @@ pub(crate) fn opening(
         &ends,
         &host.keys.dxk_public(),
         unix,
-        Purpose::Session,
+        purpose,
         range,
     )
     .unwrap();

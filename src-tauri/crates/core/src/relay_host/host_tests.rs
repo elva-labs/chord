@@ -411,3 +411,84 @@ fn the_hosts_own_here_delivered_back_is_dropped() {
     };
     assert!(world.host.heard(&topic, &frame, world.t0, UNIX).is_empty());
 }
+
+#[test]
+fn a_check_of_record_versions_is_answered_with_no_version_and_closed() {
+    let mut world = world();
+    let session_id = id(0x5c);
+    let (opening, frame) = super::test_support::opening_for(
+        &world.client,
+        &world.host_machine,
+        session_id,
+        world.t0,
+        UNIX,
+        RANGE,
+        crate::account_crypto::wire::Purpose::Check,
+    );
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    // A check is answered by the host itself: no client of the hub joins.
+    assert!(!out.iter().any(|o| matches!(o, Out::Attach { .. })));
+    let sent = published(&out);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1.kind, FrameKind::Accept);
+    let (mut client, _) = opening
+        .finish(&world.host_machine.keys.dsk_public(), &sent[0].2, world.t0)
+        .unwrap();
+    assert!(world.host.attached().is_empty());
+
+    let now = world.t0 + Duration::from_millis(10);
+    let question =
+        r#"{"check":1,"records":[{"kind":"agent","id":"4f2c"},{"kind":"theme","id":"9a"}]}"#;
+    let frames = client
+        .send(&Outgoing::Message(question.to_string()), now)
+        .unwrap();
+    let out = world.host.heard(&topic, &frames[0], now, UNIX);
+    assert!(!out
+        .iter()
+        .any(|o| matches!(o, Out::Lines { .. } | Out::Detach { .. })));
+
+    let mut answers = Vec::new();
+    let mut end = None;
+    for (_, header, body) in published(&out) {
+        let received = client.receive(&header, &body, now);
+        answers.extend(received.incoming);
+        end = end.or(received.end);
+    }
+    let [Incoming::Line(answer)] = answers.as_slice() else {
+        panic!("one answer: {answers:?}");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(answer).unwrap(),
+        serde_json::json!({"check": 1, "records": [
+            {"kind": "agent", "id": "4f2c"},
+            {"kind": "theme", "id": "9a"},
+        ]})
+    );
+    assert_eq!(
+        end,
+        Some(crate::relay::session::End::Closed(CloseReason::Done))
+    );
+}
+
+#[test]
+fn a_check_question_that_does_not_read_gets_no_answer() {
+    use super::host::{check_answer, CHECK_RECORDS};
+    assert_eq!(check_answer("not json"), None);
+    assert_eq!(check_answer(r#"{"check":2,"records":[]}"#), None);
+    assert_eq!(
+        check_answer(r#"{"check":1,"records":[{"kind":"agent"}]}"#),
+        None
+    );
+    let many: Vec<_> = (0..=CHECK_RECORDS)
+        .map(|n| serde_json::json!({"kind": "agent", "id": n.to_string()}))
+        .collect();
+    assert_eq!(
+        check_answer(&serde_json::json!({"check": 1, "records": many}).to_string()),
+        None
+    );
+    assert_eq!(
+        check_answer(r#"{"check":1,"records":[]}"#).as_deref(),
+        Some(r#"{"check":1,"records":[]}"#)
+    );
+}
