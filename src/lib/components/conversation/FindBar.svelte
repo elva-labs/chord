@@ -89,6 +89,7 @@
     open = false;
     finder.forget();
     wanted = null;
+    owed = 0;
     if (timer !== null) clearTimeout(timer);
     timer = null;
     clearMatches();
@@ -105,11 +106,16 @@
       thing the match before them is in, or the top of the view. */
   let wanted: { key: string | null; entry: string | null } | null = null;
 
+  /** The steps asked for while a search for new words is on its way,
+      taken from the first match once it lands. */
+  let owed = 0;
+
   /** Looks for new words, starting from the match before them, or from
       the top of the view, and goes to the first it finds. */
   function seek() {
     const was = finder.hit();
     wanted = { key: was?.key ?? null, entry: thread?.topRow() ?? null };
+    owed = 0;
     void count();
   }
 
@@ -125,6 +131,8 @@
       return;
     }
     wanted = null;
+    for (; owed > 0; owed--) finder.step(1);
+    for (; owed < 0; owed++) finder.step(-1);
     await go();
   }
 
@@ -158,6 +166,10 @@
     });
 
   function step(by: 1 | -1) {
+    if (wanted !== null) {
+      owed += by;
+      return;
+    }
     if (!finder.total) return;
     finder.step(by);
     void go();
