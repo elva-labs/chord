@@ -707,8 +707,15 @@ impl Hub {
 
     /// Why `client` may not answer the open call `params` names: another
     /// client carries it out. A client whose hello gave no id answers
-    /// anything, as it cannot tell.
+    /// anything, as it cannot tell. Where the hub serves a desktop's
+    /// window, no client answers any call, whatever id its hello gave.
     fn not_conductor(&self, client: ClientId, params: &Value) -> Option<String> {
+        if let Some(here) = self.here.get() {
+            let label = Some(here.who.label.as_str())
+                .filter(|label| !label.is_empty())
+                .unwrap_or("another computer");
+            return Some(format!("conducted from {label}"));
+        }
         let id = params.get("id").and_then(Value::as_str)?;
         let mut state = self.lock();
         let asker = state.clients.get(&client)?.who.client.clone();
@@ -746,6 +753,11 @@ impl Hub {
             .get("asking")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if self.here.get().is_some() {
+            // The desktop's window conducts every call: a client's word is
+            // not taken, whatever id its hello gave.
+            return Ok(Value::Null);
+        }
         let asker = self
             .lock()
             .clients
@@ -1259,7 +1271,6 @@ impl Hub {
         }
     }
 
-    /// Makes the ring for a pty just started, with `client` attached.
     /// Keeps a ring for a pty the desktop's own window started, which no
     /// client is attached to until one asks with `pty_attach`. Its bytes
     /// go to [`Hub::output`].
@@ -1275,6 +1286,7 @@ impl Hub {
             .is_some_and(|ring| !ring.attached.is_empty())
     }
 
+    /// Makes the ring for a pty just started, with `client` attached.
     fn open_ring(&self, pty: &str, client: ClientId) {
         let mut state = self.lock();
         let attached = state.clients.contains_key(&client);
@@ -3283,6 +3295,69 @@ mod tests {
         // The window's answer closes the call.
         hub.answered_here("c-1");
         assert!(!hub.lock().open.contains_key("c-1"));
+    }
+
+    #[test]
+    fn no_client_conducts_for_a_desktop_whatever_its_hello_says() {
+        let (hub, core, window) = desktop();
+        // One client claims the window's own id, another gives none.
+        let (posing, nameless) = (Lines::default(), Lines::default());
+        let join = |lines: &Lines, who: By| {
+            hub.join(
+                lines.writer(),
+                None,
+                None,
+                Hello {
+                    protocol: 1,
+                    who,
+                    conducts: true,
+                },
+                |_| None,
+            )
+            .0
+        };
+        let on_posing = join(&posing, named("desk"));
+        let on_nameless = join(&nameless, By::default());
+        hub.emit(crate::show::CONDUCT_REQUEST, call("c-1", "lead"));
+        posing.until(|lines| conductors(lines, crate::show::CONDUCT_REQUEST, "c-1").len() == 1);
+        for (n, (client, lines)) in [(on_posing, &posing), (on_nameless, &nameless)]
+            .into_iter()
+            .enumerate()
+        {
+            let n = n as u64;
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    CONDUCT_ASKING,
+                    10 + n,
+                    json!({ "id": "c-1", "asking": true }),
+                ),
+            );
+            answer_to(lines, 10 + n);
+            hub.serve(
+                &core,
+                client,
+                ask(
+                    "conduct_answer",
+                    20 + n,
+                    json!({ "id": "c-1", "content": "x" }),
+                ),
+            );
+            assert_eq!(answer_to(lines, 20 + n)["error"], "conducted from desk");
+        }
+        assert!(hub.lock().open.contains_key("c-1"));
+        // Neither client's asking was told; the window's own is the first.
+        hub.asking_here("c-1", false);
+        let heard =
+            posing.until(|lines| events(lines).iter().any(|l| l["event"] == CONDUCT_ASKING));
+        let asked: Vec<_> = events(&heard)
+            .into_iter()
+            .filter(|l| l["event"] == CONDUCT_ASKING)
+            .collect();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["payload"]["asking"], false);
+        assert_eq!(window_heard(&window, CONDUCT_ASKING).len(), 1);
     }
 
     #[test]
