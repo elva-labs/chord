@@ -35,7 +35,7 @@ use super::{lock, Heard, Hosting, Shared, Standing, RANGE};
 
 #[path = "run/hosting.rs"]
 mod hosting;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use hosting::DESKTOP_UPDATES;
 
 /// How long the client waits before it reads the account again when the
