@@ -87,6 +87,7 @@ pub(super) fn start(
                 removals,
                 wanted: HashMap::new(),
                 withheld: false,
+                reread_due: false,
                 shared,
                 changed,
                 events,
@@ -151,6 +152,9 @@ struct Running {
     /// The server withholds a removal another device holds: nothing is
     /// opened until it gives it.
     withheld: bool,
+    /// A device showed a removals head not read for yet, and the account is
+    /// read for it within [`REREAD_SOONEST`], or before anything opens.
+    reread_due: bool,
     shared: Arc<Mutex<Shared>>,
     changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event>,
@@ -400,7 +404,9 @@ impl Running {
                     if self.up.as_ref().is_some_and(|up| now >= up.renew_at) {
                         self.renew();
                     }
-                    if now >= self.peers_read + PEERS_EVERY {
+                    if now >= self.peers_read + PEERS_EVERY
+                        || (self.reread_due && now >= self.peers_read + REREAD_SOONEST)
+                    {
                         self.reread(None);
                     }
                     self.poll(now);
@@ -411,7 +417,12 @@ impl Running {
     }
 
     fn deadline(&mut self, now: Instant) -> Instant {
-        let mut deadline = self.peers_read + PEERS_EVERY;
+        let mut deadline = self.peers_read
+            + if self.reread_due {
+                REREAD_SOONEST
+            } else {
+                PEERS_EVERY
+            };
         if let Some(up) = &self.up {
             deadline = deadline.min(up.renew_at);
         }
@@ -527,8 +538,8 @@ impl Running {
         }
         if !self.peers.removals().holds(&head) && self.wanted.get(&from) != Some(&head) {
             if self.peers_read.elapsed() < REREAD_SOONEST {
-                // Read with the next look or the periodic read.
                 self.wanted.insert(from, head);
+                self.reread_due = true;
             } else {
                 self.reread(Some((from, head)));
             }
@@ -537,6 +548,9 @@ impl Running {
 
     /// Sends `device` an `open`, when the account lets it be opened.
     fn open(&mut self, device: Id, reply: mpsc::Sender<Result<Carried, String>>, now: Instant) {
+        if self.reread_due {
+            self.reread(None);
+        }
         let (Some(me), Some(up)) = (&self.me, &self.up) else {
             let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
             return;
@@ -763,6 +777,7 @@ impl Running {
     /// every device the account no longer lets this one open.
     fn reread(&mut self, wanted: Option<(Id, RemovalHead)>) {
         self.peers_read = Instant::now();
+        self.reread_due = false;
         if let Some((from, head)) = wanted {
             self.wanted.insert(from, head);
         }
