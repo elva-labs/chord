@@ -36,7 +36,7 @@
 //!   save that stops partway leaves the record as it was.
 //!
 //! `chord-remote` keeps the same items in a store of its own, in the system
-//! keychain where it can be used and in files where it cannot; see
+//! keychain where it can be written and in files where it cannot; see
 //! [`remote_place`].
 
 pub mod keychain;
@@ -260,7 +260,8 @@ impl AccountStore {
 
     /// `chord-remote`'s store for a sign-in, which writes to it: as
     /// [`remote`](Self::remote), except that a system keychain that cannot
-    /// be written now, as a locked one cannot, gives way to the files.
+    /// be written now, as a locked one cannot, gives way to the files, and
+    /// a system keychain it uses is the one the machine reads from after.
     #[cfg(unix)]
     pub fn remote_to_sign_in(home: &Path) -> Result<Self, Error> {
         Self::remote_for(home, Use::SignIn)
@@ -269,22 +270,23 @@ impl AccountStore {
     #[cfg(unix)]
     fn remote_for(home: &Path, purpose: Use) -> Result<Self, Error> {
         let files = keychain::FileKeychain::new(&remote_folder(home))?;
-        let in_files = files.get(INDEX_ITEM)?.is_some();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if !in_files {
+        {
             let system = keychain::SystemKeychain::for_service(keychain::remote_service_name());
-            let probed = match &system {
-                Ok(system) => probe(system, purpose),
-                Err(error) => Probe::Refused(error.clone()),
-            };
-            if remote_place(false, Some(&probed), purpose) == Place::System {
-                if let Ok(system) = system {
-                    return Ok(Self::new(system, home));
-                }
+            let place = choose_remote_place(
+                &files,
+                system
+                    .as_ref()
+                    .map(|system| system as &dyn Keychain)
+                    .map_err(Clone::clone),
+                purpose,
+            )?;
+            if let (Place::System, Ok(system)) = (place, system) {
+                return Ok(Self::new(system, home));
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let _ = (in_files, purpose);
+        let _ = purpose;
         Ok(Self::new(files, home))
     }
 
@@ -624,24 +626,54 @@ pub enum Probe {
     Refused(KeychainError),
 }
 
+/// The name of the item in `chord-remote`'s folder that says its account
+/// was kept in the system keychain. It holds no secret.
+const SYSTEM_MARK: &str = "system";
+
 /// Where `chord-remote`'s items are, given whether the files hold an
-/// account and what the system keychain answered, where this build has
-/// one. Files that hold an account are where it is. Otherwise the system
-/// keychain is used when it answers. One that is not there means files.
-/// One that is there and refuses, as a locked keychain does over ssh, means
-/// files for a sign-in, which must write now; a reader keeps to the
-/// keychain, so that it says the keychain is locked rather than that the
-/// machine is signed out, and reads the account once it is unlocked.
-pub fn remote_place(in_files: bool, system: Option<&Probe>, purpose: Use) -> Place {
-    match (in_files, system) {
-        (true, _) | (false, None) => Place::Files,
-        (false, Some(Probe::Answered { .. })) => Place::System,
-        (false, Some(Probe::Refused(KeychainError::Unavailable(_)))) => Place::Files,
-        (false, Some(Probe::Refused(_))) => match purpose {
-            Use::SignIn => Place::Files,
-            Use::Read => Place::System,
-        },
+/// account, whether a sign-in kept its account in the system keychain, and
+/// what the system keychain answered, where this build has one. Where a
+/// machine has kept its account is where it reads it: files that hold one,
+/// or the system keychain once a sign-in chose it, which says it is locked
+/// when it is, rather than that the machine is signed out. A machine that
+/// has not chosen uses the system keychain when it can be used, and files
+/// when it is locked, refuses, is not there or the build has none, so a Mac
+/// no one is logged in at keeps its account in files. A choice is made at
+/// a sign-in, which probes with a write.
+pub fn remote_place(in_files: bool, marked: bool, system: Option<&Probe>) -> Place {
+    match (in_files, marked, system) {
+        (true, _, _) => Place::Files,
+        (false, true, _) => Place::System,
+        (false, false, Some(Probe::Answered { .. })) => Place::System,
+        (false, false, _) => Place::Files,
     }
+}
+
+/// Where `chord-remote`'s items are, from what `files` hold and what
+/// `system`, the system keychain, answers, where this build has one. A
+/// sign-in that chooses the system keychain leaves the mark that makes it
+/// the machine's place from then on.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn choose_remote_place(
+    files: &dyn Keychain,
+    system: Result<&dyn Keychain, KeychainError>,
+    purpose: Use,
+) -> Result<Place, Error> {
+    let in_files = files.get(INDEX_ITEM)?.is_some();
+    if in_files {
+        return Ok(Place::Files);
+    }
+    let marked = files.get(SYSTEM_MARK)?.is_some();
+    let probed = match system {
+        Ok(system) if !marked => probe(system, purpose),
+        Ok(_) => Probe::Answered { holds: true },
+        Err(error) => Probe::Refused(error),
+    };
+    let place = remote_place(false, marked, Some(&probed));
+    if place == Place::System && purpose == Use::SignIn && !marked {
+        files.set(SYSTEM_MARK, b"system")?;
+    }
+    Ok(place)
 }
 
 /// The name of the item a sign-in writes and removes to learn whether the

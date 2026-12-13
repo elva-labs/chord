@@ -502,18 +502,19 @@ account under the machine's host name, and keeps a machine id of its own
 in `~/.chord/remote/machine`, which is never sent to the account. Its
 account record lives in the system keychain, the macOS keychain or a
 Secret Service on Linux, when it answers and can be written at sign-in.
-Otherwise, as over ssh where the login keychain is locked or where no
-Secret Service runs, it lives in files under `~/.chord/remote/account`
-that only its user can read, and stays there once they hold an account.
+Otherwise, as over ssh to a Mac where the login keychain is locked, on a
+Mac nobody is logged in at, or where no Secret Service runs, it lives in
+files under `~/.chord/remote/account` that only its user can read. The
+machine reads its record from where the sign-in kept it. Files that hold
+a record stay the place even once the keychain can be written, until the
+machine signs out and in again; a record kept in the keychain is read
+from it, and `chord-remote status` says the keychain is locked while it
+is.
 Last, it installs a service that keeps the daemon running. On macOS that
 is a launchd agent in the user's background domain, which runs while any
 session of the user stands, an ssh login or none, so a Mac nobody logs in
 to at the desktop keeps hosting once someone has logged in after it
-started. An ssh login does not unlock the login keychain, so a Mac whose
-record is in the keychain, as after a sign-in made while it was unlocked,
-reads it only once the user has logged in at the desktop, or unlocked the
-keychain, since it started; until then `chord-remote status` says the
-keychain is locked. On Linux it is a systemd user unit, which asks first to turn
+started. On Linux it is a systemd user unit, which asks first to turn
 lingering on so the service outlives its user's login.
 
 The service runs `chord-remote daemon --service`. That daemon never ends
