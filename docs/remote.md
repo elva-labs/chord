@@ -525,8 +525,9 @@ until the log it reads holds what that device holds.
 `hello`'s answer says `machine`, the machine id, and `account`, the account
 it hosts for, and `about` says `relay` for how the daemon was installed where the
 install script put the build, since `chord-remote update` updates it.
-`chord-remote status` says the account, the relay's state for this machine
-and which devices have sessions open, then the daemon's own status.
+On a machine in an account, `chord-remote status` adds to the daemon's own
+status the account, this machine's device and whether it is registered, and
+the relay's state for this machine with which devices have sessions open.
 `chord-remote update` replaces the binary with the latest release, or the
 one `--version` names, after checking its digest, and restarts the service,
 asking first when sessions run. `chord-remote sign-out` stops the daemon and

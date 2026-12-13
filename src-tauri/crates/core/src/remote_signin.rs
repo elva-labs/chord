@@ -467,15 +467,6 @@ pub fn run_sign_out(home: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// `chord-remote status`.
-pub fn run_status(home: &Path) -> Result<(), Error> {
-    match status(&client(home)?)? {
-        Some(status) => println!("{status}"),
-        None => println!("This machine is not signed in to a Chord account."),
-    }
-    Ok(())
-}
-
 /// The process's own terminal: standard output, and standard input, whose
 /// echo is turned off while a secret is typed when it is a terminal.
 pub struct StdTerminal;

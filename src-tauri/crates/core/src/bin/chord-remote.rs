@@ -347,23 +347,49 @@ fn sign_out() {
     }
 }
 
-/// `status`: the account this machine is signed in to, the hosting the
-/// daemon does over the relay, and the daemon itself.
+/// `status`: the daemon's own status as JSON, as on any machine, with
+/// `account`, what this machine is in the account, and `relay`, what the
+/// daemon says of its hosting over the relay, added where the machine is in
+/// an account.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn remote_status() {
     let home = home_or_exit();
-    if let Err(error) = chord_core::remote_signin::run_status(&home) {
-        eprintln!("{error}");
-    }
+    let account = match chord_core::remote_signin::client(&home)
+        .and_then(|client| chord_core::remote_signin::status(&client))
+    {
+        Ok(account) => account,
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
+    let Some(account) = account else {
+        return status();
+    };
+    let mut value = match chord_core::daemon::status(&home) {
+        Ok(Some(status)) => status,
+        Ok(None) => serde_json::json!({ "running": false }),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    value["account"] = serde_json::json!({
+        "account": account.account,
+        "device": account.device,
+        "login": account.login,
+        "signed_in": account.signed_in,
+        "registered": account.registered,
+    });
     match chord_core::daemon::relay_status(&home) {
-        Ok(Some(relay)) => println!(
-            "relay: {}",
-            serde_json::to_string_pretty(&relay).unwrap_or_default()
-        ),
+        Ok(Some(relay)) => value["relay"] = relay,
         Ok(None) => {}
         Err(error) => eprintln!("{error}"),
     }
-    status();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    );
 }
 
 /// `update [--version <tag>] [--force]`: replaces this binary with a
