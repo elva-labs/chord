@@ -4464,12 +4464,14 @@ pub fn run() {
         .setup(move |app| {
             // The core's events reach the window and the hub the machines
             // attached to this desktop hear it from; the window conducts.
+            // The hub hears each event first, so a call the window answers
+            // at once is already open there.
             let hub = Hub::new(chord_core::hub::Limits::default());
             let window: Arc<dyn Sink> = Arc::new(TauriSink(app.handle().clone()));
             let core = Arc::new(Core::with_registry(
                 Arc::new(Both {
-                    first: Arc::clone(&window),
-                    second: hub.clone(),
+                    first: hub.clone(),
+                    second: Arc::clone(&window),
                 }),
                 registry,
             ));
