@@ -251,6 +251,7 @@ fn with_service<T>(
     let platform = Platform::current().ok_or("no service manager for this system")?;
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
+        .map(|real| chord_core::remote_service::service_exe(&real))
         .map_err(|e| format!("no path to this program: {e}"))?;
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)

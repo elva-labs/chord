@@ -306,12 +306,33 @@ pub fn plist(exe: &Path) -> String {
 }
 
 /// The systemd user unit that runs the daemon and restarts it whenever it
-/// ends.
+/// ends, with no limit on how often it starts, so a run of quick failures
+/// does not leave it stopped for good.
 pub fn unit(exe: &Path) -> String {
     format!(
-        "[Unit]\nDescription=Chord remote daemon\n\n[Service]\nExecStart={} daemon --service\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Chord remote daemon\nStartLimitIntervalSec=0\n\n[Service]\nExecStart={} daemon --service\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n",
         systemd_quote(&exe.to_string_lossy())
     )
+}
+
+/// The path the service runs `real` by: for a Homebrew build, whose real
+/// path is in a folder of one version under `Cellar`, the formula's link
+/// under `opt`, which follows upgrades and outlives the cleanup of the
+/// version it names now; any other path as it is.
+pub fn service_exe(real: &Path) -> PathBuf {
+    let parts: Vec<_> = real.components().collect();
+    let Some(cellar) = parts.iter().rposition(|part| part.as_os_str() == "Cellar") else {
+        return real.to_path_buf();
+    };
+    // <prefix>/Cellar/<formula>/<version>/<rest...>
+    if parts.len() < cellar + 4 {
+        return real.to_path_buf();
+    }
+    let mut path: PathBuf = parts[..cellar].iter().collect();
+    path.push("opt");
+    path.push(parts[cellar + 1]);
+    path.extend(&parts[cellar + 3..]);
+    path
 }
 
 fn xml_escape(text: &str) -> String {

@@ -236,3 +236,29 @@ fn a_failing_command_is_reported_with_its_name_and_output() {
         "`launchctl kickstart -k gui/501/com.elva-labs.chord.remote` exited with status 3."
     );
 }
+
+#[test]
+fn a_homebrew_build_runs_by_its_formulas_link() {
+    assert_eq!(
+        service_exe(Path::new(
+            "/opt/homebrew/Cellar/chord-remote/1.0.0/bin/chord-remote"
+        )),
+        Path::new("/opt/homebrew/opt/chord-remote/bin/chord-remote")
+    );
+    assert_eq!(
+        service_exe(Path::new(
+            "/home/linuxbrew/.linuxbrew/Cellar/chord-remote/1.0.0_1/bin/chord-remote"
+        )),
+        Path::new("/home/linuxbrew/.linuxbrew/opt/chord-remote/bin/chord-remote")
+    );
+    assert_eq!(
+        service_exe(Path::new("/home/ada/.local/bin/chord-remote")),
+        Path::new("/home/ada/.local/bin/chord-remote")
+    );
+}
+
+#[test]
+fn the_unit_has_no_limit_on_starts() {
+    let text = unit(Path::new("/usr/local/bin/chord-remote"));
+    assert!(text.contains("[Unit]\nDescription=Chord remote daemon\nStartLimitIntervalSec=0\n"));
+}
