@@ -5,8 +5,11 @@
 //! device and to every device of the account, and leaves its `gone` as its
 //! will. It does not reconnect by itself: a dropped connection ends it, and
 //! the caller connects again with its backoff and a token fit to connect
-//! with.
+//! with. It keeps at most [`BEHIND_FRAMES`] frames and [`BEHIND_BYTES`]
+//! heard and not yet read, and drops a frame beyond that as IoT may lose
+//! one, so that a session it was for closes on its gap.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +24,8 @@ use crate::account_crypto::wire::{
     all_filter, device_filter, FrameHeader, FrameKind, Id, Topic, ALPN, KEEP_ALIVE_SECONDS,
     MAX_FRAME_BYTES, NO_SESSION,
 };
+
+use super::pace::{BEHIND_BYTES, BEHIND_FRAMES};
 
 /// How a connection reaches the broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,12 +100,93 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {}
 
 /// What a connection hears.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Heard {
     /// A frame, with the topic it came on.
-    Frame { topic: Topic, frame: Vec<u8> },
+    Frame { topic: Topic, frame: HeardFrame },
     /// The connection ended; nothing is heard after.
     Ended(Ending),
+}
+
+/// A frame heard and not yet read. It counts toward what its connection
+/// keeps waiting until it is dropped, wherever it waits.
+pub struct HeardFrame {
+    bytes: Vec<u8>,
+    waiting: Arc<Waiting>,
+}
+
+impl std::ops::Deref for HeardFrame {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for HeardFrame {
+    fn drop(&mut self) {
+        self.waiting.frames.fetch_sub(1, Ordering::AcqRel);
+        self.waiting
+            .bytes
+            .fetch_sub(self.bytes.len(), Ordering::AcqRel);
+    }
+}
+
+impl std::fmt::Debug for HeardFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bytes.fmt(f)
+    }
+}
+
+impl PartialEq for HeardFrame {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for HeardFrame {}
+
+impl PartialEq<Vec<u8>> for HeardFrame {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        &self.bytes == other
+    }
+}
+
+/// The frames a connection heard that are not yet read, and how many
+/// bytes they hold. One thread takes frames in; any thread drops them.
+#[derive(Debug)]
+pub(crate) struct Waiting {
+    frames: AtomicUsize,
+    bytes: AtomicUsize,
+    most_frames: usize,
+    most_bytes: usize,
+}
+
+impl Waiting {
+    pub(crate) fn new(most_frames: usize, most_bytes: usize) -> Arc<Self> {
+        Arc::new(Waiting {
+            frames: AtomicUsize::new(0),
+            bytes: AtomicUsize::new(0),
+            most_frames,
+            most_bytes,
+        })
+    }
+
+    /// The frame, counted, or `None` when it would take what waits past
+    /// either limit.
+    pub(crate) fn take(self: &Arc<Self>, bytes: Vec<u8>) -> Option<HeardFrame> {
+        let frames = self.frames.load(Ordering::Acquire);
+        let held = self.bytes.load(Ordering::Acquire);
+        if frames >= self.most_frames || held + bytes.len() > self.most_bytes {
+            return None;
+        }
+        self.frames.fetch_add(1, Ordering::AcqRel);
+        self.bytes.fetch_add(bytes.len(), Ordering::AcqRel);
+        Some(HeardFrame {
+            bytes,
+            waiting: Arc::clone(self),
+        })
+    }
 }
 
 /// Why a connection ended.
@@ -195,6 +281,7 @@ impl Connection {
         let (heard_tx, heard_rx) = mpsc::channel();
         let device = options.device;
         let account = options.account;
+        let waiting = Waiting::new(BEHIND_FRAMES, BEHIND_BYTES);
         let driver = thread::Builder::new()
             .name("relay-mqtt".into())
             .spawn(move || {
@@ -228,7 +315,9 @@ impl Connection {
                             if topic.account() != account || topic.from() == Some(device) {
                                 continue;
                             }
-                            let frame = publish.payload.to_vec();
+                            let Some(frame) = waiting.take(publish.payload.to_vec()) else {
+                                continue;
+                            };
                             if heard_tx.send(Heard::Frame { topic, frame }).is_err() {
                                 break;
                             }

@@ -9,8 +9,10 @@ use crate::account_crypto::wire::{
 
 use super::batch::{Batcher, BATCH_WINDOW};
 use super::connect::{connection_number, Backoff, TokenLife};
+use super::mqtt::Waiting;
 use super::order::{Gap, Reorder, HOLD_FRAMES, HOLD_TIME};
-use super::pace::Pacer;
+use super::pace::{Pacer, BEHIND_BYTES, BEHIND_FRAMES};
+use super::records::UNIT_BYTES;
 use super::records::{
     data_plaintext, units, Incoming, Outgoing, Packer, Unpacker, FRAME_RECORDS_CAPACITY,
 };
@@ -571,6 +573,91 @@ fn a_host_sends_nothing_before_the_clients_first_frame() {
         deliver(&mut p.client, &frames, now).unwrap(),
         [incoming(&early)]
     );
+}
+
+#[test]
+fn a_host_holds_back_a_burst_and_sends_it_once_it_hears_the_client() {
+    let mut p = pair();
+    let burst: Vec<_> = (0..BEHIND_FRAMES)
+        .map(|n| line(&format!(r#"{{"id":{n}}}"#)))
+        .collect();
+    for record in &burst {
+        assert_eq!(p.host.send(record, p.t0), Ok(vec![]));
+    }
+    let frames = p.client.send(&line("{}"), p.t0).unwrap();
+    deliver(&mut p.host, &frames, p.t0).unwrap();
+    let frames = p.host.poll(p.t0).unwrap();
+    assert_eq!(frames.len(), BEHIND_FRAMES);
+    assert_eq!(
+        deliver(&mut p.client, &frames, p.t0).unwrap(),
+        burst.iter().map(incoming).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_host_ends_a_session_rather_than_hold_more_than_its_limit() {
+    // One frame past the limit, while the client has not been heard.
+    let mut p = pair();
+    for n in 0..BEHIND_FRAMES {
+        assert_eq!(p.host.send(&line(&n.to_string()), p.t0), Ok(vec![]));
+    }
+    assert_eq!(
+        p.host.send(&line("one more"), p.t0),
+        Err(End::Close(CloseReason::TooLarge))
+    );
+
+    // Bytes past the limit in a few frames.
+    let mut p = pair();
+    let chunk = 1 << 20;
+    let output = |n: u64| Outgoing::Terminal {
+        terminal: "t".into(),
+        offset: n * chunk as u64,
+        bytes: noise(chunk),
+    };
+    let fit = BEHIND_BYTES / chunk;
+    for n in 0..fit {
+        assert_eq!(p.host.send(&output(n as u64), p.t0), Ok(vec![]));
+    }
+    assert_eq!(
+        p.host.send(&output(fit as u64), p.t0),
+        Err(End::Close(CloseReason::TooLarge))
+    );
+}
+
+#[test]
+fn frames_heard_wait_up_to_a_limit_and_a_flood_past_it_is_dropped() {
+    // A burst of a reorder's worth of one-unit frames all waits.
+    let waiting = Waiting::new(BEHIND_FRAMES, BEHIND_BYTES);
+    let burst: Vec<_> = (0..HOLD_FRAMES)
+        .map(|_| waiting.take(vec![0; UNIT_BYTES]).expect("a burst waits"))
+        .collect();
+    drop(burst);
+
+    // A flood of the largest frames, none read, waits only up to the
+    // bytes limit; the rest are dropped rather than held.
+    let mut held = Vec::new();
+    let mut dropped = 0;
+    for _ in 0..BEHIND_FRAMES {
+        match waiting.take(vec![0; MAX_FRAME_BYTES]) {
+            Some(frame) => held.push(frame),
+            None => dropped += 1,
+        }
+    }
+    assert_eq!(held.len(), BEHIND_BYTES / MAX_FRAME_BYTES);
+    assert_eq!(dropped, BEHIND_FRAMES - held.len());
+
+    // Once one is read, another may wait.
+    held.pop();
+    assert!(waiting.take(vec![0; MAX_FRAME_BYTES]).is_some());
+
+    // The count of frames is a limit too.
+    let waiting = Waiting::new(BEHIND_FRAMES, BEHIND_BYTES);
+    let held: Vec<_> = (0..BEHIND_FRAMES)
+        .map(|_| waiting.take(vec![0; 26]).expect("under the limit"))
+        .collect();
+    assert!(waiting.take(vec![0; 26]).is_none());
+    drop(held);
+    assert!(waiting.take(vec![0; 26]).is_some());
 }
 
 #[test]

@@ -9,6 +9,14 @@ use crate::account_crypto::wire::{MAX_BYTES_PER_SECOND, MAX_PUBLISHES_PER_SECOND
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// The most frames a device keeps waiting in one place, unsent or unread:
+/// ten seconds of a connection's publishes.
+pub const BEHIND_FRAMES: usize = 800;
+
+/// The most bytes a device keeps waiting in one place, unsent or unread:
+/// ten seconds of a connection's bytes.
+pub const BEHIND_BYTES: usize = 4_096_000;
+
 /// The publishes of the last second. It takes the time from its caller and
 /// never reads a clock.
 #[derive(Debug)]
