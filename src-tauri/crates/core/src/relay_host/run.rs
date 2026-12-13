@@ -28,7 +28,9 @@ use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Endi
 
 use super::bridge::{Lines, Writer};
 use super::host::{Host, Out};
-use super::{read_peers, save_removals, HostAccount, Status, Token, Unready};
+use super::{
+    carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
+};
 
 /// How long the host waits before it reads the account again when the
 /// relay is off for it or the machine is not signed in.
@@ -207,7 +209,33 @@ impl Running {
     /// connects.
     fn bring_up(&mut self) -> Result<(), Unready> {
         let account = Arc::clone(&self.runner.account);
-        let me = account.identity()?;
+        let before = account.identity()?;
+        let held = match &self.host {
+            Some(host) => Some(KeptRemovals {
+                log: host.removals().clone(),
+                device: host.identity().device,
+                aspks: host.identity().aspks.clone(),
+            }),
+            None => super::load_removals(&self.runner.removals, &before.account),
+        };
+        let from = held
+            .as_ref()
+            .and_then(|held| held.aspks.first())
+            .or(before.aspks.first())
+            .cloned()
+            .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
+        let newer = match account.follow_keys(&from) {
+            Ok(newer) => newer,
+            // The keys held stand while the machine trusts the key the
+            // removals stand under; otherwise the chain to the one it trusts
+            // is read at the next bring-up.
+            Err(Unready::Failed(why)) if before.aspks.first() == Some(&from) => {
+                eprintln!("reading the account's keys: {why}");
+                Some(Vec::new())
+            }
+            Err(error) => return Err(error),
+        };
+        let mut me = account.identity()?;
         let config = match self.config.clone() {
             Some(config) => config,
             None => account.relay()?,
@@ -257,12 +285,23 @@ impl Running {
             .first()
             .cloned()
             .ok_or_else(|| Unready::Failed("no account signing key is trusted".into()))?;
-        let log = match &self.host {
-            Some(host) => host.removals().clone(),
-            None => super::load_removals(&self.runner.removals, &me.account, &aspk),
-        };
+        let (log, aspks) = held
+            .and_then(|held| {
+                let aspks = carried((&held.device, &held.aspks), &me.device, newer.as_deref())?;
+                Some((held.log, aspks))
+            })
+            .unwrap_or_else(|| (RemovalLog::default(), vec![aspk.clone()]));
+        if aspks.first() != Some(&aspk) {
+            return Err(Unready::Failed(
+                "the account's keys changed while they were read".into(),
+            ));
+        }
+        me.aspks = aspks;
+        if let Some(host) = &mut self.host {
+            host.set_aspks(me.aspks.clone());
+        }
         let (peers, withheld) = read_peers(&*account, &me, log, &mut self.wanted)?;
-        self.keep_removals(&me.account, &aspk, peers.removals());
+        self.keep_removals(&me.account, &me.device, &me.aspks, peers.removals());
         self.peers_read = Instant::now();
 
         let mut token = account.token(None)?;
@@ -353,6 +392,9 @@ impl Running {
     /// Serves the connection that is up until it drops or the runner stops.
     fn serve(&mut self) -> Ended {
         loop {
+            if self.up.is_none() {
+                return Ended::Dropped(Ending::Disconnected);
+            }
             let now = Instant::now();
             let mut deadline = self.peers_read + PEERS_EVERY;
             if let Some(up) = &self.up {
@@ -491,15 +533,19 @@ impl Running {
         if let Some((from, head)) = wanted {
             self.wanted.insert(from, head);
         }
+        if self.host.is_none() {
+            return;
+        }
+        let followed = self.follow_keys();
         let Some(host) = &self.host else { return };
         let me = host.identity();
         let log: RemovalLog = host.removals().clone();
-        match read_peers(&*self.runner.account, me, log, &mut self.wanted) {
+        let read =
+            followed.and_then(|()| read_peers(&*self.runner.account, me, log, &mut self.wanted));
+        match read {
             Ok((peers, withheld)) => {
-                let account = me.account;
-                if let Some(aspk) = me.aspks.first().cloned() {
-                    self.keep_removals(&account, &aspk, peers.removals());
-                }
+                let (account, device, aspks) = (me.account, me.device, me.aspks.clone());
+                self.keep_removals(&account, &device, &aspks, peers.removals());
                 if withheld {
                     eprintln!("the server withholds a removal another device holds: no session is accepted until it gives it");
                     self.runner.status.set(
@@ -510,11 +556,16 @@ impl Running {
                 let out = self.host_mut().set_peers(peers, withheld, Instant::now());
                 self.apply(out);
             }
+            // No session goes on, and the connection ends, so none opens
+            // again before a bring-up reads the account afresh.
             Err(Unready::SignedOut) => {
-                let out = self
-                    .host_mut()
-                    .close_all(CloseReason::Removed, Instant::now());
+                let now = Instant::now();
+                let mut out = self.host_mut().close_all(CloseReason::Removed, now);
+                out.extend(self.host_mut().withhold(now));
                 self.apply(out);
+                if let Some(up) = self.up.take() {
+                    up.connection.disconnect();
+                }
             }
             Err(Unready::Failed(why)) => {
                 eprintln!("reading the account's devices: {why}");
@@ -527,8 +578,51 @@ impl Running {
         }
     }
 
-    fn keep_removals(&self, account: &Id, aspk: &SigningPublicKey, log: &RemovalLog) {
-        if let Err(error) = save_removals(&self.runner.removals, account, aspk, log) {
+    /// Takes up a new account key the account may hold, and has the host
+    /// trust every ASPK a chain of rotation statements leads through from
+    /// the one it trusts, keeping those before it for the removals verified
+    /// under them. A machine that is no longer the device the host runs
+    /// as, whose account was reset, or that trusts a key no chain leads to
+    /// from the host's, is [`Unready::SignedOut`]. A key that could not be
+    /// read leaves the host as it is.
+    fn follow_keys(&mut self) -> Result<(), Unready> {
+        let account = Arc::clone(&self.runner.account);
+        let Some(from) = self.host_mut().identity().aspks.first().cloned() else {
+            return Err(Unready::SignedOut);
+        };
+        let newer = match account.follow_keys(&from) {
+            Ok(newer) => newer,
+            Err(Unready::Failed(why)) => {
+                eprintln!("reading the account's keys: {why}");
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let now = account.identity()?;
+        let host = self.host_mut();
+        let held = (&host.identity().device, host.identity().aspks.as_slice());
+        match carried(held, &now.device, newer.as_deref()) {
+            Some(aspks) if aspks.first() == now.aspks.first() => {
+                host.set_aspks(aspks);
+                Ok(())
+            }
+            // Changed again since the chain was read: read at the next time.
+            Some(_) => Ok(()),
+            // Signed in again as another device, or trusting a key no chain
+            // led to from the host's: no session goes on, and the next
+            // bring-up starts afresh.
+            None => Err(Unready::SignedOut),
+        }
+    }
+
+    fn keep_removals(
+        &self,
+        account: &Id,
+        device: &Id,
+        aspks: &[SigningPublicKey],
+        log: &RemovalLog,
+    ) {
+        if let Err(error) = save_removals(&self.runner.removals, account, device, aspks, log) {
             eprintln!("keeping the removals: {error}");
         }
     }

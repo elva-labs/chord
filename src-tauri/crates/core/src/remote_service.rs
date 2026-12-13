@@ -1,5 +1,6 @@
 //! The service that keeps `chord-remote daemon` running on a headless
-//! machine: a launchd agent on macOS, a systemd user unit on Linux. The
+//! machine: a launchd agent in the user's background domain on macOS, a
+//! systemd user unit on Linux. The
 //! service runs `<exe> daemon --service`; that process exits 0 when asked to
 //! restart or retire, and the service starts it again whatever its status.
 //!
@@ -18,6 +19,8 @@ use std::process::Command;
 pub const LABEL: &str = "com.elva-labs.chord.remote";
 /// The systemd unit's file name.
 pub const UNIT: &str = "chord-remote.service";
+/// What `launchctl kickstart` exits with for a service no domain has loaded.
+const NOT_LOADED: i32 = 113;
 
 /// Which service manager is driven. Both are available on every OS so each
 /// can be exercised anywhere.
@@ -113,7 +116,7 @@ pub struct Setup<'a> {
 /// it asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Linger {
-    /// launchd agents of the login session survive on their own.
+    /// launchd agents of the user's domain survive logging out on their own.
     NotNeeded,
     Already,
     Enabled,
@@ -154,12 +157,34 @@ impl Setup<'_> {
         self.file().is_file()
     }
 
+    /// The launchd service in the user's domain, which stands while any
+    /// session of the user does, ssh or the desktop, and with none.
     fn target(&self) -> String {
-        format!("gui/{}/{LABEL}", self.uid)
+        format!("{}/{LABEL}", self.domain())
     }
 
     fn domain(&self) -> String {
-        format!("gui/{}", self.uid)
+        format!("user/{}", self.uid)
+    }
+
+    /// The same service in the desktop session's domain, where an agent
+    /// loaded with an older plist may still run.
+    fn gui_target(&self) -> String {
+        format!("gui/{}/{LABEL}", self.uid)
+    }
+
+    /// Takes the service out of every domain it may be loaded in. Not
+    /// loaded is the usual answer and nothing to report.
+    fn boot_out(&self, runner: &dyn Runner) {
+        for target in [self.gui_target(), self.target()] {
+            let _ = runner.run("launchctl", &args(&["bootout", &target]));
+        }
+    }
+
+    /// Loads the agent into the user's domain, which runs it at once.
+    fn boot_in(&self, runner: &dyn Runner) -> Result<(), Error> {
+        let file = self.file().display().to_string();
+        self.must(runner, "launchctl", &["bootstrap", &self.domain(), &file])
     }
 
     /// Writes the service file, starts the service and, on Linux, makes it
@@ -174,13 +199,8 @@ impl Setup<'_> {
             .map_err(|e| Error(format!("Could not write {}: {e}.", file.display())))?;
         match self.platform {
             Platform::Macos => {
-                // Not loaded is the usual answer and nothing to report.
-                let _ = runner.run("launchctl", &args(&["bootout", &self.target()]));
-                self.must(
-                    runner,
-                    "launchctl",
-                    &["bootstrap", &self.domain(), &file.display().to_string()],
-                )?;
+                self.boot_out(runner);
+                self.boot_in(runner)?;
                 Ok(Linger::NotNeeded)
             }
             Platform::Linux => {
@@ -194,9 +214,36 @@ impl Setup<'_> {
     /// Starts the daemon again, whatever it is doing.
     pub fn restart(&self, runner: &dyn Runner) -> Result<(), Error> {
         match self.platform {
-            Platform::Macos => self.must(runner, "launchctl", &["kickstart", "-k", &self.target()]),
+            Platform::Macos => self.kickstart(runner, &["-k"]),
             Platform::Linux => self.must(runner, "systemctl", &["--user", "restart", UNIT]),
         }
+    }
+
+    /// Starts the daemon unless it runs already.
+    pub fn start(&self, runner: &dyn Runner) -> Result<(), Error> {
+        match self.platform {
+            Platform::Macos => self.kickstart(runner, &[]),
+            Platform::Linux => self.must(runner, "systemctl", &["--user", "start", UNIT]),
+        }
+    }
+
+    /// Kickstarts the agent, loading it into the user's domain first when it
+    /// is not loaded there, as when the machine started again and no one has
+    /// logged in since, or the agent was installed into the desktop domain.
+    fn kickstart(&self, runner: &dyn Runner, flags: &[&str]) -> Result<(), Error> {
+        let target = self.target();
+        let mut rest = vec!["kickstart"];
+        rest.extend(flags);
+        rest.push(&target);
+        let first = runner.run("launchctl", &args(&rest));
+        if first.as_ref().is_ok_and(Output::success) {
+            return Ok(());
+        }
+        if first.is_ok_and(|out| out.code == Some(NOT_LOADED)) {
+            let _ = runner.run("launchctl", &args(&["bootout", &self.gui_target()]));
+            return self.boot_in(runner);
+        }
+        self.must(runner, "launchctl", &rest)
     }
 
     /// Stops the service and removes its file. A service that is not
@@ -204,9 +251,7 @@ impl Setup<'_> {
     pub fn uninstall(&self, runner: &dyn Runner) -> Result<(), Error> {
         let file = self.file();
         match self.platform {
-            Platform::Macos => {
-                let _ = runner.run("launchctl", &args(&["bootout", &self.target()]));
-            }
+            Platform::Macos => self.boot_out(runner),
             Platform::Linux => {
                 if file.exists() {
                     let _ = runner.run("systemctl", &args(&["--user", "disable", "--now", UNIT]));
@@ -275,7 +320,8 @@ fn args(list: &[&str]) -> Vec<String> {
 }
 
 /// The launchd agent that runs the daemon and starts it again whenever it
-/// ends.
+/// ends. It loads only into the user's background domain, which launchd
+/// takes it into with or without a desktop login.
 pub fn plist(exe: &Path) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -294,6 +340,8 @@ pub fn plist(exe: &Path) -> String {
 	<true/>
 	<key>KeepAlive</key>
 	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
 	<key>StandardOutPath</key>
 	<string>/dev/null</string>
 	<key>StandardErrorPath</key>

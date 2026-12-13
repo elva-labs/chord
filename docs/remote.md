@@ -500,15 +500,31 @@ Chord on a computer signed in to the account, or, with `--key`, by having
 the account key typed, registers itself as a device of the
 account under the machine's host name, and keeps a machine id of its own
 in `~/.chord/remote/machine`, which is never sent to the account. Its
-account record lives in the macOS keychain, or elsewhere in files under
-`~/.chord/remote/account` that only its user can read. Last, it installs a
-service that keeps the daemon running: a launchd agent on macOS, a systemd
-user unit on Linux, which asks first to turn lingering on so the service
-outlives its user's login.
+account record lives in the system keychain, the macOS keychain or a
+Secret Service on Linux, when it answers and can be written at sign-in.
+Otherwise, as over ssh where the login keychain is locked or where no
+Secret Service runs, it lives in files under `~/.chord/remote/account`
+that only its user can read, and stays there once they hold an account.
+Last, it installs a service that keeps the daemon running. On macOS that
+is a launchd agent in the user's background domain, which runs while any
+session of the user stands, an ssh login or none, so a Mac nobody logs in
+to at the desktop keeps hosting once someone has logged in after it
+started. An ssh login does not unlock the login keychain, so a Mac whose
+record is in the keychain, as after a sign-in made while it was unlocked,
+reads it only once the user has logged in at the desktop, or unlocked the
+keychain, since it started; until then `chord-remote status` says the
+keychain is locked. On Linux it is a systemd user unit, which asks first to turn
+lingering on so the service outlives its user's login.
 
 The service runs `chord-remote daemon --service`. That daemon never ends
 for being empty, and when it does end, for a restart or `daemon_retire`,
-the service starts the build on the disk in its place. While the machine
+the service starts the build on the disk in its place. On a machine where
+the service is installed, a `serve` that finds no daemon starts it through
+the service, and starts one itself only where that fails. A daemon started
+that way, or one already running when the service starts, holds the
+daemon's lock, and the service's daemon waits for it to end; meanwhile it
+asks that daemon every 30 seconds to host over the relay, which it then
+does, so the machine stays open to the account's devices. While the machine
 is signed in it connects to the relay and lets any device of its account
 open it, as the account's relay design sets out; each session opened
 through the relay is one more client of the hub, like a connection over
@@ -522,15 +538,34 @@ device says it holds a removal the server does not give this machine, or a
 different one at the same place in the log, the machine accepts no session
 until the log it reads holds what that device holds.
 
+When the account rotates its signing key, the machine follows the chain of
+rotation statements from the key it trusts to the new one, takes devices
+certified under the new key, and keeps the removals it verified under the
+keys before it. A new key reached any other way, as after the account was
+reset, is not followed: the machine closes its sessions, disconnects, and
+reads as signed out until it signs out and in again.
+
+A device that asks for a version check, as every device answers for the
+account's sync, is answered that the machine holds no version of any
+record, since `chord-remote` syncs none, and its session is closed. A
+check is not a client of the hub.
+
 `hello`'s answer says `machine`, the machine id, and `account`, the account
-it hosts for, and `about` says `relay` for how the daemon was installed where the
-install script put the build, since `chord-remote update` updates it.
+it hosts for. Its `about.installed` says `relay` in place of `script`
+while the daemon hosts over the relay, since `chord-remote update` updates
+a build the install script put there.
 On a machine in an account, `chord-remote status` adds to the daemon's own
 status the account, this machine's device and whether it is registered, and
 the relay's state for this machine with which devices have sessions open.
-`chord-remote update` replaces the binary with the latest release, or the
-one `--version` names, after checking its digest, and restarts the service,
-asking first when sessions run. `chord-remote sign-out` stops the daemon and
+`chord-remote update` replaces the binary with the latest release of its
+channel, or the one `--version` names, after checking its digest, and
+restarts the service, asking first when sessions run. The beta channel
+takes the newest release, pre-releases included, and the stable channel
+the latest stable release. A binary follows the channel `--channel stable`
+or `--channel beta` names, or else the one kept from its last update, or
+else beta for a pre-release build and stable for a release; the channel is
+kept after each update, so a beta build that updates to a stable release
+stays on the beta channel. `chord-remote sign-out` stops the daemon and
 its sessions, removes the service and signs the machine out.
 
 ### Opening one from the desktop

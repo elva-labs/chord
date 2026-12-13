@@ -83,6 +83,7 @@ fn macos_install_writes_the_agent_and_boots_it_out_then_in() {
     assert!(text.contains("<string>/opt/chord/chord-remote</string>\n\t\t<string>daemon</string>\n\t\t<string>--service</string>"));
     assert!(text.contains("<key>KeepAlive</key>\n\t<true/>"));
     assert!(text.contains("<key>RunAtLoad</key>\n\t<true/>"));
+    assert!(text.contains("<key>LimitLoadToSessionType</key>\n\t<string>Background</string>"));
     assert_eq!(
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o644
@@ -91,7 +92,8 @@ fn macos_install_writes_the_agent_and_boots_it_out_then_in() {
         runner.ran(),
         vec![
             "launchctl bootout gui/501/com.elva-labs.chord.remote".to_string(),
-            format!("launchctl bootstrap gui/501 {}", file.display()),
+            "launchctl bootout user/501/com.elva-labs.chord.remote".to_string(),
+            format!("launchctl bootstrap user/501 {}", file.display()),
         ]
     );
     assert!(asked.1.borrow().is_empty());
@@ -125,13 +127,22 @@ fn macos_restart_kickstarts_and_uninstall_boots_out_and_removes() {
     s.restart(&restart).unwrap();
     assert_eq!(
         restart.ran(),
-        vec!["launchctl kickstart -k gui/501/com.elva-labs.chord.remote"]
+        vec!["launchctl kickstart -k user/501/com.elva-labs.chord.remote"]
+    );
+    let start = Fake::new();
+    s.start(&start).unwrap();
+    assert_eq!(
+        start.ran(),
+        vec!["launchctl kickstart user/501/com.elva-labs.chord.remote"]
     );
     let gone = Fake::new();
     s.uninstall(&gone).unwrap();
     assert_eq!(
         gone.ran(),
-        vec!["launchctl bootout gui/501/com.elva-labs.chord.remote"]
+        vec![
+            "launchctl bootout gui/501/com.elva-labs.chord.remote",
+            "launchctl bootout user/501/com.elva-labs.chord.remote",
+        ]
     );
     assert!(!s.is_installed());
     s.uninstall(&Fake::new()).unwrap();
@@ -203,6 +214,12 @@ fn linux_restart_and_uninstall() {
         restart.ran(),
         vec!["systemctl --user restart chord-remote.service"]
     );
+    let start = Fake::new();
+    s.start(&start).unwrap();
+    assert_eq!(
+        start.ran(),
+        vec!["systemctl --user start chord-remote.service"]
+    );
     let gone = Fake::new();
     s.uninstall(&gone).unwrap();
     assert_eq!(
@@ -233,7 +250,7 @@ fn a_failing_command_is_reported_with_its_name_and_output() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "`launchctl kickstart -k gui/501/com.elva-labs.chord.remote` exited with status 3."
+        "`launchctl kickstart -k user/501/com.elva-labs.chord.remote` exited with status 3."
     );
 }
 
@@ -261,4 +278,26 @@ fn a_homebrew_build_runs_by_its_formulas_link() {
 fn the_unit_has_no_limit_on_starts() {
     let text = unit(Path::new("/usr/local/bin/chord-remote"));
     assert!(text.contains("[Unit]\nDescription=Chord remote daemon\nStartLimitIntervalSec=0\n"));
+}
+
+#[test]
+fn macos_start_loads_an_agent_no_domain_holds_into_the_users() {
+    let home = Scratch::new("service-mac-unloaded");
+    let s = setup(Platform::Macos, &home, Path::new("/x/chord-remote"));
+    let runner = Fake::new().says("launchctl kickstart", 113, "Could not find service");
+    s.start(&runner).unwrap();
+    assert_eq!(
+        runner.ran(),
+        vec![
+            "launchctl kickstart user/501/com.elva-labs.chord.remote".to_string(),
+            "launchctl bootout gui/501/com.elva-labs.chord.remote".to_string(),
+            format!("launchctl bootstrap user/501 {}", s.file().display()),
+        ]
+    );
+    let restart = Fake::new().says("launchctl kickstart", 113, "");
+    s.restart(&restart).unwrap();
+    assert_eq!(
+        restart.ran().last().unwrap(),
+        &format!("launchctl bootstrap user/501 {}", s.file().display())
+    );
 }

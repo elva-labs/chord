@@ -9,7 +9,8 @@
 //! it, synced, and renamed over the old one, and the folder is synced
 //! after, so that an item is replaced whole or not at all. An item is read
 //! without following a symbolic link, and only when it is a plain file of
-//! the user's own. Item names are mapped to file names of letters, digits,
+//! the user's own; one that others may read or write is made 0600 again
+//! before it is read. Item names are mapped to file names of letters, digits,
 //! `-`, `_` and `%` escapes, so that no name reaches outside the folder; a
 //! file being written begins with a dot, which no item's file does.
 //!
@@ -105,6 +106,10 @@ impl Keychain for FileKeychain {
                 "the account's folder {} holds an item that is not a file of this user's",
                 self.folder.display()
             )));
+        }
+        if meta.mode() & 0o077 != 0 {
+            file.set_permissions(Permissions::from_mode(0o600))
+                .map_err(|error| failed("holds an item that could not be made private", error))?;
         }
         let mut bytes = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
         file.read_to_end(&mut bytes)
