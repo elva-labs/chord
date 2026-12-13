@@ -76,6 +76,19 @@ fn a_folder_others_can_open_is_made_private_again() {
 }
 
 #[test]
+fn an_item_others_can_read_is_made_private_again_before_it_is_read() {
+    let scratch = Scratch::new("file-keychain");
+    let folder = scratch.path().join("account");
+    let keychain = FileKeychain::new(&folder).unwrap();
+    keychain.set("index", b"bytes").unwrap();
+    let item = folder.join("index");
+    fs::set_permissions(&item, Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(keychain.get("index").unwrap().unwrap().as_slice(), b"bytes");
+    assert_eq!(mode(&item), 0o600);
+}
+
+#[test]
 fn symbolic_links_are_not_followed() {
     let scratch = Scratch::new("file-keychain");
     let elsewhere = scratch.path().join("elsewhere");

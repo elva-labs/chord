@@ -29,9 +29,11 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
+use crate::account_crypto::hybrid::verify_hybrid;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
-    DeviceList, Id, RelayConfig, RemovalHead, RemovalPage, Sha256, SigningPublicKey,
+    DeviceList, Id, RelayConfig, RemovalHead, RemovalPage, RotationStatement, Sha256,
+    SigningPublicKey,
 };
 
 pub use account::{machine_id, machine_path, ClientAccount};
@@ -69,6 +71,17 @@ pub trait HostAccount: Send + Sync {
     fn removals(&self, after: u32) -> Result<RemovalPage, Unready>;
     /// The devices this machine removed itself.
     fn removed_here(&self) -> Vec<Id>;
+    /// Reads the account's keys and takes up a new account key that a chain
+    /// of rotation statements leads to from the ASPK this machine trusts,
+    /// so that [`identity`](Self::identity) trusts the new ASPK. Says which
+    /// ASPKs a chain of statements that verifies leads through from `from`
+    /// to the one trusted now, the latest first and `from` left out, none
+    /// when it trusts `from` still, and `None` when no such chain leads
+    /// there. An account that was reset is [`Unready::SignedOut`].
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready>;
 }
 
 /// Starts hosting over the relay for the account `chord-remote` is signed
@@ -141,40 +154,126 @@ pub fn read_peers(
     Ok((peers, withheld))
 }
 
+/// The ASPKs the removals a host holds stand under once `device`, this
+/// machine's device now, follows the account's keys, given `held`, the
+/// device they were kept for and the ASPKs they were verified under, the
+/// latest first, and `newer`, the ASPKs a chain of rotation statements
+/// leads through from the latest of those, as
+/// [`HostAccount::follow_keys`] says them. They are kept when the same
+/// device followed such a chain, under every ASPK on it and every one
+/// before. Otherwise, as after a new sign-in, `None`: they are read again
+/// from the start.
+pub fn carried(
+    held: (&Id, &[SigningPublicKey]),
+    device: &Id,
+    newer: Option<&[SigningPublicKey]>,
+) -> Option<Vec<SigningPublicKey>> {
+    let (held_device, aspks) = held;
+    if held_device != device || aspks.is_empty() {
+        return None;
+    }
+    let mut carried = newer?.to_vec();
+    carried.extend(aspks.iter().cloned());
+    Some(carried)
+}
+
+/// The ASPKs a chain of `statements` leads through from `from` to `to`,
+/// the latest first and `from` left out, or `None` when none does. Each
+/// statement on it is for `account`, goes up one epoch from the one before
+/// it, and is signed by the ASPK the one before it established, the first
+/// by `from`.
+pub fn chain_between(
+    from: &SigningPublicKey,
+    to: &SigningPublicKey,
+    account: &Id,
+    statements: &[RotationStatement],
+) -> Option<Vec<SigningPublicKey>> {
+    if from == to {
+        return Some(Vec::new());
+    }
+    let starts = (0..statements.len()).filter(|&at| at == 0 || statements[at - 1].aspk == *from);
+    'start: for start in starts {
+        let mut signer = from;
+        let mut epoch = statements[start].from_epoch;
+        let mut passed = Vec::new();
+        for statement in &statements[start..] {
+            let follows = statement.account_id == *account
+                && statement.from_epoch == epoch
+                && epoch.checked_add(1) == Some(statement.to_epoch)
+                && verify_hybrid(signer, &statement.signing_bytes(), &statement.signature).is_ok();
+            if !follows {
+                continue 'start;
+            }
+            signer = &statement.aspk;
+            epoch = statement.to_epoch;
+            passed.push(statement.aspk.clone());
+            if statement.aspk == *to {
+                passed.reverse();
+                return Some(passed);
+            }
+        }
+    }
+    None
+}
+
 /// Where the host keeps the removals it verified, so that it reads only
-/// past them: the account and the ASPK they were verified under, the hash
-/// of each statement and the devices removed, as JSON.
+/// past them: the account and the device they were kept for, the ASPK they
+/// were verified under and those before it in the chain, the hash of each
+/// statement and the devices removed, as JSON.
 pub fn removals_path(app: &Path) -> PathBuf {
     app.join("remote").join("removals.json")
 }
 
-/// The removals kept at `path` for `account` under `aspk`, or none. A log
-/// kept for another account or another ASPK, as after a reset, or one
-/// whose form this build does not read, is read again from the start.
-pub fn load_removals(path: &Path, account: &Id, aspk: &SigningPublicKey) -> RemovalLog {
-    let read = || -> Option<RemovalLog> {
-        let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        if value["account"] != json!(account) || value["aspk"] != json!(aspk) {
-            return None;
-        }
-        let hashes: Vec<Sha256> = serde_json::from_value(value["hashes"].clone()).ok()?;
-        let removed: Vec<Id> = serde_json::from_value(value["removed"].clone()).ok()?;
-        Some(RemovalLog::from_parts(hashes, removed))
-    };
-    read().unwrap_or_default()
+/// Removals a host verified, as [`load_removals`] reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptRemovals {
+    pub log: RemovalLog,
+    /// The device they were kept for.
+    pub device: Id,
+    /// The ASPKs they were verified under, the latest first.
+    pub aspks: Vec<SigningPublicKey>,
 }
 
-/// Keeps `log` for `account` under `aspk` at `path`, replacing what was
-/// there whole.
+/// The removals kept at `path` for `account`; `None` for a log kept for
+/// another account, or one whose form this build does not read. See
+/// [`carried`] for whether they still hold.
+pub fn load_removals(path: &Path, account: &Id) -> Option<KeptRemovals> {
+    let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value["account"] != json!(account) {
+        return None;
+    }
+    let device: Id = serde_json::from_value(value["device"].clone()).ok()?;
+    let mut aspks: Vec<SigningPublicKey> =
+        vec![serde_json::from_value(value["aspk"].clone()).ok()?];
+    if let Some(earlier) = value.get("earlier") {
+        aspks.extend(serde_json::from_value::<Vec<SigningPublicKey>>(earlier.clone()).ok()?);
+    }
+    let hashes: Vec<Sha256> = serde_json::from_value(value["hashes"].clone()).ok()?;
+    let removed: Vec<Id> = serde_json::from_value(value["removed"].clone()).ok()?;
+    Some(KeptRemovals {
+        log: RemovalLog::from_parts(hashes, removed),
+        device,
+        aspks,
+    })
+}
+
+/// Keeps `log` for `account` and `device`, verified under `aspks`, the
+/// latest first, at `path`, replacing what was there whole.
 pub fn save_removals(
     path: &Path,
     account: &Id,
-    aspk: &SigningPublicKey,
+    device: &Id,
+    aspks: &[SigningPublicKey],
     log: &RemovalLog,
 ) -> std::io::Result<()> {
+    let (Some(aspk), earlier) = (aspks.first(), aspks.get(1..).unwrap_or_default()) else {
+        return Err(std::io::Error::other("no account signing key is trusted"));
+    };
     let value = json!({
         "account": account,
+        "device": device,
         "aspk": aspk,
+        "earlier": earlier,
         "hashes": log.hashes(),
         "removed": log.removed().collect::<Vec<_>>(),
     });

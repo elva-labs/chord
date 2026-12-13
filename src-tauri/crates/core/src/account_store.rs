@@ -35,8 +35,9 @@
 //!   the slot the pointer does not name and then replaces the pointer, so a
 //!   save that stops partway leaves the record as it was.
 //!
-//! `chord-remote` keeps the same items in a store of its own, in files on a
-//! machine without a keychain; see [`AccountStore::remote`].
+//! `chord-remote` keeps the same items in a store of its own, in the system
+//! keychain where it can be used and in files where it cannot; see
+//! [`remote_place`].
 
 pub mod keychain;
 pub mod pairings;
@@ -247,17 +248,44 @@ impl AccountStore {
         Ok(store)
     }
 
-    /// `chord-remote`'s store, apart from the app's: on macOS in the system
-    /// keychain under a service name of its own, and elsewhere in files in
-    /// `remote/account` in the app's folder under `home`, readable by the
-    /// user alone.
+    /// `chord-remote`'s store, apart from the app's, as a signed-in daemon
+    /// reads it: in files in `remote/account` in the app's folder under
+    /// `home` when they hold an account, and otherwise in the system
+    /// keychain under a service name of its own where this build has one
+    /// that answers. See [`remote_place`].
     #[cfg(unix)]
     pub fn remote(home: &Path) -> Result<Self, Error> {
-        #[cfg(target_os = "macos")]
-        let keychain = keychain::SystemKeychain::for_service(keychain::remote_service_name())?;
-        #[cfg(not(target_os = "macos"))]
-        let keychain = keychain::FileKeychain::new(&remote_folder(home))?;
-        Ok(Self::new(keychain, home))
+        Self::remote_for(home, Use::Read)
+    }
+
+    /// `chord-remote`'s store for a sign-in, which writes to it: as
+    /// [`remote`](Self::remote), except that a system keychain that cannot
+    /// be written now, as a locked one cannot, gives way to the files.
+    #[cfg(unix)]
+    pub fn remote_to_sign_in(home: &Path) -> Result<Self, Error> {
+        Self::remote_for(home, Use::SignIn)
+    }
+
+    #[cfg(unix)]
+    fn remote_for(home: &Path, purpose: Use) -> Result<Self, Error> {
+        let files = keychain::FileKeychain::new(&remote_folder(home))?;
+        let in_files = files.get(INDEX_ITEM)?.is_some();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if !in_files {
+            let system = keychain::SystemKeychain::for_service(keychain::remote_service_name());
+            let probed = match &system {
+                Ok(system) => probe(system, purpose),
+                Err(error) => Probe::Refused(error.clone()),
+            };
+            if remote_place(false, Some(&probed), purpose) == Place::System {
+                if let Ok(system) = system {
+                    return Ok(Self::new(system, home));
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = (in_files, purpose);
+        Ok(Self::new(files, home))
     }
 
     /// Whether the system is between going to sleep and waking fully.
@@ -562,13 +590,86 @@ impl fmt::Debug for AccountStore {
     }
 }
 
-/// Opens and locks the lock file in `dir`, waiting for whoever holds it.
 /// The folder `chord-remote` keeps its account's items in where it keeps
 /// them in files.
 pub fn remote_folder(home: &Path) -> PathBuf {
     home::dir(home).join("remote").join("account")
 }
 
+/// What `chord-remote`'s store is opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// A daemon or a command that reads what a sign-in kept.
+    Read,
+    /// A sign-in, which writes the account's items.
+    SignIn,
+}
+
+/// Where `chord-remote` keeps its account's items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In files of the user's own, 0600 in a folder 0700.
+    Files,
+    /// In the system keychain: the login keychain on macOS, the Secret
+    /// Service on Linux.
+    System,
+}
+
+/// What a look at the system keychain found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// It answered, holding an account or not.
+    Answered { holds: bool },
+    /// It did not answer, or refused what was asked.
+    Refused(KeychainError),
+}
+
+/// Where `chord-remote`'s items are, given whether the files hold an
+/// account and what the system keychain answered, where this build has
+/// one. Files that hold an account are where it is. Otherwise the system
+/// keychain is used when it answers. One that is not there means files.
+/// One that is there and refuses, as a locked keychain does over ssh, means
+/// files for a sign-in, which must write now; a reader keeps to the
+/// keychain, so that it says the keychain is locked rather than that the
+/// machine is signed out, and reads the account once it is unlocked.
+pub fn remote_place(in_files: bool, system: Option<&Probe>, purpose: Use) -> Place {
+    match (in_files, system) {
+        (true, _) | (false, None) => Place::Files,
+        (false, Some(Probe::Answered { .. })) => Place::System,
+        (false, Some(Probe::Refused(KeychainError::Unavailable(_)))) => Place::Files,
+        (false, Some(Probe::Refused(_))) => match purpose {
+            Use::SignIn => Place::Files,
+            Use::Read => Place::System,
+        },
+    }
+}
+
+/// The name of the item a sign-in writes and removes to learn whether the
+/// system keychain can be written now.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const PROBE_ITEM: &str = "probe";
+
+/// Looks at the system keychain: a read of the index, and for a sign-in a
+/// write, since a locked keychain may still answer a read of an item it
+/// does not hold.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn probe(system: &dyn Keychain, purpose: Use) -> Probe {
+    let holds = match system.get(INDEX_ITEM) {
+        Ok(found) => found.is_some(),
+        Err(error) => return Probe::Refused(error),
+    };
+    if purpose == Use::SignIn && !holds {
+        if let Err(error) = system
+            .set(PROBE_ITEM, b"")
+            .and_then(|()| system.delete(PROBE_ITEM))
+        {
+            return Probe::Refused(error);
+        }
+    }
+    Probe::Answered { holds }
+}
+
+/// Opens and locks the lock file in `dir`, waiting for whoever holds it.
 fn lock_file(dir: &Path) -> std::io::Result<File> {
     std::fs::create_dir_all(dir)?;
     let file = File::options()

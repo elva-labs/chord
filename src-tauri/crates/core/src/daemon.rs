@@ -106,6 +106,13 @@ const STOPPED_KEPT: usize = 64;
 const STOP: &str = "daemon_stop";
 const RETIRE: &str = "daemon_retire";
 const STATUS: &str = "daemon_status";
+/// Asks the daemon to host over the relay, as a service's daemon waiting
+/// for the lock asks the one that holds it.
+const HOST: &str = "daemon_host";
+
+/// How often a service's daemon waiting for the daemon's lock asks the
+/// daemon that holds it to host over the relay meanwhile.
+const HOST_ASK_EVERY: Duration = Duration::from_secs(30);
 /// What the daemon says of its connection to the relay, for
 /// `chord-remote status`.
 pub const RELAY_STATUS: &str = "relay_status";
@@ -475,12 +482,22 @@ pub struct Served {
     log: Option<PathBuf>,
     /// What the host over the relay says of itself, while one runs.
     relay: Mutex<Option<Arc<crate::relay_host::Status>>>,
+    /// What starts the host over the relay, and the host once it runs.
+    hosting: Mutex<Hosting>,
     /// This machine's id, which its paths name it by, once it has one.
     machine: Mutex<Option<String>>,
     /// Whether a service keeps this daemon running: it then never ends for
     /// being empty, and a restart asked for over the relay ends it so that
     /// the service starts the build on the disk.
     service: AtomicBool,
+}
+
+/// What starts the host over the relay, where this daemon may host, and
+/// the host while it runs.
+#[derive(Default)]
+struct Hosting {
+    start: Option<Arc<StartHost>>,
+    running: Option<crate::relay_host::Handle>,
 }
 
 /// Whether the daemon is to end, and the connections it has taken: it
@@ -526,6 +543,7 @@ impl Served {
             quitting: Condvar::new(),
             log,
             relay: Mutex::new(None),
+            hosting: Mutex::new(Hosting::default()),
             machine: Mutex::new(None),
             service: AtomicBool::new(false),
         })
@@ -541,6 +559,50 @@ impl Served {
     pub fn host_over_relay(&self, machine: &str, status: Arc<crate::relay_host::Status>) {
         *self.machine.lock().expect("machine lock") = Some(machine.to_string());
         *self.relay.lock().expect("relay lock") = Some(status);
+    }
+
+    /// Keeps what starts the host over the relay, for
+    /// [`host`](Self::host).
+    pub fn may_host(&self, start: StartHost) {
+        self.hosting.lock().expect("hosting lock").start = Some(Arc::new(start));
+    }
+
+    /// Starts hosting over the relay where it does not run yet and this
+    /// daemon may host; whether it hosts. A start that fails, as while the
+    /// machine is signed out, is tried again at the next call.
+    pub fn host(self: &Arc<Self>) -> bool {
+        let start = {
+            let hosting = self.hosting.lock().expect("hosting lock");
+            if hosting.running.is_some() {
+                return true;
+            }
+            match &hosting.start {
+                Some(start) => Arc::clone(start),
+                None => return false,
+            }
+        };
+        // Not under the lock: the start hands the daemon the host's status.
+        let Some(started) = start(self) else {
+            return false;
+        };
+        let mut hosting = self.hosting.lock().expect("hosting lock");
+        match hosting.running {
+            // Another call started one meanwhile.
+            Some(_) => {
+                drop(hosting);
+                started.stop();
+            }
+            None => hosting.running = Some(started),
+        }
+        true
+    }
+
+    /// Stops hosting over the relay, where it runs.
+    fn stop_hosting(&self) {
+        let running = self.hosting.lock().expect("hosting lock").running.take();
+        if let Some(running) = running {
+            running.stop();
+        }
     }
 
     /// Whether a service keeps this daemon running.
@@ -600,7 +662,10 @@ impl Served {
             }
         });
         let first = requests.next()?;
-        if matches!(first.method.as_str(), STOP | RETIRE | STATUS | RELAY_STATUS) {
+        if matches!(
+            first.method.as_str(),
+            STOP | RETIRE | STATUS | RELAY_STATUS | HOST
+        ) {
             // `chord-remote` asking about the daemon: not a client of the
             // hub, so it neither takes the first client's replay nor counts
             // as attached.
@@ -752,7 +817,7 @@ impl Served {
     fn run(self: &Arc<Self>, client: ClientId, request: Request) {
         let served = Arc::clone(self);
         std::thread::spawn(move || match request.method.as_str() {
-            STOP | RETIRE | STATUS | RELAY_STATUS => {
+            STOP | RETIRE | STATUS | RELAY_STATUS | HOST => {
                 let (answer, quit) = served.own(&request.method);
                 served.hub.answer(client, &Message::ok(request.id, answer));
                 if quit {
@@ -766,7 +831,7 @@ impl Served {
 
     /// Answers a request about the daemon itself, and says whether the
     /// daemon is to end for it.
-    fn own(&self, method: &str) -> (Value, bool) {
+    fn own(self: &Arc<Self>, method: &str) -> (Value, bool) {
         match method {
             STOP => {
                 self.stop_all();
@@ -778,6 +843,7 @@ impl Served {
                     && !self.core.sign_in_running();
                 (json!({ "retired": idle }), idle)
             }
+            HOST => (json!({ "hosting": self.host() }), false),
             RELAY_STATUS => (
                 self.relay_status()
                     .map_or_else(|| json!({ "state": "off" }), |status| status.json()),
@@ -1089,13 +1155,14 @@ pub fn run(registry: crate::adapter::Registry) -> i32 {
 
 /// What starts a host over the relay beside the daemon, once it serves,
 /// and hands back what stops it.
-pub type StartHost = Box<dyn FnOnce(&Arc<Served>) -> Option<crate::relay_host::Handle>>;
+pub type StartHost = Box<dyn Fn(&Arc<Served>) -> Option<crate::relay_host::Handle> + Send + Sync>;
 
 /// `chord-remote daemon`, and `daemon --service` with `service`: run by
 /// the service that keeps it running, it waits for a daemon that holds the
-/// lock to end rather than ending itself, and never ends for being empty.
-/// `host`, where given, starts hosting over the relay once the daemon
-/// serves, and is stopped before the daemon ends.
+/// lock to end rather than ending itself, asking it meanwhile to host over
+/// the relay, and never ends for being empty. `host`, where given, is what
+/// starts hosting over the relay: a service's daemon starts it once it
+/// serves, any other when asked. It is stopped before the daemon ends.
 pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<StartHost>) -> i32 {
     // Its own session, so the ssh login's end does not reach it.
     // SAFETY: setsid has no preconditions; it fails only for a process
@@ -1117,7 +1184,7 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
     // A daemon that is ending lets go of it in a moment; one that runs
     // holds it for good.
     let taken = if service {
-        Lock::take(&place.lock()).map(Some)
+        take_hosting_meanwhile(&place).map(Some)
     } else {
         Lock::take_within(&place.lock(), END_PATIENCE)
     };
@@ -1154,6 +1221,9 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
         Some(log.clone()),
     );
     served.set_service(service);
+    if let Some(host) = host {
+        served.may_host(host);
+    }
 
     // Written before the socket answers, so a front that reaches the
     // socket reads this daemon's version.
@@ -1196,13 +1266,13 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
         let _ = redirect(&nothing, libc::STDOUT_FILENO);
     }
 
-    let hosting = host.and_then(|start| start(&served));
+    if service {
+        served.host();
+    }
 
     let why = served.wait_quit();
     eprintln!("ending: {why:?}");
-    if let Some(hosting) = hosting {
-        hosting.stop();
-    }
+    served.stop_hosting();
     // The socket goes first, so that a front from now on starts the next
     // daemon, which waits for this one's lock.
     if Record::read(&place).is_some_and(|kept| kept.instance == record.instance) {
@@ -1210,6 +1280,27 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
         let _ = std::fs::remove_file(place.record());
     }
     0
+}
+
+/// Takes the daemon's lock, waiting while another daemon holds it, and
+/// asks that daemon every [`HOST_ASK_EVERY`] to host over the relay
+/// meanwhile, so the machine stays open to the account's devices while a
+/// daemon an ssh login started runs. One older than this build may not
+/// know the request, and is not asked.
+fn take_hosting_meanwhile(place: &Place) -> io::Result<Lock> {
+    loop {
+        if let Some(lock) = Lock::try_take(&place.lock())? {
+            return Ok(lock);
+        }
+        if !kept_older(place) {
+            if let Err(error) = ask(place, HOST) {
+                eprintln!("asking the running daemon to host over the relay: {error}");
+            }
+        }
+        if let Some(lock) = Lock::take_within(&place.lock(), HOST_ASK_EVERY)? {
+            return Ok(lock);
+        }
+    }
 }
 
 fn write_record(place: &Place, record: &Record) -> io::Result<()> {
@@ -1287,7 +1378,17 @@ pub fn asks_for_daemon(first: &str) -> bool {
 /// it runs first, as `chord-remote stop` does, and the hello goes to this
 /// build's daemon in its place. A daemon of this build or a newer one is
 /// never stopped for it.
-pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8>), String> {
+///
+/// `service` starts the daemon through the service that keeps it running,
+/// where one is installed, and says whether it did; a daemon is started
+/// directly where it did not, or where the daemon it started does not
+/// listen in time.
+pub fn front(
+    exe: &Path,
+    home: &Path,
+    hello: &str,
+    service: &StartService<'_>,
+) -> Result<(UnixStream, Vec<u8>), String> {
     let place = Place::of(home)?;
     link_agent(&place);
     let request = serde_json::from_str::<Request>(hello).ok();
@@ -1303,7 +1404,7 @@ pub fn front(exe: &Path, home: &Path, hello: &str) -> Result<(UnixStream, Vec<u8
     }
     let id = request.map(|request| request.id);
     for _ in 0..FRONT_TRIES {
-        let mut stream = connect(exe, &place)?;
+        let mut stream = connect(exe, &place, service)?;
         if writeln!(stream, "{}", hello.trim_end()).is_err() {
             continue;
         }
@@ -1381,8 +1482,12 @@ fn told_waiting(place: &Place, id: Option<u64>, heard: Vec<u8>) -> Vec<u8> {
     told
 }
 
+/// Starts the daemon through its service, where one is installed; whether
+/// it did.
+pub type StartService<'a> = dyn Fn() -> Result<bool, String> + 'a;
+
 /// A connection to the running daemon, started where none answers.
-fn connect(exe: &Path, place: &Place) -> Result<UnixStream, String> {
+fn connect(exe: &Path, place: &Place, service: &StartService<'_>) -> Result<UnixStream, String> {
     if let Some(stream) = reach(place)? {
         return Ok(stream);
     }
@@ -1400,7 +1505,9 @@ fn connect(exe: &Path, place: &Place) -> Result<UnixStream, String> {
     if let Some(stream) = reach(place)? {
         return Ok(stream);
     }
-    start(exe, place)?;
+    if !started_by_service(place, service) {
+        start(exe, place)?;
+    }
     UnixStream::connect(&place.socket).map_err(|e| {
         format!(
             "the daemon started but its socket does not answer: {e}; {} may say why",
@@ -1494,6 +1601,37 @@ fn version_key(version: &str) -> Option<VersionKey> {
         })
         .unwrap_or_default();
     Some((key, pre.is_none(), parts))
+}
+
+/// Starts the daemon through its service and waits up to
+/// [`START_PATIENCE`] until it listens; whether it does. A daemon the
+/// service runs hosts over the relay, which one started directly does only
+/// when the service's daemon asks it to.
+fn started_by_service(place: &Place, service: &StartService<'_>) -> bool {
+    match service() {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(error) => {
+            place.note(&format!(
+                "could not start the daemon through its service: {error}"
+            ));
+            return false;
+        }
+    }
+    place.note("starting the daemon through its service");
+    let until = Instant::now() + START_PATIENCE;
+    while Instant::now() < until {
+        if UnixStream::connect(&place.socket).is_ok() {
+            place.note("the daemon started through its service");
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    place.note(&format!(
+        "the daemon the service started did not listen within {}s",
+        START_PATIENCE.as_secs()
+    ));
+    false
 }
 
 /// Starts the daemon, detached, and waits up to [`START_PATIENCE`] until it
@@ -1775,6 +1913,35 @@ mod tests {
 
     fn hello(params: Value) -> String {
         json!({ "id": 1, "method": "hello", "params": params }).to_string() + "\n"
+    }
+
+    #[test]
+    fn asked_to_host_the_daemon_tries_its_start_each_time_until_one_hosts() {
+        let served = served();
+        let ask_host = || {
+            let heard = Lines::default();
+            let request = json!({ "id": 1, "method": HOST }).to_string() + "\n";
+            let client = served.client(io::Cursor::new(request), Box::new(heard.clone()), None);
+            assert!(
+                client.is_none(),
+                "asking to host is not a client of the hub"
+            );
+            heard.until(|lines| !lines.is_empty())[0]["result"]["hosting"].clone()
+        };
+        // A daemon given nothing to start the host with does not host.
+        assert_eq!(ask_host(), false);
+
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&tries);
+        served.may_host(Box::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            // Signed out: no host starts.
+            None
+        }));
+        assert_eq!(ask_host(), false);
+        assert_eq!(ask_host(), false);
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+        assert_eq!(served.hub.attached(), 0);
     }
 
     #[test]

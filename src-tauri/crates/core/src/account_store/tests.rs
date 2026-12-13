@@ -1264,3 +1264,74 @@ fn retiring_keys_keeps_a_pending_registration_to_remove() {
     assert!(account.removed().contains(&id(3)));
     assert_eq!(account.retired().len(), 1);
 }
+
+#[test]
+fn chord_remote_keeps_its_items_where_they_can_be_kept() {
+    let locked = || Probe::Refused(KeychainError::Locked("locked".into()));
+    let absent = || Probe::Refused(KeychainError::Unavailable("no service".into()));
+    let answered = |holds| Probe::Answered { holds };
+    for purpose in [Use::Read, Use::SignIn] {
+        // Files that hold an account are where it is, whatever else answers.
+        assert_eq!(
+            remote_place(true, Some(&answered(true)), purpose),
+            Place::Files
+        );
+        // A build without a system keychain, or a machine without one.
+        assert_eq!(remote_place(false, None, purpose), Place::Files);
+        assert_eq!(remote_place(false, Some(&absent()), purpose), Place::Files);
+        // A keychain that answers is used, holding an account or not.
+        assert_eq!(
+            remote_place(false, Some(&answered(true)), purpose),
+            Place::System
+        );
+        assert_eq!(
+            remote_place(false, Some(&answered(false)), purpose),
+            Place::System
+        );
+    }
+    // A locked keychain: a sign-in writes to files, and a reader keeps to
+    // the keychain, which may hold the account once it is unlocked.
+    assert_eq!(
+        remote_place(false, Some(&locked()), Use::SignIn),
+        Place::Files
+    );
+    assert_eq!(
+        remote_place(false, Some(&locked()), Use::Read),
+        Place::System
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_sign_in_writes_to_the_keychain_to_learn_whether_it_can() {
+    let keychain = MemoryKeychain::default();
+    assert_eq!(
+        probe(&keychain, Use::SignIn),
+        Probe::Answered { holds: false }
+    );
+    assert!(
+        keychain.items().is_empty(),
+        "the probe leaves nothing behind"
+    );
+
+    // Reads answer and writes fail, as a locked keychain may do.
+    keychain.stop_after(Some(0));
+    assert_eq!(
+        probe(&keychain, Use::Read),
+        Probe::Answered { holds: false }
+    );
+    assert!(matches!(probe(&keychain, Use::SignIn), Probe::Refused(_)));
+
+    // One that holds an account is not written to.
+    keychain.tamper(INDEX_ITEM, Some(b"index".to_vec()));
+    assert_eq!(
+        probe(&keychain, Use::SignIn),
+        Probe::Answered { holds: true }
+    );
+
+    keychain.refuse(Some(KeychainError::Locked("locked".into())));
+    assert_eq!(
+        probe(&keychain, Use::Read),
+        Probe::Refused(KeychainError::Locked("locked".into()))
+    );
+}

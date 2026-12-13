@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 
 use crate::account_api::Error as ApiError;
 use crate::account_crypto::device::DeviceKeys;
-use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage};
+use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage, SigningPublicKey};
+use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
 
 use super::{HostAccount, Identity, Token, Unready};
@@ -26,6 +27,20 @@ pub struct ClientAccount {
 impl ClientAccount {
     pub fn new(client: Client) -> Self {
         ClientAccount { client }
+    }
+}
+
+impl ClientAccount {
+    /// The account the store is signed in to and the ASPK it trusts.
+    fn trusted(&self) -> Result<(Id, Option<SigningPublicKey>), Unready> {
+        let record = self
+            .client
+            .store()
+            .load()
+            .map_err(|error| Unready::Failed(error.to_string()))?
+            .ok_or(Unready::SignedOut)?;
+        let aspk = record.trusted().map(|trusted| trusted.aspk.clone());
+        Ok((*record.id(), aspk))
     }
 }
 
@@ -77,6 +92,42 @@ impl HostAccount for ClientAccount {
             .map_err(api_unready)
     }
 
+    fn follow_keys(
+        &self,
+        from: &SigningPublicKey,
+    ) -> Result<Option<Vec<SigningPublicKey>>, Unready> {
+        let (account, _) = self.trusted()?;
+        let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
+        match account_keys::ask(&api, self.client.store(), &account) {
+            Ok(Keys::Held | Keys::Made) => {}
+            // Keys this machine cannot follow: the account was reset, and
+            // nothing it trusted stands. It reads as signed out until it
+            // signs out and in again.
+            Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => {
+                eprintln!(
+                    "the account was reset on another machine: sign this machine out and in again"
+                );
+                return Err(Unready::SignedOut);
+            }
+            Err(account_keys::Error::Api(error)) => return Err(api_unready(error)),
+            Err(error) => return Err(Unready::Failed(error.to_string())),
+        }
+        let (_, now) = self.trusted()?;
+        let now = now.ok_or(Unready::SignedOut)?;
+        if now == *from {
+            return Ok(Some(Vec::new()));
+        }
+        // The store took up `now` along a chain it verified from the ASPK
+        // it trusted; the host checks the chain from its own.
+        let keys = api.account_keys(None).map_err(api_unready)?;
+        if keys.aspk != now {
+            return Err(Unready::Failed(
+                "the account's keys changed while they were read".into(),
+            ));
+        }
+        Ok(super::chain_between(from, &now, &account, &keys.rotations))
+    }
+
     fn removed_here(&self) -> Vec<Id> {
         self.client
             .store()
@@ -111,9 +162,10 @@ fn signin_unready(error: SignInError) -> Unready {
 
 fn api_unready(error: ApiError) -> Unready {
     match error {
-        ApiError::NotSignedIn | ApiError::SignedOut | ApiError::SignedOutEverywhere => {
-            Unready::SignedOut
-        }
+        ApiError::NotSignedIn
+        | ApiError::SignedOut
+        | ApiError::SignedOutEverywhere
+        | ApiError::DeviceRemoved => Unready::SignedOut,
         ApiError::SignIn(error) => signin_unready(error),
         other => Unready::Failed(other.to_string()),
     }

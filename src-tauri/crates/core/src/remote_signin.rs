@@ -244,10 +244,13 @@ pub fn sign_in(
     let keys = account_keys::ask(&api, client.store(), &signed.account)?;
     match keys {
         Keys::None | Keys::Gone => {
-            terminal.say(
+            terminal.say(if keys == Keys::Gone {
+                "This account was reset and has no keys yet. Set it up again in Chord on a \
+                 computer first, then sign this machine in again."
+            } else {
                 "This account has not been set up yet. Set it up in Chord on a computer first, \
-                 then sign this machine in again.",
-            );
+                 then sign this machine in again."
+            });
             let out = client.sign_out(UnkeptKey::Refuse)?;
             return Ok(Outcome::NoKeys(out));
         }
@@ -418,7 +421,15 @@ pub fn status(client: &Client) -> Result<Option<Status>, Error> {
 /// `chord-remote`'s client of the configured issuer, over its own store in
 /// the app's folder under `home`.
 pub fn client(home: &Path) -> Result<Client, Error> {
-    let store = AccountStore::remote(home)?;
+    client_over(AccountStore::remote(home)?)
+}
+
+/// [`client`] for a sign-in, over a store it can write to now.
+pub fn client_to_sign_in(home: &Path) -> Result<Client, Error> {
+    client_over(AccountStore::remote_to_sign_in(home)?)
+}
+
+fn client_over(store: AccountStore) -> Result<Client, Error> {
     Ok(Client::remote(
         &signin::configured_issuer(),
         Ureq::new(),
@@ -447,7 +458,7 @@ pub fn host_name() -> String {
 /// account was not theirs or the account has no keys yet, and was signed
 /// out again.
 pub fn run_sign_in(home: &Path, key: bool) -> Result<bool, Error> {
-    let client = client(home)?;
+    let client = client_to_sign_in(home)?;
     let mut terminal = StdTerminal;
     sign_in(
         &client,
@@ -513,23 +524,28 @@ impl Terminal for StdTerminal {
             quiet.c_lflag &= !libc::ECHO;
             quiet.c_lflag |= libc::ECHONL;
             let _ = ECHOED.set(saved);
-            // SAFETY: restore_and_exit is async-signal-safe: it reads a set
-            // OnceLock and calls tcsetattr and _exit.
-            let previous = unsafe {
-                libc::signal(
-                    libc::SIGINT,
-                    restore_and_exit as extern "C" fn(libc::c_int) as *const ()
-                        as libc::sighandler_t,
-                )
-            };
+            let mut previous = [0 as libc::sighandler_t; ENDING_SIGNALS.len()];
+            for (signal, previous) in ENDING_SIGNALS.iter().zip(previous.iter_mut()) {
+                // SAFETY: restore_and_end is async-signal-safe: it reads a
+                // set OnceLock and calls tcsetattr, signal and raise.
+                *previous = unsafe {
+                    libc::signal(
+                        *signal,
+                        restore_and_end as extern "C" fn(libc::c_int) as *const ()
+                            as libc::sighandler_t,
+                    )
+                };
+            }
             // SAFETY: quiet is a copy of the terminal's own settings.
             unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
             let line = self.read_line();
-            // SAFETY: saved holds the settings read above, and previous is
-            // the handler signal returned.
+            // SAFETY: saved holds the settings read above, and each of
+            // previous is the handler signal returned for its signal.
             unsafe {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
-                libc::signal(libc::SIGINT, previous);
+                for (signal, previous) in ENDING_SIGNALS.iter().zip(previous) {
+                    libc::signal(*signal, previous);
+                }
             }
             return line;
         }
@@ -537,18 +553,27 @@ impl Terminal for StdTerminal {
     }
 }
 
-/// The terminal's settings while a secret is typed, put back by a Ctrl+C.
+/// The terminal's settings while a secret is typed, put back by a signal
+/// that ends the process.
 static ECHOED: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
 
-/// Ctrl+C while a secret is typed: turns echo back on and ends as an
-/// interrupt would.
-extern "C" fn restore_and_exit(_: libc::c_int) {
+/// The signals that end the process by default and can be caught: Ctrl+C,
+/// Ctrl+\, a terminal that hangs up, and a request to end.
+const ENDING_SIGNALS: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTERM];
+
+/// A signal that ends the process while a secret is typed: turns echo back
+/// on, and ends the process by the same signal, as it would have ended.
+extern "C" fn restore_and_end(signal: libc::c_int) {
     if let Some(saved) = ECHOED.get() {
         // SAFETY: saved holds settings tcgetattr filled in.
         unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved) };
     }
-    // SAFETY: _exit is async-signal-safe.
-    unsafe { libc::_exit(130) };
+    // SAFETY: signal and raise are async-signal-safe, and the default
+    // action of each of ENDING_SIGNALS ends the process.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
 }
 
 #[cfg(test)]

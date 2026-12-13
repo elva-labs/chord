@@ -91,17 +91,10 @@ mod file;
 #[cfg(unix)]
 pub use file::FileKeychain;
 
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use system::SystemKeychain;
 
-/// A build against musl, which is the daemon's, has no system keychain.
-#[cfg(all(
-    any(target_os = "macos", target_os = "windows", target_os = "linux"),
-    not(target_env = "musl")
-))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod system {
     use std::sync::Arc;
 

@@ -17,7 +17,8 @@ use crate::account_crypto::wire::{
     RemovalHead, SigningPublicKey, Topic, NO_SESSION,
 };
 use crate::relay::pace::Pacer;
-use crate::relay::session::{handshake_frame, refusal_frame, End, SeenOpens, Session};
+use crate::relay::records::{Incoming, Outgoing};
+use crate::relay::session::{handshake_frame, refusal_frame, End, Received, SeenOpens, Session};
 
 use super::bridge::{incoming_line, outgoing};
 
@@ -105,7 +106,13 @@ pub enum Out {
 struct Held {
     peer: Id,
     session: Session,
+    /// A check of record versions, which the host answers itself; a
+    /// session of Chord's protocol is a client of the hub.
+    check: bool,
 }
+
+/// The most records one check asks about.
+pub const CHECK_RECORDS: usize = 100;
 
 /// The host's state for one run of its connection and the sessions that
 /// outlast a change of connection.
@@ -145,10 +152,17 @@ impl Host {
         &self.me
     }
 
+    /// The ASPKs this machine trusts, the latest first, once it followed
+    /// a new account key. Open sessions go on; peers read from now on are
+    /// verified under the latest.
+    pub fn set_aspks(&mut self, aspks: Vec<SigningPublicKey>) {
+        self.me.aspks = aspks;
+    }
+
     /// The devices with a session open here, with how many each has.
     pub fn attached(&self) -> Vec<(Id, usize)> {
         let mut counts: HashMap<Id, usize> = HashMap::new();
-        for held in self.sessions.values() {
+        for held in self.sessions.values().filter(|held| !held.check) {
             *counts.entry(held.peer).or_default() += 1;
         }
         let mut attached: Vec<_> = counts.into_iter().collect();
@@ -424,11 +438,11 @@ impl Host {
             Ok(accepted) => accepted,
             Err(_) => return self.refuse(from, session, CloseReason::HandshakeFailed),
         };
-        if opened.purpose != Purpose::Session {
-            // A check of record versions needs records this machine does
-            // not sync.
-            return self.refuse(from, session, CloseReason::NotAllowed);
-        }
+        let check = match opened.purpose {
+            Purpose::Session => false,
+            Purpose::Check => true,
+            Purpose::Unknown(_) => return self.refuse(from, session, CloseReason::NotAllowed),
+        };
         self.queue(
             Some(from),
             handshake_frame(FrameKind::Accept, session, &answer),
@@ -438,8 +452,12 @@ impl Host {
             Held {
                 peer: from,
                 session: Session::new(keys, now),
+                check,
             },
         );
+        if check {
+            return Vec::new();
+        }
         vec![Out::Attach {
             peer: from,
             session,
@@ -465,6 +483,9 @@ impl Host {
             return Vec::new();
         }
         let received = held.session.receive(header, body, now);
+        if held.check {
+            return self.answer_check(header.session, received, now);
+        }
         let mut out = Vec::new();
         let lines: Vec<String> = received.incoming.into_iter().map(incoming_line).collect();
         if !lines.is_empty() {
@@ -479,8 +500,45 @@ impl Host {
         out
     }
 
+    /// Answers a check of record versions: the first record it carries is
+    /// the question, and the answer names each record it asks about with no
+    /// version, since this machine syncs no kind of record. The session
+    /// then ends with reason 1. A question that does not read ends it as
+    /// unreadable.
+    fn answer_check(&mut self, session: Id, received: Received, now: Instant) -> Vec<Out> {
+        let question = received
+            .incoming
+            .into_iter()
+            .find_map(|incoming| match incoming {
+                Incoming::Line(line) => Some(line),
+                Incoming::Terminal { .. } => None,
+            });
+        let Some(question) = question else {
+            return match received.end {
+                Some(end) => self.end(session, end),
+                None => Vec::new(),
+            };
+        };
+        let Some(answer) = check_answer(&question) else {
+            return self.end(session, End::Close(CloseReason::Unreadable));
+        };
+        let Some(held) = self.sessions.get_mut(&session) else {
+            return Vec::new();
+        };
+        let peer = held.peer;
+        match held.session.send(&Outgoing::Message(answer), now) {
+            Ok(frames) => {
+                for frame in frames {
+                    self.queue(Some(peer), frame);
+                }
+                self.end(session, End::Close(CloseReason::Done))
+            }
+            Err(end) => self.end(session, end),
+        }
+    }
+
     /// Ends a session: a `close` goes when this side ends it, and the hub's
-    /// client for it leaves either way.
+    /// client for it leaves either way. A check has no client.
     fn end(&mut self, session: Id, end: End) -> Vec<Out> {
         let Some(mut held) = self.sessions.remove(&session) else {
             return Vec::new();
@@ -488,6 +546,9 @@ impl Host {
         if let End::Close(reason) = end {
             let frame = held.session.close(reason);
             self.queue(Some(held.peer), frame);
+        }
+        if held.check {
+            return Vec::new();
         }
         vec![Out::Detach { session }]
     }
@@ -509,4 +570,28 @@ impl Host {
         }
         out
     }
+}
+
+/// The answer to a check's question, `{"check": 1, "records": [{"kind",
+/// "id"}, ...]}` with at most [`CHECK_RECORDS`] records: each record named
+/// back with no `version`, which says this machine does not sync its kind.
+/// `None` for a question that does not read.
+pub fn check_answer(question: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(question).ok()?;
+    if value["check"] != 1 {
+        return None;
+    }
+    let asked = value["records"].as_array()?;
+    if asked.len() > CHECK_RECORDS {
+        return None;
+    }
+    let records = asked
+        .iter()
+        .map(|record| {
+            let kind = record["kind"].as_str()?;
+            let id = record["id"].as_str()?;
+            Some(serde_json::json!({ "kind": kind, "id": id }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(serde_json::json!({ "check": 1, "records": records }).to_string())
 }

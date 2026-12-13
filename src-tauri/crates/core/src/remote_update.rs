@@ -1,5 +1,14 @@
 //! `chord-remote update`: replaces the running binary with the build of the
-//! latest release, or of the version asked for, unless Homebrew keeps it.
+//! latest release of its channel, or of the version asked for, unless
+//! Homebrew keeps it.
+//!
+//! The stable channel takes the latest release that is not a pre-release.
+//! The beta channel takes the newest release of all, by semantic
+//! versioning's order, so it moves from one pre-release to the next and on
+//! to a stable release, as Homebrew's beta formula does. A binary follows
+//! the channel it was installed from: the one it was last told or last
+//! updated on, kept beside the daemon's other files, and otherwise the beta
+//! channel for a pre-release and the stable one for a release.
 //!
 //! The release's own listing names each asset's size and SHA-256 digest; the
 //! download is checked against both before anything is replaced. The check
@@ -16,6 +25,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 const RELEASES: &str = "https://api.github.com/repos/elva-labs/chord/releases";
+/// How many of the latest releases the beta channel looks through.
+const BETA_LISTED: u32 = 30;
 /// The most of the release listing that is read.
 const LISTING_LIMIT: u64 = 4 * 1024 * 1024;
 /// The most of a binary that is downloaded.
@@ -149,13 +160,77 @@ impl Verify for Digest {
     }
 }
 
+/// Which releases an update takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Channel {
+    /// Releases that are not pre-releases.
+    #[default]
+    Stable,
+    /// Every release, pre-releases among them.
+    Beta,
+}
+
+impl Channel {
+    pub fn parse(text: &str) -> Option<Channel> {
+        match text.trim() {
+            "stable" => Some(Channel::Stable),
+            "beta" => Some(Channel::Beta),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+        }
+    }
+}
+
+/// Where the channel a binary follows is kept, in the app's folder under
+/// `home`.
+pub fn channel_path(home: &Path) -> PathBuf {
+    crate::home::dir(home).join("remote").join("channel")
+}
+
+/// The channel to update on: the one `asked`, else the one kept under
+/// `home`, else the beta channel for a pre-release `current` and the
+/// stable one for a release.
+pub fn resolve_channel(home: &Path, asked: Option<Channel>, current: &str) -> Channel {
+    asked
+        .or_else(|| {
+            std::fs::read_to_string(channel_path(home))
+                .ok()
+                .and_then(|text| Channel::parse(&text))
+        })
+        .unwrap_or(if current.contains('-') {
+            Channel::Beta
+        } else {
+            Channel::Stable
+        })
+}
+
+/// Keeps `channel` under `home` as the one this binary follows.
+pub fn keep_channel(home: &Path, channel: Channel) -> std::io::Result<()> {
+    let path = channel_path(home);
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, format!("{}\n", channel.name()))?;
+    std::fs::rename(partial, path)
+}
+
 /// What to update to and how.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// A release tag, with or without the leading `v`; the latest when unset.
+    /// A release tag, with or without the leading `v`; the latest of the
+    /// channel when unset.
     pub version: Option<String>,
     /// Install even when the release is not newer than this build.
     pub force: bool,
+    /// The releases to take the latest of.
+    pub channel: Channel,
 }
 
 /// What happened.
@@ -206,15 +281,19 @@ impl Update<'_> {
                     .to_string(),
             ));
         }
-        let url = match &options.version {
-            None => format!("{RELEASES}/latest"),
-            Some(v) => format!("{RELEASES}/tags/v{}", v.trim_start_matches('v')),
+        let url = match (&options.version, options.channel) {
+            (None, Channel::Stable) => format!("{RELEASES}/latest"),
+            (None, Channel::Beta) => format!("{RELEASES}?per_page={BETA_LISTED}"),
+            (Some(v), _) => format!("{RELEASES}/tags/v{}", v.trim_start_matches('v')),
         };
         let listing = self
             .fetch
             .get(&url, LISTING_LIMIT)
             .map_err(|e| Error(format!("Could not read the release from {url}: {e}.")))?;
-        let release = parse_release(&listing)?;
+        let release = match (&options.version, options.channel) {
+            (None, Channel::Beta) => newest_release(&listing)?,
+            _ => parse_release(&listing)?,
+        };
         let target = release.tag.trim_start_matches('v').to_string();
         let newer = compare(&target, self.current) == Ordering::Greater;
         if !newer && !options.force {
@@ -304,9 +383,37 @@ struct Release {
     assets: Vec<Asset>,
 }
 
+/// The newest release in a listing of releases, by semantic versioning's
+/// order, leaving out drafts.
+fn newest_release(bytes: &[u8]) -> Result<Release, Error> {
+    let json: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| Error(format!("The release listing is not JSON: {e}.")))?;
+    let Some(list) = json.as_array() else {
+        return err("The release listing is not a list of releases.");
+    };
+    let newest = list
+        .iter()
+        .filter(|release| release["draft"] != true)
+        .filter(|release| release["tag_name"].is_string())
+        .max_by(|a, b| {
+            compare(
+                a["tag_name"].as_str().unwrap_or_default(),
+                b["tag_name"].as_str().unwrap_or_default(),
+            )
+        });
+    match newest {
+        Some(release) => release_from(release),
+        None => err("The release listing holds no release."),
+    }
+}
+
 fn parse_release(bytes: &[u8]) -> Result<Release, Error> {
     let json: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| Error(format!("The release listing is not JSON: {e}.")))?;
+    release_from(&json)
+}
+
+fn release_from(json: &serde_json::Value) -> Result<Release, Error> {
     let Some(tag) = json["tag_name"].as_str() else {
         return err("The release listing names no version.");
     };
