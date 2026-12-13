@@ -394,6 +394,7 @@ fn commands(registry: &Registry) -> Vec<String> {
                 profile: None,
                 afresh: false,
                 wrap_up_at: None,
+                agent: None,
             })
         };
         conversation_on_disk(harness, &home);
@@ -708,6 +709,7 @@ fn conversation(
             profile: None,
             afresh: false,
             wrap_up_at: None,
+            agent: None,
         })
         .unwrap();
     let names = resume || harness.takes_id();

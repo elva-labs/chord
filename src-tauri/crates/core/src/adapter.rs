@@ -729,6 +729,10 @@ pub struct StartCtx<'a> {
     /// session to be told to wrap up its turn and go on from its notes.
     /// None for a terminal session.
     pub wrap_up_at: Option<u64>,
+    /// The harness's own agent the session runs as, by the name the
+    /// harness takes, as [`crate::agents::Agents::runs`] gave it. None for
+    /// the harness's default agent.
+    pub agent: Option<&'a str>,
 }
 
 /// What is known of a terminal start once its tool server is, which a
@@ -4783,6 +4787,7 @@ mod tests {
                     profile: None,
                     afresh: false,
                     wrap_up_at: Some(180_000),
+                    agent: None,
                 })
                 .unwrap()
         };

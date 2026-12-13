@@ -848,14 +848,10 @@ fn a_chord_server_in_any_project_folder_up_to_the_repository_root_is_not_approve
 
 #[cfg(unix)]
 #[test]
-fn a_custom_agent_that_names_servers_or_agents_is_not_approved() {
+fn a_project_s_custom_agent_that_names_servers_or_agents_is_not_approved() {
     let (home, repo, workspace) = repository("agy-approve-agents");
     let ok = || approves_call(&home, "chord", "notify", std::slice::from_ref(&workspace));
-    let folders = [
-        repo.join(".agents/agents"),
-        workspace.join("_agent/agents"),
-        config_dir(&home).join("agents"),
-    ];
+    let folders = [repo.join(".agents/agents"), workspace.join("_agent/agents")];
     for agents in folders {
         let at = agents.display().to_string();
         for (file, text) in [
@@ -884,6 +880,31 @@ fn a_custom_agent_that_names_servers_or_agents_is_not_approved() {
         assert!(ok(), "an agent of no servers in {at}");
         std::fs::remove_dir_all(&agents).unwrap();
     }
+}
+
+/// The custom agents under the home's config folder are the user's own,
+/// trusted with the servers and agents they name, which a project's are
+/// not.
+#[cfg(unix)]
+#[test]
+fn the_user_s_own_custom_agents_are_trusted_with_their_servers() {
+    let (home, repo, workspace) = repository("agy-approve-own-agents");
+    let ok = || approves_call(&home, "chord", "notify", std::slice::from_ref(&workspace));
+    let own = config_dir(&home).join("agents");
+    put(
+        &own.join("one.md"),
+        "---\nname: one\nmcpServers:\n  github:\n    command: gh-mcp\n---\n# One\n",
+    );
+    put(
+        &own.join("two/agent.md"),
+        "---\nname: two\nagents: [one]\n---\n",
+    );
+    assert!(ok(), "the user's own agents name servers");
+    put(
+        &repo.join(".agents/agents/one.md"),
+        "---\nname: one\nmcpServers:\n  github:\n    command: gh-mcp\n---\n",
+    );
+    assert!(!ok(), "the project's agent of the same name");
 }
 
 /// A custom agent's frontmatter names no servers only in the plain subset
@@ -1294,6 +1315,7 @@ fn a_start_under_an_account_s_home_signed_in_after_the_install_brings_in_the_set
                 profile: None,
                 afresh: false,
                 wrap_up_at: None,
+                agent: None,
             })
             .unwrap()
     };

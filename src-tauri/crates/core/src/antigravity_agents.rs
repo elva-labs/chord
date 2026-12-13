@@ -14,6 +14,12 @@ use crate::antigravity_install::PROJECT_DIRS;
 /// under its folder. Of agents of the same name, ignoring case, the
 /// nearest stands for the others. That rule is Chord's: how the CLI itself
 /// settles such a clash is not known.
+///
+/// The agents under its own folder in the home are the user's, installed
+/// by them, and run as themselves with `--agent`, their servers and their
+/// own agents included. A project's agents come with its files, so none is
+/// run as itself: one is told to a session as Chord's own agents are, and
+/// the servers it names are never started for it.
 pub struct AntigravityAgents;
 
 pub static ANTIGRAVITY_AGENTS: AntigravityAgents = AntigravityAgents;
@@ -54,7 +60,7 @@ impl Agents for AntigravityAgents {
                     .iter()
                     .map(move |name| (folder.join(name).join("agents"), Some(root)))
             })
-            .chain([(dir.join("config").join("agents"), None)]);
+            .chain([(own_dir(dir), None)]);
         for (place, within) in places {
             for agent in antigravity_agents(&place, within) {
                 if !agents
@@ -69,8 +75,41 @@ impl Agents for AntigravityAgents {
         agents.sort_by_key(|agent| agent.name.to_lowercase());
         agents
     }
+
+    /// Only an agent of the user's own runs as itself, so a name that a
+    /// project's agent stands for, as the list reads them, is refused.
+    fn runs(&self, home: &Path, project: &Path, dir: &Path, name: &str) -> Result<String, String> {
+        let name = name.trim();
+        match self
+            .installed(home, project, dir)
+            .into_iter()
+            .find(|agent| agent.name.eq_ignore_ascii_case(name))
+        {
+            Some(agent) if agent.runs_as_itself => Ok(agent.name),
+            Some(agent) => Err(format!(
+                "{} is an agent of the project's, which Antigravity CLI does not run as itself from Chord",
+                agent.name
+            )),
+            None => Err(format!(
+                "Antigravity CLI has no agent of your own called {name}"
+            )),
+        }
+    }
 }
 
+/// Where Antigravity CLI keeps the user's own agents under its folder.
+fn own_dir(dir: &Path) -> PathBuf {
+    dir.join("config").join("agents")
+}
+
+/// Antigravity CLI's agents in a folder: each a Markdown file, `<name>.md`
+/// or `<name>/agent.md`, whose frontmatter may name it and says what it
+/// does, and whose body is how it works. One that names itself in no
+/// frontmatter goes by its file's or its folder's name. Of those of the
+/// same name, ignoring case, the first by path is read. A file that links
+/// out of `within`, where one is given, that cannot be read, or whose name
+/// is not a title that will do, is left out. A folder with no `within` is
+/// the user's own, whose agents run as themselves.
 fn antigravity_agents(dir: &Path, within: Option<&Path>) -> Vec<InstalledAgent> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -97,7 +136,7 @@ fn antigravity_agents(dir: &Path, within: Option<&Path>) -> Vec<InstalledAgent> 
         if within.is_some_and(|folder| !lies_within(&path, folder)) {
             continue;
         }
-        let Some(agent) = antigravity_agent(path, &named) else {
+        let Some(agent) = antigravity_agent(path, &named, within.is_none()) else {
             continue;
         };
         if agents
@@ -111,7 +150,7 @@ fn antigravity_agents(dir: &Path, within: Option<&Path>) -> Vec<InstalledAgent> 
     agents
 }
 
-fn antigravity_agent(path: PathBuf, named: &str) -> Option<InstalledAgent> {
+fn antigravity_agent(path: PathBuf, named: &str, own: bool) -> Option<InstalledAgent> {
     let file = read_small(&path)?;
     let (fields, body) = frontmatter(&file)?;
     let text_of = |key: &str| {
@@ -147,12 +186,15 @@ fn antigravity_agent(path: PathBuf, named: &str) -> Option<InstalledAgent> {
                     .collect(),
                 Field::List(list) => list.iter().map(|tool| tool.trim().to_string()).collect(),
             });
-    let reads_only = tools.is_some_and(|tools| {
-        !tools.is_empty()
-            && tools
-                .iter()
-                .all(|tool| ANTIGRAVITY_READING_TOOLS.contains(&tool.as_str()))
-    });
+    // One that runs as itself is held to its tools by the CLI, which says
+    // nothing of whether they read only, so Chord says nothing of it either.
+    let reads_only = !own
+        && tools.is_some_and(|tools| {
+            !tools.is_empty()
+                && tools
+                    .iter()
+                    .all(|tool| ANTIGRAVITY_READING_TOOLS.contains(&tool.as_str()))
+        });
     // A model is named as the CLI takes it, by a slug that may end with an
     // effort; Chord keeps the family and the effort apart, as the CLI's
     // list of models reads them.
@@ -174,6 +216,7 @@ fn antigravity_agent(path: PathBuf, named: &str) -> Option<InstalledAgent> {
         reads_only,
         text,
         path,
+        runs_as_itself: own,
     })
 }
 
@@ -291,7 +334,10 @@ mod tests {
         );
         assert_eq!(reviewer.text, "You review the project.");
         assert!(!reviewer.reads_only);
+        assert!(!reviewer.runs_as_itself, "a project's agent");
+        assert!(!agents[2].runs_as_itself, "a project's agent");
         let planner = &agents[0];
+        assert!(planner.runs_as_itself, "the user's own agent");
         assert_eq!(planner.text, "You plan.");
         assert!(!planner.reads_only, "a command may change files");
         assert!(planner
@@ -306,11 +352,46 @@ mod tests {
             .into_iter()
             .find(|agent| agent.name == "Reviewer")
             .unwrap();
-        assert!(home_reviewer.reads_only);
+        assert!(home_reviewer.runs_as_itself);
+        assert!(
+            !home_reviewer.reads_only,
+            "the CLI holds the user's own agent to its tools, and Chord makes no guess"
+        );
         assert_eq!(home_reviewer.model.as_deref(), Some("gemini-4-neon"));
         assert_eq!(home_reviewer.effort.as_deref(), Some("high"));
         assert!(ANTIGRAVITY_AGENTS
             .installed(&home, &home.join("none"), &home.join("none"))
             .is_empty());
+    }
+
+    #[test]
+    fn only_the_user_s_own_agents_run_as_themselves() {
+        let home = crate::scratch::Scratch::new("agents-antigravity-runs");
+        let gemini = home.join("made-up-gemini");
+        let project = home.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let own = gemini.join("config").join("agents");
+        write(
+            &own.join("reviewer.md"),
+            "---\nname: Reviewer\ndescription: Reviews.\n---\n",
+        );
+        write(
+            &own.join("tester.md"),
+            "---\nname: Tester\ndescription: Tests.\n---\n",
+        );
+        write(
+            &project.join(".agents").join("agents").join("tester.md"),
+            "---\nname: tester\ndescription: Tests here.\n---\n",
+        );
+        let runs = |name: &str| ANTIGRAVITY_AGENTS.runs(&home, &project, &gemini, name);
+        assert_eq!(
+            runs(" reviewer ").as_deref(),
+            Ok("Reviewer"),
+            "by the name the CLI reads, ignoring case"
+        );
+        let shadowed = runs("Tester").unwrap_err();
+        assert!(shadowed.contains("project's"), "{shadowed}");
+        let missing = runs("Planner").unwrap_err();
+        assert!(missing.contains("no agent of your own"), "{missing}");
     }
 }

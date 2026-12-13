@@ -158,6 +158,7 @@ fn extras_for(home: &Path, project: &Path, vars: &HashMap<String, String>) -> St
             profile: None,
             afresh: false,
             wrap_up_at: None,
+            agent: None,
         })
         .unwrap()
 }
@@ -315,6 +316,55 @@ fn a_model_goes_as_its_flag() {
         ["--mode=plan", "--model=gemini-4-neon-high"]
     );
     assert_eq!(launched(None), ["--mode=plan"]);
+}
+
+/// A session that runs as one of the user's own agents names it with
+/// `--agent`, on a start and on a resume; one that runs as the CLI's
+/// default agent names none.
+#[cfg(unix)]
+#[test]
+fn the_agent_a_session_runs_as_goes_as_its_flag_on_a_start_and_a_resume() {
+    let dir = stand_in("antigravity-agent");
+    let vars = vars_with_path(&dir);
+    let start_as = |agent: Option<&str>| {
+        Antigravity
+            .start(&StartCtx {
+                home: None,
+                project: &dir,
+                config_dir: None,
+                vars: &vars,
+                model: None,
+                cache_ttl: None,
+                compact_at: None,
+                profile: None,
+                afresh: false,
+                wrap_up_at: None,
+                agent,
+            })
+            .unwrap()
+    };
+    let named = start_as(Some("Reviewer"));
+    let as_reviewer = LaunchCtx {
+        mode: Some("plan"),
+        start: &named,
+        ..ctx(&dir, &vars)
+    };
+    let agents = |args: Vec<String>| -> Vec<String> {
+        args.into_iter()
+            .filter(|arg| arg.starts_with("--agent"))
+            .collect()
+    };
+    let started = run(Antigravity.launch(&as_reviewer, "s-1").unwrap(), &dir).0;
+    assert_eq!(agents(started), ["--agent=Reviewer"]);
+    let resumed = run(Antigravity.resume(&as_reviewer, "s-1").unwrap(), &dir).0;
+    assert_eq!(agents(resumed), ["--agent=Reviewer"]);
+    let unnamed = start_as(None);
+    let plain = LaunchCtx {
+        mode: Some("plan"),
+        start: &unnamed,
+        ..ctx(&dir, &vars)
+    };
+    assert!(agents(run(Antigravity.launch(&plain, "s-1").unwrap(), &dir).0).is_empty());
 }
 
 #[cfg(unix)]
@@ -534,6 +584,7 @@ fn an_account_s_directory_is_the_home_it_runs_under_and_the_session_is_named() {
             profile: None,
             afresh: false,
             wrap_up_at: None,
+            agent: None,
         })
         .unwrap();
     // The tool permission is the account's, under the home it runs under.

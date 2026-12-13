@@ -263,6 +263,10 @@ struct SpawnParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
     cols: u16,
     rows: u16,
     /// What the window says of the terminal, for a window that did not
@@ -317,6 +321,10 @@ struct IntegratedStartParams {
     /// plugin asked for.
     #[serde(default)]
     plugin_start: Option<String>,
+    /// The harness's own agent the session runs as, by name, for a harness
+    /// that runs its agents as themselves.
+    #[serde(default)]
+    harness_agent: Option<String>,
     /// The team a lead is started with, by name.
     #[serde(default)]
     team: Option<String>,
@@ -1156,6 +1164,7 @@ fn run(
                 p.starter.as_deref(),
                 p.made_worktree,
                 p.plugin_start.as_deref(),
+                p.harness_agent.as_deref(),
                 p.cols,
                 p.rows,
                 make_output,
@@ -1197,6 +1206,7 @@ fn run(
                 p.wrap_up_at,
                 p.account,
                 fork,
+                p.harness_agent.as_deref(),
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)

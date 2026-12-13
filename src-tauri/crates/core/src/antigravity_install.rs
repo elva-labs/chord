@@ -839,19 +839,19 @@ pub fn approves_call(home: &Path, server: &str, tool: &str, workspaces: &[PathBu
 /// workspace and each folder above it up to the repository's root, the
 /// first that holds `.git`, or the filesystem's root where none does. Each
 /// workspace is walked as given and as resolved. A project folder's
-/// servers file must name no server `chord` in any case, and neither it
-/// nor the home's config folder may hold a custom agent that names servers
-/// or other agents of its own, whose servers' names Chord cannot tell. A
-/// file or folder there that cannot be read to tell is taken to hold one.
+/// servers file must name no server `chord` in any case, and it may hold
+/// no custom agent that names servers or other agents of its own, whose
+/// servers' names Chord cannot tell. A file or folder there that cannot be
+/// read to tell is taken to hold one. The custom agents in the home's
+/// config folder are the user's own, installed by them, and are trusted
+/// with whatever servers they name.
 pub fn own_server(home: &Path, workspaces: &[PathBuf]) -> bool {
     let daemon = daemon_path(home).to_string_lossy().to_string();
     let env = HashMap::new();
     if !ANTIGRAVITY_INSTALLER.points_at(home, &env, home, None, &daemon) {
         return false;
     }
-    !workspaces.is_empty()
-        && !agents_may_name_servers(&config_dir(home).join("agents"))
-        && !names_own_server(workspaces)
+    !workspaces.is_empty() && !names_own_server(workspaces)
 }
 
 /// Whether the `PreToolUse` payload `input` is a call Chord approves for
