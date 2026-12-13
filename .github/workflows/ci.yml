@@ -2,14 +2,14 @@ name: CI
 
 # Every push and pull request runs the frontend and the real app on Linux,
 # the core on Linux and macOS (and on Windows, split over two runners,
-# outside pull requests), and builds the remote daemon against musl. The
-# real app's Windows job takes far longer, so it runs when the release
-# workflow calls this one before it builds, where a failure blocks the
-# release, or on request from the Actions tab. Pull requests merge through
-# the merge queue, which runs this on each group before it lands on main;
-# "CI passed" is the one check the queue requires. A pull request skips the
-# jobs its changed files cannot affect; the queue, main and the release run
-# all of them.
+# outside pull requests, which run only its lint there), and builds the
+# remote daemon against musl. The real app's Windows job takes far longer,
+# so it runs when the release workflow calls this one before it builds,
+# where a failure blocks the release, or on request from the Actions tab.
+# Pull requests merge through the merge queue, which runs this on each
+# group before it lands on main; "CI passed" is the one check the queue
+# requires. A pull request skips the jobs its changed files cannot affect;
+# the queue, main and the release run all of them.
 # A pull request that adds or changes tests also runs those tests many
 # times over under load; the queue does not.
 on:
@@ -284,6 +284,29 @@ jobs:
       - run: cargo nextest run --workspace --profile ci --partition hash:${{ matrix.part }}/2
         working-directory: src-tauri
 
+  # The lint alone on Windows for a pull request, so code or imports used
+  # only under cfg(unix) fail on the pull request and not in the merge
+  # queue. No tests run here. It reads the cache the queue's Windows job
+  # saves and never writes it.
+  lint-windows:
+    name: Lint (windows-latest)
+    runs-on: windows-latest
+    needs: gate
+    if: needs.gate.outputs.rust == 'true' && github.event_name == 'pull_request'
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: core
+          save-if: false
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: src-tauri
+
   # The Rust tests a pull request adds or changes, twenty times over while
   # the whole suite runs beside them as load, so a test that leans on timing
   # or on state another test shares fails on the pull request that brings it.
@@ -495,7 +518,7 @@ jobs:
     name: CI passed
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    needs: [gate, signing, frontend, words, browser, core, core-windows, stress-rust, stress-unit, daemon, driver, driver-windows]
+    needs: [gate, signing, frontend, words, browser, core, core-windows, lint-windows, stress-rust, stress-unit, daemon, driver, driver-windows]
     if: always()
     steps:
       - env:
