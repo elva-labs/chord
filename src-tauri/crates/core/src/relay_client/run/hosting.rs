@@ -12,10 +12,14 @@ use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::wire::{CloseReason, Id, Topic};
 use crate::relay_client::{Hosting as With, HOST_SLEEPING, RANGE};
 use crate::relay_host::host::{Host, Identity, Out};
-use crate::relay_host::link::Link;
+use crate::relay_host::link::{update_answer, Asked, Link};
 use crate::relay_host::Status;
 
 use super::{lock, unix_now, Event, Running};
+
+/// The answer to a hello asking a desktop to update.
+pub(crate) const DESKTOP_UPDATES: &str =
+    "Chord on that machine is the desktop app, which updates itself; update it there";
 
 /// What the desktop hosts with while it lets itself be opened.
 pub(super) struct Hosting {
@@ -242,10 +246,16 @@ impl Running {
                     attached = true;
                 }
                 Out::Lines { session, lines } => {
-                    // A desktop restarts for nobody: a hello asking for it
-                    // is served as any other.
+                    // A desktop restarts for nobody, so a hello asking for
+                    // it is served as any other, and its app updates
+                    // itself, so a hello asking for that is refused.
                     if let Some(hosting) = &mut self.hosting {
-                        hosting.link.lines(session, lines);
+                        if let Some(Asked::Update(id)) = hosting.link.lines(session, lines) {
+                            hosting.link.answer(session)(update_answer(
+                                &id,
+                                Err(DESKTOP_UPDATES.to_string()),
+                            ));
+                        }
                     }
                 }
                 Out::Detach { session } => {

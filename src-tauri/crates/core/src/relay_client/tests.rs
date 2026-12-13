@@ -790,6 +790,36 @@ mod through_the_broker {
     }
 
     #[test]
+    fn a_desktop_asked_to_update_says_its_app_updates_itself_and_keeps_hosting() {
+        use std::io::{BufRead, BufReader, Write};
+        let world = desktops();
+        world.host();
+        let crate::client::Carried {
+            reader,
+            mut writer,
+            end,
+            ..
+        } = world.opening.open(world.here.id).unwrap();
+        writeln!(
+            writer,
+            "{}",
+            json!({ "id": 7, "method": "hello", "params": { "update": true } })
+        )
+        .unwrap();
+        writer.flush().unwrap();
+        let mut answer = String::new();
+        BufReader::new(reader).read_line(&mut answer).unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["id"], 7, "{answer}");
+        assert_eq!(answer["error"], super::run::DESKTOP_UPDATES, "{answer}");
+        end();
+
+        // The desktop still hosts and answers a hello as before.
+        let (connection, _events) = world.open();
+        connection.close();
+    }
+
+    #[test]
     fn disconnect_closes_a_devices_sessions_and_it_may_open_again() {
         let world = desktops();
         world.host();

@@ -9,11 +9,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::removals::RemovalLog;
@@ -26,7 +27,7 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
-use super::link::{Asked, Link};
+use super::link::{update_answer as answer_line, Asked, Link};
 use super::{
     carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
 };
@@ -158,6 +159,9 @@ struct Running {
     /// this host read did not, by the device that said each. While any is
     /// left the host accepts no session.
     wanted: HashMap<Id, RemovalHead>,
+    /// An update asked for runs, or has put a build in place that the
+    /// daemon is about to end for.
+    updating: Arc<AtomicBool>,
 }
 
 impl Running {
@@ -173,6 +177,7 @@ impl Running {
             events,
             receiver,
             host: None,
+            updating: Arc::default(),
             up: None,
             link,
             seq: 0,
@@ -649,7 +654,7 @@ impl Running {
     /// the version put there, or `current` where it already ran the latest,
     /// and once the answer has had time to go, ends the daemon so that its
     /// service starts the new build. The update runs on a thread of its
-    /// own, as it downloads the build.
+    /// own, as it downloads the build, and one at a time.
     fn update(&self, session: Id, id: Value) {
         let answer = self.link.answer(session);
         let (Some(update), Some(restart)) = (&self.runner.update, &self.runner.restart) else {
@@ -659,7 +664,15 @@ impl Running {
             ));
             return;
         };
+        if self.updating.swap(true, Ordering::SeqCst) {
+            answer(answer_line(
+                &id,
+                Err("Chord on this machine is updating already".into()),
+            ));
+            return;
+        }
         let (update, restart) = (Arc::clone(update), Arc::clone(restart));
+        let updating = Arc::clone(&self.updating);
         thread::spawn(move || {
             let outcome = update();
             let updated = matches!(outcome, Ok(Some(_)));
@@ -667,6 +680,8 @@ impl Running {
             if updated {
                 thread::sleep(ANSWERED);
                 restart();
+            } else {
+                updating.store(false, Ordering::SeqCst);
             }
         });
     }
@@ -746,15 +761,4 @@ fn random() -> u32 {
     let mut bytes = [0u8; 4];
     let _ = getrandom::fill(&mut bytes);
     u32::from_le_bytes(bytes)
-}
-
-/// The answer to a hello that asked for an update: the version put on the
-/// disk as `updated`, the one already there as `current`, or why not.
-fn answer_line(id: &Value, outcome: Result<Option<String>, String>) -> String {
-    let answer = match outcome {
-        Ok(Some(version)) => json!({ "id": id, "result": { "updated": version } }),
-        Ok(None) => json!({ "id": id, "result": { "current": env!("CARGO_PKG_VERSION") } }),
-        Err(error) => json!({ "id": id, "error": error }),
-    };
-    answer.to_string()
 }

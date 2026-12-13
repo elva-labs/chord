@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::account_crypto::wire::Id;
 use crate::hub::Closer;
@@ -132,6 +132,17 @@ fn asks(line: &str) -> Option<Asked> {
     } else {
         None
     }
+}
+
+/// The answer to a hello that asked for an update: the version put on the
+/// disk as `updated`, the one already there as `current`, or why not.
+pub(crate) fn update_answer(id: &Value, outcome: Result<Option<String>, String>) -> String {
+    let answer = match outcome {
+        Ok(Some(version)) => json!({ "id": id, "result": { "updated": version } }),
+        Ok(None) => json!({ "id": id, "result": { "current": env!("CARGO_PKG_VERSION") } }),
+        Err(error) => json!({ "id": id, "error": error }),
+    };
+    answer.to_string()
 }
 
 #[cfg(test)]

@@ -363,6 +363,44 @@ fn a_hello_asking_for_an_update_is_answered_by_the_host_which_then_restarts() {
 }
 
 #[test]
+fn a_second_update_asked_while_one_runs_is_refused_and_the_first_goes_on() {
+    let (restarted, restarts) = mpsc::channel();
+    let restart: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = restarted.send(());
+    });
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let update: super::UpdateHere = Arc::new(move || {
+        let _ = released.lock().unwrap().recv_timeout(PATIENCE);
+        Ok(Some("9.9.9".to_string()))
+    });
+    let (hosting, handle) = hosting_with(false, Some(restart), Some(update));
+    let mut first = hosting.opened(id(0x5e));
+    let mut second = hosting.opened(id(0x5f));
+
+    let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } }).to_string();
+    for frame in first.send(&outgoing(&hello), Instant::now()).unwrap() {
+        hosting
+            .connection
+            .publish(Some(hosting.host.id), frame)
+            .unwrap();
+    }
+    let refused = hosting.hello_with(&mut second, json!({ "update": true }));
+    assert_eq!(
+        refused["error"], "Chord on this machine is updating already",
+        "{refused}"
+    );
+
+    release.send(()).unwrap();
+    restarts
+        .recv_timeout(PATIENCE)
+        .expect("a restart once the first update is in place");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
 fn a_host_that_is_not_updated_from_here_says_so_and_keeps_running() {
     let (hosting, handle) = hosting(false);
     let mut session = hosting.opened(id(0x5e));

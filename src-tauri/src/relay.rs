@@ -307,22 +307,29 @@ impl Relay {
             said,
         } = client.open(device)?;
         let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } });
-        let sent = writeln!(writer, "{hello}").and_then(|()| writer.flush());
-        let (answer, heard) = std::sync::mpsc::channel();
-        if sent.is_ok() {
-            std::thread::spawn(move || {
-                for line in BufReader::new(reader).lines() {
-                    let Ok(line) = line else { return };
-                    let Ok(line) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    if line["id"] == 1 {
-                        let _ = answer.send(line);
-                        return;
-                    }
-                }
+        if writeln!(writer, "{hello}")
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            end();
+            return Err(match said() {
+                why if why.is_empty() => "the machine could not be reached".to_string(),
+                why => why,
             });
         }
+        let (answer, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { return };
+                let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if line["id"] == 1 {
+                    let _ = answer.send(line);
+                    return;
+                }
+            }
+        });
         let heard = heard.recv_timeout(UPDATE_WAIT);
         end();
         let answer = heard.map_err(|_| match said() {
@@ -332,7 +339,8 @@ impl Relay {
         if let Some(error) = answer["error"].as_str() {
             return Err(error.to_string());
         }
-        // A desktop's hub answers the hello as any other: its Chord updates
+        // A desktop of this build refuses the update with why; one of a
+        // build before answers it as any hello, and its Chord updates
         // itself.
         let result = &answer["result"];
         if result.get("updated").is_none() && result.get("current").is_none() {
