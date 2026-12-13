@@ -56,10 +56,12 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGDirectDisplay", "CGDisplayConfiguration"] }
 
 # The embedded browser's tabs are laid over the window's own webview in a
-# GTK layer of the app's own, and read their history from WebKitGTK.
+# GTK layer of the app's own, and read their history from WebKitGTK. The
+# system going to sleep is heard from logind over D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 webkit2gtk = "2.0"
+zbus = "6"
 
 # Where polkit cannot ask, the login password is checked through the
 # system's libpam, opened at runtime, before the account key shows. The
@@ -74,7 +76,8 @@ libc = "0.2"
 tauri-plugin-single-instance = "2"
 
 # Windows Hello asks who is at the machine before the account key shows,
-# and the thread's execution state keeps the machine awake while another
-# is attached.
+# the thread's execution state keeps the machine awake while another is
+# attached, and the system going to sleep is heard through a power
+# notification.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_Power", "Win32_System_WinRT"] }
+windows = { version = "0.101", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_Power", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }
