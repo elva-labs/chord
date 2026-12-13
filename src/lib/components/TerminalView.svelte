@@ -276,8 +276,10 @@
     terminal.onData((data) => {
       // A write that fails is a process that has gone; the exit event is what
       // reports that, not every keystroke after it.
-      // Its machine out of reach takes no typing until it is back.
-      if (ptyId !== null && off === null) {
+      // Its machine out of reach takes no typing until it is back. One not
+      // in front takes none either: a hidden terminal can keep the focus
+      // until the browser next draws.
+      if (ptyId !== null && off === null && active) {
         if (elsewhereSize !== null) fitHere();
         typed(ptyId, data);
         keptRead(ptyId);
