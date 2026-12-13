@@ -642,6 +642,9 @@ mod through_the_broker {
         }
     }
 
+    /// The events a connection heard, in order.
+    type Heard = Arc<Mutex<Vec<(String, Value)>>>;
+
     impl Desktops {
         fn host(&self) {
             self.hosting.host(Some(Hosting {
@@ -658,8 +661,8 @@ mod through_the_broker {
 
         /// Opens the hosting desktop from the other, with a hello, and
         /// hands back the connection and the events it hears.
-        fn open(&self) -> (Arc<Connection>, Arc<Mutex<Vec<(String, Value)>>>) {
-            let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+        fn open(&self) -> (Arc<Connection>, Heard) {
+            let events: Heard = Arc::default();
             let connection = Connection::unopened(Box::new({
                 let events = Arc::clone(&events);
                 move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
