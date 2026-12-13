@@ -19,11 +19,16 @@ env:
 
 jobs:
   # The checks first, with the Windows and macOS jobs that a push does not
-  # run: nothing is built from a tree that fails anywhere it ships to.
+  # run: nothing is built from a tree that fails anywhere it ships to. A
+  # called workflow's jobs get no more than this job grants, and its gate
+  # asks to read pull requests.
   checks:
     name: Checks
     uses: ./.github/workflows/ci.yml
     secrets: inherit
+    permissions:
+      contents: read
+      pull-requests: read
     with:
       other: true
 
