@@ -24,14 +24,17 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard as Got};
 use crate::relay::pace::Pacer;
 use crate::relay::records::Outgoing;
-use crate::relay::session::{handshake_frame, End, Opening, Session};
+use crate::relay::session::{handshake_frame, refusal_frame, End, Opening, Session};
 use crate::relay_host::bridge::{incoming_line, Lines, Writer};
 use crate::relay_host::{
     carried, load_removals, read_peers, save_removals, HostAccount, Identity, KeptRemovals, Peers,
     Unready,
 };
 
-use super::{lock, Heard, Shared, Standing, RANGE};
+use super::{lock, Heard, Hosting, Shared, Standing, RANGE};
+
+#[path = "run/hosting.rs"]
+mod hosting;
 
 /// How long the client waits before it reads the account again when the
 /// relay is off for it, unless asked to look sooner.
@@ -64,6 +67,19 @@ pub enum Event {
     /// The machine woke: the connection may have died while it slept.
     Woke,
     Stop,
+    /// Stop, saying so once every machine attached was told.
+    Quit(mpsc::Sender<()>),
+    /// Let the account's other machines open this desktop, or stop.
+    Host(Option<Hosting>),
+    /// A line the hub wrote to a hosted session's client.
+    HostLine(Id, String),
+    /// A hosted session's client left the hub.
+    HostGone(Id),
+    /// Close the sessions a device has open here.
+    Disconnect(Id),
+    /// The system is going to sleep: tell the machines attached, and say
+    /// so once it went.
+    Sleeping(mpsc::Sender<()>),
 }
 
 fn line_event(session: Id, line: String) -> Event {
@@ -104,6 +120,8 @@ pub(super) fn start(
                 sessions: HashMap::new(),
                 pacer: Pacer::default(),
                 outbox: VecDeque::new(),
+                hosting: None,
+                quitting: None,
             }
             .run()
         })
@@ -171,6 +189,10 @@ struct Running {
     sessions: HashMap<Id, Held>,
     pacer: Pacer,
     outbox: VecDeque<(Id, Vec<u8>)>,
+    /// What this desktop hosts with while it lets itself be opened.
+    hosting: Option<hosting::Hosting>,
+    /// Who asked the client to quit, told once it has.
+    quitting: Option<mpsc::Sender<()>>,
 }
 
 impl Running {
@@ -183,6 +205,7 @@ impl Running {
                     match self.serve() {
                         Ended::Stop => {
                             self.quit();
+                            self.quitted();
                             return;
                         }
                         Ended::Dropped(ending) => {
@@ -212,6 +235,7 @@ impl Running {
             };
             if self.idle(wait) {
                 self.quit();
+                self.quitted();
                 return;
             }
         }
@@ -313,7 +337,8 @@ impl Running {
         let number = up.number;
         self.up = Some(up);
         self.me = Some(me);
-        self.ask(number);
+        self.sync_host();
+        self.say_here(number);
         self.stand(Standing::Connected);
         Ok(())
     }
@@ -412,7 +437,10 @@ impl Running {
                         continue;
                     }
                     match heard {
-                        Got::Frame { topic, frame } => self.heard(&topic, &frame, now),
+                        Got::Frame { topic, frame } => {
+                            self.host_heard(&topic, &frame, now);
+                            self.heard(&topic, &frame, now);
+                        }
                         Got::Ended(ending) => {
                             self.up = None;
                             return Ended::Dropped(ending);
@@ -420,11 +448,23 @@ impl Running {
                     }
                 }
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ended::Stop,
+                Ok(Event::Quit(done)) => {
+                    self.quitting = Some(done);
+                    return Ended::Stop;
+                }
                 Ok(Event::Look) => {
                     self.reread(None);
                     if let Some(number) = self.up.as_ref().map(|up| up.number) {
-                        self.ask(number);
+                        self.say_here(number);
                     }
+                }
+                Ok(Event::Host(hosting)) => self.set_hosting(hosting),
+                Ok(Event::HostLine(session, line)) => self.host_line(session, &line, now),
+                Ok(Event::HostGone(session)) => self.host_gone(session, now),
+                Ok(Event::Disconnect(device)) => self.host_disconnect(&device, now),
+                Ok(Event::Sleeping(done)) => {
+                    self.host_sleeping(now);
+                    let _ = done.send(());
                 }
                 Ok(Event::Woke) => {
                     // A connection made now takes the client id over from
@@ -446,6 +486,7 @@ impl Running {
                         self.reread(None);
                     }
                     self.poll(now);
+                    self.host_poll(now);
                 }
             }
             self.flush(Instant::now());
@@ -477,6 +518,9 @@ impl Running {
         {
             deadline = deadline.min(paced);
         }
+        if let Some(due) = self.host_deadline(now) {
+            deadline = deadline.min(due);
+        }
         deadline
     }
 
@@ -491,9 +535,22 @@ impl Running {
             }
             match self.receiver.recv_timeout(left) {
                 Ok(Event::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                Ok(Event::Quit(done)) => {
+                    self.quitting = Some(done);
+                    return true;
+                }
                 Ok(Event::Look | Event::Woke) => return false,
                 Ok(Event::Open(_, reply)) => {
                     let _ = reply.send(Err(unreachable_why(&lock(&self.shared).standing)));
+                }
+                Ok(Event::Host(hosting)) => self.set_hosting(hosting),
+                Ok(Event::HostLine(session, line)) => {
+                    self.host_line(session, &line, Instant::now())
+                }
+                Ok(Event::HostGone(session)) => self.host_gone(session, Instant::now()),
+                Ok(Event::Disconnect(device)) => self.host_disconnect(&device, Instant::now()),
+                Ok(Event::Sleeping(done)) => {
+                    let _ = done.send(());
                 }
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => return false,
@@ -530,6 +587,14 @@ impl Running {
                 }
             }
             FrameKind::Accept => self.accepted(from, header.session, body, now),
+            // A desktop that does not let itself be opened says so at once
+            // to a device of the account, rather than leaving it to wait.
+            FrameKind::Open if self.hosting.is_none() && self.peers.allowed(&from).is_ok() => {
+                if let Some(up) = &self.up {
+                    let refusal = refusal_frame(header.session, CloseReason::NotAllowed);
+                    let _ = up.connection.publish(Some(from), refusal);
+                }
+            }
             FrameKind::Close if header.counter == 0 => {
                 if let Some(pending) = self.opening.remove(&header.session) {
                     if pending.peer == from {
@@ -843,8 +908,10 @@ impl Running {
                     (self.changed)();
                 }
                 self.end_unallowed();
+                self.sync_host();
             }
             Err(Unready::SignedOut) => {
+                self.host_close_all(CloseReason::Removed, Instant::now());
                 let ids: Vec<Id> = self.sessions.keys().copied().collect();
                 for id in ids {
                     self.end(
@@ -860,6 +927,7 @@ impl Running {
                     // A head another device holds is not checked yet.
                     self.withheld = true;
                     self.end_unallowed();
+                    self.host_withhold(Instant::now());
                 }
             }
         }
@@ -954,13 +1022,14 @@ impl Running {
             Ok(up) => {
                 let number = up.number;
                 self.up = Some(up);
-                self.ask(number);
+                self.say_here(number);
             }
             Err(_) => retry(&mut self.up),
         }
     }
 
     fn quit(&mut self) {
+        self.host_quit(Instant::now());
         let ids: Vec<Id> = self.sessions.keys().copied().collect();
         for id in ids {
             self.end(
@@ -977,6 +1046,15 @@ impl Running {
         }
         if let Some(up) = self.up.take() {
             up.connection.disconnect();
+        }
+    }
+}
+
+impl Running {
+    /// Says the client has stopped to whoever asked it to quit.
+    fn quitted(&mut self) {
+        if let Some(done) = self.quitting.take() {
+            let _ = done.send(());
         }
     }
 }

@@ -12,6 +12,21 @@ pub trait Sink: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: serde_json::Value);
 }
 
+/// Events to two sinks, each hearing all of them: on a desktop that lets
+/// other machines open it, the window and the hub those machines hear the
+/// core from.
+pub struct Both {
+    pub first: Arc<dyn Sink>,
+    pub second: Arc<dyn Sink>,
+}
+
+impl Sink for Both {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        self.first.emit(event, payload.clone());
+        self.second.emit(event, payload);
+    }
+}
+
 /// A pty's output as it arrives, raw: a read can land in the middle of a
 /// UTF-8 sequence and the terminal's decoder is the one that handles that.
 /// Returns false once nobody is listening any more, which ends the reader.
@@ -91,6 +106,22 @@ pub mod testing {
                 .lock()
                 .expect("recorder lock")
                 .push((event.to_string(), payload));
+        }
+    }
+
+    #[test]
+    fn both_sinks_hear_every_event() {
+        let (window, hub) = (Arc::new(Recorder::default()), Arc::new(Recorder::default()));
+        let both = Both {
+            first: window.clone(),
+            second: hub.clone(),
+        };
+        both.emit("session_ended", serde_json::json!({ "id": "p-1" }));
+        for heard in [&window, &hub] {
+            let events = heard.events.lock().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].0, "session_ended");
+            assert_eq!(events[0].1["id"], "p-1");
         }
     }
 }

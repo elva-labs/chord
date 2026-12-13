@@ -557,4 +557,259 @@ mod through_the_broker {
         assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
         connection.close();
     }
+
+    /// A desktop that may host, and another desktop opening it, both
+    /// through the broker.
+    struct Desktops {
+        _broker: Broker,
+        _scratch: Scratch,
+        here: Machine,
+        there: Machine,
+        /// The hosting desktop's client of the relay.
+        hosting: RelayClient,
+        /// The other desktop's.
+        opening: RelayClient,
+        /// The hosting desktop's core, whose sink feeds its window and hub.
+        sink: Arc<crate::events::Both>,
+        /// What the hosting desktop's window hears from its core and hub.
+        window: Arc<crate::events::testing::Recorder>,
+        served: Arc<Served>,
+    }
+
+    impl Drop for Desktops {
+        fn drop(&mut self) {
+            self.hosting.stop();
+            self.opening.stop();
+        }
+    }
+
+    const HERE_MACHINE: &str = "machine-of-the-desktop";
+
+    fn desktops() -> Desktops {
+        let ask = ask(1);
+        let here = machine(0x41, &ask);
+        let there = machine(0xd2, &ask);
+        let broker = Broker::start(false);
+        broker.allow(account(), here.id, "here-token");
+        broker.allow(account(), there.id, "there-token");
+        let devices = listed(&[&here, &there]);
+        let scratch = Scratch::new("relay-desktops");
+
+        crate::scratch::isolate();
+        let hub = Hub::new(Limits::default());
+        let window = Arc::new(crate::events::testing::Recorder::default());
+        let sink = Arc::new(crate::events::Both {
+            first: window.clone(),
+            second: hub.clone(),
+        });
+        let core = Arc::new(Core::new(sink.clone()));
+        hub.know_core(&core);
+        hub.conduct_here(
+            crate::caller::By {
+                client: "desk-here".into(),
+                label: "here".into(),
+            },
+            window.clone(),
+        );
+        let served = Served::desktop(core, hub);
+        let start = |of: &Machine, token: &str, folder: &str| {
+            RelayClient::start(
+                Arc::new(fake(
+                    of,
+                    token,
+                    broker.port,
+                    RelayState::On,
+                    devices.clone(),
+                )),
+                vec![Carrier::PlainTcp],
+                map_path(&scratch.path().join(folder)),
+                super::removals_path(&scratch.path().join(folder)),
+                Arc::new(|| {}),
+            )
+        };
+        let hosting = start(&here, "here-token", "here");
+        let opening = start(&there, "there-token", "there");
+        Desktops {
+            _broker: broker,
+            _scratch: scratch,
+            here,
+            there,
+            hosting,
+            opening,
+            sink,
+            window,
+            served,
+        }
+    }
+
+    impl Desktops {
+        fn host(&self) {
+            self.hosting.host(Some(Hosting {
+                served: Arc::clone(&self.served),
+                machine: HERE_MACHINE.into(),
+            }));
+            until("the other desktop hears this one may be opened", || {
+                self.opening
+                    .heard()
+                    .get(&self.here.id)
+                    .is_some_and(|h| h.openable && h.online)
+            });
+        }
+
+        /// Opens the hosting desktop from the other, with a hello, and
+        /// hands back the connection and the events it hears.
+        fn open(&self) -> (Arc<Connection>, Arc<Mutex<Vec<(String, Value)>>>) {
+            let events: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+            let connection = Connection::unopened(Box::new({
+                let events = Arc::clone(&events);
+                move |event, payload| events.lock().unwrap().push((event.to_string(), payload))
+            }));
+            connection.reopen_carried(self.opening.open(self.here.id).unwrap());
+            let answer = connection
+                .hello(
+                    json!({ "client": "desk-there", "label": "there", "protocol": [RANGE.oldest, RANGE.newest], "daemon": true, "conducts": true }),
+                    PATIENCE,
+                )
+                .unwrap();
+            assert_eq!(answer["machine"], HERE_MACHINE);
+            assert_eq!(answer["account"], json!(account()));
+            (connection, events)
+        }
+    }
+
+    fn closed_why(events: &Mutex<Vec<(String, Value)>>) -> String {
+        until("the connection to close", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(event, _)| event == crate::client::CLOSED)
+        });
+        let events = events.lock().unwrap();
+        let (_, why) = events
+            .iter()
+            .find(|(event, _)| event == crate::client::CLOSED)
+            .unwrap();
+        why.as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_desktop_that_hosts_serves_its_own_core_to_another_and_conducts_itself() {
+        let world = desktops();
+        world.host();
+        let (connection, events) = world.open();
+        until("the hosting desktop lists the other as attached", || {
+            world.hosting.attached()
+                == [Attached {
+                    device: world.there.id.to_string(),
+                    sessions: 1,
+                }]
+        });
+
+        // A request goes through the dispatcher on the hosting core.
+        let ping: Value = connection.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+        // A desktop answers nothing of a daemon's own.
+        assert!(connection.call("daemon_stop", Value::Null).is_err());
+
+        // An event of the core reaches the window and the other machine;
+        // a conducted call is the window's, never the other machine's.
+        use crate::events::Sink;
+        world.sink.emit(
+            crate::show::CONDUCT_REQUEST,
+            json!({ "id": "c-1", "tool": "show", "arguments": {}, "cwd": "/srv", "session": "s" }),
+        );
+        until("the other desktop hears the call", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(event, _)| event == crate::show::CONDUCT_REQUEST)
+        });
+        let heard = events.lock().unwrap();
+        let (_, call) = heard
+            .iter()
+            .find(|(event, _)| event == crate::show::CONDUCT_REQUEST)
+            .unwrap();
+        assert_eq!(call["conductor"], "desk-here");
+        let window = world.window.events.lock().unwrap();
+        let (_, mine) = window
+            .iter()
+            .find(|(event, _)| event == crate::show::CONDUCT_REQUEST)
+            .unwrap();
+        assert_eq!(mine["id"], "c-1");
+        assert!(mine.get("conductor").is_none());
+        drop((heard, window));
+        connection.close();
+        until("nobody is attached", || world.hosting.attached().is_empty());
+    }
+
+    #[test]
+    fn a_desktop_that_does_not_host_refuses_every_device_and_turning_it_off_closes_them() {
+        let world = desktops();
+        until("both are connected", || {
+            world.opening.standing() == Standing::Connected
+                && world.hosting.standing() == Standing::Connected
+        });
+        let refused = match world.opening.open(world.here.id) {
+            Ok(_) => panic!("opened a desktop that does not host"),
+            Err(error) => error,
+        };
+        assert!(
+            refused.contains("does not let this one open it"),
+            "{refused}"
+        );
+
+        world.host();
+        let (_connection, events) = world.open();
+        world.hosting.host(None);
+        let why = closed_why(&events);
+        assert!(why.contains("no longer lets this one open it"), "{why}");
+        until("nobody is attached", || world.hosting.attached().is_empty());
+        until("the other desktop hears it may no longer be opened", || {
+            world
+                .opening
+                .heard()
+                .get(&world.here.id)
+                .is_some_and(|h| !h.openable)
+        });
+    }
+
+    #[test]
+    fn disconnect_closes_a_devices_sessions_and_it_may_open_again() {
+        let world = desktops();
+        world.host();
+        let (_connection, events) = world.open();
+        until("the other is attached", || {
+            !world.hosting.attached().is_empty()
+        });
+        world.hosting.disconnect(world.there.id);
+        let why = closed_why(&events);
+        assert!(why.contains("closed the session"), "{why}");
+        until("nobody is attached", || world.hosting.attached().is_empty());
+        let (again, _) = world.open();
+        let ping: Value = again.call("ping", Value::Null).unwrap();
+        assert_eq!(ping["version"], env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn a_desktop_going_to_sleep_or_quitting_tells_the_machine_attached() {
+        let world = desktops();
+        world.host();
+        let (_connection, events) = world.open();
+        until("the other is attached", || {
+            !world.hosting.attached().is_empty()
+        });
+        world.hosting.going_to_sleep(PATIENCE);
+        until("the other hears this one goes to sleep", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(event, _)| event == HOST_SLEEPING)
+        });
+        world.hosting.quit(PATIENCE);
+        let why = closed_why(&events);
+        assert!(why.contains("the machine's Chord quit"), "{why}");
+    }
 }

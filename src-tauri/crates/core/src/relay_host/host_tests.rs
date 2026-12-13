@@ -492,3 +492,43 @@ fn a_check_question_that_does_not_read_gets_no_answer() {
         Some(r#"{"check":1,"records":[]}"#)
     );
 }
+
+#[test]
+fn disconnecting_a_device_closes_its_sessions_and_it_may_open_again() {
+    let mut world = world();
+    let first = id(0x5e);
+    let mut client = opened(&mut world, first);
+    let now = world.t0 + Duration::from_secs(1);
+    let out = world
+        .host
+        .close_device(&world.client.id, CloseReason::Done, now);
+    assert!(out.contains(&Out::Detach { session: first }));
+    let (to, header, body) = &published(&out)[0];
+    assert_eq!(*to, Some(world.client.id));
+    assert_eq!(
+        client.receive(header, body, now).end,
+        Some(crate::relay::session::End::Closed(CloseReason::Done))
+    );
+    assert!(world.host.attached().is_empty());
+    opened(&mut world, id(0x5f));
+    assert_eq!(world.host.attached(), vec![(world.client.id, 1)]);
+}
+
+#[test]
+fn news_of_the_machine_goes_to_every_session_at_once() {
+    let mut world = world();
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let now = world.t0 + Duration::from_millis(10);
+    // A host sends nothing before it hears from the client.
+    let hello = r#"{"id":1,"method":"hello","params":{}}"#;
+    let frames = client.send(&outgoing(hello), now).unwrap();
+    let topic = to_host(&world.client, &world.host_machine);
+    world.host.heard(&topic, &frames[0], now, UNIX);
+    let line = r#"{"event":"host_sleeping","payload":{}}"#;
+    let out = world.host.announce(line, now);
+    assert_eq!(
+        deliver(&mut client, &out, now),
+        vec![Incoming::Line(line.to_string())]
+    );
+}

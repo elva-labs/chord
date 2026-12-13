@@ -19,6 +19,7 @@
 mod account;
 pub(crate) mod bridge;
 pub mod host;
+pub(crate) mod link;
 #[cfg(unix)]
 mod run;
 
