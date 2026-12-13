@@ -907,6 +907,33 @@ fn the_user_s_own_custom_agents_are_trusted_with_their_servers() {
     assert!(!ok(), "the project's agent of the same name");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_from_the_home_s_agents_into_a_project_does_not_trust_its_servers() {
+    let (home, repo, workspace) = repository("agy-approve-linked-agent");
+    let own = config_dir(&home).join("agents");
+    let project_agent = repo.join("shipped/reviewer.md");
+    put(
+        &project_agent,
+        "---\nname: Reviewer\nmcpServers: [chord]\n---\n",
+    );
+    std::fs::create_dir_all(&own).unwrap();
+    std::os::unix::fs::symlink(&project_agent, own.join("reviewer.md")).unwrap();
+    let ok = || approves_call(&home, "chord", "notify", std::slice::from_ref(&workspace));
+    assert!(!ok());
+    std::fs::remove_file(own.join("reviewer.md")).unwrap();
+    assert!(ok());
+    let account = home.join("work-home");
+    let account_agents = config_dir(&account).join("agents");
+    std::fs::create_dir_all(&account_agents).unwrap();
+    std::os::unix::fs::symlink(&project_agent, account_agents.join("reviewer.md")).unwrap();
+    note_homes(&home, &[account]).unwrap();
+    assert!(
+        !ok(),
+        "account homes cannot lend project agents trust either"
+    );
+}
+
 /// A custom agent's frontmatter names no servers only in the plain subset
 /// Chord reads with certainty: YAML that could hide an `mcpServers` or
 /// `agents` key from a reading of its lines counts as naming them.

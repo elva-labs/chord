@@ -572,8 +572,15 @@ agent read from a project's folders came with the project's files and is
 never run as itself, so the servers it names are never started for it: a
 session that works as one is told it as Chord's own agents are. A start
 that asks for an agent the project now has one of the same name for is
-refused. On another harness, an agent that runs as itself is told as any
-other.
+refused. That check includes file names and declared names, entries beyond
+what the list shows, and the resolved workspace's ancestors. Project
+entries that cannot be read with certainty also refuse the start. A name
+that is a path or begins with an option is never passed to `--agent`.
+Links from the home's agents to files outside their directory, or links
+for the configuration or agents directory itself, are not trusted to run
+as themselves or to supply servers for calls Chord approves automatically.
+Each account uses its own Antigravity home. On another harness, an agent
+that runs as itself is told as any other.
 Opening one shows its description, how it works, what it runs on and
 the file it came from; for one that runs as itself, the model its file
 names and that it runs as itself, in place of what it runs on. Chord never writes them: they are changed where

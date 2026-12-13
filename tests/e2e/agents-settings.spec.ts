@@ -178,6 +178,18 @@ test("says an Antigravity CLI agent of the user's own runs as itself, and one of
       {
         source: "antigravity",
         harness: "antigravity",
+        name: "linked",
+        description: "A linked project agent.",
+        model: null,
+        effort: null,
+        readsOnly: false,
+        text: "Project instructions.",
+        path: "/home/user/.gemini/config/agents/linked.md",
+        runsAsItself: false,
+      },
+      {
+        source: "antigravity",
+        harness: "antigravity",
         name: "scout",
         description: "Looks around.",
         model: null,
@@ -209,4 +221,9 @@ test("says an Antigravity CLI agent of the user's own runs as itself, and one of
   await group.locator("[data-agent='antigravity:scout']").click();
   await expect(page.getByTestId("agent-runs-as-itself")).toHaveCount(0);
   await expect(page.getByTestId("agent-facts")).toContainText("Reads only");
+
+  await page.getByTestId("agent-back").click();
+  await group.locator("[data-agent='antigravity:linked']").click();
+  await expect(page.getByTestId("agent-runs-as-itself")).toHaveCount(0);
+  await expect(page.getByTestId("agent-text")).toHaveText("Project instructions.");
 });

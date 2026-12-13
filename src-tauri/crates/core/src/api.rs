@@ -6700,18 +6700,21 @@ pub(crate) mod tests {
         .unwrap();
         let vars = HashMap::from([("PATH".to_string(), bin.to_string_lossy().to_string())]);
         let core = core_at(&home);
-        let start = |agent: &str, harness_agent: Option<&str>| {
+        let start_at = |agent: &str,
+                        harness_agent: Option<&str>,
+                        cwd: Option<&Path>,
+                        account: Option<&str>| {
             core.prepare(
                 agent,
                 &folder,
-                None,
+                cwd,
                 None,
                 Some("token-1"),
                 None,
                 None,
                 None,
                 None,
-                None,
+                account,
                 None,
                 None,
                 false,
@@ -6732,6 +6735,7 @@ pub(crate) mod tests {
                     .collect::<Vec<_>>()
             })
         };
+        let start = |agent, name| start_at(agent, name, None, None);
         assert_eq!(
             start("antigravity", Some("reviewer")),
             Ok(vec!["--agent=Reviewer".to_string()])
@@ -6747,6 +6751,35 @@ pub(crate) mod tests {
             none.contains("no agent of your own called Planner"),
             "{none}"
         );
+        let nested = folder.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_agents = nested.join("_agent/agents");
+        std::fs::create_dir_all(&nested_agents).unwrap();
+        std::fs::write(
+            nested_agents.join("reviewer.md"),
+            "---\nname: Reviewer\n---\n",
+        )
+        .unwrap();
+        assert!(start_at("antigravity", Some("Reviewer"), Some(&nested), None).is_err());
+        assert!(start("antigravity", Some("Reviewer")).is_ok());
+        #[cfg(target_os = "macos")]
+        {
+            let account = home.join("work-home");
+            let agents = account.join(".gemini/config/agents");
+            std::fs::create_dir_all(&agents).unwrap();
+            std::fs::write(
+                agents.join("work.md"),
+                "---\nname: Work\ndescription: Work.\n---\n",
+            )
+            .unwrap();
+            let at = account.to_str();
+            assert_eq!(
+                start_at("antigravity", Some("Work"), None, at),
+                Ok(vec!["--agent=Work".into()])
+            );
+            assert!(start_at("antigravity", Some("Reviewer"), None, at).is_err());
+            assert!(start("antigravity", Some("Work")).is_err());
+        }
         let codex = start("codex", Some("Reviewer")).unwrap_err();
         assert!(
             codex.contains("runs none of its agents as itself"),

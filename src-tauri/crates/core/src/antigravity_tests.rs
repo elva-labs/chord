@@ -358,6 +358,27 @@ fn the_agent_a_session_runs_as_goes_as_its_flag_on_a_start_and_a_resume() {
     assert_eq!(agents(started), ["--agent=Reviewer"]);
     let resumed = run(Antigravity.resume(&as_reviewer, "s-1").unwrap(), &dir).0;
     assert_eq!(agents(resumed), ["--agent=Reviewer"]);
+    for name in [
+        "Reviewer --mode=auto",
+        "Reviewer;$(echo injected)",
+        "Reviewer \"quoted\"",
+    ] {
+        let named = start_as(Some(name));
+        let launch = LaunchCtx {
+            mode: Some("plan"),
+            start: &named,
+            ..ctx(&dir, &vars)
+        };
+        let expected = vec![format!("--agent={name}")];
+        assert_eq!(
+            agents(run(Antigravity.launch(&launch, "s-1").unwrap(), &dir).0),
+            expected
+        );
+        assert_eq!(
+            agents(run(Antigravity.resume(&launch, "s-1").unwrap(), &dir).0),
+            expected
+        );
+    }
     let unnamed = start_as(None);
     let plain = LaunchCtx {
         mode: Some("plan"),

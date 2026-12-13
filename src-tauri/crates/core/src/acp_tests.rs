@@ -1318,11 +1318,13 @@ fn a_conversation_runs_as_the_agent_its_start_names() {
     std::fs::create_dir_all(&bin).unwrap();
     crate::executable::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
     let env = HashMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
-    let args = |start: &crate::adapter::Start| -> Vec<String> {
+    let args = |start: &crate::adapter::Start, resume: bool| -> Vec<String> {
         let prepared = crate::antigravity_acp::ANTIGRAVITY_ACP
             .command(&Launch {
                 project: &scratch,
                 start,
+                resume,
+                session: resume.then_some("conversation-1"),
                 ..launch(&env)
             })
             .unwrap();
@@ -1336,8 +1338,19 @@ fn a_conversation_runs_as_the_agent_its_start_names() {
         agent: Some("Reviewer".into()),
         ..Default::default()
     });
-    assert_eq!(args(&named), ["acp", "--agent=Reviewer"]);
-    assert_eq!(args(&NO_START), ["acp"]);
+    for resume in [false, true] {
+        assert_eq!(args(&named, resume), ["acp", "--agent=Reviewer"]);
+        assert_eq!(args(&NO_START, resume), ["acp"]);
+        let name = "Reviewer --mode=auto;$(echo injected)";
+        let named = crate::adapter::Start::new(crate::antigravity::AntigravityStart {
+            agent: Some(name.into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            args(&named, resume),
+            ["acp".to_string(), format!("--agent={name}")]
+        );
+    }
 }
 
 /// A conversation under an account whose directory is a home of its own is

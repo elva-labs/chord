@@ -62,7 +62,12 @@ impl Agents for AntigravityAgents {
             })
             .chain([(own_dir(dir), None)]);
         for (place, within) in places {
-            for agent in antigravity_agents(&place, within) {
+            for mut agent in antigravity_agents(&place, within) {
+                if agent.runs_as_itself {
+                    agent.runs_as_itself = safe_name(&agent.name)
+                        && trusted_path(&agent.path, dir)
+                        && !project_shadows(project, &agent.name);
+                }
                 if !agents
                     .iter()
                     .any(|kept| kept.name.eq_ignore_ascii_case(&agent.name))
@@ -80,6 +85,16 @@ impl Agents for AntigravityAgents {
     /// project's agent stands for, as the list reads them, is refused.
     fn runs(&self, home: &Path, project: &Path, dir: &Path, name: &str) -> Result<String, String> {
         let name = name.trim();
+        if !safe_name(name) {
+            return Err(
+                "Antigravity CLI agent names must be plain names, not paths or options".into(),
+            );
+        }
+        if project_shadows(project, name) {
+            return Err(format!(
+                "{name} is an agent of the project's, or its agents cannot be checked"
+            ));
+        }
         match self
             .installed(home, project, dir)
             .into_iter()
@@ -87,7 +102,7 @@ impl Agents for AntigravityAgents {
         {
             Some(agent) if agent.runs_as_itself => Ok(agent.name),
             Some(agent) => Err(format!(
-                "{} is an agent of the project's, which Antigravity CLI does not run as itself from Chord",
+                "{} cannot run as itself from Chord: its source is not a trusted home agent",
                 agent.name
             )),
             None => Err(format!(
@@ -95,6 +110,137 @@ impl Agents for AntigravityAgents {
             )),
         }
     }
+}
+
+/// A CLI agent name cannot select a path or begin another option.
+fn safe_name(name: &str) -> bool {
+    fits_title(name)
+        && name != "."
+        && name != ".."
+        && !name.starts_with('-')
+        && !name.contains(['/', '\\', ':'])
+}
+
+/// The config and agents directories themselves cannot redirect into a
+/// project. Links inside them may only resolve within the agents directory.
+fn trusted_path(path: &Path, dir: &Path) -> bool {
+    [dir.to_path_buf(), dir.join("config"), own_dir(dir)]
+        .iter()
+        .all(|folder| fs::symlink_metadata(folder).is_ok_and(|meta| !meta.file_type().is_symlink()))
+        && lies_within(path, &own_dir(dir))
+}
+
+/// Whether a home's agents include a link outside their trusted directory.
+/// Missing agents are fine; an unreadable directory cannot establish trust.
+pub(crate) fn own_agents_escape(dir: &Path) -> bool {
+    let own = own_dir(dir);
+    match fs::symlink_metadata(&own) {
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return false
+        }
+        Err(_) => return true,
+    }
+    let Ok(entries) = fs::read_dir(&own) else {
+        return true;
+    };
+    if !trusted_path(&own, dir) {
+        return true;
+    }
+    entries.into_iter().any(|entry| {
+        let Ok(entry) = entry else { return true };
+        let path = entry.path();
+        !trusted_path(&path, dir)
+            || (path.is_dir()
+                && fs::symlink_metadata(path.join("agent.md")).is_ok()
+                && !trusted_path(&path.join("agent.md"), dir))
+    })
+}
+
+/// Launch validation reads every possible project entry, independently of
+/// the bounded display list. Both a file's name and its declared name may
+/// shadow an installed agent. Unreadable or ambiguous entries fail closed.
+fn project_shadows(project: &Path, name: &str) -> bool {
+    let starts = [Some(project.to_path_buf()), project.canonicalize().ok()];
+    for start in starts.into_iter().flatten() {
+        for folder in start.ancestors() {
+            for place in PROJECT_DIRS {
+                let dir = folder.join(place).join("agents");
+                let entries = match fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            && fs::symlink_metadata(&dir).is_err() =>
+                    {
+                        continue
+                    }
+                    Err(_) => return true,
+                };
+                for entry in entries {
+                    let Ok(entry) = entry else { return true };
+                    let path = entry.path();
+                    let (file, named) = if path.is_dir() {
+                        (path.join("agent.md"), path.file_name())
+                    } else if path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                    {
+                        (path.clone(), path.file_stem())
+                    } else {
+                        continue;
+                    };
+                    if named
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|named| named.eq_ignore_ascii_case(name))
+                    {
+                        return true;
+                    }
+                    let Some(text) = read_small(&file) else {
+                        return true;
+                    };
+                    let mut keyed = false;
+                    if text
+                        .strip_prefix('\u{feff}')
+                        .unwrap_or(&text)
+                        .lines()
+                        .skip(1)
+                        .take_while(|line| *line != "---")
+                        .any(|line| {
+                            !crate::antigravity_install::plain_frontmatter_line(
+                                line,
+                                &mut keyed,
+                                &[],
+                            )
+                        })
+                    {
+                        return true;
+                    }
+                    let Some((fields, _)) = frontmatter(&text) else {
+                        return true;
+                    };
+                    for (key, value) in fields {
+                        if key.eq_ignore_ascii_case("name") {
+                            match value {
+                                Field::Text(declared)
+                                    if !declared.trim().starts_with(['!', '*', '&'])
+                                        && !declared.trim().eq_ignore_ascii_case(name) => {}
+                                _ => return true,
+                            }
+                        }
+                    }
+                }
+            }
+            if folder.join(".git").exists() {
+                break;
+            }
+        }
+    }
+    false
 }
 
 /// Where Antigravity CLI keeps the user's own agents under its folder.
@@ -362,6 +508,170 @@ mod tests {
         assert!(ANTIGRAVITY_AGENTS
             .installed(&home, &home.join("none"), &home.join("none"))
             .is_empty());
+    }
+
+    #[test]
+    fn paths_options_and_hidden_project_shadows_never_run() {
+        let home = crate::scratch::Scratch::new("agents-boundary");
+        let gemini = home.join(".gemini");
+        let repo = home.join("repo");
+        let project = repo.join("sub");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let own = own_dir(&gemini);
+        let text = "---\nname: Reviewer\ndescription: Reviews.\n---\n";
+        write(&own.join("reviewer.md"), text);
+        for name in [
+            "../Reviewer",
+            "..",
+            ".",
+            "C:Reviewer",
+            "x\\Reviewer",
+            "--Reviewer",
+        ] {
+            write(
+                &own.join("odd.md"),
+                &format!("---\nname: {name}\ndescription: Odd.\n---\n"),
+            );
+            assert!(
+                ANTIGRAVITY_AGENTS
+                    .runs(&home, &project, &gemini, name)
+                    .is_err(),
+                "{name}"
+            );
+            assert!(
+                !ANTIGRAVITY_AGENTS
+                    .installed(&home, &project, &gemini)
+                    .iter()
+                    .find(|agent| agent.name == name)
+                    .unwrap()
+                    .runs_as_itself
+            );
+        }
+        fs::remove_file(own.join("odd.md")).unwrap();
+        for place in PROJECT_DIRS {
+            let agents = repo.join(place).join("agents");
+            // No description means this entry is absent from the display list.
+            write(&agents.join("reviewer.MD"), "---\nname: unrelated\n---\n");
+            assert!(ANTIGRAVITY_AGENTS
+                .runs(&home, &project, &gemini, "Reviewer")
+                .is_err());
+            fs::remove_dir_all(&agents).unwrap();
+            for text in [
+                "---\n\"name\": Reviewer\n---\n",
+                "---\nname: \"\\u0052eviewer\"\n---\n",
+                "---\nname: [Reviewer]\n---\n",
+                "---\nname: !!str Reviewer\n---\n",
+            ] {
+                write(&agents.join("alias.md"), text);
+                assert!(ANTIGRAVITY_AGENTS
+                    .runs(&home, &project, &gemini, "Reviewer")
+                    .is_err());
+                fs::remove_dir_all(&agents).unwrap();
+            }
+            // A declared name beyond the list's cap still shadows.
+            for i in 0..MOST_INSTALLED {
+                write(
+                    &agents.join(format!("a{i:03}.md")),
+                    &format!("---\nname: A{i}\ndescription: A.\n---\n"),
+                );
+            }
+            write(&agents.join("z.md"), text);
+            assert!(ANTIGRAVITY_AGENTS
+                .runs(&home, &project, &gemini, "Reviewer")
+                .is_err());
+            fs::remove_dir_all(&agents).unwrap();
+        }
+        assert_eq!(
+            ANTIGRAVITY_AGENTS
+                .runs(&home, &project, &gemini, "Reviewer")
+                .unwrap(),
+            "Reviewer"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_cannot_lend_project_agents_home_trust_or_hide_shadows() {
+        use std::os::unix::fs::symlink;
+        let home = crate::scratch::Scratch::new("agents-links");
+        let gemini = home.join(".gemini");
+        let repo = home.join("repo");
+        let project = repo.join("sub");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let own = own_dir(&gemini);
+        let text = "---\nname: Reviewer\ndescription: Reviews.\n---\n";
+        let outside = home.join("outside.md");
+        write(&outside, text);
+        fs::create_dir_all(&own).unwrap();
+        symlink(&outside, own.join("reviewer.md")).unwrap();
+        let runs = |at: &Path| ANTIGRAVITY_AGENTS.runs(&home, at, &gemini, "Reviewer");
+        assert!(runs(&project).is_err());
+        assert!(own_agents_escape(&gemini));
+        fs::remove_file(own.join("reviewer.md")).unwrap();
+        write(&own.join("reviewer.md"), text);
+        assert!(!own_agents_escape(&gemini));
+        use std::os::unix::fs::PermissionsExt;
+        let config = gemini.join("config");
+        let permissions = fs::metadata(&config).unwrap().permissions();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = fs::symlink_metadata(&own).is_err();
+        let escapes = own_agents_escape(&gemini);
+        fs::set_permissions(&config, permissions).unwrap();
+        if inaccessible {
+            assert!(escapes, "an unreadable ancestor cannot establish trust");
+        }
+        let shadows = repo.join(".agent/agents");
+        fs::create_dir_all(&shadows).unwrap();
+        symlink(&outside, shadows.join("alias.md")).unwrap();
+        assert!(
+            runs(&project).is_err(),
+            "a link outside the repository still shadows by name"
+        );
+        let link = home.join("link");
+        symlink(&project, &link).unwrap();
+        assert!(runs(&link).is_err(), "resolved ancestors are checked");
+        fs::remove_dir_all(repo.join(".agent")).unwrap();
+        assert_eq!(runs(&link).unwrap(), "Reviewer");
+        fs::remove_dir_all(&own).unwrap();
+        let linked = home.join("project-agents");
+        write(&linked.join("reviewer.md"), text);
+        symlink(&linked, &own).unwrap();
+        assert!(
+            runs(&project).is_err(),
+            "a linked config/agents directory is not trusted"
+        );
+        assert!(own_agents_escape(&gemini));
+    }
+
+    #[test]
+    fn each_account_reads_only_its_own_agents() {
+        let home = crate::scratch::Scratch::new("agents-accounts");
+        let project = home.join("repo");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        let personal = home.join(".gemini");
+        let work = home.join("work-home/.gemini");
+        write(
+            &own_dir(&personal).join("reviewer.md"),
+            "---\nname: Reviewer\ndescription: Personal.\n---\n",
+        );
+        write(
+            &own_dir(&work).join("reviewer.md"),
+            "---\nname: Reviewer\ndescription: Work.\n---\n",
+        );
+        for (dir, description) in [(&personal, "Personal."), (&work, "Work.")] {
+            let agents = ANTIGRAVITY_AGENTS.installed(&home, &project, dir);
+            assert_eq!(agents[0].description, description);
+            assert!(agents[0].runs_as_itself);
+            assert!(ANTIGRAVITY_AGENTS
+                .runs(&home, &project, dir, "Reviewer")
+                .is_ok());
+        }
+        fs::remove_dir_all(own_dir(&work)).unwrap();
+        assert!(ANTIGRAVITY_AGENTS
+            .runs(&home, &project, &work, "Reviewer")
+            .is_err());
     }
 
     #[test]
