@@ -80,7 +80,10 @@ const HELLO: Duration = Duration::from_secs(30);
 
 /// How long a connection that still counts as connected has to answer
 /// once the system wakes, before it is taken for gone.
+#[cfg(not(test))]
 const WAKE_ANSWER: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const WAKE_ANSWER: Duration = Duration::from_secs(1);
 /// How long after a wake there may be no network yet before the hosts are
 /// left to ssh's own checks.
 const WAKE_NETWORK: Duration = Duration::from_secs(30);
