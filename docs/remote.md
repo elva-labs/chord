@@ -609,8 +609,8 @@ core's events go to the window and to the hub, and a terminal the window
 starts sends its bytes to the window and to the hub's history, so a machine
 that attaches later sees what came before. Each session another machine
 opens is one client of the hub, served as a daemon serves a connection,
-except that nothing it asks ends the app, retires it or stops its
-sessions. The desktop's own window carries out every conductor's call made
+except that it cannot ask the app itself to stop, retire or restart, as
+`chord-remote` can ask a daemon. The desktop's own window carries out every conductor's call made
 on it; another machine never does. Who typed in a terminal last sets its
 size, and the first answer to a question put to the user is the one taken,
 as between computers on one machine over ssh.
