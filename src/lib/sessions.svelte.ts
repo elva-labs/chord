@@ -30,7 +30,7 @@ import {
 import { SvelteSet } from "svelte/reactivity";
 import { accountToStart, dirFor, loadPicked, names } from "$lib/accounts.svelte";
 import { loadPickedProfiles } from "$lib/codexProfiles.svelte";
-import { agentStartsAt, loadPickedAgents, ownStartsAt } from "$lib/sessionAgents.svelte";
+import { agentStartsAt, loadPickedAgents, ownStartsAt, runsAsOn } from "$lib/sessionAgents.svelte";
 import { HARNESS_DEFAULT, commandModel } from "$lib/models";
 import { catalogName, resolvedModel } from "$lib/modelCatalog.svelte";
 import { orchestratorPrompt } from "$lib/workflowInstructions";
@@ -3199,9 +3199,13 @@ export async function launch(
       briefing === null
         ? (session.prompt ?? undefined)
         : `${briefing}\n\n${session.prompt ?? GOING_ON_WAIT}`;
+    // A session that works as an installed agent that runs as itself on its
+    // harness is started as it.
+    const runsAs = switches.agents ? runsAsOn(key, session.id, session.agent) : null;
     const { ptyId, sessionId } = await core().spawn(
       {
         ...(back ? { bringBack: true } : {}),
+        ...(runsAs === null ? {} : { harnessAgent: runsAs }),
         agent: session.agent,
         project: session.project,
         cwd: session.startIn ?? undefined,

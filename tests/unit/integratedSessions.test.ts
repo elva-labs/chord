@@ -73,7 +73,7 @@ import type { HarnessId, IntegratedImage } from "$lib/core";
 import { stateWord } from "$lib/orchestrator.svelte";
 import { beganHere, heldBefore, startsFromHere, takenUpOf } from "$lib/teamSwitch.svelte";
 import { setAgentsOn, switches } from "$lib/switches.svelte";
-import { forgetAgentRow, keepLastAgent, lastAgent } from "$lib/sessionAgents.svelte";
+import { forgetAgentRow, keepLastAgent, lastAgent, resetSessionAgents, startAs } from "$lib/sessionAgents.svelte";
 import {
   agentNamed,
   byKey,
@@ -5895,5 +5895,86 @@ describe("the line a continued session is told", () => {
     expect(lineFor(token)).toBe("MOVED HERE");
     send(row.key, "again");
     expect(sentTexts().at(-1)).toBe("MOVED HERE\n\nagain");
+  });
+});
+
+describe("an installed agent that runs as itself", () => {
+  // The fake gives each conversation the same id, by which a pick is kept.
+  beforeEach(() => resetSessionAgents());
+
+  const starts = () =>
+    fake.calls.filter((call) => call.method === "start") as unknown as { options: Record<string, unknown>; id: string }[];
+  const sends = () => fake.calls.filter((call) => call.method === "send") as { id: string; text: string }[];
+  const fixer = (harness: HarnessId) => ({
+    key: "antigravity:Fixer",
+    kind: "installed" as const,
+    title: "Fixer",
+    firstLine: "Fixes bugs.",
+    text: "Fixes bugs.\n\nYou fix them.",
+    model: null,
+    effort: null,
+    readsOnly: false,
+    harness,
+    runsAs: "Fixer",
+    ownModel: { harness, model: "gemini-4-neon" },
+  });
+
+  it("starts the run as the agent before anything is said, and tells it nothing", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    expect(starts()[0].options.harnessAgent).toBeUndefined();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await vi.waitFor(() => expect(starts()).toHaveLength(2));
+    expect(starts()[1].options.harnessAgent).toBe("Fixer");
+    await settled();
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)).toMatchObject({ id: handleOf(session.key), text: "The cache is stale" });
+    expect(fake.calls.some((call) => call.method === "configure" && "model" in call.settings)).toBe(false);
+  });
+
+  it("starts a run partway through again as a resume as the agent, before the next message", async () => {
+    const session = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "integrated");
+    await launch(session.key);
+    const handle = handleOf(session.key)!;
+    send(session.key, "first");
+    fake.turn(handle, "done");
+    await settled();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "next");
+    await vi.waitFor(() => expect(sends().at(-1)?.text).toBe("next"));
+    expect(starts()).toHaveLength(2);
+    expect(starts()[1].options).toMatchObject({ session: byKey(session.key)!.id, harnessAgent: "Fixer" });
+    expect(sends().at(-1)!.id).not.toBe(handle);
+    const notes = conversationOf(session.key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes).toContain('Antigravity CLI started again on this conversation as its agent "Fixer".');
+    // Once started as it, the run is the agent's: no further start.
+    fake.turn(handleOf(session.key)!, "ok");
+    await settled();
+    send(session.key, "and again");
+    await settled();
+    expect(starts()).toHaveLength(2);
+  });
+
+  it("starts a terminal of its harness as the agent", async () => {
+    const row = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    startAs(row.key, fixer("antigravity" as HarnessId), null);
+    await launchTerminal(row.key, 80, 24, () => {});
+    expect(pty.spawned.at(-1)).toMatchObject({ agent: "antigravity", harnessAgent: "Fixer" });
+    const plain = create(PROJECT, null, "antigravity" as HarnessId, null, null, null, null, undefined, "terminal");
+    await launchTerminal(plain.key, 80, 24, () => {});
+    expect((pty.spawned.at(-1) as { harnessAgent?: string }).harnessAgent).toBeUndefined();
+  });
+
+  it("is told to a session on another harness as any other agent is", async () => {
+    const { session } = await started();
+    workAs(session.key, fixer("antigravity" as HarnessId));
+    await settled();
+    expect(starts()).toHaveLength(1);
+    send(session.key, "The cache is stale");
+    await settled();
+    expect(sends().at(-1)!.text).toMatch(/^From Chord, not the user: from this message on, work as the agent "Fixer"/);
   });
 });

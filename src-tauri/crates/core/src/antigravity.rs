@@ -183,6 +183,9 @@ pub struct AntigravityStart {
     /// How long `agy --version` has to answer where a start asks it the
     /// version. A version not given in time is taken as unknown.
     pub version_within: std::time::Duration,
+    /// The user's own agent the session runs as, by the name `agy` takes
+    /// with `--agent`. None for its default agent.
+    pub agent: Option<String>,
 }
 
 impl Default for AntigravityStart {
@@ -193,6 +196,7 @@ impl Default for AntigravityStart {
             permission: ToolPermission::default(),
             home: None,
             version_within: VERSION_WITHIN,
+            agent: None,
         }
     }
 }
@@ -203,6 +207,7 @@ static NO_ANTIGRAVITY_START: AntigravityStart = AntigravityStart {
     permission: ToolPermission::RequestReview,
     home: None,
     version_within: VERSION_WITHIN,
+    agent: None,
 };
 
 impl AntigravityStart {
@@ -611,6 +616,16 @@ fn mode_flags(ctx: &LaunchCtx, through_cmd: bool) -> Result<Vec<String>, String>
     }
 }
 
+/// The flags a start gives `agy` and `agy acp` alike: `--agent` for a
+/// session that runs as one of the user's own agents.
+pub fn start_args(start: &Start) -> Vec<String> {
+    AntigravityStart::of(start)
+        .agent
+        .iter()
+        .map(|agent| format!("--agent={agent}"))
+        .collect()
+}
+
 impl Antigravity {
     /// The command for a start or a resume whose own flags are `args`: the
     /// mode, the model and the first prompt follow them.
@@ -626,6 +641,7 @@ impl Antigravity {
                 .to_string()
         })?;
         let through_cmd = crate::cmd_shim::through_cmd(&binary, ctx.env);
+        args.extend(start_args(ctx.start));
         args.extend(mode_flags(ctx, through_cmd)?);
         if let Some(model) = ctx.model {
             args.push(format!("--model={model}"));
@@ -714,6 +730,7 @@ impl Harness for Antigravity {
                 .map(user_tool_permission)
                 .unwrap_or_default(),
             home: ctx.home.map(Path::to_path_buf),
+            agent: ctx.agent.map(str::to_string),
             ..AntigravityStart::default()
         }))
     }

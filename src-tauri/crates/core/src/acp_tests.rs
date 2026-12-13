@@ -1307,6 +1307,52 @@ fn the_handshake_uses_the_registered_descriptions_minimum() {
     }
 }
 
+/// A conversation that runs as one of the user's own agents starts as
+/// `agy acp --agent <name>`, and one that runs as the default agent as
+/// `agy acp`.
+#[cfg(unix)]
+#[test]
+fn a_conversation_runs_as_the_agent_its_start_names() {
+    let scratch = crate::scratch::Scratch::new("acp-agent");
+    let bin = scratch.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    crate::executable::write(bin.join("agy"), "#!/bin/sh\n").unwrap();
+    let env = HashMap::from([("PATH".to_string(), bin.to_string_lossy().into_owned())]);
+    let args = |start: &crate::adapter::Start, resume: bool| -> Vec<String> {
+        let prepared = crate::antigravity_acp::ANTIGRAVITY_ACP
+            .command(&Launch {
+                project: &scratch,
+                start,
+                resume,
+                session: resume.then_some("conversation-1"),
+                ..launch(&env)
+            })
+            .unwrap();
+        prepared
+            .command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    };
+    let named = crate::adapter::Start::new(crate::antigravity::AntigravityStart {
+        agent: Some("Reviewer".into()),
+        ..Default::default()
+    });
+    for resume in [false, true] {
+        assert_eq!(args(&named, resume), ["acp", "--agent=Reviewer"]);
+        assert_eq!(args(&NO_START, resume), ["acp"]);
+        let name = "Reviewer --mode=auto;$(echo injected)";
+        let named = crate::adapter::Start::new(crate::antigravity::AntigravityStart {
+            agent: Some(name.into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            args(&named, resume),
+            ["acp".to_string(), format!("--agent={name}")]
+        );
+    }
+}
+
 /// A conversation under an account whose directory is a home of its own is
 /// refused while that home has no login, since `agy acp` would ask for one
 /// with no terminal to ask in. Once it has one, it runs under that home,

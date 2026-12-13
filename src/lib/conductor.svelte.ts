@@ -145,7 +145,7 @@ import { logUsage } from "$lib/usageLog";
 import { defaultModelOf } from "$lib/lastChosen.svelte";
 import { failureOnScreen, type Failure } from "$lib/turnFailure";
 import { agentNote, atWorkLine, holdsAgentNote, holdsUnansweredNote, OUTCOME_ASK, OUTCOME_ASK_TERMINAL, REPORTS_HEAD, stillOutLine } from "$lib/instructions";
-import { agentByKey, agentByTitle, agentEfforts, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
+import { agentByKey, agentByTitle, agentEfforts, agentOn, allAgents, loadInstalled, type Agent } from "$lib/agents.svelte";
 import { askCatalog, catalogsOf } from "$lib/modelCatalog.svelte";
 import { startAs, startAtOwnEffort } from "$lib/sessionAgents.svelte";
 import { nameKeptBy, outsideCaller, outsideFolder, senderOf, startersFrom } from "$lib/senders.svelte";
@@ -3050,12 +3050,15 @@ async function startFitted(
   const chosen = fit === null ? (text(request, "model") ?? roleModel) : (fit.model ?? roleModel);
   const below = chosen === null && fit?.place.kind !== "review" ? modelBelow(callingSession(request), agent, account) : null;
   const model = chosen ?? below;
+  // An installed agent that runs as itself on the session's harness is
+  // started as it and told nothing.
+  const as = role === null ? null : agentOn(role, agent);
   const session = create(
     project,
     null,
     agent,
     startIn,
-    `${role === null ? "" : `${agentNote(role.title, role.text, role.readsOnly)}\n\n`}${oneLine(prompt)} ${outcomeAsk(agent)}`,
+    `${as === null || as.runsAs !== undefined ? "" : `${agentNote(as.title, as.text, as.readsOnly)}\n\n`}${oneLine(prompt)} ${outcomeAsk(agent)}`,
     model,
     account,
     null,
@@ -3064,11 +3067,11 @@ async function startFitted(
   session.profile = profileHandedOn(callingSession(request), agent, account, project);
   // The agent's effort is its own harness's, so it goes only with its model
   // or where it names none. An effort the start names goes before it.
-  if (role !== null)
+  if (as !== null)
     startAs(
       session.key,
-      role,
-      role.model === null || (role.model.harness === agent && model === role.model.model) ? role.effort : null,
+      as,
+      as.model === null || (as.model.harness === agent && model === as.model.model) ? as.effort : null,
     );
   startAtOwnEffort(session.key, asked);
   const works =

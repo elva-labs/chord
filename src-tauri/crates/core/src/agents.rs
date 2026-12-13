@@ -428,8 +428,10 @@ pub enum Source {
 /// An agent the user installed for a harness, as Chord reads it. The
 /// harness keeps it; Chord lists it and never writes it. `harness` is the
 /// id of the harness it was read for, which the registry fills in as it
-/// lists the agents; `text` is what a session is told, and `path` the file
-/// it was read from.
+/// lists the agents; `text` is how it works, and `path` the file it was
+/// read from. One that `runs_as_itself` is started by the harness as that
+/// agent, with its own tools, servers and model, and Chord tells the session
+/// none of it; any other is told to a session as Chord's own agents are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledAgent {
@@ -442,6 +444,7 @@ pub struct InstalledAgent {
     pub reads_only: bool,
     pub text: String,
     pub path: PathBuf,
+    pub runs_as_itself: bool,
 }
 
 /// How many installed agents are read from each place, and the largest
@@ -476,6 +479,15 @@ pub trait Agents: Send + Sync {
     /// in `project`. `home` is the user's, for a path written with `~`.
     /// What cannot be read is left out.
     fn installed(&self, home: &Path, project: &Path, dir: &Path) -> Vec<InstalledAgent>;
+
+    /// The name the harness takes for its agent `name`, ignoring case, for
+    /// a session in `project` to run as: one [`Agents::installed`] lists
+    /// that `runs_as_itself`. Why not, for any other, and for a harness
+    /// that runs no agent as itself.
+    fn runs(&self, home: &Path, project: &Path, dir: &Path, name: &str) -> Result<String, String> {
+        let _ = (home, project, dir, name);
+        Err("this harness runs none of its agents as itself".into())
+    }
 }
 
 /// Claude Code's agents: its own under its configuration directory, then
@@ -620,6 +632,7 @@ fn claude_agent(path: PathBuf, source: Source) -> Option<InstalledAgent> {
         reads_only,
         text: body.trim().to_string(),
         path,
+        runs_as_itself: false,
     })
 }
 
@@ -855,6 +868,7 @@ fn codex_agents(home: &Path, codex_home: &Path) -> Vec<InstalledAgent> {
             } else {
                 config.clone()
             },
+            runs_as_itself: false,
         });
         if agents.len() == MOST_INSTALLED {
             break;
@@ -864,13 +878,6 @@ fn codex_agents(home: &Path, codex_home: &Path) -> Vec<InstalledAgent> {
     agents
 }
 
-/// Antigravity CLI's agents in a folder: each a Markdown file, `<name>.md`
-/// or `<name>/agent.md`, whose frontmatter may name it and says what it
-/// does, and whose body is what the session is told. One that names itself
-/// in no frontmatter goes by its file's or its folder's name. Of those of
-/// the same name, ignoring case, the first by path is read. A file that
-/// links out of `within`, where one is given, that cannot be read, or whose
-/// name is not a title that will do, is left out.
 #[cfg(test)]
 mod tests {
     use super::*;

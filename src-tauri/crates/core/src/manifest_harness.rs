@@ -56,6 +56,7 @@ impl ManifestHarness {
                 label: kept(&manifest.product),
                 binary: kept(&manifest.binary),
                 args: Box::leak(args.into_boxed_slice()),
+                start_args: None,
                 env: Box::leak(env.into_boxed_slice()),
                 busy: if conversation.steers {
                     Busy::Steers

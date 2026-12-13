@@ -1285,7 +1285,14 @@ no model or one on that harness, lowered to the nearest the model takes, and
 whether the session reads only. The effort chip's title then says the agent
 set it. Its description goes ahead of the next message once, behind a fold
 that reads As, the agent's title and what it set, and the run that answers
-is headed by the title. While the session reads only, the mode chip says
+is headed by the title. An installed agent that [runs as
+itself](settings.md#agents) on the session's harness, which the menu says
+under its title, sets none of these and is told nothing: the session's run
+is started as it. Picked before the first message, the run starts again as
+it at once; after, the run starts again on the same conversation before
+the next message goes, and the thread says so. A session started as such
+an agent elsewhere, by the palette, another session or a plugin, terminals
+included, starts as it, and so does every later run of the session. While the session reads only, the mode chip says
 Reads only with a lock ahead of the mode, and its title says that file
 edits are refused, the agent is told to change nothing, and a command it
 runs is left to the mode; picking a mode there ends it. See
