@@ -157,3 +157,56 @@ test("keeps the keyboard in the page as it changes, so Escape still closes Setti
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("settings")).toBeHidden();
 });
+
+test("says an Antigravity CLI agent of the user's own runs as itself, and one of the project's does not", async ({
+  page,
+}) => {
+  await page.addInitScript((project) => {
+    (window as unknown as { __installedAgents: unknown[] }).__installedAgents = [
+      {
+        source: "antigravity",
+        harness: "antigravity",
+        name: "fixer",
+        description: "Fixes bugs.",
+        model: "gemini-4-neon",
+        effort: null,
+        readsOnly: false,
+        text: "You fix them.",
+        path: "/home/user/.gemini/config/agents/fixer.md",
+        runsAsItself: true,
+      },
+      {
+        source: "antigravity",
+        harness: "antigravity",
+        name: "scout",
+        description: "Looks around.",
+        model: null,
+        effort: null,
+        readsOnly: true,
+        text: "You look.",
+        path: `${project}/.agents/agents/scout.md`,
+        runsAsItself: false,
+      },
+    ];
+  }, PROJECT);
+  await installFakeCore(page);
+  await page.goto("/");
+  await openAgents(page);
+
+  const group = page.locator("[data-testid='agent-installed'][data-source='antigravity']");
+  const fixer = group.locator("[data-agent='antigravity:fixer']");
+  await expect(fixer).toBeVisible();
+  await expect(fixer.getByTestId("agent-reads-only")).toHaveCount(0);
+  await expect(group.locator("[data-agent='antigravity:scout']").getByTestId("agent-reads-only")).toBeVisible();
+
+  await fixer.click();
+  await expect(page.getByTestId("agent-facts")).toHaveText(/Runs as itself in Antigravity CLI/);
+  await expect(page.getByTestId("agent-facts")).not.toContainText("Reads only");
+  await expect(page.getByTestId("agent-runs-as-itself")).toBeVisible();
+  await expect(page.getByTestId("agent-text")).toHaveText("You fix them.");
+
+  await page.getByTestId("agent-back").click();
+  await group.locator("[data-agent='antigravity:scout']").click();
+  await expect(page.getByTestId("agent-runs-as-itself")).toHaveCount(0);
+  await expect(page.getByTestId("agent-facts")).toContainText("Reads only");
+});

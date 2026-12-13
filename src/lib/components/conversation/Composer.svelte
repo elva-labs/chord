@@ -1575,7 +1575,7 @@
     const listed = allAgents(projectPath).map((role) => ({
       value: role.key,
       name: role.title,
-      about: null,
+      about: role.runsAs !== undefined && role.harness === harness ? "Runs as itself" : null,
       lock: role.readsOnly,
       on: leading === null && role.key === working?.key,
     }));

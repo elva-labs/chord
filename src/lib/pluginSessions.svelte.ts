@@ -20,7 +20,7 @@ import {
   type PluginToldOutcome,
 } from "$lib/core";
 import { accountToStart, dirsOf } from "$lib/accounts.svelte";
-import { agentByKey, agentByTitle, loadInstalled, type Agent } from "$lib/agents.svelte";
+import { agentByKey, agentByTitle, agentOn, loadInstalled, type Agent } from "$lib/agents.svelte";
 import {
   askForPlugin,
   cameUp,
@@ -160,8 +160,12 @@ async function startFor(asked: PluginStartEvent): Promise<string | null> {
   if (asked.purpose === "review" && switches.agents) keepLastAgent("review", pick.role);
 
   const terminal = kindFor(pick.agent) === "terminal";
-  // A terminal is never told an agent's description.
-  const role = terminal ? null : (agentByKey(pick.role, asked.project) ?? null);
+  // A terminal is never told an agent's description, and is started as an
+  // installed agent that runs as itself on its harness. Such an agent is
+  // told to no session.
+  const picked = agentByKey(pick.role, asked.project);
+  const on = picked === undefined ? null : agentOn(picked, pick.agent);
+  const role = on !== null && (!terminal || on.runsAs !== undefined) ? on : null;
   let startIn: string | null = null;
   if (asked.worktree) {
     try {
@@ -180,7 +184,9 @@ async function startFor(asked: PluginStartEvent): Promise<string | null> {
     null,
     pick.agent,
     startIn,
-    terminal ? oneLine(asked.prompt) : `${role === null ? "" : `${agentNote(role.title, role.text, role.readsOnly)}\n\n`}${asked.prompt}`,
+    terminal
+      ? oneLine(asked.prompt)
+      : `${role === null || role.runsAs !== undefined ? "" : `${agentNote(role.title, role.text, role.readsOnly)}\n\n`}${asked.prompt}`,
     pick.model === OWN_DEFAULT ? null : pick.model,
     account,
     null,

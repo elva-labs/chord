@@ -528,6 +528,10 @@ export interface SpawnOptions {
       the session is that plugin's to send to, this run and every run of it
       after. */
   pluginStart?: string;
+  /** The harness's own agent the session runs as, by name: one of the
+      user's own installed agents that runs as itself. The core refuses the
+      start for any other. Absent for the harness's default agent. */
+  harnessAgent?: string;
   cols: number;
   rows: number;
 }
@@ -602,6 +606,10 @@ export interface IntegratedStartOptions {
   /** The plugin's request the user allowed this session for, as for
       `spawn`. */
   pluginStart?: string;
+  /** The harness's own agent the session runs as, by name: one of the
+      user's own installed agents that runs as itself. The core refuses the
+      start for any other. Absent for the harness's default agent. */
+  harnessAgent?: string;
   /** The team a lead session is started with, by name: the team's run
       begins before the first turn and its gates hold from then on. */
   team?: string;
@@ -2531,8 +2539,11 @@ export interface OwnAgent {
 /** An agent the user installed for a harness, read where the harness keeps
     it and never written. `harness` is the harness it was read for, and
     `source` the place it was read from as the core names it, `project`
-    for the place the list calls the project's own. `text` is what a
-    session is told, and `path` the file it came from. */
+    for the place the list calls the project's own. `text` is how it
+    works, and `path` the file it came from. One that `runsAsItself` is
+    started by its harness as that agent, with its own tools, servers and
+    model, and a session is told none of it; any other is told to a session
+    as the user's own agents are. Absent from a core that does not say. */
 export interface InstalledAgent {
   source: string;
   harness: HarnessId;
@@ -2543,6 +2554,7 @@ export interface InstalledAgent {
   readsOnly: boolean;
   text: string;
   path: string;
+  runsAsItself?: boolean;
 }
 
 /** A harness and model a team's member runs on. */
