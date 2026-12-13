@@ -4,15 +4,28 @@
 //! connects only when it is. The window hears `relay_changed` whenever
 //! where the relay stands or which machines are there changes, and asks
 //! for the list again.
+//!
+//! The same client hosts this desktop for the account's other machines
+//! once the person lets them open it, a setting kept for this machine
+//! alone. The window hears `hosting_changed` whenever that or the machines
+//! attached may have changed, and asks for the hosting state again. While
+//! keeping the machine awake is on and a machine is attached, the system
+//! is held from sleeping on its own.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use chord_core::account_crypto::wire::Id;
+use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
-use chord_core::relay_client::{map_path, removals_path, rows, Listed, RelayClient, Standing};
+use chord_core::relay_client::{
+    map_path, removals_path, rows, Hosting, Listed, RelayClient, Standing,
+};
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
+use chord_core::served::Served;
 use chord_core::Core;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -21,16 +34,51 @@ use tauri::{AppHandle, Emitter};
 /// asks for the list again.
 pub const RELAY_CHANGED: &str = "relay_changed";
 
+/// Whether this desktop may be opened, or which machines are attached to
+/// it, may have changed: the window asks for the hosting state again.
+pub const HOSTING_CHANGED: &str = "hosting_changed";
+
+/// The longest the app's end waits for the machines attached to be told
+/// it is quitting.
+const QUIT_TELL: Duration = Duration::from_secs(2);
+
+/// The longest a sleep waits for the machines attached to be told of it.
+const SLEEP_TELL: Duration = Duration::from_secs(2);
+
 /// The desktop's client of the relay, started the first time it is needed.
-#[derive(Default)]
 pub struct Relay {
-    client: OnceLock<RelayClient>,
+    client: Arc<OnceLock<RelayClient>>,
     /// The name each machine id was last listed with, for what is said of
     /// a machine before the window has a name for it.
     names: Mutex<HashMap<String, String>>,
+    /// The core and hub this desktop serves the machines that open it.
+    served: Arc<Served>,
+    /// Where the hosting settings are kept, where the app has a folder.
+    settings_path: Option<PathBuf>,
+    settings: Mutex<HostingSettings>,
+    keep_awake: Arc<Mutex<KeepAwake>>,
 }
 
 impl Relay {
+    /// The client of the relay, not yet started, that hosts with `served`
+    /// and holds the machine awake with `power`.
+    pub fn new(served: Arc<Served>, power: Box<dyn PowerHold>) -> Self {
+        let settings_path = chord_core::api::home_directory()
+            .map(|home| desktop_host::settings_path(&chord_core::home::dir(&home)));
+        let settings = settings_path
+            .as_deref()
+            .map(HostingSettings::read)
+            .unwrap_or_default();
+        Relay {
+            client: Arc::default(),
+            names: Mutex::default(),
+            served,
+            settings_path,
+            keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, settings.keep_awake))),
+            settings: Mutex::new(settings),
+        }
+    }
+
     /// Starts the client for the account this machine is signed in to.
     pub fn start(&self, app: &AppHandle, core: &Core) {
         if let Err(error) = self.client(app, core) {
@@ -45,17 +93,132 @@ impl Relay {
         }
         let sign_in = core.account()?.sign_in_client()?;
         let home = chord_core::api::home_directory().ok_or("no home directory")?;
-        let app = app.clone();
+        let (app, started, keep_awake) = (
+            app.clone(),
+            Arc::clone(&self.client),
+            Arc::clone(&self.keep_awake),
+        );
         let client = RelayClient::start(
             Arc::new(ClientAccount::new(sign_in)),
             vec![Carrier::Tls, Carrier::WebSocket],
             map_path(&chord_core::home::dir(&home)),
             removals_path(&chord_core::home::dir(&home)),
             Arc::new(move || {
+                if let Some(client) = started.get() {
+                    lock(&keep_awake).attached(!client.attached().is_empty());
+                }
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
+                let _ = app.emit(HOSTING_CHANGED, Value::Null);
             }),
         );
-        Ok(self.client.get_or_init(|| client))
+        let mut kept_this = false;
+        let client = self.client.get_or_init(|| {
+            kept_this = true;
+            client
+        });
+        if kept_this && lock(&self.settings).open {
+            client.host(Some(self.hosting()));
+        }
+        Ok(client)
+    }
+
+    /// What this desktop hosts with: its core and hub, named by the id
+    /// its window gives every machine it opens, which is its machine id.
+    fn hosting(&self) -> Hosting {
+        Hosting {
+            served: Arc::clone(&self.served),
+            machine: crate::remote::client_by().client,
+        }
+    }
+
+    /// Whether this desktop may be opened, whether it keeps the machine
+    /// awake while it is, whether it holds it awake now, and the machines
+    /// attached: `{ open, keepAwake, heldAwake, attached: [{ device,
+    /// sessions }] }`.
+    pub fn hosting_state(&self) -> Value {
+        let settings = *lock(&self.settings);
+        let attached = self
+            .client
+            .get()
+            .map(RelayClient::attached)
+            .unwrap_or_default();
+        json!({
+            "open": settings.open,
+            "keepAwake": settings.keep_awake,
+            "heldAwake": lock(&self.keep_awake).held(),
+            "attached": attached,
+        })
+    }
+
+    /// Lets the account's other machines open this desktop, or closes it
+    /// to them, ending every session they have open here. Kept for this
+    /// machine. Opening it needs the relay's client, so a machine that is
+    /// not signed in keeps it closed.
+    pub fn set_open(&self, app: &AppHandle, core: &Core, open: bool) -> Result<(), String> {
+        if open {
+            let client = self.client(app, core)?;
+            self.keep(|settings| settings.open = true)?;
+            client.host(Some(self.hosting()));
+        } else {
+            self.keep(|settings| settings.open = false)?;
+            if let Some(client) = self.client.get() {
+                client.host(None);
+            }
+        }
+        let _ = app.emit(HOSTING_CHANGED, Value::Null);
+        Ok(())
+    }
+
+    /// Whether to keep the machine awake while another is attached. Kept
+    /// for this machine.
+    pub fn set_keep_awake(&self, app: &AppHandle, on: bool) -> Result<(), String> {
+        self.keep(|settings| settings.keep_awake = on)?;
+        lock(&self.keep_awake).want(on);
+        let _ = app.emit(HOSTING_CHANGED, Value::Null);
+        Ok(())
+    }
+
+    /// Changes the hosting settings and keeps them.
+    fn keep(&self, change: impl FnOnce(&mut HostingSettings)) -> Result<(), String> {
+        let mut settings = lock(&self.settings);
+        let mut changed = *settings;
+        change(&mut changed);
+        if let Some(path) = &self.settings_path {
+            changed
+                .write(path)
+                .map_err(|error| format!("keeping the hosting settings: {error}"))?;
+        }
+        *settings = changed;
+        Ok(())
+    }
+
+    /// Closes every session the machine `device` has open to this desktop
+    /// now. It may open one again.
+    pub fn disconnect(&self, device: &str) -> Result<(), String> {
+        let device: Id = device
+            .parse()
+            .map_err(|_| "that is not a machine of your account".to_string())?;
+        if let Some(client) = self.client.get() {
+            client.disconnect(device);
+        }
+        Ok(())
+    }
+
+    /// The system is going to sleep: each machine attached is told, so it
+    /// can say this one is asleep rather than gone.
+    pub fn going_to_sleep(&self) {
+        if let Some(client) = self.client.get() {
+            client.going_to_sleep(SLEEP_TELL);
+        }
+    }
+
+    /// The app is quitting: each machine attached is told, the client
+    /// stops, and the machine is let sleep.
+    pub fn quit(&self) {
+        if let Some(client) = self.client.get() {
+            client.quit(QUIT_TELL);
+        }
+        lock(&self.keep_awake).end();
     }
 
     /// Where the relay stands and the account's machines but this one,

@@ -20,6 +20,9 @@
 //! sleep that was called off once "will sleep" was answered. The window
 //! gaining focus also counts as a full wake.
 //!
+//! Other machines attached to this one hear the sleep too, so they can say
+//! it is asleep rather than gone.
+//!
 //! On Linux and Windows the account is told of neither, so nothing holds a
 //! sleep for a refresh there. The connections hear a wake there all the
 //! same, from the clocks: a thread looks every [`CLOCK_LOOK`], and a look
@@ -42,10 +45,22 @@ pub const SLEEP_WAIT: Duration = Duration::from_secs(20);
 /// The longest the app's end waits for a refresh under way to save.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
-/// The system is going to sleep. Returns once the account has nothing left
-/// to save, or after [`SLEEP_WAIT`].
+/// What else hears the system going to sleep, besides the account.
+static ON_SLEEP: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Runs `heard` each time the system is going to sleep, where the system
+/// says so: on macOS alone. The first one given is the one kept.
+pub fn on_sleep(heard: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_SLEEP.set(Box::new(heard));
+}
+
+/// The system is going to sleep. Returns once what else hears it is done
+/// and the account has nothing left to save, or after [`SLEEP_WAIT`].
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn going_to_sleep(core: &Core) {
+    if let Some(heard) = ON_SLEEP.get() {
+        heard();
+    }
     if let Ok(account) = core.account() {
         if !account.sleeping(SLEEP_WAIT) {
             let _ = writeln!(
