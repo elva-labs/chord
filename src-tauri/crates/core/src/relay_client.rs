@@ -134,6 +134,8 @@ struct Shared {
     heard: HashMap<Id, Heard>,
     /// The devices attached to this desktop while it hosts.
     attached: Vec<(Id, usize)>,
+    /// The devices heard here that were not online before, until taken.
+    back: Vec<Id>,
 }
 
 /// The desktop's client of the relay. Clones are the same client.
@@ -186,6 +188,13 @@ impl RelayClient {
     /// What was heard of each device.
     pub fn heard(&self) -> HashMap<Id, Heard> {
         lock(&self.shared).heard.clone()
+    }
+
+    /// The devices heard here since the last call that were not online
+    /// before: asleep, gone, or never heard. A connection to one being
+    /// tried again can try it now.
+    pub fn take_back(&self) -> Vec<Id> {
+        std::mem::take(&mut lock(&self.shared).back)
     }
 
     pub fn machines(&self) -> &MachineMap {

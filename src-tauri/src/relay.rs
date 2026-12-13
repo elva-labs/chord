@@ -28,7 +28,7 @@ use chord_core::remote_path::relay_host;
 use chord_core::served::Served;
 use chord_core::Core;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Where the relay stands or which machines are there changed: the window
 /// asks for the list again.
@@ -106,6 +106,7 @@ impl Relay {
             Arc::new(move || {
                 if let Some(client) = started.get() {
                     lock(&keep_awake).attached(!client.attached().is_empty());
+                    try_back(&app, client);
                 }
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
                 let _ = app.emit(HOSTING_CHANGED, Value::Null);
@@ -304,6 +305,23 @@ impl Relay {
             .get(machine)
             .cloned()
             .unwrap_or_else(|| "The machine".to_string())
+    }
+}
+
+/// Each machine the relay heard again after it was asleep, gone or never
+/// heard: a lost connection to it is tried now rather than after its wait.
+fn try_back(app: &AppHandle, client: &RelayClient) {
+    let back = client.take_back();
+    if back.is_empty() {
+        return;
+    }
+    let Some(remotes) = app.try_state::<Arc<crate::remote::Remotes>>() else {
+        return;
+    };
+    for device in back {
+        if let Some(machine) = client.machines().machine(&device) {
+            remotes.there_again(&relay_host(&machine));
+        }
     }
 }
 

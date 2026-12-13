@@ -634,7 +634,14 @@ impl Running {
             chord_version: here.chord_version,
             asleep: None,
         };
-        let before = lock(&self.shared).heard.insert(from, heard.clone());
+        let before = {
+            let mut shared = lock(&self.shared);
+            let before = shared.heard.insert(from, heard.clone());
+            if !before.as_ref().is_some_and(|was| was.online) && !shared.back.contains(&from) {
+                shared.back.push(from);
+            }
+            before
+        };
         if before.as_ref() != Some(&heard) {
             (self.changed)();
         }

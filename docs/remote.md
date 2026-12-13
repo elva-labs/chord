@@ -601,7 +601,9 @@ sessions wait there; Offline, with when it was last seen; Not open, with
 where to turn opening on there; or Relay off, when the relay is off for
 the account, wants a newer build or this app is signed out, with Settings
 to see why. Its composer and terminals say the same. A machine the relay
-lists as there is tried and shown as any other.
+lists as there is tried and shown as any other. The moment the relay hears
+an asleep or offline machine again, its connection is tried at once rather
+than after the wait between tries.
 
 ### Letting other machines open the desktop
 

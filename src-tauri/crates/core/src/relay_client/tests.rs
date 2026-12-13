@@ -425,6 +425,7 @@ mod through_the_broker {
     fn a_host_that_said_it_went_to_sleep_is_asleep_until_it_is_here_again() {
         let world = world(RelayState::On);
         world.heard_host();
+        assert_eq!(world.client.take_back(), vec![world.host.id], "first heard");
         assert!(!world.client.slept(&world.desktop.id), "never heard");
 
         assert!(world.client.slept(&world.host.id));
@@ -434,7 +435,9 @@ mod through_the_broker {
         assert!(!world.client.slept(&world.host.id), "already asleep");
         assert_eq!(world.client.heard()[&world.host.id].asleep, Some(since));
 
-        // Asking who is there hears the host again: it is awake.
+        assert!(world.client.take_back().is_empty(), "nothing is back yet");
+
+        // Asking who is there hears the host again: it is awake, and back.
         world.client.look();
         until("the host's here after its sleep", || {
             world
@@ -443,6 +446,7 @@ mod through_the_broker {
                 .get(&world.host.id)
                 .is_some_and(|h| h.online && h.asleep.is_none())
         });
+        assert_eq!(world.client.take_back(), vec![world.host.id]);
     }
 
     #[test]
