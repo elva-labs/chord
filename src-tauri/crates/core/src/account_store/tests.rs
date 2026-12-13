@@ -1270,35 +1270,32 @@ fn chord_remote_keeps_its_items_where_they_can_be_kept() {
     let locked = || Probe::Refused(KeychainError::Locked("locked".into()));
     let absent = || Probe::Refused(KeychainError::Unavailable("no service".into()));
     let answered = |holds| Probe::Answered { holds };
-    for purpose in [Use::Read, Use::SignIn] {
+    for marked in [false, true] {
         // Files that hold an account are where it is, whatever else answers.
-        assert_eq!(
-            remote_place(true, Some(&answered(true)), purpose),
-            Place::Files
-        );
-        // A build without a system keychain, or a machine without one.
-        assert_eq!(remote_place(false, None, purpose), Place::Files);
-        assert_eq!(remote_place(false, Some(&absent()), purpose), Place::Files);
-        // A keychain that answers is used, holding an account or not.
-        assert_eq!(
-            remote_place(false, Some(&answered(true)), purpose),
-            Place::System
-        );
-        assert_eq!(
-            remote_place(false, Some(&answered(false)), purpose),
-            Place::System
-        );
+        for probed in [answered(true), answered(false), locked(), absent()] {
+            assert_eq!(remote_place(true, marked, Some(&probed)), Place::Files);
+        }
+        assert_eq!(remote_place(true, marked, None), Place::Files);
     }
-    // A locked keychain: a sign-in writes to files, and a reader keeps to
-    // the keychain, which may hold the account once it is unlocked.
+    // A machine that has not chosen uses a keychain that can be written,
+    // holding an account or not.
     assert_eq!(
-        remote_place(false, Some(&locked()), Use::SignIn),
-        Place::Files
-    );
-    assert_eq!(
-        remote_place(false, Some(&locked()), Use::Read),
+        remote_place(false, false, Some(&answered(true))),
         Place::System
     );
+    assert_eq!(
+        remote_place(false, false, Some(&answered(false))),
+        Place::System
+    );
+    // A locked, refusing or missing keychain, or none in the build, means
+    // files.
+    assert_eq!(remote_place(false, false, Some(&locked())), Place::Files);
+    assert_eq!(remote_place(false, false, Some(&absent())), Place::Files);
+    assert_eq!(remote_place(false, false, None), Place::Files);
+    // A machine whose sign-in chose the keychain reads it, locked or not.
+    for probed in [answered(true), locked()] {
+        assert_eq!(remote_place(false, true, Some(&probed)), Place::System);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1334,4 +1331,70 @@ fn a_sign_in_writes_to_the_keychain_to_learn_whether_it_can() {
         probe(&keychain, Use::Read),
         Probe::Refused(KeychainError::Locked("locked".into()))
     );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod remote_choice {
+    use super::*;
+    use crate::account_store::keychain::FileKeychain;
+
+    fn place(files: &FileKeychain, system: &MemoryKeychain, purpose: Use) -> Place {
+        choose_remote_place(files, Ok(system), purpose).unwrap()
+    }
+
+    fn locked(system: &MemoryKeychain) {
+        system.refuse(Some(KeychainError::Locked("locked".into())));
+    }
+
+    #[test]
+    fn a_locked_keychain_at_sign_in_means_files_that_stay_the_place() {
+        let scratch = crate::scratch::Scratch::new("remote-choice");
+        let files = FileKeychain::new(&scratch.path().join("account")).unwrap();
+        let system = MemoryKeychain::default();
+        locked(&system);
+        assert_eq!(place(&files, &system, Use::SignIn), Place::Files);
+        files.set(INDEX_ITEM, b"index").unwrap();
+        // The keychain unlocks; the machine keeps reading its files.
+        system.refuse(None);
+        assert_eq!(place(&files, &system, Use::Read), Place::Files);
+        assert_eq!(place(&files, &system, Use::SignIn), Place::Files);
+        assert!(system.items().is_empty());
+    }
+
+    #[test]
+    fn a_keychain_that_can_be_written_at_sign_in_stays_the_place_when_it_locks() {
+        let scratch = crate::scratch::Scratch::new("remote-choice");
+        let files = FileKeychain::new(&scratch.path().join("account")).unwrap();
+        let system = MemoryKeychain::default();
+        assert_eq!(place(&files, &system, Use::SignIn), Place::System);
+        locked(&system);
+        assert_eq!(place(&files, &system, Use::Read), Place::System);
+        assert!(files.get(INDEX_ITEM).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_keychain_that_reads_but_cannot_be_written_means_files_at_sign_in() {
+        let scratch = crate::scratch::Scratch::new("remote-choice");
+        let files = FileKeychain::new(&scratch.path().join("account")).unwrap();
+        let system = MemoryKeychain::default();
+        system.stop_after(Some(0));
+        assert_eq!(place(&files, &system, Use::SignIn), Place::Files);
+        assert!(files.get(SYSTEM_MARK).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_machine_that_has_chosen_nothing_reads_files_while_the_keychain_is_locked() {
+        let scratch = crate::scratch::Scratch::new("remote-choice");
+        let files = FileKeychain::new(&scratch.path().join("account")).unwrap();
+        let system = MemoryKeychain::default();
+        locked(&system);
+        assert_eq!(place(&files, &system, Use::Read), Place::Files);
+        assert!(files.get(SYSTEM_MARK).unwrap().is_none());
+        let missing = choose_remote_place(
+            &files,
+            Err(KeychainError::Unavailable("no service".into())),
+            Use::SignIn,
+        );
+        assert_eq!(missing.unwrap(), Place::Files);
+    }
 }
