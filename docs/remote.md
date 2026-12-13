@@ -322,7 +322,9 @@ in Settings say what to do:
   again: Homebrew's upgrade where its daemon said Homebrew installed it,
   the install line where it said anything else, and from a daemon too old
   to say, both, labelled. Pairing with such a machine shows the same under
-  Connect.
+  Connect. A machine reached through the account shows `chord-remote
+  update`, and Update there, which asks first since it stops what runs
+  there, then asks the machine to update itself and says how it went.
 - **Needs this app updated.** The machine runs a newer Chord than this app,
   so Chord here is the one to update.
 
@@ -569,6 +571,17 @@ kept after each update, so a beta build that updates to a stable release
 stays on the beta channel. `chord-remote sign-out` stops the daemon and
 its sessions, removes the service and signs the machine out.
 
+A desktop asks for the same with Update there: it opens a session to the
+machine and sends a `hello` with `update: true`. Whatever protocol either
+end speaks, the host answers it itself rather than handing it to its hub:
+it puts the latest build of its channel in place, answers `{ updated }`
+with that version, `{ current }` with its own where it already ran the
+latest, or why not, such as Homebrew keeping it, and once updated ends the
+daemon for its service to start the new build. It runs one update at a
+time: one asked for while another runs, or before the daemon has ended for
+it, is refused. A desktop opened through the account updates as the app
+does, and refuses such a `hello` at once, saying so.
+
 ### Opening one from the desktop
 
 A desktop signed in to the account reads `GET /v1/relay` when the app
@@ -605,10 +618,20 @@ lists as there is tried and shown as any other. The moment the relay hears
 an asleep or offline machine again, its connection is tried at once rather
 than after the wait between tries.
 
+Settings › Remote machines says at its head whether the relay is on for
+the account and, when it is not, why. Under it are the account's machines
+with where each stands, asleep apart from offline once a machine said it
+was going to sleep, those that do not let themselves be opened greyed with
+how to turn it on there, and a project here on a machine the account no
+longer lists. Settings › Chord account says of each machine whether it can
+be opened, and removing one closes its relay connections at once.
+
 ### Letting other machines open the desktop
 
 A desktop can be opened through the relay too, once the person lets other
-machines open it. That is off until turned on, and kept for the machine
+machines open it, with the switch under This machine at the foot of
+Settings › Remote machines, which says first that the other machines can
+then run commands here. That is off until turned on, and kept for the machine
 alone in `~/.chord/remote/hosting.json`, outside the settings, so settings
 sync never carries it to another machine. While it is on and the app runs,
 the desktop's connection to the relay says it may be opened, and any
@@ -620,7 +643,9 @@ session other machines have open to it.
 The desktop's core then has a hub in front of it, as a daemon's does. The
 core's events go to the window and to the hub, and a terminal the window
 starts sends its bytes to the window and to the hub's history, so a machine
-that attaches later sees what came before. Each session another machine
+that attaches later sees what came before. A terminal another machine
+starts in a project open here shows in the window as one of its own, from
+what the hub's history holds of it, then as it comes. Each session another machine
 opens is one client of the hub, served as a daemon serves a connection,
 except that it cannot ask the app itself to stop, retire or restart, as
 `chord-remote` can ask a daemon. The desktop's own window carries out every conductor's call made
@@ -628,13 +653,18 @@ on it; another machine never does. Who typed in a terminal last sets its
 size, and the first answer to a question put to the user is the one taken,
 as between computers on one machine over ssh.
 
-The desktop knows which machines are attached and how many sessions each
-has open, and can disconnect one, which closes its sessions now; it may
+The desktop knows which machines are attached, since when and how many
+sessions each has open. While any is, the status bar names it, or says how
+many, and its popover and the Attached now list in Settings each can
+disconnect one, which closes its sessions now; it may
 open them again, and shutting a machine out for good is removing it from
 the account. When the app quits, each attached machine is told before the
-connection closes. On macOS, where the system says it is going to sleep,
-each attached machine is told so it can show the desktop asleep rather
-than offline; nothing is said when none is attached. A second setting,
+connection closes. When the system is going to sleep, each attached
+machine is told so it can show the desktop asleep rather than offline,
+until it is heard again; nothing is said when none is attached. macOS
+says so before it sleeps, Windows through a suspend notification, and
+Linux through logind, which the app holds back with a delay lock until
+the machines are told. A second setting,
 also off until turned on and kept in the same file, keeps the machine from
 sleeping on its own while a machine is attached: a power assertion on
 macOS, the thread's execution state on Windows, and an idle inhibitor lock

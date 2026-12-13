@@ -27,6 +27,7 @@
   import { isChat } from "$lib/chats.svelte";
   import Icon from "./conversation/Icon.svelte";
   import ChordAccountMark from "./ChordAccountMark.svelte";
+  import AttachedChip from "./AttachedChip.svelte";
   import { ACCOUNT_SHOWN } from "$lib/chordAccount.svelte";
 
   /**
@@ -482,6 +483,8 @@
   {#if unreadCount() > 0}
     <span class="waiting" data-testid="waiting-readout">{unreadCount()} waiting for you</span>
   {/if}
+
+  <AttachedChip />
 
   {#if ACCOUNT_SHOWN}<ChordAccountMark />{/if}
 

@@ -3058,6 +3058,16 @@ export async function installFakeCore(
           remotes.reachable.add(host);
           return { host, version: machine.chordVersion };
         },
+        // A machine asked to update answers as `fake.relayUpdate` says, by
+        // device: `{ updated }`, `{ current }` or `{ error }`, and updated
+        // to 1.0.0 where it says nothing. Each ask is in `__remoteCalls`.
+        relayUpdate: async (device: string) => {
+          remoteCalls().push(`relay update ${device}`);
+          const said = JSON.parse(localStorage.getItem("fake.relayUpdate") ?? "{}")[device] ?? { updated: "1.0.0" };
+          await new Promise((settle) => setTimeout(settle, 50));
+          if (said.error !== undefined) throw new Error(said.error);
+          return said;
+        },
         onRelayChanged: async (handler: () => void) => {
           (window as unknown as Record<string, unknown>).__setRelay = (read: unknown) => {
             localStorage.setItem("fake.relay", JSON.stringify(read));
@@ -3065,6 +3075,46 @@ export async function installFakeCore(
           };
           return () => {};
         },
+        // This machine as a host, as a test puts `{ open, keepAwake,
+        // heldAwake, attached }` in `fake.hosting` before the window loads,
+        // or changes it later with `__setHosting`: closed to other machines
+        // unless it says otherwise. Each change the window asks for is
+        // counted in `__hostingCalls`, and told back as the app tells it.
+        ...(() => {
+          const read = () =>
+            JSON.parse(
+              localStorage.getItem("fake.hosting") ?? '{"open":false,"keepAwake":false,"heldAwake":false,"attached":[]}',
+            );
+          const w = window as unknown as { __hostingCalls?: string[]; __hostingHeard?: () => void };
+          const change = (call: string, edit: (state: Record<string, unknown>) => void) => {
+            (w.__hostingCalls ??= []).push(call);
+            const state = read();
+            edit(state);
+            localStorage.setItem("fake.hosting", JSON.stringify(state));
+            w.__hostingHeard?.();
+          };
+          return {
+            hostingState: async () => read(),
+            hostingSet: async (open: boolean) =>
+              change(`open ${open}`, (state) => {
+                state.open = open;
+                if (!open) state.attached = [];
+              }),
+            hostingKeepAwake: async (on: boolean) => change(`keep awake ${on}`, (state) => (state.keepAwake = on)),
+            hostingDisconnect: async (device: string) =>
+              change(`disconnect ${device}`, (state) => {
+                state.attached = (state.attached as { device: string }[]).filter((one) => one.device !== device);
+              }),
+            onHostingChanged: async (handler: () => void) => {
+              w.__hostingHeard = handler;
+              (window as unknown as Record<string, unknown>).__setHosting = (state: unknown) => {
+                localStorage.setItem("fake.hosting", JSON.stringify(state));
+                handler();
+              };
+              return () => {};
+            },
+          };
+        })(),
         remoteDirs: async (target: string, path: string) => {
           const root = target.startsWith("chord://") ? target : `ssh://${target}`;
           const base = path === "" ? `${root}/home/ada` : path;

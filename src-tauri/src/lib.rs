@@ -4170,6 +4170,20 @@ async fn relay_look(
     blocking(move || relay.look(&app, &core)).await
 }
 
+/// Asks one of the account's machines, by its device id, to update its
+/// chord-remote to the latest of its channel and start it, which stops what
+/// runs there: `{ updated }` with the version put there, or `{ current }`.
+#[tauri::command]
+async fn relay_update(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+    device: String,
+) -> Result<Value, String> {
+    let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
+    blocking(move || relay.update_there(&app, &core, &device)).await
+}
+
 /// Opens one of the account's machines through the relay, by its device
 /// id, and answers as `remote_connect` does with the host it is reached as,
 /// `chord://<machine id>`, under `host`.
@@ -4325,23 +4339,27 @@ fn remote_states(remotes: State<'_, Arc<Remotes>>) -> Vec<Value> {
     remotes.states()
 }
 
-/// Shows a terminal that runs on another machine but that this run of the
-/// app never had, one kept from before the app last ended or the window
-/// last loaded: its bytes go to `on_output` from the start of what the
-/// machine still keeps. Answers how it ended, `{ code, clean }`, where it
-/// ended while nobody here heard, and null while it runs. Fails where the
-/// machine runs no such terminal.
+/// Shows a terminal the window never had: one on another machine kept
+/// from before the app last ended or the window last loaded, or one here
+/// that a machine attached to this desktop started. Its bytes go to
+/// `on_output` from the start of what the machine, or this desktop's hub,
+/// still keeps. Answers how it ended, `{ code, clean }`, where it ended
+/// while nobody here heard, and null while it runs. Fails where no such
+/// terminal runs.
 #[tauri::command]
 async fn pty_reattach(
     remotes: State<'_, Arc<Remotes>>,
+    hub: State<'_, Arc<Hub>>,
     app: AppHandle,
     id: String,
     on_output: Channel,
 ) -> Result<Option<Value>, String> {
     let remotes = Arc::clone(&remotes);
+    let hub = Arc::clone(&hub);
     blocking(move || {
-        let Route::Remote { host, rest } = route(&id) else {
-            return Err("only a terminal on another machine is kept".to_string());
+        let (host, rest) = match route(&id) {
+            Route::Remote { host, rest } => (host, rest),
+            Route::Local(id) => return hub.attach_here(&id, to_channel(on_output)),
         };
         let connection = remotes.connection(&host)?;
         connection.reattach_terminal(
@@ -4782,6 +4800,7 @@ pub fn run() {
             relay_machines,
             relay_look,
             relay_open,
+            relay_update,
             hosting_state,
             hosting_set,
             hosting_keep_awake,

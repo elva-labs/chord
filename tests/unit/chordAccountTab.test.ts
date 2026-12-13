@@ -507,7 +507,7 @@ describe("the machines", () => {
     const mini = screen.getAllByTestId("machine-row")[1];
     await fireEvent.click(within(mini).getByTestId("machine-remove"));
     expect(screen.getByTestId("machine-remove-ask")).toHaveTextContent(
-      "Remove Mac mini? It is signed out and gets nothing more from your account.",
+      "Remove Mac mini? It is signed out and gets nothing more from your account, and its connections to your other machines through Chord's relay close at once.",
     );
     expect(mini.nextElementSibling).toBe(screen.getByTestId("machine-remove-ask"));
     await fireEvent.click(screen.getByTestId("machine-remove-cancel"));

@@ -129,6 +129,15 @@ struct Hosting {
 /// removal on the account's log when `removed`, and waits for the host's
 /// `here`.
 fn hosting(removed: bool) -> (Hosting, Handle) {
+    hosting_with(removed, None, None)
+}
+
+/// [`hosting`], with what the runner restarts and updates the daemon with.
+fn hosting_with(
+    removed: bool,
+    restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    update: Option<super::UpdateHere>,
+) -> (Hosting, Handle) {
     let ask = ask(1);
     let host = machine(0x40, &ask);
     let client = machine(0xc1, &ask);
@@ -178,7 +187,8 @@ fn hosting(removed: bool) -> (Hosting, Handle) {
         status: Arc::clone(&status),
         removals: super::removals_path(&scratch),
         carriers: vec![Carrier::PlainTcp],
-        restart: None,
+        restart,
+        update,
     }
     .start();
 
@@ -268,12 +278,12 @@ impl Hosting {
     /// Sends a hello over `session` and reads lines until the daemon's
     /// answer to it.
     fn hello(&self, session: &mut Session) -> Value {
-        let hello = json!({
-            "id": 1,
-            "method": "hello",
-            "params": { "protocol": [PROTOCOL_OLDEST, PROTOCOL] },
-        })
-        .to_string();
+        self.hello_with(session, json!({ "protocol": [PROTOCOL_OLDEST, PROTOCOL] }))
+    }
+
+    /// [`Hosting::hello`] with `params`.
+    fn hello_with(&self, session: &mut Session, params: Value) -> Value {
+        let hello = json!({ "id": 1, "method": "hello", "params": params }).to_string();
         for frame in session.send(&outgoing(&hello), Instant::now()).unwrap() {
             self.connection.publish(Some(self.host.id), frame).unwrap();
         }
@@ -321,6 +331,84 @@ fn a_device_of_the_account_opens_the_host_and_the_daemon_answers_its_hello() {
     assert_eq!(
         hosting.status.json()["attached"],
         json!([{ "device": hosting.client.id, "sessions": 1 }])
+    );
+    assert_eq!(hosting.status.json()["state"], "connected");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_hello_asking_for_an_update_is_answered_by_the_host_which_then_restarts() {
+    let (restarted, restarts) = mpsc::channel();
+    let restart: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = restarted.send(());
+    });
+    let update: super::UpdateHere = Arc::new(|| Ok(Some("9.9.9".to_string())));
+    let (hosting, handle) = hosting_with(false, Some(restart), Some(update));
+    let mut session = hosting.opened(id(0x5e));
+
+    // The host answers whatever protocol the hello names.
+    let answer = hosting.hello_with(
+        &mut session,
+        json!({ "protocol": [99, 99], "update": true }),
+    );
+    assert_eq!(answer["result"], json!({ "updated": "9.9.9" }), "{answer}");
+    restarts
+        .recv_timeout(PATIENCE)
+        .expect("a restart once answered");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_second_update_asked_while_one_runs_is_refused_and_the_first_goes_on() {
+    let (restarted, restarts) = mpsc::channel();
+    let restart: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = restarted.send(());
+    });
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    let update: super::UpdateHere = Arc::new(move || {
+        let _ = released.lock().unwrap().recv_timeout(PATIENCE);
+        Ok(Some("9.9.9".to_string()))
+    });
+    let (hosting, handle) = hosting_with(false, Some(restart), Some(update));
+    let mut first = hosting.opened(id(0x5e));
+    let mut second = hosting.opened(id(0x5f));
+
+    let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } }).to_string();
+    for frame in first.send(&outgoing(&hello), Instant::now()).unwrap() {
+        hosting
+            .connection
+            .publish(Some(hosting.host.id), frame)
+            .unwrap();
+    }
+    let refused = hosting.hello_with(&mut second, json!({ "update": true }));
+    assert_eq!(
+        refused["error"], "Chord on this machine is updating already",
+        "{refused}"
+    );
+
+    release.send(()).unwrap();
+    restarts
+        .recv_timeout(PATIENCE)
+        .expect("a restart once the first update is in place");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_host_that_is_not_updated_from_here_says_so_and_keeps_running() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+
+    let answer = hosting.hello_with(&mut session, json!({ "update": true }));
+    assert_eq!(
+        answer["error"],
+        "Chord on this machine is not updated from here"
     );
     assert_eq!(hosting.status.json()["state"], "connected");
 

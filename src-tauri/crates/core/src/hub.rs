@@ -1278,12 +1278,33 @@ impl Hub {
         self.lock().rings.entry(pty.to_string()).or_default();
     }
 
-    /// Whether any client is attached to a pty's bytes.
+    /// Shows a pty a client started in the window of the app this hub runs
+    /// in: `output` is sent the modes set before the ring's start and what
+    /// the ring holds, then every byte as it comes, in place of any output
+    /// shown there before. Answers how the pty ended where it has, its end
+    /// event's payload less the id, and sends nothing after the ring. Fails
+    /// where the hub holds no such pty.
+    pub fn attach_here(&self, pty: &str, mut output: Output) -> Result<Option<Value>, String> {
+        let mut state = self.lock();
+        self.trim(&mut state, Instant::now());
+        let ring = state.rings.get_mut(pty).ok_or("no such session")?;
+        let mut held = ring.head.restore().into_bytes();
+        held.extend(ring.bytes.iter().copied());
+        let shown = held.is_empty() || output(&held);
+        if ring.ended.is_some() {
+            return Ok(ring.end.clone());
+        }
+        ring.here = shown.then_some(output);
+        Ok(None)
+    }
+
+    /// Whether any client, or the window here, is attached to a pty's
+    /// bytes.
     pub fn followed(&self, pty: &str) -> bool {
         self.lock()
             .rings
             .get(pty)
-            .is_some_and(|ring| !ring.attached.is_empty())
+            .is_some_and(|ring| !ring.attached.is_empty() || ring.here.is_some())
     }
 
     /// Makes the ring for a pty just started, with `client` attached.
@@ -1311,6 +1332,11 @@ impl Hub {
         }
         let at = ring.end();
         ring.push(bytes, self.limits.ring_bytes);
+        if let Some(here) = ring.here.as_mut() {
+            if !here(bytes) {
+                ring.here = None;
+            }
+        }
         let line: Arc<str> = output_line(pty, at, &data, None).into();
         for (client, behind) in ring.attached.iter_mut() {
             if behind.is_some() {
@@ -1374,6 +1400,7 @@ impl Hub {
             }
         }
         ring.attached.clear();
+        ring.here = None;
         ring.ended = Some(seq);
         if let Some(fields) = end.as_object_mut() {
             fields.remove("id");
@@ -1619,6 +1646,10 @@ struct Ring {
     ended: Option<u64>,
     /// That event's payload less the id: its code and whether it was clean.
     end: Option<Value>,
+    /// The window of the app this hub runs in, where it shows a pty a
+    /// client started: sent every byte as it comes, until it says it is
+    /// gone.
+    here: Option<Output>,
 }
 
 impl Ring {
@@ -3454,5 +3485,59 @@ mod tests {
             .map(|l| l["payload"]["offset"].as_u64().unwrap())
             .collect();
         assert_eq!(offsets, [0, 20]);
+    }
+
+    fn shown_here() -> (Arc<Mutex<Vec<u8>>>, Output) {
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&shown);
+        let output: Output = Box::new(move |bytes| {
+            into.lock().unwrap().extend_from_slice(bytes);
+            true
+        });
+        (shown, output)
+    }
+
+    #[test]
+    fn the_window_shows_a_terminal_a_client_started_from_its_ring_then_live() {
+        let (hub, _core, _window) = desktop();
+        hub.ring_here("local-2");
+        hub.output("local-2", b"\x1b[?1049hfrom the laptop\r\n");
+        let (shown, output) = shown_here();
+        assert_eq!(hub.attach_here("local-2", output).unwrap(), None);
+        assert!(hub.followed("local-2"));
+        hub.output("local-2", b"and on");
+        assert_eq!(
+            shown.lock().unwrap().as_slice(),
+            b"\x1b[?1049hfrom the laptop\r\nand on"
+        );
+        hub.emit(
+            crate::pty::SESSION_ENDED,
+            json!({ "id": "local-2", "code": 0, "clean": true }),
+        );
+        assert!(!hub.followed("local-2"));
+        let (_, again) = shown_here();
+        let ended = hub.attach_here("local-2", again).unwrap();
+        assert_eq!(ended, Some(json!({ "code": 0, "clean": true })));
+        assert_eq!(
+            hub.attach_here("nowhere", shown_here().1).unwrap_err(),
+            "no such session"
+        );
+    }
+
+    #[test]
+    fn a_window_gone_is_sent_no_more_of_a_terminal() {
+        let (hub, _core, _window) = desktop();
+        hub.ring_here("local-3");
+        let calls = Arc::new(Mutex::new(0));
+        let counted = Arc::clone(&calls);
+        let output: Output = Box::new(move |_| {
+            *counted.lock().unwrap() += 1;
+            false
+        });
+        hub.attach_here("local-3", output).unwrap();
+        hub.output("local-3", b"one");
+        hub.output("local-3", b"two");
+        assert_eq!(*calls.lock().unwrap(), 1);
+        assert!(!hub.followed("local-3"));
     }
 }

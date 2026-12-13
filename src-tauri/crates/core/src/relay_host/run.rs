@@ -9,9 +9,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::Value;
 
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::removals::RemovalLog;
@@ -24,7 +27,7 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
-use super::link::Link;
+use super::link::{update_answer as answer_line, Asked, Link};
 use super::{
     carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
 };
@@ -95,7 +98,19 @@ pub struct Runner {
     /// its service starts the build on the disk. `None` where nothing
     /// would start it again.
     pub restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Asked for by a hello with `update: true`: puts the latest build of
+    /// the binary's channel on the disk, and says the version it put there,
+    /// or nothing where it already ran the latest. `None` where the
+    /// machine's Chord is updated some other way.
+    pub update: Option<UpdateHere>,
 }
+
+/// What updates the build on the disk, for [`Runner::update`].
+pub type UpdateHere = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+
+/// How long the answer to an update has to reach the machine that asked
+/// before the daemon ends for its service to start the new build.
+const ANSWERED: Duration = Duration::from_secs(2);
 
 impl Runner {
     /// Starts the runner on a thread of its own.
@@ -144,6 +159,9 @@ struct Running {
     /// this host read did not, by the device that said each. While any is
     /// left the host accepts no session.
     wanted: HashMap<Id, RemovalHead>,
+    /// An update asked for runs, or has put a build in place that the
+    /// daemon is about to end for.
+    updating: Arc<AtomicBool>,
 }
 
 impl Running {
@@ -159,6 +177,7 @@ impl Running {
             events,
             receiver,
             host: None,
+            updating: Arc::default(),
             up: None,
             link,
             seq: 0,
@@ -631,6 +650,42 @@ impl Running {
         }
     }
 
+    /// Updates the build on the disk for a session's hello, answers it with
+    /// the version put there, or `current` where it already ran the latest,
+    /// and once the answer has had time to go, ends the daemon so that its
+    /// service starts the new build. The update runs on a thread of its
+    /// own, as it downloads the build, and one at a time.
+    fn update(&self, session: Id, id: Value) {
+        let answer = self.link.answer(session);
+        let (Some(update), Some(restart)) = (&self.runner.update, &self.runner.restart) else {
+            answer(answer_line(
+                &id,
+                Err("Chord on this machine is not updated from here".into()),
+            ));
+            return;
+        };
+        if self.updating.swap(true, Ordering::SeqCst) {
+            answer(answer_line(
+                &id,
+                Err("Chord on this machine is updating already".into()),
+            ));
+            return;
+        }
+        let (update, restart) = (Arc::clone(update), Arc::clone(restart));
+        let updating = Arc::clone(&self.updating);
+        thread::spawn(move || {
+            let outcome = update();
+            let updated = matches!(outcome, Ok(Some(_)));
+            answer(answer_line(&id, outcome));
+            if updated {
+                thread::sleep(ANSWERED);
+                restart();
+            } else {
+                updating.store(false, Ordering::SeqCst);
+            }
+        });
+    }
+
     fn host_mut(&mut self) -> &mut Host {
         self.host.as_mut().expect("a host once connected")
     }
@@ -649,13 +704,15 @@ impl Running {
                     self.link.attach(session);
                     attached_changed = true;
                 }
-                Out::Lines { session, lines } => {
-                    if self.link.lines(session, lines) {
+                Out::Lines { session, lines } => match self.link.lines(session, lines) {
+                    Some(Asked::Restart) => {
                         if let Some(restart) = &self.runner.restart {
                             restart();
                         }
                     }
-                }
+                    Some(Asked::Update(id)) => self.update(session, id),
+                    None => {}
+                },
                 Out::Detach { session } => {
                     self.link.detach(session);
                     attached_changed = true;

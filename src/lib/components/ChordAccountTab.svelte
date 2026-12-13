@@ -44,6 +44,9 @@
     signOutEverywhere,
   } from "$lib/accountLeaving.svelte";
   import { KIND_NAMES, pluginName } from "$lib/accountChanges";
+  import { relay } from "$lib/relay.svelte";
+  import { hosting } from "$lib/hosting.svelte";
+  import { openRemoteMachines } from "$lib/settings.svelte";
 
   /**
    * The Settings page of the Chord account: the account card, the
@@ -153,6 +156,15 @@
       .catch(() => {});
   }
 
+
+  /** Whether a machine can be opened from the others, where that is
+      known: this one by its own switch, another as the relay lists it. */
+  function openWords(machine: AccountMachine): string | null {
+    if (machine.current) return hosting.open ? "Lets your other machines open it" : "Doesn't let other machines open it";
+    const listed = relay.machines.find((one) => one.device === machine.id);
+    if (listed === undefined) return null;
+    return listed.state === "closed" ? "Doesn't let other machines open it" : "Can be opened from here";
+  }
 
   function machineName(machine: AccountMachine): string {
     return machine.label ?? "Unnamed machine";
@@ -600,7 +612,11 @@
                   >{machineName(machine)}{#if machine.current}<span class="this" data-testid="machine-this"
                       >This machine</span
                     >{/if}</span
-                ><small>{machineLine(machine, now)}</small></span
+                ><small
+                  >{machineLine(machine, now)}{#if openWords(machine) !== null}<span data-testid="machine-open"
+                      >{` · ${openWords(machine)}`}</span
+                    >{/if}</small
+                ></span
               >
             </span>
             {#if !machine.current}
@@ -617,8 +633,9 @@
           {#if removing === machine.id}
             <div class="s-inset" data-testid="machine-remove-ask">
               <p>
-                <b>Remove {machineName(machine)}?</b> It is signed out and gets nothing more from your account. What it
-                has already downloaded stays readable on it. If it was lost or stolen, make a new account key as well.
+                <b>Remove {machineName(machine)}?</b> It is signed out and gets nothing more from your account, and its
+                connections to your other machines through Chord's relay close at once. What it has already downloaded
+                stays readable on it. If it was lost or stolen, make a new account key as well.
               </p>
               <div class="s-line end">
                 <button class="s-btn" onclick={() => (removing = null)} data-testid="machine-remove-cancel"
@@ -685,6 +702,13 @@
       {:else if chordAccount.machinesError !== null}
         <p class="s-after bad" data-testid="machines-error">{chordAccount.machinesError}</p>
       {/if}
+      <p class="s-after" data-testid="machines-remote">
+        Opening these machines, and letting them open this one, is in <button
+          class="inline-link"
+          onclick={openRemoteMachines}
+          data-testid="machines-remote-link">Remote machines</button
+        >.
+      </p>
     </div>
   {/if}
 
@@ -743,6 +767,17 @@
 
   .push {
     flex: 1;
+  }
+
+  .inline-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
   }
 
   .pages {

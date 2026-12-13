@@ -2168,6 +2168,24 @@ export interface RelayMachines {
   machines: RelayMachine[];
 }
 
+/** Whether the account's other machines may open this desktop, and which
+    are attached to it now. */
+export interface HostingState {
+  open: boolean;
+  /** The machine is kept awake while another is attached. */
+  keepAwake: boolean;
+  /** It is held awake now. */
+  heldAwake: boolean;
+  attached: {
+    /** The device id of the machine attached. */
+    device: string;
+    /** How many sessions it has open here. */
+    sessions: number;
+    /** When it was first seen attached, in seconds. */
+    since: number;
+  }[];
+}
+
 /** Where a host's connection stands, as the app says each time it moves.
     Ids carry the host. */
 export type RemoteState =
@@ -4939,8 +4957,25 @@ export interface Core {
   /** Opens one of the account's machines by its device id: `host` is the
       `chord://<machine>` it is reached as. */
   relayOpen(device: string): Promise<{ host: string; version: string }>;
+  /** Asks one of the account's machines, by its device id, to update its
+      chord-remote to the latest of its channel and start it, which stops
+      what runs there: `updated` is the version put there, `current` the
+      one it already ran. */
+  relayUpdate(device: string): Promise<{ updated?: string; current?: string }>;
   /** Where the relay stands or which machines are there changed. */
   onRelayChanged(handler: () => void): Promise<() => void>;
+  /** Whether other machines may open this one, and who is attached. */
+  hostingState(): Promise<HostingState>;
+  /** Lets the account's other machines open this one, or closes it to
+      them, ending what they have open here. */
+  hostingSet(open: boolean): Promise<void>;
+  /** Whether to keep the machine awake while another is attached. */
+  hostingKeepAwake(on: boolean): Promise<void>;
+  /** Closes what a machine attached has open here now. */
+  hostingDisconnect(device: string): Promise<void>;
+  /** Whether other machines may open this one, or who is attached,
+      changed. */
+  onHostingChanged(handler: () => void): Promise<() => void>;
   /** Lets go of a host, leaving its sessions running there. */
   remoteDisconnect(target: string): Promise<void>;
   remoteForget(target: string): Promise<void>;
@@ -5666,8 +5701,16 @@ const tauriCore: Core = {
   relayMachines: () => invoke<RelayMachines>("relay_machines"),
   relayLook: () => invoke<void>("relay_look"),
   relayOpen: (device) => invoke<{ host: string; version: string }>("relay_open", { device }),
+  relayUpdate: (device) => invoke<{ updated?: string; current?: string }>("relay_update", { device }),
   async onRelayChanged(handler) {
     return listen("relay_changed", () => handler());
+  },
+  hostingState: () => invoke<HostingState>("hosting_state"),
+  hostingSet: (open) => invoke<void>("hosting_set", { open }),
+  hostingKeepAwake: (on) => invoke<void>("hosting_keep_awake", { on }),
+  hostingDisconnect: (device) => invoke<void>("hosting_disconnect", { device }),
+  async onHostingChanged(handler) {
+    return listen("hosting_changed", () => handler());
   },
   remoteDisconnect: (host) => invoke<void>("remote_disconnect", { host }),
   remoteForget: (target) => invoke<void>("remote_forget", { target }),
@@ -6479,7 +6522,21 @@ const detachedCore: Core = {
   async relayOpen() {
     throw new Error("no core to reach a machine with");
   },
+  async relayUpdate() {
+    throw new Error("no core to reach a machine with");
+  },
   async onRelayChanged() {
+    return () => {};
+  },
+  async hostingState() {
+    return { open: false, keepAwake: false, heldAwake: false, attached: [] };
+  },
+  async hostingSet() {
+    throw new Error("no core to host with");
+  },
+  async hostingKeepAwake() {},
+  async hostingDisconnect() {},
+  async onHostingChanged() {
     return () => {};
   },
   async remoteDisconnect() {},

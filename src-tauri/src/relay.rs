@@ -13,15 +13,17 @@
 //! is held from sleeping on its own.
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chord_core::account_crypto::wire::Id;
+use chord_core::client::Carried;
 use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
 use chord_core::relay_client::{
-    map_path, removals_path, rows, Hosting, Listed, RelayClient, Standing,
+    map_path, removals_path, rows, Attached, Hosting, Listed, RelayClient, Standing,
 };
 use chord_core::relay_host::ClientAccount;
 use chord_core::remote_path::relay_host;
@@ -45,6 +47,10 @@ const QUIT_TELL: Duration = Duration::from_secs(2);
 /// The longest a sleep waits for the machines attached to be told of it.
 const SLEEP_TELL: Duration = Duration::from_secs(2);
 
+/// How long a machine asked to update has to download, check and put its
+/// new build in place.
+const UPDATE_WAIT: Duration = Duration::from_secs(300);
+
 /// The desktop's client of the relay, started the first time it is needed.
 pub struct Relay {
     client: Arc<OnceLock<RelayClient>>,
@@ -57,6 +63,8 @@ pub struct Relay {
     settings_path: Option<PathBuf>,
     settings: Mutex<HostingSettings>,
     keep_awake: Arc<Mutex<KeepAwake>>,
+    /// When each device attached now was first seen attached, in seconds.
+    since: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl Relay {
@@ -76,6 +84,7 @@ impl Relay {
             settings_path,
             keep_awake: Arc::new(Mutex::new(KeepAwake::new(power, settings.keep_awake))),
             settings: Mutex::new(settings),
+            since: Arc::default(),
         }
     }
 
@@ -93,10 +102,11 @@ impl Relay {
         }
         let sign_in = core.account()?.sign_in_client()?;
         let home = chord_core::api::home_directory().ok_or("no home directory")?;
-        let (app, started, keep_awake) = (
+        let (app, started, keep_awake, since) = (
             app.clone(),
             Arc::clone(&self.client),
             Arc::clone(&self.keep_awake),
+            Arc::clone(&self.since),
         );
         let client = RelayClient::start(
             Arc::new(ClientAccount::new(sign_in)),
@@ -105,7 +115,9 @@ impl Relay {
             removals_path(&chord_core::home::dir(&home)),
             Arc::new(move || {
                 if let Some(client) = started.get() {
-                    lock(&keep_awake).attached(!client.attached().is_empty());
+                    let attached = client.attached();
+                    lock(&keep_awake).attached(!attached.is_empty());
+                    note_since(&mut lock(&since), &attached, unix_now());
                     try_back(&app, client);
                 }
                 let _ = app.emit(RELAY_CHANGED, Value::Null);
@@ -134,8 +146,9 @@ impl Relay {
 
     /// Whether this desktop may be opened, whether it keeps the machine
     /// awake while it is, whether it holds it awake now, and the machines
-    /// attached: `{ open, keepAwake, heldAwake, attached: [{ device,
-    /// sessions }] }`.
+    /// attached with when each was first seen attached, in seconds:
+    /// `{ open, keepAwake, heldAwake, attached: [{ device, sessions, since
+    /// }] }`.
     pub fn hosting_state(&self) -> Value {
         let settings = *lock(&self.settings);
         let attached = self
@@ -143,6 +156,20 @@ impl Relay {
             .get()
             .map(RelayClient::attached)
             .unwrap_or_default();
+        let attached: Vec<Value> = {
+            let mut since = lock(&self.since);
+            note_since(&mut since, &attached, unix_now());
+            attached
+                .iter()
+                .map(|one| {
+                    json!({
+                        "device": one.device,
+                        "sessions": one.sessions,
+                        "since": since.get(&one.device).copied().unwrap_or_default(),
+                    })
+                })
+                .collect()
+        };
         json!({
             "open": settings.open,
             "keepAwake": settings.keep_awake,
@@ -258,6 +285,71 @@ impl Relay {
         Ok(json!({ "relay": standing.json(), "machines": rows }))
     }
 
+    /// Asks one of the account's machines, by its device id, to put the
+    /// latest build of its channel in place and start it: over a session of
+    /// its own, a hello with `update: true`, which a host answers whatever
+    /// protocol it speaks. Answers `{ updated }` with the version put there
+    /// or `{ current }` with the one it runs; the machine is listed again as
+    /// it comes back. A desktop is not updated this way.
+    pub fn update_there(
+        &self,
+        app: &AppHandle,
+        core: &Core,
+        device: &str,
+    ) -> Result<Value, String> {
+        let client = self.client(app, core)?;
+        let device = device
+            .parse::<Id>()
+            .map_err(|_| "no such machine".to_string())?;
+        let Carried {
+            reader,
+            mut writer,
+            end,
+            said,
+        } = client.open(device)?;
+        let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } });
+        if writeln!(writer, "{hello}")
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            end();
+            return Err(match said() {
+                why if why.is_empty() => "the machine could not be reached".to_string(),
+                why => why,
+            });
+        }
+        let (answer, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { return };
+                let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if line["id"] == 1 {
+                    let _ = answer.send(line);
+                    return;
+                }
+            }
+        });
+        let heard = heard.recv_timeout(UPDATE_WAIT);
+        end();
+        let answer = heard.map_err(|_| match said() {
+            why if why.is_empty() => "the machine did not answer".to_string(),
+            why => why,
+        })?;
+        if let Some(error) = answer["error"].as_str() {
+            return Err(error.to_string());
+        }
+        // A desktop of this build refuses the update with why; one of a
+        // build before answers it as any hello, and its Chord updates
+        // itself.
+        let result = &answer["result"];
+        if result.get("updated").is_none() && result.get("current").is_none() {
+            return Err("Chord on that machine updates itself; update it there".to_string());
+        }
+        Ok(result.clone())
+    }
+
     /// The machine `machine` said it is going to sleep: it is listed asleep
     /// until it is there again.
     pub fn slept(&self, app: &AppHandle, machine: &str) {
@@ -308,6 +400,21 @@ impl Relay {
     }
 }
 
+/// Keeps when each device attached now was first seen attached, and
+/// forgets those no longer attached.
+fn note_since(since: &mut HashMap<String, u64>, attached: &[Attached], now: u64) {
+    since.retain(|device, _| attached.iter().any(|one| &one.device == device));
+    for one in attached {
+        since.entry(one.device.clone()).or_insert(now);
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// Each machine the relay heard again after it was asleep, gone or never
 /// heard: a lost connection to it is tried now rather than after its wait.
 fn try_back(app: &AppHandle, client: &RelayClient) {
@@ -329,4 +436,33 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attached(devices: &[&str]) -> Vec<Attached> {
+        devices
+            .iter()
+            .map(|device| Attached {
+                device: (*device).to_string(),
+                sessions: 1,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_device_keeps_when_it_first_attached_until_it_leaves() {
+        let mut since = HashMap::new();
+        note_since(&mut since, &attached(&["a"]), 10);
+        note_since(&mut since, &attached(&["a", "b"]), 20);
+        assert_eq!(since.get("a"), Some(&10));
+        assert_eq!(since.get("b"), Some(&20));
+        note_since(&mut since, &attached(&["b"]), 30);
+        assert_eq!(since.get("a"), None);
+        note_since(&mut since, &attached(&["a", "b"]), 40);
+        assert_eq!(since.get("a"), Some(&40));
+        assert_eq!(since.get("b"), Some(&20));
+    }
 }

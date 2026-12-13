@@ -21,7 +21,10 @@
 //! gaining focus also counts as a full wake.
 //!
 //! Other machines attached to this one hear the sleep too, so they can say
-//! it is asleep rather than gone.
+//! it is asleep rather than gone. On Linux they hear it from logind's
+//! `PrepareForSleep`, which the app holds back with a delay lock until they
+//! are told; on Windows from a suspend notification, which the system
+//! waits on.
 //!
 //! On Linux and Windows the account is told of neither, so nothing holds a
 //! sleep for a refresh there. The connections hear a wake there all the
@@ -49,7 +52,7 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 static ON_SLEEP: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
 /// Runs `heard` each time the system is going to sleep, where the system
-/// says so: on macOS alone. The first one given is the one kept.
+/// says so. The first one given is the one kept.
 pub fn on_sleep(heard: impl Fn() + Send + Sync + 'static) {
     let _ = ON_SLEEP.set(Box::new(heard));
 }
@@ -68,6 +71,15 @@ fn going_to_sleep(core: &Core) {
                 "account: a call to the account was still under way at sleep"
             );
         }
+    }
+}
+
+/// The system is going to sleep, heard where the account is not told of
+/// it: only what else hears it is told.
+#[cfg(any(target_os = "linux", windows))]
+fn going_to_sleep_unheard_by_the_account() {
+    if let Some(heard) = ON_SLEEP.get() {
+        heard();
     }
 }
 
@@ -163,6 +175,125 @@ pub fn install(core: &Arc<Core>) {
     {
         let _ = core;
         watch_the_clocks();
+    }
+    #[cfg(target_os = "linux")]
+    linux::hear_sleep();
+    #[cfg(windows)]
+    windows_sleep::hear_sleep();
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::pin::Pin;
+
+    use zbus::export::futures_core::Stream;
+    use zbus::{Connection, OwnedFd, Proxy};
+
+    /// Listens to logind on a thread of its own for as long as the app
+    /// runs. Where there is no logind, nothing is heard.
+    pub fn hear_sleep() {
+        let spawned = std::thread::Builder::new()
+            .name("sleep-logind".into())
+            .spawn(|| {
+                if let Err(error) = listen() {
+                    eprintln!("sleep: logind: {error}");
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("sleep: {error}");
+        }
+    }
+
+    /// A delay lock on sleep, which holds a sleep back until it is let go
+    /// or logind's delay runs out.
+    async fn delay(manager: &Proxy<'_>) -> Option<OwnedFd> {
+        manager
+            .call(
+                "Inhibit",
+                &(
+                    "sleep",
+                    "Chord",
+                    "Telling the machines attached that this one sleeps",
+                    "delay",
+                ),
+            )
+            .await
+            .ok()
+    }
+
+    /// Holds a delay lock while awake; at `PrepareForSleep` tells what
+    /// hears the sleep and lets the sleep go ahead, and takes the lock
+    /// again on waking.
+    fn listen() -> zbus::Result<()> {
+        zbus::block_on(async {
+            let bus = Connection::system().await?;
+            let manager = Proxy::new(
+                &bus,
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+            )
+            .await?;
+            let mut signals = manager.receive_signal("PrepareForSleep").await?;
+            let mut lock = delay(&manager).await;
+            while let Some(signal) =
+                std::future::poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await
+            {
+                let Ok(going) = signal.body().deserialize::<bool>() else {
+                    continue;
+                };
+                if going {
+                    super::going_to_sleep_unheard_by_the_account();
+                    lock = None;
+                } else if lock.is_none() {
+                    lock = delay(&manager).await;
+                }
+            }
+            drop(lock);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(windows)]
+mod windows_sleep {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Power::{
+        PowerRegisterSuspendResumeNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{DEVICE_NOTIFY_CALLBACK, PBT_APMSUSPEND};
+
+    unsafe extern "system" fn heard(
+        _context: *const c_void,
+        kind: u32,
+        _setting: *const c_void,
+    ) -> u32 {
+        if kind == PBT_APMSUSPEND {
+            super::going_to_sleep_unheard_by_the_account();
+        }
+        0
+    }
+
+    /// Asks the system to say each suspend, for as long as the app runs.
+    pub fn hear_sleep() {
+        let parameters: &'static mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS =
+            Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+                Callback: Some(heard),
+                Context: std::ptr::null_mut(),
+            }));
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        let result = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_mut(parameters).cast()),
+                &mut handle,
+            )
+        };
+        if let Err(error) = result.ok() {
+            eprintln!("sleep: the suspend notification: {error}");
+        }
     }
 }
 
