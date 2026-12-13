@@ -289,6 +289,7 @@ export const noopCore = (): Core => {
     relayMachines: (async () => ({ relay: { state: "signed_out" }, machines: [] })) as never,
     relayLook: nothing,
     relayOpen: nothing,
+    relayUpdate: nothing,
     onRelayChanged: listening,
     hostingState: (async () => ({ open: false, keepAwake: false, heldAwake: false, attached: [] })) as never,
     hostingSet: nothing,

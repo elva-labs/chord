@@ -9,7 +9,8 @@
    * row has its dot, how it is reached, the Chord it runs, what runs
    * there, and where its Chord stands against this app. What needs doing
    * opens under its row: Restart for an update waiting, the command to
-   * run there for a machine too old, and Try again. The last row opens the
+   * run there for a machine too old, with Update there for one through the
+   * account, which asks first, and Try again. The last row opens the
    * Remote dialog.
    *
    * At the foot, signed in to the account, this machine: the switch that
@@ -261,6 +262,32 @@
     }
   });
 
+  /** The machine through the account whose Update there is being asked,
+      the one updating, and what came of each, by device. */
+  let updateAsk = $state<string | null>(null);
+  let updatingOn = $state<string | null>(null);
+  let updateSaid = $state<Record<string, { text: string; bad: boolean }>>({});
+
+  async function updateThere(device: string, name: string) {
+    updateAsk = null;
+    updatingOn = device;
+    delete updateSaid[device];
+    try {
+      const said = await core().relayUpdate(device);
+      updateSaid[device] =
+        said.updated !== undefined
+          ? { text: `Updated to Chord ${said.updated}. ${name} restarts on it and is listed again once it is back.`, bad: false }
+          : {
+              text: `${name} already runs the latest chord-remote of its channel${said.current === undefined ? "" : `, ${said.current}`}. Where it was installed another way, run the command there.`,
+              bad: false,
+            };
+    } catch (error) {
+      updateSaid[device] = { text: String(error).replace(/^Error: /, ""), bad: true };
+    } finally {
+      updatingOn = null;
+    }
+  }
+
   /** The switch asks first before it lets other machines in. */
   let asking = $state(false);
 
@@ -342,12 +369,42 @@
                   one.</span
                 >
               {:else if told.need === "update"}
-                <span>It runs Chord {machine.chordVersion}, too old for this app. Run this on {name} to update it, then Try again:</span>
+                {@const said = updateSaid[machine.device]}
+                <span
+                  >It runs Chord {machine.chordVersion}, too old for this app. Update it there from here, or run this on {name},
+                  then Try again:</span
+                >
                 <UpdateCommand commands={RELAY_UPDATE} />
-                <div class="s-line">
-                  <span class="grow"></span>
-                  <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
-                </div>
+                {#if updateAsk === machine.device}
+                  <div class="ask" data-testid="machine-update-ask">
+                    <span
+                      ><b>Update Chord on {name}?</b> It puts the latest chord-remote there and restarts it, which stops the sessions
+                      and terminals running there; their conversations come back.</span
+                    >
+                    <div class="s-line">
+                      <span class="grow"></span>
+                      <button class="s-btn" onclick={() => (updateAsk = null)} data-testid="machine-update-cancel">Cancel</button>
+                      <button
+                        class="s-btn pri"
+                        onclick={() => void updateThere(machine.device, name)}
+                        data-testid="machine-update-confirm">Update</button
+                      >
+                    </div>
+                  </div>
+                {:else}
+                  <div class="s-line">
+                    <span class="grow" class:bad={said?.bad} role={said?.bad ? "alert" : undefined} data-testid="machine-update-said"
+                      >{updatingOn === machine.device ? `Updating ${name}…` : (said?.text ?? "")}</span
+                    >
+                    <button
+                      class="s-btn"
+                      onclick={() => (updateAsk = machine.device)}
+                      disabled={updatingOn !== null}
+                      data-testid="machine-update">Update there…</button
+                    >
+                    <button class="s-btn" onclick={() => void lookAgain()} data-testid="machine-try">Try again</button>
+                  </div>
+                {/if}
               {:else if told.need === "newer"}
                 <div class="s-line">
                   <span class="grow">{name} runs a newer Chord than this app. Update Chord here to use it.</span>
@@ -588,6 +645,15 @@
     font-size: 12.5px;
     line-height: 1.5;
     color: var(--ink-2);
+  }
+  .ask {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .ask b {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .inset code {

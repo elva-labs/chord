@@ -4170,6 +4170,20 @@ async fn relay_look(
     blocking(move || relay.look(&app, &core)).await
 }
 
+/// Asks one of the account's machines, by its device id, to update its
+/// chord-remote to the latest of its channel and start it, which stops what
+/// runs there: `{ updated }` with the version put there, or `{ current }`.
+#[tauri::command]
+async fn relay_update(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    relay: State<'_, Arc<relay::Relay>>,
+    device: String,
+) -> Result<Value, String> {
+    let (core, relay) = (Arc::clone(&core), Arc::clone(&relay));
+    blocking(move || relay.update_there(&app, &core, &device)).await
+}
+
 /// Opens one of the account's machines through the relay, by its device
 /// id, and answers as `remote_connect` does with the host it is reached as,
 /// `chord://<machine id>`, under `host`.
@@ -4786,6 +4800,7 @@ pub fn run() {
             relay_machines,
             relay_look,
             relay_open,
+            relay_update,
             hosting_state,
             hosting_set,
             hosting_keep_awake,

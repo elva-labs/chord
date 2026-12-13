@@ -322,6 +322,7 @@ mod through_the_broker {
             removals: crate::relay_host::removals_path(scratch.path()),
             carriers: vec![Carrier::PlainTcp],
             restart: None,
+            update: None,
         }
         .start();
         until("the host is connected", || {

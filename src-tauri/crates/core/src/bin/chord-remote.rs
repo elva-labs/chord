@@ -415,10 +415,7 @@ fn remote_status() {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn update(args: impl Iterator<Item = String>) {
     use chord_core::remote_service::{Prompt, System, Terminal};
-    use chord_core::remote_update::{
-        keep_channel, resolve_channel, Channel, Digest, Https, Machine, Options, Outcome, Spawn,
-        Update,
-    };
+    use chord_core::remote_update::{Channel, Options, Outcome};
     let mut options = Options::default();
     let mut asked = None;
     let mut args = args.peekable();
@@ -446,32 +443,7 @@ fn update(args: impl Iterator<Item = String>) {
         }
     }
     let home = home_or_exit();
-    options.channel = resolve_channel(&home, asked, env!("CARGO_PKG_VERSION"));
-    let exe =
-        std::env::current_exe().unwrap_or_else(|e| fail(format!("no path to this program: {e}")));
-    let machine =
-        Machine::current().unwrap_or_else(|| fail("no release is built for this machine"));
-    let fetch = Https::new();
-    let update = Update {
-        fetch: &fetch,
-        probe: &Spawn,
-        verify: &[&Digest],
-        machine,
-        current: env!("CARGO_PKG_VERSION"),
-        exe: &exe,
-    };
-    let outcome = update.run(&options);
-    if matches!(
-        outcome,
-        Ok(Outcome::Updated { .. } | Outcome::Current { .. })
-    ) {
-        if let Err(error) = keep_channel(&home, options.channel) {
-            eprintln!(
-                "could not keep the {} channel: {error}",
-                options.channel.name()
-            );
-        }
-    }
+    let outcome = update_on_disk(&home, asked, options);
     match outcome {
         Ok(Outcome::Updated { from, to }) => {
             println!("updated from {from} to {to}");
@@ -507,11 +479,48 @@ fn update(args: impl Iterator<Item = String>) {
         }
         Ok(Outcome::Current { version }) => println!(
             "{version} is the latest on the {} channel",
-            options.channel.name()
+            chord_core::remote_update::resolve_channel(&home, asked, env!("CARGO_PKG_VERSION"))
+                .name()
         ),
         Ok(Outcome::Refused(why)) => fail(why),
         Err(error) => fail(error),
     }
+}
+
+/// Puts a release of the binary's channel, or of `asked` where given and
+/// then kept for later updates, over this binary on the disk. What runs
+/// goes on running the build it started with.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn update_on_disk(
+    home: &std::path::Path,
+    asked: Option<chord_core::remote_update::Channel>,
+    mut options: chord_core::remote_update::Options,
+) -> Result<chord_core::remote_update::Outcome, String> {
+    use chord_core::remote_update::{
+        keep_channel, resolve_channel, Digest, Https, Machine, Outcome, Spawn, Update,
+    };
+    options.channel = resolve_channel(home, asked, env!("CARGO_PKG_VERSION"));
+    let exe = std::env::current_exe().map_err(|e| format!("no path to this program: {e}"))?;
+    let machine = Machine::current().ok_or("no release is built for this machine")?;
+    let fetch = Https::new();
+    let update = Update {
+        fetch: &fetch,
+        probe: &Spawn,
+        verify: &[&Digest],
+        machine,
+        current: env!("CARGO_PKG_VERSION"),
+        exe: &exe,
+    };
+    let outcome = update.run(&options).map_err(|e| e.to_string())?;
+    if matches!(outcome, Outcome::Updated { .. } | Outcome::Current { .. }) {
+        if let Err(error) = keep_channel(home, options.channel) {
+            eprintln!(
+                "could not keep the {} channel: {error}",
+                options.channel.name()
+            );
+        }
+    }
+    Ok(outcome)
 }
 
 /// `daemon [--service]`: the daemon, run by the service with `--service`,
@@ -543,7 +552,18 @@ fn daemon(args: impl Iterator<Item = String>) -> i32 {
                     std::sync::Arc::new(move || served.restart())
                         as std::sync::Arc<dyn Fn() + Send + Sync>
                 };
-                chord_core::relay_host::start(&home, served, Some(restart))
+                let update: chord_core::relay_host::UpdateHere = {
+                    let home = home.clone();
+                    std::sync::Arc::new(move || {
+                        use chord_core::remote_update::{Options, Outcome};
+                        match update_on_disk(&home, None, Options::default())? {
+                            Outcome::Updated { to, .. } => Ok(Some(to)),
+                            Outcome::Current { .. } => Ok(None),
+                            Outcome::Refused(why) => Err(why),
+                        }
+                    })
+                };
+                chord_core::relay_host::start(&home, served, Some(restart), Some(update))
             })
         });
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]

@@ -66,19 +66,32 @@ impl<E: Send + 'static> Link<E> {
         });
     }
 
-    /// Hands the session's lines to its client of the hub, and says
-    /// whether the first of them was a hello asking for a restart.
-    pub(crate) fn lines(&mut self, session: Id, lines: Vec<String>) -> bool {
-        let mut restart = false;
+    /// Hands the session's lines to its client of the hub, and says what
+    /// the first of them asked of the host itself, where it did. A hello
+    /// asking for an update is the host's to answer, and the hub is not
+    /// handed it.
+    pub(crate) fn lines(&mut self, session: Id, lines: Vec<String>) -> Option<Asked> {
+        let mut asked = None;
         for line in lines {
-            if self.fresh.remove(&session) && asks_restart(&line) {
-                restart = true;
+            if self.fresh.remove(&session) {
+                asked = asks(&line);
+                if matches!(asked, Some(Asked::Update(_))) {
+                    continue;
+                }
             }
             if let Some(client) = self.clients.get(&session) {
                 let _ = client.send(line);
             }
         }
-        restart
+        asked
+    }
+
+    /// Where a line for the session's client goes, past the hub.
+    pub(crate) fn answer(&self, session: Id) -> impl Fn(String) + Send + 'static {
+        let (events, line) = (self.events.clone(), self.line);
+        move |said| {
+            let _ = events.send(line(session, said));
+        }
     }
 
     /// The session ended, or its client left: the client's stream ends,
@@ -95,8 +108,51 @@ impl<E: Send + 'static> Link<E> {
     }
 }
 
-/// Whether a session's first line is a hello asking for a restart.
-fn asks_restart(line: &str) -> bool {
-    serde_json::from_str::<Value>(line)
-        .is_ok_and(|value| value["method"] == "hello" && value["params"]["restart"] == true)
+/// What a session's first line may ask of the host itself, in a hello,
+/// whatever protocol either end speaks.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Asked {
+    /// `restart: true`: an older daemon is stopped and the build on the
+    /// disk started.
+    Restart,
+    /// `update: true`: the build is updated to the latest of its channel
+    /// and started. Holds the hello's id, for the answer.
+    Update(Value),
+}
+
+fn asks(line: &str) -> Option<Asked> {
+    let value = serde_json::from_str::<Value>(line).ok()?;
+    if value["method"] != "hello" {
+        return None;
+    }
+    if value["params"]["update"] == true {
+        Some(Asked::Update(value["id"].clone()))
+    } else if value["params"]["restart"] == true {
+        Some(Asked::Restart)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hello_asks_for_a_restart_or_an_update_and_nothing_else_does() {
+        assert_eq!(
+            asks(r#"{"id":1,"method":"hello","params":{"restart":true}}"#),
+            Some(Asked::Restart)
+        );
+        assert_eq!(
+            asks(r#"{"id":4,"method":"hello","params":{"update":true,"restart":true}}"#),
+            Some(Asked::Update(Value::from(4)))
+        );
+        assert_eq!(asks(r#"{"id":1,"method":"hello","params":{}}"#), None);
+        assert_eq!(
+            asks(r#"{"id":1,"method":"ping","params":{"update":true}}"#),
+            None
+        );
+        assert_eq!(asks("not json"), None);
+    }
 }

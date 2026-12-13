@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { PROJECT, installFakeCore } from "./fake";
+import { PROJECT, installFakeCore, remoteCalls } from "./fake";
 
 /**
  * Settings › Remote machines with the account's machines through the
@@ -97,6 +97,32 @@ test.describe("the account's machines in Settings", () => {
     expect(await opacity("d-lab")).toBe(1);
 
     await expect(page.getByTestId("machine-add")).toHaveText("Open a project on another machine…");
+  });
+
+  test("updates a machine too old from here once asked, and says how it went", async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem("fake.relayUpdate", JSON.stringify({ "d-build": { error: "Homebrew keeps chord-remote there" } })),
+    );
+    await boot(page, { relay: LISTED });
+    await openTab(page);
+    const build = row(page, "d-build");
+    await build.getByTestId("machine-update").click();
+    await expect(build.getByTestId("machine-update-ask")).toContainText("Update Chord on buildbox?");
+    await build.getByTestId("machine-update-cancel").click();
+    await expect(build.getByTestId("machine-update-ask")).toHaveCount(0);
+    expect(await remoteCalls(page)).not.toContain("relay update d-build");
+
+    await build.getByTestId("machine-update").click();
+    await build.getByTestId("machine-update-confirm").click();
+    await expect(build.getByTestId("machine-update-said")).toHaveText("Homebrew keeps chord-remote there");
+    expect(await remoteCalls(page)).toContain("relay update d-build");
+
+    await page.evaluate(() => localStorage.setItem("fake.relayUpdate", "{}"));
+    await build.getByTestId("machine-update").click();
+    await build.getByTestId("machine-update-confirm").click();
+    await expect(build.getByTestId("machine-update-said")).toHaveText(
+      "Updated to Chord 1.0.0. buildbox restarts on it and is listed again once it is back.",
+    );
   });
 
   test("says a project here is on a machine the account no longer lists", async ({ page }) => {

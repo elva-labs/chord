@@ -13,11 +13,13 @@
 //! is held from sleeping on its own.
 
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chord_core::account_crypto::wire::Id;
+use chord_core::client::Carried;
 use chord_core::desktop_host::{self, HostingSettings, KeepAwake, PowerHold};
 use chord_core::relay::mqtt::Carrier;
 use chord_core::relay_client::{
@@ -44,6 +46,10 @@ const QUIT_TELL: Duration = Duration::from_secs(2);
 
 /// The longest a sleep waits for the machines attached to be told of it.
 const SLEEP_TELL: Duration = Duration::from_secs(2);
+
+/// How long a machine asked to update has to download, check and put its
+/// new build in place.
+const UPDATE_WAIT: Duration = Duration::from_secs(300);
 
 /// The desktop's client of the relay, started the first time it is needed.
 pub struct Relay {
@@ -276,6 +282,63 @@ impl Relay {
             }
         }
         Ok(json!({ "relay": standing.json(), "machines": rows }))
+    }
+
+    /// Asks one of the account's machines, by its device id, to put the
+    /// latest build of its channel in place and start it: over a session of
+    /// its own, a hello with `update: true`, which a host answers whatever
+    /// protocol it speaks. Answers `{ updated }` with the version put there
+    /// or `{ current }` with the one it runs; the machine is listed again as
+    /// it comes back. A desktop is not updated this way.
+    pub fn update_there(
+        &self,
+        app: &AppHandle,
+        core: &Core,
+        device: &str,
+    ) -> Result<Value, String> {
+        let client = self.client(app, core)?;
+        let device = device
+            .parse::<Id>()
+            .map_err(|_| "no such machine".to_string())?;
+        let Carried {
+            reader,
+            mut writer,
+            end,
+            said,
+        } = client.open(device)?;
+        let hello = json!({ "id": 1, "method": "hello", "params": { "update": true } });
+        let sent = writeln!(writer, "{hello}").and_then(|()| writer.flush());
+        let (answer, heard) = std::sync::mpsc::channel();
+        if sent.is_ok() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(reader).lines() {
+                    let Ok(line) = line else { return };
+                    let Ok(line) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if line["id"] == 1 {
+                        let _ = answer.send(line);
+                        return;
+                    }
+                }
+            });
+        }
+        let heard = heard.recv_timeout(UPDATE_WAIT);
+        end();
+        let answer = heard.map_err(|_| match said() {
+            why if why.is_empty() => "the machine did not answer".to_string(),
+            why => why,
+        })?;
+        if let Some(error) = answer["error"].as_str() {
+            return Err(error.to_string());
+        }
+        // A desktop's hub answers the hello as any other: its Chord updates
+        // itself.
+        let result = &answer["result"];
+        if result.get("updated").is_none() && result.get("current").is_none() {
+            return Err("Chord on that machine updates itself; update it there".to_string());
+        }
+        Ok(result.clone())
     }
 
     /// Says the machine woke, so a client that is running connects again.

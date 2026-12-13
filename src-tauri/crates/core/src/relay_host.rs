@@ -43,7 +43,7 @@ use crate::account_crypto::wire::{
 pub use account::{machine_id, machine_path, ClientAccount};
 pub use host::{Host, Identity, Out, Peers};
 #[cfg(unix)]
-pub use run::{Carriers, Handle, Runner};
+pub use run::{Carriers, Handle, Runner, UpdateHere};
 
 /// An access token, with the times it was issued at and expires at.
 pub struct Token {
@@ -92,13 +92,15 @@ pub trait HostAccount: Send + Sync {
 /// Starts hosting over the relay for the account `chord-remote` is signed
 /// in to under `home`, beside the daemon that `served` is, and names the
 /// machine in `hello`. `restart` ends the daemon so that its service starts
-/// the build on the disk. Says why on stderr and starts nothing when the
-/// machine has no sign-in client or machine id.
+/// the build on the disk, and `update` puts the latest build there. Says
+/// why on stderr and starts nothing when the machine has no sign-in client
+/// or machine id.
 #[cfg(unix)]
 pub fn start(
     home: &Path,
     served: &Arc<crate::daemon::Served>,
     restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    update: Option<UpdateHere>,
 ) -> Option<Handle> {
     let client = match crate::remote_signin::client(home) {
         Ok(client) => client,
@@ -126,6 +128,7 @@ pub fn start(
             crate::relay::mqtt::Carrier::WebSocket,
         ],
         restart,
+        update,
     };
     Some(runner.start())
 }

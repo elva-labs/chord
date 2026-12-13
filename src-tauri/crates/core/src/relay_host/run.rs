@@ -13,6 +13,8 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use serde_json::{json, Value};
+
 use crate::account_crypto::relay::ProtocolRange;
 use crate::account_crypto::removals::RemovalLog;
 use crate::account_crypto::wire::{
@@ -24,7 +26,7 @@ use crate::relay::connect::{connection_number, Backoff, TokenLife};
 use crate::relay::mqtt::{Carrier, ConnectError, ConnectOptions, Connection, Ending, Heard};
 
 use super::host::{Host, Out};
-use super::link::Link;
+use super::link::{Asked, Link};
 use super::{
     carried, read_peers, save_removals, HostAccount, KeptRemovals, Status, Token, Unready,
 };
@@ -95,7 +97,19 @@ pub struct Runner {
     /// its service starts the build on the disk. `None` where nothing
     /// would start it again.
     pub restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Asked for by a hello with `update: true`: puts the latest build of
+    /// the binary's channel on the disk, and says the version it put there,
+    /// or nothing where it already ran the latest. `None` where the
+    /// machine's Chord is updated some other way.
+    pub update: Option<UpdateHere>,
 }
+
+/// What updates the build on the disk, for [`Runner::update`].
+pub type UpdateHere = Arc<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+
+/// How long the answer to an update has to reach the machine that asked
+/// before the daemon ends for its service to start the new build.
+const ANSWERED: Duration = Duration::from_secs(2);
 
 impl Runner {
     /// Starts the runner on a thread of its own.
@@ -631,6 +645,32 @@ impl Running {
         }
     }
 
+    /// Updates the build on the disk for a session's hello, answers it with
+    /// the version put there, or `current` where it already ran the latest,
+    /// and once the answer has had time to go, ends the daemon so that its
+    /// service starts the new build. The update runs on a thread of its
+    /// own, as it downloads the build.
+    fn update(&self, session: Id, id: Value) {
+        let answer = self.link.answer(session);
+        let (Some(update), Some(restart)) = (&self.runner.update, &self.runner.restart) else {
+            answer(answer_line(
+                &id,
+                Err("Chord on this machine is not updated from here".into()),
+            ));
+            return;
+        };
+        let (update, restart) = (Arc::clone(update), Arc::clone(restart));
+        thread::spawn(move || {
+            let outcome = update();
+            let updated = matches!(outcome, Ok(Some(_)));
+            answer(answer_line(&id, outcome));
+            if updated {
+                thread::sleep(ANSWERED);
+                restart();
+            }
+        });
+    }
+
     fn host_mut(&mut self) -> &mut Host {
         self.host.as_mut().expect("a host once connected")
     }
@@ -649,13 +689,15 @@ impl Running {
                     self.link.attach(session);
                     attached_changed = true;
                 }
-                Out::Lines { session, lines } => {
-                    if self.link.lines(session, lines) {
+                Out::Lines { session, lines } => match self.link.lines(session, lines) {
+                    Some(Asked::Restart) => {
                         if let Some(restart) = &self.runner.restart {
                             restart();
                         }
                     }
-                }
+                    Some(Asked::Update(id)) => self.update(session, id),
+                    None => {}
+                },
                 Out::Detach { session } => {
                     self.link.detach(session);
                     attached_changed = true;
@@ -704,4 +746,15 @@ fn random() -> u32 {
     let mut bytes = [0u8; 4];
     let _ = getrandom::fill(&mut bytes);
     u32::from_le_bytes(bytes)
+}
+
+/// The answer to a hello that asked for an update: the version put on the
+/// disk as `updated`, the one already there as `current`, or why not.
+fn answer_line(id: &Value, outcome: Result<Option<String>, String>) -> String {
+    let answer = match outcome {
+        Ok(Some(version)) => json!({ "id": id, "result": { "updated": version } }),
+        Ok(None) => json!({ "id": id, "result": { "current": env!("CARGO_PKG_VERSION") } }),
+        Err(error) => json!({ "id": id, "error": error }),
+    };
+    answer.to_string()
 }
