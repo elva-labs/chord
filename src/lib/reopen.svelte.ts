@@ -25,7 +25,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, isRemote } from "$lib/remote.svelte";
 import {
   isOpen,
   restoredInFront,
@@ -201,7 +201,7 @@ function isKeptShell(entry: unknown): entry is KeptShell {
     hostOf(project) !== null &&
     (owner === null || typeof owner === "string") &&
     typeof ptyId === "string" &&
-    ptyId.startsWith("ssh://")
+    isRemote(ptyId)
   );
 }
 
@@ -303,7 +303,7 @@ function isOpenEntry(entry: unknown): entry is Open {
     (made === undefined || typeof made === "boolean") &&
     (over === undefined || typeof over === "boolean") &&
     (active === undefined || typeof active === "number") &&
-    (pty === undefined || (typeof pty === "string" && pty.startsWith(`ssh://`))) &&
+    (pty === undefined || (typeof pty === "string" && isRemote(pty))) &&
     (ran === undefined || typeof ran === "boolean") &&
     (cut === undefined || typeof cut === "boolean") &&
     (plugin === undefined || (isPluginStart(plugin) && plugin.project === project))

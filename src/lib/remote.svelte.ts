@@ -1,19 +1,26 @@
 /**
  * Projects on other machines, and the dialog that reaches them.
  *
- * A project's path says where it is: `ssh://user@host/path` is on that
- * machine, and the core routes everything by it. The dialog has two ways
- * in: a token pasted from `chord-remote connect` run on the
- * machine, which brings everything the desktop needs, or the name of a
- * host the user's own ssh setup already reaches. Either way the machine's
- * folders are then browsed and one is opened like any other.
+ * A project's path says where it is: `ssh://user@host/path` is on a
+ * machine reached over ssh, and `chord://<machine id>/path` on one of the
+ * account's machines, reached through the relay. The core routes
+ * everything by it. A host is what comes before the path: `user@host` for
+ * ssh, and the whole `chord://<machine id>` for the relay.
+ *
+ * The dialog lists the account's machines that the relay reaches, and
+ * below them the two ssh ways in: a token pasted from `chord-remote
+ * connect` run on the machine, or the name of a host the user's own ssh
+ * setup already reaches. Whichever way, the machine's folders are then
+ * browsed and one is opened like any other.
  */
 
 import { core, type RemoteDirs, type RemoteHosts } from "$lib/core";
+import { lookAgain, readRelay, relayName } from "$lib/relay.svelte";
 import { ensureSessionStore } from "$lib/sessionStore";
+import { CHORD, SCHEME, isRelayHost, rootOf } from "$lib/remotePath";
 import { openPath } from "$lib/workspace.svelte";
 
-export const SCHEME = "ssh://";
+export { CHORD, SCHEME, hostOf, isRelayHost, isRemote, parentOf, pathOn, rootOf } from "$lib/remotePath";
 
 export type Step = "connect" | "browse";
 
@@ -32,39 +39,18 @@ export const remote = $state({
   error: null as string | null,
 });
 
-export function isRemote(path: string): boolean {
-  return path.startsWith(SCHEME);
-}
-
-/** The machine's name as the window shows it: the host without the user. */
+/** The machine's name as the window shows it: for one of the account's
+    machines, its name from the device list; for an ssh host, the host
+    without the user. */
 export function machineName(host: string): string {
+  if (isRelayHost(host)) return relayName(host.slice(CHORD.length)) ?? "another machine";
   return host.slice(host.indexOf("@") + 1);
 }
 
-/** The `user@host` a path is on, or null for a path here. */
-export function hostOf(path: string): string | null {
-  if (!isRemote(path)) return null;
-  const rest = path.slice(SCHEME.length);
-  const end = rest.search(/[/#]/);
-  return end === -1 ? rest : rest.slice(0, end);
-}
-
-/** The path on the machine, without the host. */
-export function pathOn(path: string): string {
-  if (!isRemote(path)) return path;
-  const rest = path.slice(SCHEME.length);
-  const at = rest.indexOf("/");
-  return at === -1 ? "/" : rest.slice(at);
-}
-
-/** One directory up, staying on the machine; null at its root. */
-export function parentOf(path: string): string | null {
-  const host = hostOf(path);
-  if (host === null) return null;
-  const on = pathOn(path).replace(/\/+$/, "");
-  if (on === "") return null;
-  const cut = on.lastIndexOf("/");
-  return `${SCHEME}${host}${cut <= 0 ? "/" : on.slice(0, cut)}`;
+/** What a project's row shows for the machine it is on: the name for one
+    of the account's machines, the `user@host` for an ssh one. */
+export function hostLabel(host: string): string {
+  return isRelayHost(host) ? machineName(host) : host;
 }
 
 /** Whether pasted text has the shape of a token, so the field can say so
@@ -85,10 +71,30 @@ function reset() {
 export async function openRemote() {
   reset();
   remote.open = true;
+  void lookAgain();
+  void readRelay();
   try {
     remote.hosts = await core().remoteHosts();
   } catch {
     // Nothing to suggest is not an error; the field takes any name.
+  }
+}
+
+/** One of the account's machines, by its device: opened through the
+    relay, then its folders. */
+export async function openMachine(device: string) {
+  remote.busy = true;
+  remote.error = null;
+  try {
+    const opened = await core().relayOpen(device);
+    remote.target = opened.host;
+    void ensureSessionStore(`${rootOf(opened.host)}/`);
+    void readRelay();
+    await browse("");
+  } catch (error) {
+    remote.error = String(error);
+  } finally {
+    remote.busy = false;
   }
 }
 

@@ -2,14 +2,29 @@
   import { onMount, tick, untrack } from "svelte";
   import { coversBrowser } from "$lib/browser.svelte";
   import { returnFocus } from "$lib/layout.svelte";
-  import { browse, choose, closeRemote, connect, machineName, pair, parentOf, pathOn, remote } from "$lib/remote.svelte";
+  import {
+    browse,
+    choose,
+    closeRemote,
+    connect,
+    hostLabel,
+    machineName,
+    openMachine,
+    pair,
+    parentOf,
+    pathOn,
+    remote,
+  } from "$lib/remote.svelte";
   import { machines, updateCommands } from "$lib/machines.svelte";
+  import { platformWord, relay, stateWords } from "$lib/relay.svelte";
   import UpdateCommand from "$lib/components/UpdateCommand.svelte";
 
   /**
    * Reaching a machine. Over the workbench like the settings, and closed the
-   * same ways. A token pasted from the machine, or the name of a host the
-   * user's ssh already reaches; then the machine's folders.
+   * same ways. One of the account's machines the relay reaches, picked from
+   * a list where the relay is on for the account; or, below, a token pasted
+   * from the machine or the name of a host the user's ssh already reaches.
+   * Then the machine's folders.
    */
 
   let dialog: HTMLDivElement;
@@ -19,8 +34,16 @@
   // whichever way the dialog closed.
   onMount(() => {
     dialog.focus();
-    tokenField?.focus();
+    const machine = dialog.querySelector<HTMLElement>("[data-testid='relay-machine']:not(:disabled)");
+    (machine ?? tokenField)?.focus();
     return returnFocus;
+  });
+
+  /** The clock the last-seen words are read against, moved on each time
+      the list changes. */
+  let now = $derived.by(() => {
+    void relay.machines;
+    return Date.now();
   });
 
   function onKeydown(e: KeyboardEvent) {
@@ -120,9 +143,9 @@
     <header>
       <h2 id="remote-title">
         {#if remote.step === "browse" && remote.target !== null}
-          On {remote.target}
+          On {hostLabel(remote.target)}
         {:else}
-          Remote
+          Open a project on another machine
         {/if}
       </h2>
       <button class="tool" onclick={closeRemote} data-testid="remote-close">Esc</button>
@@ -130,6 +153,34 @@
 
     <div class="body">
       {#if remote.step === "connect"}
+        {#if relay.machines.length > 0}
+          <p class="note">
+            The machines in your Chord account that let others open them. Pick one, then a folder on it.
+          </p>
+          <div class="machines" role="listbox" aria-label="Machines" data-testid="relay-machines">
+            {#each relay.machines as machine (machine.device)}
+              {@const platform = platformWord(machine.platform)}
+              <!-- svelte-ignore a11y_role_has_required_aria_props -->
+              <button
+                class="machine"
+                class:off={!machine.choosable}
+                role="option"
+                disabled={!machine.choosable || remote.busy}
+                onclick={() => openMachine(machine.device)}
+                data-testid="relay-machine"
+                data-state={machine.state}
+              >
+                <span class="dot" class:on={machine.state !== "offline" && machine.state !== "closed"}></span>
+                <span class="name">{machine.name ?? "Unnamed machine"}</span>
+                {#if platform !== null}<span class="platform">· {platform}</span>{/if}
+                <span class="state">{stateWords(machine, now)}</span>
+              </button>
+            {/each}
+          </div>
+          <p class="note quiet">
+            A machine is listed once it signs in to your account: on a server, run <code>chord-remote sign-in</code> there.
+          </p>
+        {/if}
         <p class="note">
           On the machine, run <code>chord-remote connect</code> and paste what it
           prints. It brings the key, the address and the user with it.
@@ -448,6 +499,74 @@
   }
 
   .dir.up {
+    color: var(--ink-3);
+  }
+
+  .machines {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+  }
+
+  .machine {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    text-align: left;
+    padding: 4px 10px;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    background: none;
+    font-family: var(--chrome);
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .machine:last-child {
+    border-bottom: 0;
+  }
+
+  .machine:hover:not(:disabled),
+  .machine:focus-visible {
+    color: var(--accent);
+    background: var(--accent-soft);
+    outline: none;
+  }
+
+  .machine:disabled {
+    cursor: default;
+  }
+
+  .machine.off {
+    color: var(--ink-3);
+  }
+
+  .dot {
+    flex: none;
+    align-self: center;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-3);
+  }
+
+  .dot.on {
+    background: var(--add);
+  }
+
+  .platform {
+    color: var(--ink-3);
+  }
+
+  .state {
+    margin-left: auto;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+
+  .machine.off .state {
     color: var(--ink-3);
   }
 

@@ -1985,7 +1985,7 @@ test.describe("the palettes", () => {
         "New session in one",
         "Collapse all folders",
         "Open project",
-        "Open remote project",
+        "Open a project on another machine",
       ]);
       expect(all).toContain("Open settings");
       expect(all).toContain("Go to a session or project");
