@@ -201,7 +201,8 @@ jobs:
           - { project: chromium, part: 2, of: 4 }
           - { project: chromium, part: 3, of: 4 }
           - { project: chromium, part: 4, of: 4 }
-          - { project: webkit, part: 1, of: 1 }
+          - { project: webkit, part: 1, of: 2 }
+          - { project: webkit, part: 2, of: 2 }
     steps:
       - uses: actions/checkout@v7
       - name: Image matches the locked Playwright version
