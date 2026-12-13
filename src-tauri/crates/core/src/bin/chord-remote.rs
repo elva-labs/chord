@@ -392,13 +392,19 @@ fn remote_status() {
     );
 }
 
-/// `update [--version <tag>] [--force]`: replaces this binary with a
-/// release and restarts the service, asking first when sessions run.
+/// `update [--version <tag>] [--channel stable|beta] [--force]`: replaces
+/// this binary with a release of its channel and restarts the service,
+/// asking first when sessions run. A channel given is kept for later
+/// updates.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn update(args: impl Iterator<Item = String>) {
     use chord_core::remote_service::{Prompt, System, Terminal};
-    use chord_core::remote_update::{Digest, Https, Machine, Options, Outcome, Spawn, Update};
+    use chord_core::remote_update::{
+        keep_channel, resolve_channel, Channel, Digest, Https, Machine, Options, Outcome, Spawn,
+        Update,
+    };
     let mut options = Options::default();
+    let mut asked = None;
     let mut args = args.peekable();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -406,6 +412,13 @@ fn update(args: impl Iterator<Item = String>) {
                 Some(version) => options.version = Some(version),
                 None => {
                     eprintln!("--version takes a release tag");
+                    std::process::exit(2);
+                }
+            },
+            "--channel" => match args.next().as_deref().and_then(Channel::parse) {
+                Some(channel) => asked = Some(channel),
+                None => {
+                    eprintln!("--channel takes stable or beta");
                     std::process::exit(2);
                 }
             },
@@ -417,6 +430,7 @@ fn update(args: impl Iterator<Item = String>) {
         }
     }
     let home = home_or_exit();
+    options.channel = resolve_channel(&home, asked, env!("CARGO_PKG_VERSION"));
     let exe =
         std::env::current_exe().unwrap_or_else(|e| fail(format!("no path to this program: {e}")));
     let machine =
@@ -430,7 +444,19 @@ fn update(args: impl Iterator<Item = String>) {
         current: env!("CARGO_PKG_VERSION"),
         exe: &exe,
     };
-    match update.run(&options) {
+    let outcome = update.run(&options);
+    if matches!(
+        outcome,
+        Ok(Outcome::Updated { .. } | Outcome::Current { .. })
+    ) {
+        if let Err(error) = keep_channel(&home, options.channel) {
+            eprintln!(
+                "could not keep the {} channel: {error}",
+                options.channel.name()
+            );
+        }
+    }
+    match outcome {
         Ok(Outcome::Updated { from, to }) => {
             println!("updated from {from} to {to}");
             let busy = chord_core::daemon::status(&home)
@@ -463,7 +489,10 @@ fn update(args: impl Iterator<Item = String>) {
                 Err(error) => fail(error),
             }
         }
-        Ok(Outcome::Current { version }) => println!("{version} is the latest"),
+        Ok(Outcome::Current { version }) => println!(
+            "{version} is the latest on the {} channel",
+            options.channel.name()
+        ),
         Ok(Outcome::Refused(why)) => fail(why),
         Err(error) => fail(error),
     }
@@ -578,7 +607,7 @@ fn main() {
                 std::process::exit(status);
             }
             if cfg!(unix) {
-                eprintln!("usage: chord-remote serve | daemon [--service] | sign-in [--key] | sign-out | status | update [--version <tag>] [--force] | stop | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
+                eprintln!("usage: chord-remote serve | daemon [--service] | sign-in [--key] | sign-out | status | update [--version <tag>] [--channel stable|beta] [--force] | stop | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
             } else {
                 eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
             }

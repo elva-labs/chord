@@ -95,6 +95,7 @@ fn run(
     .run(&Options {
         version: None,
         force,
+        ..Options::default()
     })
 }
 
@@ -254,6 +255,7 @@ fn a_version_given_is_asked_for_by_tag() {
     .run(&Options {
         version: Some("0.9.5".into()),
         force: false,
+        ..Options::default()
     })
     .unwrap();
     assert!(matches!(out, Outcome::Updated { .. }));
@@ -266,4 +268,143 @@ fn versions_order_as_semver_does() {
     assert_eq!(compare("1.0.0-beta.1", "1.0.0"), Ordering::Less);
     assert_eq!(compare("1.0.0-beta.2", "1.0.0-beta.10"), Ordering::Less);
     assert_eq!(compare("1.0.0-beta.1", "0.9.9"), Ordering::Greater);
+}
+
+/// A listing of releases as GitHub gives it, newest made first: each a tag,
+/// whether it is a draft, and the asset for this machine.
+fn listing(releases: &[(&str, bool)]) -> Vec<u8> {
+    let list: Vec<serde_json::Value> = releases
+        .iter()
+        .map(|(tag, draft)| {
+            let mut release: serde_json::Value = serde_json::from_slice(&release(
+                tag,
+                "chord-remote-linux-x86_64",
+                NEW,
+                Some(format!("sha256:{}", hex(NEW))),
+            ))
+            .unwrap();
+            release["draft"] = (*draft).into();
+            release["prerelease"] = tag.contains('-').into();
+            release
+        })
+        .collect();
+    serde_json::to_vec(&list).unwrap()
+}
+
+#[test]
+fn the_beta_channel_takes_the_newest_release_of_all_but_drafts() {
+    let dir = Scratch::new("update-beta");
+    let exe = exe_in(&dir);
+    let mut network = net(release("v0.8.0", "x", NEW, None));
+    network.answers.insert(
+        format!("{RELEASES}?per_page=30"),
+        listing(&[
+            ("v1.0.0-beta.23", true),
+            ("v1.0.0-beta.22", false),
+            ("v0.8.0", false),
+            ("v1.0.0-beta.21", false),
+        ]),
+    );
+    let out = Update {
+        fetch: &network,
+        probe: &Says("1.0.0-beta.22"),
+        verify: &[&Digest],
+        machine: machine(),
+        current: "1.0.0-beta.21",
+        exe: &exe,
+    }
+    .run(&Options {
+        channel: Channel::Beta,
+        ..Options::default()
+    })
+    .unwrap();
+    assert_eq!(
+        out,
+        Outcome::Updated {
+            from: "1.0.0-beta.21".into(),
+            to: "1.0.0-beta.22".into()
+        }
+    );
+    assert!(!network
+        .asked
+        .borrow()
+        .contains(&format!("{RELEASES}/latest")));
+
+    // A stable release newer than every pre-release is the beta channel's
+    // too.
+    let dir = Scratch::new("update-beta-stable");
+    let exe = exe_in(&dir);
+    let mut network = net(release("v0.8.0", "x", NEW, None));
+    network.answers.insert(
+        format!("{RELEASES}?per_page=30"),
+        listing(&[("v1.0.0", false), ("v1.0.0-beta.22", false)]),
+    );
+    let out = Update {
+        fetch: &network,
+        probe: &Says("1.0.0"),
+        verify: &[&Digest],
+        machine: machine(),
+        current: "1.0.0-beta.22",
+        exe: &exe,
+    }
+    .run(&Options {
+        channel: Channel::Beta,
+        ..Options::default()
+    })
+    .unwrap();
+    assert!(matches!(out, Outcome::Updated { to, .. } if to == "1.0.0"));
+}
+
+#[test]
+fn the_stable_channel_never_takes_a_pre_release() {
+    let dir = Scratch::new("update-stable");
+    let exe = exe_in(&dir);
+    let network = net(release(
+        "v0.8.0",
+        "chord-remote-linux-x86_64",
+        NEW,
+        Some(format!("sha256:{}", hex(NEW))),
+    ));
+    let out = run(&network, &Says("0.8.0"), &exe, "1.0.0-beta.21", false).unwrap();
+    assert_eq!(
+        out,
+        Outcome::Current {
+            version: "1.0.0-beta.21".into()
+        }
+    );
+    assert_eq!(
+        network.asked.borrow().as_slice(),
+        [format!("{RELEASES}/latest")]
+    );
+}
+
+#[test]
+fn a_binary_follows_the_channel_it_was_installed_from() {
+    let home = Scratch::new("update-channel");
+    // Nothing kept: a pre-release follows betas, a release the stable one.
+    assert_eq!(
+        resolve_channel(home.path(), None, "1.0.0-beta.21"),
+        Channel::Beta
+    );
+    assert_eq!(resolve_channel(home.path(), None, "1.0.0"), Channel::Stable);
+    // Once kept, a release on the beta channel stays on it.
+    keep_channel(home.path(), Channel::Beta).unwrap();
+    assert_eq!(resolve_channel(home.path(), None, "1.0.0"), Channel::Beta);
+    // Asked for, it is the one taken.
+    assert_eq!(
+        resolve_channel(home.path(), Some(Channel::Stable), "1.0.0"),
+        Channel::Stable
+    );
+    keep_channel(home.path(), Channel::Stable).unwrap();
+    assert_eq!(
+        resolve_channel(home.path(), None, "1.0.0-beta.21"),
+        Channel::Stable
+    );
+    // A kept file that does not read is no channel.
+    std::fs::write(channel_path(home.path()), "nightly").unwrap();
+    assert_eq!(
+        resolve_channel(home.path(), None, "1.0.0-beta.21"),
+        Channel::Beta
+    );
+    assert_eq!(Channel::parse("beta\n"), Some(Channel::Beta));
 }
