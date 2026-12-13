@@ -592,10 +592,20 @@ the machine asks goes through that session, which carries the same
 protocol as an ssh connection, so sessions, terminals and files there work
 as they do over ssh, and a session that goes away reconnects the same way.
 
+Settings › Remote machines says at its head whether the relay is on for
+the account and, when it is not, why. Under it are the account's machines
+with where each stands, asleep apart from offline once a machine said it
+was going to sleep, those that do not let themselves be opened greyed with
+how to turn it on there, and a project here on a machine the account no
+longer lists. Settings › Chord account says of each machine whether it can
+be opened, and removing one closes its relay connections at once.
+
 ### Letting other machines open the desktop
 
 A desktop can be opened through the relay too, once the person lets other
-machines open it. That is off until turned on, and kept for the machine
+machines open it, with the switch under This machine at the foot of
+Settings › Remote machines, which says first that the other machines can
+then run commands here. That is off until turned on, and kept for the machine
 alone in `~/.chord/remote/hosting.json`, outside the settings, so settings
 sync never carries it to another machine. While it is on and the app runs,
 the desktop's connection to the relay says it may be opened, and any
@@ -615,13 +625,18 @@ on it; another machine never does. Who typed in a terminal last sets its
 size, and the first answer to a question put to the user is the one taken,
 as between computers on one machine over ssh.
 
-The desktop knows which machines are attached and how many sessions each
-has open, and can disconnect one, which closes its sessions now; it may
+The desktop knows which machines are attached, since when and how many
+sessions each has open. While any is, the status bar names it, or says how
+many, and its popover and the Attached now list in Settings each can
+disconnect one, which closes its sessions now; it may
 open them again, and shutting a machine out for good is removing it from
 the account. When the app quits, each attached machine is told before the
-connection closes. On macOS, where the system says it is going to sleep,
-each attached machine is told so it can show the desktop asleep rather
-than offline; nothing is said when none is attached. A second setting,
+connection closes. When the system is going to sleep, each attached
+machine is told so it can show the desktop asleep rather than offline,
+until it is heard again; nothing is said when none is attached. macOS
+says so before it sleeps, Windows through a suspend notification, and
+Linux through logind, which the app holds back with a delay lock until
+the machines are told. A second setting,
 also off until turned on and kept in the same file, keeps the machine from
 sleeping on its own while a machine is attached: a power assertion on
 macOS, the thread's execution state on Windows, and an idle inhibitor lock
