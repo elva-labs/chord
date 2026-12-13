@@ -107,5 +107,5 @@ impl World {
     }
 }
 pub(crate) fn discovery() -> serde_json::Value {
-    json!({"issuer":format!("{BASE}/"),"authorization_endpoint":format!("{BASE}/connect/authorize"),"token_endpoint":format!("{BASE}/connect/token"),"pushed_authorization_request_endpoint":format!("{BASE}/connect/par"),"revocation_endpoint":format!("{BASE}/connect/revoke")})
+    json!({"issuer":format!("{BASE}/"),"authorization_endpoint":format!("{BASE}/connect/authorize"),"token_endpoint":format!("{BASE}/connect/token"),"pushed_authorization_request_endpoint":format!("{BASE}/connect/par"),"revocation_endpoint":format!("{BASE}/connect/revoke"),"device_authorization_endpoint":format!("{BASE}/connect/device")})
 }

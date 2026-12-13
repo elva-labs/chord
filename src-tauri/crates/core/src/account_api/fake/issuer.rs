@@ -1,8 +1,10 @@
 //! The issuer beside the fake account's API: discovery, pushed requests,
-//! the browser's part of a sign-in, and the token endpoint. A test sets
-//! who signs in, and plays the browser with [`Server::authorize`].
+//! the browser's part of a sign-in, device codes, and the token endpoint.
+//! A test sets who signs in, and plays the browser with
+//! [`Server::authorize`], or the person answering a device code with
+//! [`Issuer::polls`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread::{self, JoinHandle};
@@ -13,8 +15,9 @@ use serde_json::json;
 use super::server::{Server, State};
 use super::{Scripted, Sent, BASE};
 use crate::account_crypto::wire::Id;
+use crate::account_signin::device::GRANT_TYPE;
 use crate::account_signin::http::Method;
-use crate::account_signin::CLIENT_ID;
+use crate::account_signin::{CLIENT_ID, REMOTE_CLIENT_ID};
 
 /// Who signs in at the fake issuer, as a test sets it.
 #[derive(Default)]
@@ -36,6 +39,32 @@ pub(crate) struct Issuer {
     pub refuse_refresh: bool,
     /// The forms of the pushed requests, in order.
     pub pushed: Vec<BTreeMap<String, String>>,
+    /// The forms posted to the device authorization endpoint, in order.
+    pub device_codes: Vec<BTreeMap<String, String>>,
+    /// The forms of the polls with a device code, in order.
+    pub device_polls: Vec<BTreeMap<String, String>>,
+    /// How each poll with a device code is answered, in order; once they
+    /// are spent, every poll is approved.
+    pub polls: VecDeque<DevicePoll>,
+    /// The `expires_in` of a device code; 600 when not set.
+    pub device_lifetime: Option<u64>,
+}
+
+/// How the fake issuer answers one poll with a device code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DevicePoll {
+    /// `authorization_pending`.
+    Pending,
+    /// `slow_down`.
+    SlowDown,
+    /// A 429 from the firewall, with no OAuth body.
+    TooMany,
+    /// `access_denied`.
+    Denied,
+    /// `expired_token`.
+    Expired,
+    /// The person approved: tokens.
+    Approved,
 }
 
 fn jwt(claims: &serde_json::Value) -> String {
@@ -81,6 +110,16 @@ impl State {
                 ok(json!({
                     "request_uri": format!("urn:fake:{}", self.issuer.pushed.len() - 1),
                     "expires_in": 600,
+                }))
+            }
+            (Method::Post, "/connect/device") => {
+                self.issuer.device_codes.push(form(sent));
+                ok(json!({
+                    "device_code": format!("device-code-{}", self.issuer.device_codes.len() - 1),
+                    "user_code": "BCDF-GHJK",
+                    "verification_uri": format!("{BASE}/machine"),
+                    "expires_in": self.issuer.device_lifetime.unwrap_or(600),
+                    "interval": 5,
                 }))
             }
             (Method::Post, "/connect/token") => self.token(&form(sent)),
@@ -145,7 +184,54 @@ impl State {
                     "id_token": jwt(&id_claims),
                 }))
             }
+            Some(GRANT_TYPE) => self.device_poll(form, account, now),
             _ => invalid_grant(),
+        }
+    }
+
+    fn device_poll(&mut self, form: &BTreeMap<String, String>, account: Id, now: u64) -> Scripted {
+        self.issuer.device_polls.push(form.clone());
+        let known = form
+            .get("device_code")
+            .and_then(|code| code.strip_prefix("device-code-"))
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n < self.issuer.device_codes.len());
+        if !known {
+            return invalid_grant();
+        }
+        let refused =
+            |error: &str| Ok((400, serde_json::to_vec(&json!({ "error": error })).unwrap()));
+        match self
+            .issuer
+            .polls
+            .pop_front()
+            .unwrap_or(DevicePoll::Approved)
+        {
+            DevicePoll::Pending => refused("authorization_pending"),
+            DevicePoll::SlowDown => refused("slow_down"),
+            DevicePoll::TooMany => Ok((429, b"Too Many Requests".to_vec())),
+            DevicePoll::Denied => refused("access_denied"),
+            DevicePoll::Expired => refused("expired_token"),
+            DevicePoll::Approved => {
+                let device = self.issuer.device.unwrap_or(Id::from([9; 16]));
+                let mut id_claims = json!({
+                    "iss": format!("{BASE}/"),
+                    "sub": account,
+                    "aud": REMOTE_CLIENT_ID,
+                    "exp": now + 600,
+                    "preferred_username": self.issuer.login.clone().unwrap_or("ada".into()),
+                });
+                if let Some(at) = self.issuer.auth_time {
+                    id_claims["auth_time"] = json!(at);
+                }
+                ok(json!({
+                    "access_token": jwt(&json!({ "sub": account, "did": device, "exp": now + 900 })),
+                    "token_type": "Bearer",
+                    "expires_in": 900,
+                    "refresh_token": format!("refresh-{device}"),
+                    "id_token": jwt(&id_claims),
+                }))
+            }
         }
     }
 }

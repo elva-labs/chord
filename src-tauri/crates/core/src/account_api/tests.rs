@@ -1329,3 +1329,76 @@ fn the_transport_follows_no_redirect_and_reads_no_more_than_its_limit() {
     assert!(Ureq::new().send(&request(address, 4)).is_err());
     server.join().unwrap();
 }
+
+fn removal(seq: u32) -> crate::account_crypto::wire::RemovalStatement {
+    crate::account_crypto::wire::RemovalStatement {
+        seq,
+        previous: Fixed::from([seq as u8; 32]),
+        removed: id(7),
+        by: id(2),
+        created: 40 + u64::from(seq),
+        signature: signature(seq as u8),
+        by_certificate: Some(certificate()),
+    }
+}
+
+fn relay_config() -> crate::account_crypto::wire::RelayConfig {
+    use crate::account_crypto::wire::{RelayConfig, RelayState};
+    RelayConfig {
+        state: RelayState::On,
+        host: "relay.chord.example".into(),
+        port: 443,
+        websocket_path: "/mqtt".into(),
+        authorizer: None,
+        topic_prefix: "chord/v1".into(),
+        max_publishes_per_second: 80,
+        max_bytes_per_second: 409_600,
+        max_frame_bytes: 122_880,
+        min_chord_version: "1.0.0".into(),
+    }
+}
+
+/// A server that knows device 2 as registered, and a client sending as it.
+fn registered_server() -> (Fake, super::fake::server::Server, Api) {
+    let fake = Fake::default();
+    let server = super::fake::server::Server::default();
+    server.serve(&fake);
+    server.state().devices.insert(id(2), device());
+    let api = super::fake::api_as(&fake, 2);
+    (fake, server, api)
+}
+
+#[test]
+fn the_relay_endpoint_reads_the_relay_config() {
+    let (fake, server, api) = registered_server();
+    server.state().relay = Some(relay_config());
+
+    assert_eq!(api.relay().unwrap(), relay_config());
+    let sent = fake.last();
+    assert_eq!(sent.method, Method::Get);
+    assert_eq!(sent.path(), "/v1/relay");
+
+    server.state().devices.clear();
+    assert_eq!(api.relay().unwrap_err(), Error::DeviceRequired);
+}
+
+#[test]
+fn removals_are_read_a_page_at_a_time_from_after() {
+    let (fake, server, api) = registered_server();
+    server.state().removals = (1..=5).map(removal).collect();
+
+    let first = api.removals(0, Some(2)).unwrap();
+    assert_eq!(first.removals, vec![removal(1), removal(2)]);
+    assert_eq!(first.next, Some(2));
+    assert_eq!(fake.last().path(), "/v1/devices/removals?after=0&limit=2");
+
+    let rest = api.removals(first.next.unwrap(), None).unwrap();
+    assert_eq!(rest.removals, vec![removal(3), removal(4), removal(5)]);
+    assert_eq!(rest.next, None);
+    assert_eq!(fake.last().path(), "/v1/devices/removals?after=2");
+
+    server.state().removals.push(removal(6));
+    let appended = api.removals(5, None).unwrap();
+    assert_eq!(appended.removals, vec![removal(6)]);
+    assert_eq!(api.removals(6, None).unwrap().removals, vec![]);
+}

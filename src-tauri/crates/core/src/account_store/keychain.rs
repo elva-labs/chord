@@ -1,6 +1,8 @@
 //! The seam over the operating system's keychain: named items of bytes under
 //! one service name. [`SystemKeychain`] is the Keychain on macOS, the
 //! Credential Manager on Windows and the Secret Service on Linux.
+//! [`FileKeychain`] keeps the items in files, for `chord-remote` on a
+//! machine with no keychain of its own.
 
 use std::fmt;
 
@@ -15,6 +17,18 @@ const SERVICE: &str = "com.elva-labs.chord.account";
 pub fn service_name() -> String {
     let build = if cfg!(debug_assertions) { ".dev" } else { "" };
     format!("{SERVICE}{build}")
+}
+
+/// Names `chord-remote`'s items in a system keychain, apart from the app's,
+/// so that the two never share an item on the same machine.
+const REMOTE_SERVICE: &str = "com.elva-labs.chord.remote";
+
+/// The service `chord-remote`'s items are kept under where it uses the
+/// system keychain. A debug build takes a name of its own, as for
+/// [`service_name`].
+pub fn remote_service_name() -> String {
+    let build = if cfg!(debug_assertions) { ".dev" } else { "" };
+    format!("{REMOTE_SERVICE}{build}")
 }
 
 /// The keychain an [`AccountStore`](super::AccountStore) keeps its items in.
@@ -43,6 +57,9 @@ pub enum KeychainError {
     Locked(String),
     /// Anything else the platform reports.
     Failed(String),
+    /// The folder `chord-remote` keeps its items in where it has no system
+    /// keychain could not be read or written, in words.
+    Files(String),
 }
 
 impl fmt::Display for KeychainError {
@@ -62,11 +79,17 @@ impl fmt::Display for KeychainError {
                 write!(f, "the system keychain is locked or refused access: {why}")
             }
             KeychainError::Failed(why) => write!(f, "the system keychain failed: {why}"),
+            KeychainError::Files(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for KeychainError {}
+
+#[cfg(unix)]
+mod file;
+#[cfg(unix)]
+pub use file::FileKeychain;
 
 #[cfg(all(
     any(target_os = "macos", target_os = "windows", target_os = "linux"),
@@ -145,7 +168,8 @@ mod system {
     fn unavailable(error: Error) -> KeychainError {
         let (KeychainError::Unavailable(why)
         | KeychainError::Locked(why)
-        | KeychainError::Failed(why)) = explain(error);
+        | KeychainError::Failed(why)
+        | KeychainError::Files(why)) = explain(error);
         KeychainError::Unavailable(why)
     }
 

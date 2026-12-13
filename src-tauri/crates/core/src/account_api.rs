@@ -28,8 +28,6 @@
 //!
 //! Nothing here holds state between calls, decides what to sync or when, or
 //! reads the account store other than through the sign-in.
-//!
-//! A build against musl, which is the daemon's, has no account client.
 
 mod endpoints;
 mod transfer;

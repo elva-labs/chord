@@ -1,0 +1,441 @@
+// The host's runner against a broker in the test's own process, beside a
+// daemon of its own: a device of the account connects as a client with its
+// own connection, opens the host, and talks to the daemon's hub through it.
+
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{json, Value};
+use zeroize::Zeroizing;
+
+use super::bridge::{incoming_line, outgoing};
+use super::test_support::{account, ask, id, listed, machine, opening, removal, Machine, UNIX};
+use super::{Handle, HostAccount, Identity, Runner, Status, Token, Unready};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::relay::ProtocolRange;
+use crate::account_crypto::wire::{
+    CloseReason, DeviceList, FrameHeader, FrameKind, Id, RelayConfig, RelayState, RemovalPage,
+    RemovalStatement, SigningPublicKey, Topic, MAX_FRAME_BYTES, TOPIC_PREFIX,
+};
+use crate::daemon::Served;
+use crate::hub::{Hub, Limits};
+use crate::protocol::{PROTOCOL, PROTOCOL_OLDEST};
+use crate::relay::fake_broker::{Broker, PATIENCE};
+use crate::relay::mqtt::{Carrier, ConnectOptions, Connection, Heard};
+use crate::relay::session::{End, Session};
+use crate::scratch::Scratch;
+use crate::Core;
+
+const RANGE: ProtocolRange = ProtocolRange {
+    oldest: PROTOCOL_OLDEST,
+    newest: PROTOCOL,
+};
+
+const HOST_TOKEN: &str = "host-token";
+const CLIENT_TOKEN: &str = "client-token";
+const MACHINE: &str = "machine-under-test";
+
+/// The account as the host reads it: signed in as `host`, the relay on at
+/// the broker's port, and the devices and removals the test gives.
+struct FakeAccount {
+    device: Id,
+    keys: DeviceKeys,
+    aspk: SigningPublicKey,
+    port: u16,
+    devices: DeviceList,
+    removals: Vec<RemovalStatement>,
+}
+
+impl HostAccount for FakeAccount {
+    fn identity(&self) -> Result<Identity, Unready> {
+        Ok(Identity {
+            account: account(),
+            device: self.device,
+            keys: DeviceKeys::from_secrets(&self.keys.secrets()),
+            aspks: vec![self.aspk.clone()],
+        })
+    }
+
+    fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
+        Ok(Token {
+            access: Zeroizing::new(HOST_TOKEN.to_string()),
+            iat: UNIX,
+            exp: UNIX + 60 * 60,
+        })
+    }
+
+    fn relay(&self) -> Result<RelayConfig, Unready> {
+        Ok(RelayConfig {
+            state: RelayState::On,
+            host: "127.0.0.1".into(),
+            port: self.port,
+            websocket_path: "/mqtt".into(),
+            authorizer: None,
+            topic_prefix: TOPIC_PREFIX.into(),
+            max_publishes_per_second: 100,
+            max_bytes_per_second: 1 << 20,
+            max_frame_bytes: MAX_FRAME_BYTES as u32,
+            min_chord_version: "1.0.0".into(),
+        })
+    }
+
+    fn devices(&self) -> Result<DeviceList, Unready> {
+        Ok(self.devices.clone())
+    }
+
+    fn removals(&self, after: u32) -> Result<RemovalPage, Unready> {
+        Ok(RemovalPage {
+            removals: self
+                .removals
+                .iter()
+                .filter(|statement| statement.seq > after)
+                .cloned()
+                .collect(),
+            next: None,
+        })
+    }
+
+    fn removed_here(&self) -> Vec<Id> {
+        Vec::new()
+    }
+}
+
+/// A runner hosting a daemon over the broker, and a device of the account
+/// connected to the broker as a client.
+struct Hosting {
+    _broker: Broker,
+    _scratch: Scratch,
+    host: Machine,
+    client: Machine,
+    connection: Connection,
+    status: Arc<Status>,
+}
+
+/// Starts the runner once the client is connected, with the client's
+/// removal on the account's log when `removed`, and waits for the host's
+/// `here`.
+fn hosting(removed: bool) -> (Hosting, Handle) {
+    let ask = ask(1);
+    let host = machine(0x40, &ask);
+    let client = machine(0xc1, &ask);
+    let remover = machine(0x02, &ask);
+    let removals = if removed {
+        vec![removal(&remover, &client.id)]
+    } else {
+        Vec::new()
+    };
+
+    let broker = Broker::start(false);
+    broker.allow(account(), host.id, HOST_TOKEN);
+    broker.allow(account(), client.id, CLIENT_TOKEN);
+    let connection = Connection::connect(&ConnectOptions {
+        host: "127.0.0.1".into(),
+        port: broker.port,
+        websocket_path: "/mqtt".into(),
+        carrier: Carrier::PlainTcp,
+        account: account(),
+        device: client.id,
+        chord_version: "1.0.0".into(),
+        token: CLIENT_TOKEN.into(),
+        connection: 1_800_000_000_000,
+        timeout: PATIENCE,
+    })
+    .unwrap();
+
+    crate::scratch::isolate();
+    let hub = Hub::new(Limits::default());
+    let core = Arc::new(Core::new(hub.clone()));
+    let served = Served::new(core, hub, Duration::from_secs(60), None);
+    let status = Arc::new(Status::default());
+    served.host_over_relay(MACHINE, Arc::clone(&status));
+
+    let scratch = Scratch::new("relay-host-run");
+    let fake = FakeAccount {
+        device: host.id,
+        keys: DeviceKeys::from_secrets(&host.keys.secrets()),
+        aspk: ask.public(),
+        port: broker.port,
+        devices: listed(&[&host, &client, &remover]),
+        removals,
+    };
+    let handle = Runner {
+        account: Arc::new(fake),
+        served,
+        status: Arc::clone(&status),
+        removals: super::removals_path(&scratch),
+        carriers: vec![Carrier::PlainTcp],
+        restart: None,
+    }
+    .start();
+
+    let hosting = Hosting {
+        _broker: broker,
+        _scratch: scratch,
+        host,
+        client,
+        connection,
+        status,
+    };
+    let (_, header, _) = hosting.next_frame(|topic, header| {
+        *topic
+            == Topic::All {
+                account: account(),
+                from: hosting.host.id,
+            }
+            && header.kind == FrameKind::Here
+    });
+    assert_eq!(header.kind, FrameKind::Here);
+    (hosting, handle)
+}
+
+impl Hosting {
+    /// The next frame the client hears that `wanted` picks, skipping the
+    /// rest.
+    fn next_frame(
+        &self,
+        wanted: impl Fn(&Topic, &FrameHeader) -> bool,
+    ) -> (Topic, FrameHeader, Vec<u8>) {
+        loop {
+            let heard = self
+                .connection
+                .heard()
+                .recv_timeout(PATIENCE)
+                .expect("a frame for the client");
+            let Heard::Frame { topic, frame } = heard else {
+                panic!("the client's connection ended: {heard:?}");
+            };
+            let Ok((header, body)) = FrameHeader::parse(&frame) else {
+                continue;
+            };
+            if wanted(&topic, &header) {
+                return (topic, header, body.to_vec());
+            }
+        }
+    }
+
+    /// The next frame of `session` from the host to the client.
+    fn session_frame(&self, session: Id) -> (FrameHeader, Vec<u8>) {
+        let from_host = Topic::Device {
+            account: account(),
+            to: self.client.id,
+            from: self.host.id,
+        };
+        let (_, header, body) =
+            self.next_frame(|topic, header| *topic == from_host && header.session == session);
+        (header, body)
+    }
+
+    /// Sends the host the client's `open` for `session`, and hands back the
+    /// first frame the host answers it with.
+    fn open(&self, session: Id) -> (crate::relay::session::Opening, FrameHeader, Vec<u8>) {
+        let (opening, frame) = opening(
+            &self.client,
+            &self.host,
+            session,
+            Instant::now(),
+            unix_now(),
+            RANGE,
+        );
+        self.connection.publish(Some(self.host.id), frame).unwrap();
+        let (header, body) = self.session_frame(session);
+        (opening, header, body)
+    }
+
+    /// Opens `session` and finishes the handshake with the host's `accept`.
+    fn opened(&self, session: Id) -> Session {
+        let (opening, header, body) = self.open(session);
+        assert_eq!(header.kind, FrameKind::Accept);
+        let (session, _) = opening
+            .finish(&self.host.keys.dsk_public(), &body, Instant::now())
+            .unwrap();
+        session
+    }
+
+    /// Sends a hello over `session` and reads lines until the daemon's
+    /// answer to it.
+    fn hello(&self, session: &mut Session) -> Value {
+        let hello = json!({
+            "id": 1,
+            "method": "hello",
+            "params": { "protocol": [PROTOCOL_OLDEST, PROTOCOL] },
+        })
+        .to_string();
+        for frame in session.send(&outgoing(&hello), Instant::now()).unwrap() {
+            self.connection.publish(Some(self.host.id), frame).unwrap();
+        }
+        loop {
+            let (header, body) = self.session_frame(session.id());
+            let received = session.receive(&header, &body, Instant::now());
+            for incoming in received.incoming {
+                let line: Value = serde_json::from_str(&incoming_line(incoming)).unwrap();
+                if line["id"] == 1 {
+                    return line;
+                }
+            }
+            assert_eq!(received.end, None, "the session ended before the answer");
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Stops the runner, and fails when its thread does not end.
+fn stop(handle: Handle) {
+    let (done, ended) = mpsc::channel();
+    thread::spawn(move || {
+        handle.stop();
+        let _ = done.send(());
+    });
+    ended.recv_timeout(PATIENCE).expect("the runner ends");
+}
+
+#[test]
+fn a_device_of_the_account_opens_the_host_and_the_daemon_answers_its_hello() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+
+    let answer = hosting.hello(&mut session);
+    let result = &answer["result"];
+    assert!(result["instance"].is_string(), "{answer}");
+    assert_eq!(result["machine"], MACHINE);
+    assert_eq!(result["account"], json!(account()));
+    assert_eq!(
+        hosting.status.json()["attached"],
+        json!([{ "device": hosting.client.id, "sessions": 1 }])
+    );
+    assert_eq!(hosting.status.json()["state"], "connected");
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn a_device_whose_signed_removal_the_account_holds_is_refused_though_still_listed() {
+    let (hosting, handle) = hosting(true);
+
+    let (_, header, body) = hosting.open(id(0x5e));
+    assert_eq!(header.kind, FrameKind::Close);
+    assert_eq!(header.counter, 0);
+    assert_eq!(CloseReason::from(body[0]), CloseReason::NotAllowed);
+    assert!(hosting.status.json().get("attached").is_none());
+
+    stop(handle);
+    hosting.connection.disconnect();
+}
+
+#[test]
+fn stopping_the_runner_closes_its_sessions_and_leaves_its_will() {
+    let (hosting, handle) = hosting(false);
+    let mut session = hosting.opened(id(0x5e));
+    hosting.hello(&mut session);
+
+    stop(handle);
+
+    // The session closes as the host quits, then the will says it went.
+    loop {
+        let (header, body) = hosting.session_frame(session.id());
+        let received = session.receive(&header, &body, Instant::now());
+        if let Some(end) = received.end {
+            assert_eq!(end, End::Closed(CloseReason::Quitting));
+            break;
+        }
+    }
+    let (_, header, _) = hosting.next_frame(|topic, _| {
+        *topic
+            == Topic::All {
+                account: account(),
+                from: hosting.host.id,
+            }
+    });
+    assert_eq!(header.kind, FrameKind::Gone);
+    hosting.connection.disconnect();
+}
+
+/// A fake account that reads no relay, for reading peers alone.
+fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>) -> FakeAccount {
+    FakeAccount {
+        device: host.id,
+        keys: DeviceKeys::from_secrets(&host.keys.secrets()),
+        aspk: ask(1).public(),
+        port: 0,
+        devices,
+        removals,
+    }
+}
+
+#[test]
+fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
+    use crate::account_crypto::removals::{statement_hash, RemovalLog};
+    use std::collections::HashMap;
+
+    let ask = ask(1);
+    let (host, client, remover) = (
+        machine(0x40, &ask),
+        machine(0xc1, &ask),
+        machine(0x02, &ask),
+    );
+    let list = listed(&[&host, &client, &remover]);
+    let theirs = removal(&remover, &id(0x77));
+    let head = theirs.head(statement_hash(&account(), &theirs));
+    let fake = reading(&host, list.clone(), Vec::new());
+    let me = fake.identity().unwrap();
+
+    // The client holds a removal the server does not give: withheld, and
+    // still withheld on a later read that wants nothing new.
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let (_, withheld) = super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+    let (_, withheld) = super::read_peers(&fake, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+    assert_eq!(wanted.get(&client.id), Some(&head));
+
+    // The server gives another statement at that seq: a fork, still withheld.
+    let fork = removal(&remover, &id(0x78));
+    let forked = reading(&host, list.clone(), vec![fork]);
+    let (_, withheld) =
+        super::read_peers(&forked, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(withheld);
+
+    // The log reaches the head: no longer withheld, and the head is dropped.
+    let given = reading(&host, list.clone(), vec![theirs.clone()]);
+    let (peers, withheld) =
+        super::read_peers(&given, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(!withheld);
+    assert!(wanted.is_empty());
+    assert!(peers.removals().removes(&id(0x77)));
+
+    // A head said by a device that has since been removed does not count.
+    let mut wanted = HashMap::from([(client.id, head)]);
+    let gone = reading(&host, list, vec![removal(&remover, &client.id)]);
+    let (_, withheld) = super::read_peers(&gone, &me, RemovalLog::default(), &mut wanted).unwrap();
+    assert!(!withheld);
+    assert!(wanted.is_empty());
+}
+
+#[test]
+fn kept_removals_are_read_again_under_another_account_signing_key() {
+    use crate::account_crypto::removals::RemovalLog;
+
+    let scratch = Scratch::new("relay-host-kept-removals");
+    let path = super::removals_path(scratch.path());
+    let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
+    super::save_removals(&path, &account(), &ask(1).public(), &log).unwrap();
+    assert_eq!(
+        super::load_removals(&path, &account(), &ask(1).public()),
+        log
+    );
+    assert_eq!(
+        super::load_removals(&path, &account(), &ask(2).public()),
+        RemovalLog::default()
+    );
+    assert_eq!(
+        super::load_removals(&path, &id(0x99), &ask(1).public()),
+        RemovalLog::default()
+    );
+}

@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use super::http::{Http, Request};
 use super::loopback::Pages;
-use super::{Error, CLIENT_ID};
+use super::Error;
 
 /// Where a sign-in sends each of its requests.
 pub(super) struct Endpoints {
@@ -17,6 +17,9 @@ pub(super) struct Endpoints {
     pub token: String,
     pub pushed: String,
     pub revocation: String,
+    /// The device authorization endpoint (RFC 8628), which a sign-in with
+    /// a device code posts to, when the issuer has one.
+    pub device: Option<String>,
     /// Whether the issuer names itself in its authorization response
     /// (RFC 9207), so that a callback without `iss` is refused.
     pub iss_in_response: bool,
@@ -26,10 +29,10 @@ pub(super) struct Endpoints {
 
 impl Endpoints {
     /// The link the browser opens for a pushed request.
-    pub fn authorize_link(&self, request_uri: &str) -> String {
+    pub fn authorize_link(&self, client_id: &str, request_uri: &str) -> String {
         let mut link = self.authorization.clone();
         link.query_pairs_mut()
-            .append_pair("client_id", CLIENT_ID)
+            .append_pair("client_id", client_id)
             .append_pair("request_uri", request_uri);
         link.into()
     }
@@ -69,6 +72,8 @@ struct Document {
     pushed_authorization_request_endpoint: String,
     revocation_endpoint: String,
     #[serde(default)]
+    device_authorization_endpoint: Option<String>,
+    #[serde(default)]
     authorization_response_iss_parameter_supported: bool,
 }
 
@@ -106,6 +111,11 @@ pub(super) fn fetch(http: &dyn Http, issuer: &str) -> Result<Endpoints, Error> {
         token: on_origin(&document.token_endpoint)?.into(),
         pushed: on_origin(&document.pushed_authorization_request_endpoint)?.into(),
         revocation: on_origin(&document.revocation_endpoint)?.into(),
+        device: document
+            .device_authorization_endpoint
+            .as_deref()
+            .map(|address| on_origin(address).map(String::from))
+            .transpose()?,
         iss_in_response: document.authorization_response_iss_parameter_supported,
         pages: Pages::new(&issuer_url),
     })

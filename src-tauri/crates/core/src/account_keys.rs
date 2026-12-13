@@ -79,8 +79,6 @@
 //! [`crate::account_devices`].
 //! Signing out refuses, unless told to go ahead, while the account key may
 //! exist nowhere but this machine's record.
-//!
-//! A build against musl, which is the daemon's, has none of this.
 
 pub mod new_key;
 pub mod show;

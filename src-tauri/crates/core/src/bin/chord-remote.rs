@@ -13,6 +13,12 @@
 //! `git status` never holds up a keystroke bound for a pty, and what goes
 //! out goes through the core's hub.
 //!
+//! `chord-remote sign-in` signs the machine in to a Chord account and
+//! installs the service that keeps the daemon running, which then hosts
+//! over the relay for the account's other devices; `sign-out` undoes both.
+//! `update` replaces this binary with the latest release and restarts the
+//! service.
+//!
 //! `chord-remote askpass <prompt>` is the helper a `secret_run` with
 //! `askpass` points ssh, sudo and git at: it asks the core that runs the
 //! command for the secret and prints it for a password prompt.
@@ -235,6 +241,271 @@ fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
     }
 }
 
+/// Hands `action` the service as it is set up for this user and binary.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn with_service<T>(
+    home: &std::path::Path,
+    action: impl FnOnce(&chord_core::remote_service::Setup<'_>) -> T,
+) -> Result<T, String> {
+    use chord_core::remote_service::{Platform, Setup};
+    let platform = Platform::current().ok_or("no service manager for this system")?;
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map(|real| chord_core::remote_service::service_exe(&real))
+        .map_err(|e| format!("no path to this program: {e}"))?;
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute());
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .map_err(|_| "USER is not set")?;
+    Ok(action(&Setup {
+        platform,
+        home,
+        config_home: config_home.as_deref(),
+        uid,
+        user: &user,
+        exe: &exe,
+    }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn home_or_exit() -> std::path::PathBuf {
+    chord_core::api::home_directory().unwrap_or_else(|| {
+        eprintln!("no home directory");
+        std::process::exit(1);
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn fail(error: impl std::fmt::Display) -> ! {
+    eprintln!("{error}");
+    std::process::exit(1);
+}
+
+/// `sign-in [--key]`: signs in with a device code, takes the account key by
+/// pairing or, with `--key`, by typing it, and installs the service.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sign_in(args: impl Iterator<Item = String>) {
+    use chord_core::remote_service::{Linger, System, Terminal};
+    let mut key = false;
+    for arg in args {
+        match arg.as_str() {
+            "--key" => key = true,
+            other => {
+                eprintln!("sign-in does not take {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let home = home_or_exit();
+    match chord_core::remote_signin::run_sign_in(&home, key) {
+        Ok(true) => {}
+        // Signed out again, having said why: no service to install.
+        Ok(false) => std::process::exit(1),
+        Err(error) => fail(error),
+    }
+    if let Err(error) = chord_core::relay_host::machine_id(&home) {
+        fail(format!("could not keep this machine's id: {error}"));
+    }
+    match with_service(&home, |setup| setup.install(&System, &Terminal)) {
+        Ok(Ok(linger)) => {
+            println!("The service keeps Chord running here, open to the account's other devices.");
+            if linger == Linger::Declined {
+                println!("It stops when you log out.");
+            }
+        }
+        Ok(Err(error)) => fail(format!(
+            "signed in, but the service could not be installed: {error}"
+        )),
+        Err(error) => fail(format!(
+            "signed in, but the service could not be installed: {error}"
+        )),
+    }
+}
+
+/// `sign-out`: stops the daemon and its sessions, removes the service, and
+/// signs out of the account.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sign_out() {
+    use chord_core::remote_service::System;
+    let home = home_or_exit();
+    // Asked over its socket, the daemon stops its sessions before it ends;
+    // the service manager would only send it a signal.
+    if let Err(error) = chord_core::daemon::stop(&home) {
+        eprintln!("the daemon could not be stopped: {error}");
+    }
+    match with_service(&home, |setup| setup.uninstall(&System)) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("the service could not be removed: {error}"),
+        Err(error) => eprintln!("the service could not be removed: {error}"),
+    }
+    if let Err(error) = chord_core::remote_signin::run_sign_out(&home) {
+        fail(error);
+    }
+}
+
+/// `status`: the daemon's own status as JSON, as on any machine, with
+/// `account`, what this machine is in the account, and `relay`, what the
+/// daemon says of its hosting over the relay, added where the machine is in
+/// an account.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn remote_status() {
+    let home = home_or_exit();
+    let account = match chord_core::remote_signin::client(&home)
+        .and_then(|client| chord_core::remote_signin::status(&client))
+    {
+        Ok(account) => account,
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    };
+    let Some(account) = account else {
+        return status();
+    };
+    let mut value = match chord_core::daemon::status(&home) {
+        Ok(Some(status)) => status,
+        Ok(None) => serde_json::json!({ "running": false }),
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    value["account"] = serde_json::json!({
+        "account": account.account,
+        "device": account.device,
+        "login": account.login,
+        "signed_in": account.signed_in,
+        "registered": account.registered,
+    });
+    match chord_core::daemon::relay_status(&home) {
+        Ok(Some(relay)) => value["relay"] = relay,
+        Ok(None) => {}
+        Err(error) => eprintln!("{error}"),
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&value).unwrap_or_default()
+    );
+}
+
+/// `update [--version <tag>] [--force]`: replaces this binary with a
+/// release and restarts the service, asking first when sessions run.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn update(args: impl Iterator<Item = String>) {
+    use chord_core::remote_service::{Prompt, System, Terminal};
+    use chord_core::remote_update::{Digest, Https, Machine, Options, Outcome, Spawn, Update};
+    let mut options = Options::default();
+    let mut args = args.peekable();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--version" => match args.next() {
+                Some(version) => options.version = Some(version),
+                None => {
+                    eprintln!("--version takes a release tag");
+                    std::process::exit(2);
+                }
+            },
+            "--force" => options.force = true,
+            other => {
+                eprintln!("update does not take {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let home = home_or_exit();
+    let exe =
+        std::env::current_exe().unwrap_or_else(|e| fail(format!("no path to this program: {e}")));
+    let machine =
+        Machine::current().unwrap_or_else(|| fail("no release is built for this machine"));
+    let fetch = Https::new();
+    let update = Update {
+        fetch: &fetch,
+        probe: &Spawn,
+        verify: &[&Digest],
+        machine,
+        current: env!("CARGO_PKG_VERSION"),
+        exe: &exe,
+    };
+    match update.run(&options) {
+        Ok(Outcome::Updated { from, to }) => {
+            println!("updated from {from} to {to}");
+            let busy = chord_core::daemon::status(&home)
+                .ok()
+                .flatten()
+                .is_some_and(|status| {
+                    status["ptys"].as_u64().unwrap_or(0)
+                        + status["integrated"].as_u64().unwrap_or(0)
+                        > 0
+                });
+            let installed = with_service(&home, |setup| setup.is_installed()).unwrap_or(false);
+            if !installed {
+                return;
+            }
+            if busy && !Terminal.confirm("Restarting stops the sessions running here. Restart now?")
+            {
+                println!("the new build starts with the next restart");
+                return;
+            }
+            // Asked over its socket, whichever daemon runs stops its
+            // sessions and ends. The service is then restarted, so the new
+            // build runs even where a daemon of the old one was waiting for
+            // the lock; nothing runs in it yet for the restart to cut off.
+            if let Err(error) = chord_core::daemon::stop(&home) {
+                fail(error);
+            }
+            match with_service(&home, |setup| setup.restart(&System)) {
+                Ok(Ok(())) => println!("restarted the service"),
+                Ok(Err(error)) => fail(error),
+                Err(error) => fail(error),
+            }
+        }
+        Ok(Outcome::Current { version }) => println!("{version} is the latest"),
+        Ok(Outcome::Refused(why)) => fail(why),
+        Err(error) => fail(error),
+    }
+}
+
+/// `daemon [--service]`: the daemon, run by the service with `--service`,
+/// hosting over the relay while the machine is signed in.
+#[cfg(unix)]
+fn daemon(args: impl Iterator<Item = String>) -> i32 {
+    let mut service = false;
+    for arg in args {
+        match arg.as_str() {
+            "--service" => service = true,
+            other => {
+                eprintln!("daemon does not take {other}");
+                return 2;
+            }
+        }
+    }
+    let registry =
+        chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
+    if chord_core::migrate::on_start() {
+        migrate(&registry, false);
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let host: Option<chord_core::daemon::StartHost> = chord_core::api::home_directory()
+        .filter(|_| service)
+        .map(|home| -> chord_core::daemon::StartHost {
+            Box::new(move |served| {
+                let restart = {
+                    let served = std::sync::Arc::clone(served);
+                    std::sync::Arc::new(move || served.restart())
+                        as std::sync::Arc<dyn Fn() + Send + Sync>
+                };
+                chord_core::relay_host::start(&home, served, Some(restart))
+            })
+        });
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let host = None;
+    chord_core::daemon::run_with(registry, service, host)
+}
+
 fn main() {
     // A run's askpass helper answers before anything else is read: it is
     // started for each password prompt.
@@ -254,15 +525,21 @@ fn main() {
         }
         #[cfg(unix)]
         Some("daemon") => {
-            if chord_core::migrate::on_start() {
-                migrate(&registry, false);
-            }
-            std::process::exit(chord_core::daemon::run(registry))
+            drop(registry);
+            std::process::exit(daemon(args))
         }
         #[cfg(unix)]
         Some("stop") => stop(),
-        #[cfg(unix)]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("status") => remote_status(),
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
         Some("status") => status(),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("sign-in") => sign_in(args),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("sign-out") => sign_out(),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Some("update") => update(args),
         Some("connect") => {
             if chord_core::migrate::on_start() {
                 migrate(&registry, true);
@@ -301,7 +578,7 @@ fn main() {
                 std::process::exit(status);
             }
             if cfg!(unix) {
-                eprintln!("usage: chord-remote serve | daemon | stop | status | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
+                eprintln!("usage: chord-remote serve | daemon [--service] | sign-in [--key] | sign-out | status | update [--version <tag>] [--force] | stop | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
             } else {
                 eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
             }

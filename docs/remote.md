@@ -147,7 +147,9 @@ connected for ten minutes, the daemon exits.
 ### Stopping it
 
 `chord-remote stop`, run on the machine, stops the daemon and every session
-and terminal it runs. `chord-remote status` says whether it runs, and
+and terminal it runs. On a machine signed in to the account, the service
+then starts the daemon again with nothing running; `chord-remote sign-out`
+is what stops it for good. `chord-remote status` says whether it runs, and
 when it does, its version and protocol range, how many clients are
 connected, how many sessions and terminals it runs, and its idle limit.
 From the desktop, Stop sessions in the menu of any project on the machine
@@ -481,6 +483,55 @@ over the connection and is kept only in that daemon's memory, where its
 commands run (see [secrets](reference/sessions.md#secrets)). It is never
 sent there any other way. The daemon stopping drops it, and the window
 reads which names each session holds again when the machine is back.
+
+## Through the account
+
+A machine with no window can also be reached through the Chord account's
+relay rather than over ssh. Nothing about ssh changes for it; the two run
+side by side, and the desktop does not use the relay yet.
+
+`chord-remote sign-in` signs the machine in with a device code: it prints
+a page to open in a browser on any computer and a code to enter there,
+waits for the sign-in, and asks its user to confirm the login it signed in
+as. When they do not, or the account has no keys yet, it signs out again,
+installs nothing and exits with an error. A machine that is signed in
+already is refused, to be signed out first. It then takes the account key by pairing, printing a code to type in
+Chord on a computer signed in to the account, or, with `--key`, by having
+the account key typed, registers itself as a device of the
+account under the machine's host name, and keeps a machine id of its own
+in `~/.chord/remote/machine`, which is never sent to the account. Its
+account record lives in the macOS keychain, or elsewhere in files under
+`~/.chord/remote/account` that only its user can read. Last, it installs a
+service that keeps the daemon running: a launchd agent on macOS, a systemd
+user unit on Linux, which asks first to turn lingering on so the service
+outlives its user's login.
+
+The service runs `chord-remote daemon --service`. That daemon never ends
+for being empty, and when it does end, for a restart or `daemon_retire`,
+the service starts the build on the disk in its place. While the machine
+is signed in it connects to the relay and lets any device of its account
+open it, as the account's relay design sets out; each session opened
+through the relay is one more client of the hub, like a connection over
+ssh. A device may open it when the device list shows it with a certificate
+under the account signing key the machine trusts and no removal the
+machine verified names it. The machine reads the account's signed removals
+itself, verifying each statement's chain and signatures, keeps what it
+verified in `~/.chord/remote/removals.json`, and refuses a removed device
+whatever the device list says, closing its sessions at once. When another
+device says it holds a removal the server does not give this machine, or a
+different one at the same place in the log, the machine accepts no session
+until the log it reads holds what that device holds.
+
+`hello`'s answer says `machine`, the machine id, and `account`, the account
+it hosts for, and `about` says `relay` for how the daemon was installed where the
+install script put the build, since `chord-remote update` updates it.
+On a machine in an account, `chord-remote status` adds to the daemon's own
+status the account, this machine's device and whether it is registered, and
+the relay's state for this machine with which devices have sessions open.
+`chord-remote update` replaces the binary with the latest release, or the
+one `--version` names, after checking its digest, and restarts the service,
+asking first when sessions run. `chord-remote sign-out` stops the daemon and
+its sessions, removes the service and signs the machine out.
 
 ## What is not there yet
 

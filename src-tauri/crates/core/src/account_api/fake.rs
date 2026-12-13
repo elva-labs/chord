@@ -227,6 +227,7 @@ impl TokenSource for Tokens {
     }
 }
 
+pub(crate) mod clock;
 pub(crate) mod issuer;
 pub(crate) mod machine;
 pub(crate) mod server;

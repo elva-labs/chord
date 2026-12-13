@@ -1,0 +1,413 @@
+// The host's state machine, driven with a clock the test sets and a client
+// played by the relay's own client half: who may open the host, the
+// handshake, the session's lines both ways, and removals.
+
+use std::time::{Duration, Instant};
+
+use super::bridge::{incoming_line, outgoing};
+use super::host::{Host, Identity, Out, Peers};
+use super::test_support::{account, ask, id, listed, machine, removal, to_host, Machine, UNIX};
+use crate::account_crypto::device::DeviceKeys;
+use crate::account_crypto::relay::{sign_here, Here, ProtocolRange};
+use crate::account_crypto::removals::RemovalLog;
+use crate::account_crypto::wire::{
+    here_flags, CloseReason, DeviceList, FrameHeader, FrameKind, Id, RemovalHead, Topic, NO_SESSION,
+};
+use crate::account_crypto::AccountSigningKey;
+use crate::relay::records::{Incoming, Outgoing};
+use crate::relay::session::{Opening, Session};
+
+const RANGE: ProtocolRange = ProtocolRange {
+    oldest: 1,
+    newest: 1,
+};
+
+struct World {
+    ask: AccountSigningKey,
+    host_machine: Machine,
+    client: Machine,
+    host: Host,
+    t0: Instant,
+}
+
+fn peers(world_ask: &AccountSigningKey, list: &DeviceList, log: RemovalLog) -> Peers {
+    Peers::new(&account(), &world_ask.public(), list, log, [])
+}
+
+fn world() -> World {
+    let ask = ask(1);
+    let host_machine = machine(0x40, &ask);
+    let client = machine(0xc1, &ask);
+    let list = listed(&[&host_machine, &client]);
+    let me = Identity {
+        account: account(),
+        device: host_machine.id,
+        keys: DeviceKeys::from_secrets(&host_machine.keys.secrets()),
+        aspks: vec![ask.public()],
+    };
+    let host = Host::new(
+        me,
+        peers(&ask, &list, RemovalLog::default()),
+        RANGE,
+        "1.0.0",
+    );
+    World {
+        ask,
+        host_machine,
+        client,
+        host,
+        t0: Instant::now(),
+    }
+}
+
+/// The client's `open` to the host, with what it finishes the handshake
+/// with.
+fn opening(client: &Machine, host: &Machine, session: Id, t0: Instant) -> (Opening, Vec<u8>) {
+    super::test_support::opening(client, host, session, t0, UNIX, RANGE)
+}
+
+fn published(out: &[Out]) -> Vec<(Option<Id>, FrameHeader, Vec<u8>)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Publish { to, frame } => {
+                let (header, body) = FrameHeader::parse(frame).unwrap();
+                Some((*to, header, body.to_vec()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Opens a session from the world's client, and hands back the client's
+/// side of it.
+fn opened(world: &mut World, session: Id) -> Session {
+    let (opening, frame) = opening(&world.client, &world.host_machine, session, world.t0);
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    assert!(out.contains(&Out::Attach {
+        peer: world.client.id,
+        session
+    }));
+    let sent = published(&out);
+    assert_eq!(sent.len(), 1);
+    let (to, header, body) = &sent[0];
+    assert_eq!(*to, Some(world.client.id));
+    assert_eq!(header.kind, FrameKind::Accept);
+    assert_eq!(header.session, session);
+    let (session, accepted) = opening
+        .finish(&world.host_machine.keys.dsk_public(), body, world.t0)
+        .unwrap();
+    assert_eq!(accepted.protocol, RANGE);
+    session
+}
+
+fn deliver(to: &mut Session, out: &[Out], now: Instant) -> Vec<Incoming> {
+    let mut incoming = Vec::new();
+    for (_, header, body) in published(out) {
+        incoming.extend(to.receive(&header, &body, now).incoming);
+    }
+    incoming
+}
+
+fn refusal(out: &[Out]) -> Option<CloseReason> {
+    let sent = published(out);
+    match sent.as_slice() {
+        [(_, header, body)] if header.kind == FrameKind::Close && header.counter == 0 => {
+            Some(CloseReason::from(body[0]))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_device_of_the_account_opens_the_host_and_lines_go_both_ways() {
+    let mut world = world();
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let topic = to_host(&world.client, &world.host_machine);
+    let now = world.t0 + Duration::from_millis(10);
+
+    // The client's hello reaches the hub as the line it sent.
+    let hello = r#"{"id":1,"method":"hello","params":{"daemon":true}}"#;
+    let frames = client.send(&outgoing(hello), now).unwrap();
+    let out = world.host.heard(&topic, &frames[0], now, UNIX);
+    assert_eq!(
+        out,
+        vec![Out::Lines {
+            session: session_id,
+            lines: vec![hello.to_string()]
+        }]
+    );
+
+    // The answer goes at once; a terminal's output goes as its bytes and
+    // reads back as the event it stood for.
+    let answer = r#"{"id":1,"ok":{"instance":"x"}}"#;
+    let out = world.host.send(session_id, answer, now);
+    assert_eq!(
+        deliver(&mut client, &out, now),
+        vec![Incoming::Line(answer.to_string())]
+    );
+    let output = r#"{"event":"pty_output","payload":{"data":"aGk=","id":"t1","offset":7}}"#;
+    let later = now + Duration::from_secs(1);
+    let out = world.host.send(session_id, output, later);
+    let heard = deliver(&mut client, &out, later);
+    assert_eq!(
+        heard,
+        vec![Incoming::Terminal {
+            terminal: "t1".into(),
+            offset: 7,
+            bytes: b"hi".to_vec()
+        }]
+    );
+    let line: serde_json::Value = serde_json::from_str(&incoming_line(heard[0].clone())).unwrap();
+    assert_eq!(
+        line,
+        serde_json::from_str::<serde_json::Value>(output).unwrap()
+    );
+    assert_eq!(world.host.attached(), vec![(world.client.id, 1)]);
+
+    // The hub's client leaving closes the session.
+    let out = world.host.client_gone(session_id, later);
+    assert!(out.contains(&Out::Detach {
+        session: session_id
+    }));
+    let (_, header, body) = &published(&out)[0];
+    assert_eq!(header.kind, FrameKind::Close);
+    let received = client.receive(header, body, later);
+    assert_eq!(
+        received.end,
+        Some(crate::relay::session::End::Closed(CloseReason::Done))
+    );
+    assert!(world.host.attached().is_empty());
+}
+
+#[test]
+fn a_device_whose_signed_removal_the_host_holds_is_refused_whatever_the_list_says() {
+    let mut world = world();
+    let remover = machine(0x02, &world.ask);
+    let statement = removal(&remover, &world.client.id);
+    let mut log = RemovalLog::default();
+    assert_eq!(
+        log.take(&account(), &[world.ask.public()], &[statement])
+            .added,
+        1
+    );
+
+    // The server still lists the client.
+    let list = listed(&[&world.host_machine, &world.client, &remover]);
+    let out = world
+        .host
+        .set_peers(peers(&world.ask, &list, log), false, world.t0);
+    assert!(out.is_empty());
+
+    let (_, frame) = opening(&world.client, &world.host_machine, id(0x5e), world.t0);
+    let topic = to_host(&world.client, &world.host_machine);
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
+    assert!(!out.iter().any(|o| matches!(o, Out::Attach { .. })));
+}
+
+#[test]
+fn a_removal_closes_the_removed_devices_sessions_at_once() {
+    let mut world = world();
+    let session_id = id(0x5e);
+    let mut client = opened(&mut world, session_id);
+    let remover = machine(0x02, &world.ask);
+    let statement = removal(&remover, &world.client.id);
+    let mut log = RemovalLog::default();
+    log.take(&account(), &[world.ask.public()], &[statement]);
+    let list = listed(&[&world.host_machine, &world.client, &remover]);
+
+    let now = world.t0 + Duration::from_secs(1);
+    let out = world
+        .host
+        .set_peers(peers(&world.ask, &list, log), false, now);
+    assert!(out.contains(&Out::Detach {
+        session: session_id
+    }));
+    let (to, header, body) = &published(&out)[0];
+    assert_eq!(*to, Some(world.client.id));
+    assert_eq!(
+        client.receive(header, body, now).end,
+        Some(crate::relay::session::End::Closed(CloseReason::Removed))
+    );
+}
+
+#[test]
+fn a_device_not_listed_or_certified_under_another_key_is_refused() {
+    let mut world = world();
+    let stranger = machine(0xc2, &ask(2));
+    let unlisted = machine(0xc3, &world.ask);
+    for device in [&stranger, &unlisted] {
+        let (_, frame) = opening(device, &world.host_machine, id(0x5e), world.t0);
+        let out = world.host.heard(
+            &to_host(device, &world.host_machine),
+            &frame,
+            world.t0,
+            UNIX,
+        );
+        assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
+    }
+    // Listed, a device certified under another key is still refused.
+    let list = listed(&[&world.host_machine, &world.client, &stranger]);
+    world.host.set_peers(
+        peers(&world.ask, &list, RemovalLog::default()),
+        false,
+        world.t0,
+    );
+    let (_, frame) = opening(&stranger, &world.host_machine, id(0x5f), world.t0);
+    let out = world.host.heard(
+        &to_host(&stranger, &world.host_machine),
+        &frame,
+        world.t0,
+        UNIX,
+    );
+    assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
+}
+
+#[test]
+fn an_open_sent_again_is_refused_and_a_forged_one_fails_the_handshake() {
+    let mut world = world();
+    let session_id = id(0x5e);
+    opened(&mut world, session_id);
+    let topic = to_host(&world.client, &world.host_machine);
+    // The same session delivered twice is ignored; closed and sent again,
+    // its id has been seen.
+    let (_, again) = opening(&world.client, &world.host_machine, session_id, world.t0);
+    assert!(published(&world.host.heard(&topic, &again, world.t0, UNIX)).is_empty());
+    world.host.client_gone(session_id, world.t0);
+    let out = world.host.heard(&topic, &again, world.t0, UNIX);
+    assert_eq!(refusal(&out), Some(CloseReason::HandshakeFailed));
+
+    // An open signed by another device's key, from the client's topic.
+    let impostor = machine(0xc1, &world.ask);
+    let (_, forged) = opening(&impostor, &world.host_machine, id(0x60), world.t0);
+    let out = world.host.heard(&topic, &forged, world.t0, UNIX);
+    assert_eq!(refusal(&out), Some(CloseReason::HandshakeFailed));
+}
+
+#[test]
+fn a_here_that_asks_is_answered_and_a_head_beyond_the_hosts_reads_the_log() {
+    let mut world = world();
+    let out = world
+        .host
+        .connected(1_800_000_000_000, UNIX, false, world.t0);
+    let (to, header, body) = &published(&out)[0];
+    assert_eq!(*to, None);
+    assert_eq!(header.kind, FrameKind::Here);
+    let here = crate::account_crypto::relay::verify_here(
+        &world.host_machine.keys.dsk_public(),
+        &account(),
+        &world.host_machine.id,
+        header.counter,
+        body,
+        UNIX,
+    )
+    .unwrap();
+    assert_eq!(here.flags, here_flags::OPENABLE | here_flags::ANSWER);
+
+    let ahead = RemovalHead {
+        seq: 3,
+        hash: chord_account_wire::Fixed::from([0u8; 32]),
+    };
+    let theirs = Here {
+        flags: here_flags::ANSWER,
+        frames_oldest: 1,
+        frames_newest: 1,
+        protocol: RANGE,
+        chord_version: "1.0.0".into(),
+        time: UNIX,
+        removals: ahead,
+    };
+    let body = sign_here(&world.client.keys, &account(), &world.client.id, 9, &theirs);
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 9,
+    }
+    .frame(&body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.client.id,
+    };
+    let out = world.host.heard(&topic, &frame, world.t0, UNIX);
+    assert!(out.contains(&Out::ReadRemovals {
+        from: world.client.id,
+        head: ahead
+    }));
+    let sent = published(&out);
+    assert_eq!(sent[0].0, Some(world.client.id));
+    assert_eq!(sent[0].1.kind, FrameKind::Here);
+
+    // Withheld, the host accepts nothing.
+    let list = listed(&[&world.host_machine, &world.client]);
+    world.host.set_peers(
+        peers(&world.ask, &list, RemovalLog::default()),
+        true,
+        world.t0,
+    );
+    let (_, open) = opening(&world.client, &world.host_machine, id(0x5e), world.t0);
+    let out = world.host.heard(
+        &to_host(&world.client, &world.host_machine),
+        &open,
+        world.t0,
+        UNIX,
+    );
+    assert_eq!(refusal(&out), Some(CloseReason::NotAllowed));
+}
+
+#[test]
+fn a_nudge_from_the_api_reads_the_devices_again() {
+    let mut world = world();
+    let frame = FrameHeader {
+        kind: FrameKind::Feed,
+        session: NO_SESSION,
+        counter: 41,
+    }
+    .frame(&[])
+    .unwrap();
+    let out = world.host.heard(
+        &Topic::Server { account: account() },
+        &frame,
+        world.t0,
+        UNIX,
+    );
+    assert_eq!(out, vec![Out::ReadDevices]);
+}
+
+#[test]
+fn only_plain_terminal_output_goes_as_bytes() {
+    let truncated =
+        r#"{"event":"pty_output","payload":{"data":"aGk=","id":"t1","offset":7,"truncated":true}}"#;
+    assert!(matches!(outgoing(truncated), Outgoing::Event(_)));
+    assert!(matches!(
+        outgoing(r#"{"event":"clients","payload":[]}"#),
+        Outgoing::Event(_)
+    ));
+    assert!(matches!(
+        outgoing(r#"{"id":3,"ok":null}"#),
+        Outgoing::Message(_)
+    ));
+}
+
+#[test]
+fn the_hosts_own_here_delivered_back_is_dropped() {
+    let mut world = world();
+    let out = world
+        .host
+        .connected(1_800_000_000_000, UNIX, false, world.t0);
+    let (_, _, body) = &published(&out)[0];
+    let frame = FrameHeader {
+        kind: FrameKind::Here,
+        session: NO_SESSION,
+        counter: 1_800_000_000_000,
+    }
+    .frame(body)
+    .unwrap();
+    let topic = Topic::All {
+        account: account(),
+        from: world.host_machine.id,
+    };
+    assert!(world.host.heard(&topic, &frame, world.t0, UNIX).is_empty());
+}

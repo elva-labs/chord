@@ -1,13 +1,16 @@
 //! Signing this machine in to a Chord account, and keeping its tokens fresh.
 //!
-//! The account's issuer is an OpenID Connect provider. Chord is its one
-//! public native client, `chord-desktop`, with no secret. A sign-in is the
+//! The account's issuer is an OpenID Connect provider with two public
+//! native clients and no secret: the app, `chord-desktop`, and the daemon,
+//! `chord-remote`. A [`Client`] carries the one it signs in as, and makes
+//! every request as it. The app's sign-in is the
 //! authorization code flow with PKCE (S256) and a pushed authorization
 //! request: the request is pushed to the issuer, the caller opens the
 //! browser at the link that names it, and the browser comes back to a
 //! listener on 127.0.0.1, on a port the operating system picks, with the
 //! code. The code is redeemed for an ID token, an access token and a
-//! refresh token.
+//! refresh token. The daemon's is the device authorization grant; see
+//! [`device`].
 //!
 //! What a sign-in gets is kept in the [`AccountStore`]: the account the ID
 //! token's `sub` names is entered, and the tokens and the profile are saved
@@ -38,9 +41,8 @@
 //! whose keychain items are kept apart from the installed app's, signs in
 //! to the issuer [`ISSUER_VARIABLE`] names when it is set, so that tokens
 //! from another issuer never land in the records a release build reads.
-//!
-//! A build against musl, which is the daemon's, has no sign-in.
 
+pub mod device;
 pub mod http;
 
 mod discovery;
@@ -75,8 +77,13 @@ pub const ISSUER_VARIABLE: &str = "CHORD_ACCOUNT_ISSUER";
 /// Why no refresh was made while the system is asleep.
 const ASLEEP: &str = "the system is going to sleep";
 
-/// The client id Chord is registered under.
+/// The client id the app is registered under.
 pub const CLIENT_ID: &str = "chord-desktop";
+
+/// The client id the daemon, `chord-remote`, is registered under. The
+/// issuer allows it the device code grant, the refresh grant and
+/// revocation, and nothing else.
+pub const REMOTE_CLIENT_ID: &str = "chord-remote";
 
 /// The scopes every sign-in asks for.
 pub const SCOPES: &str = "openid offline_access profile chord.sync";
@@ -130,6 +137,11 @@ pub enum Error {
     Cancelled,
     /// The browser did not come back before the sign-in link expired.
     Expired,
+    /// The person declined a sign-in with a device code, at the issuer's
+    /// confirmation or at GitHub.
+    Declined,
+    /// A device code ran out before the person answered.
+    CodeExpired,
     /// The machine is in no account, or holds no tokens for it.
     NotSignedIn,
     /// A snapshot belongs to a session replaced during a call.
@@ -164,6 +176,10 @@ impl fmt::Display for Error {
             }
             Error::Cancelled => f.write_str("the sign-in was cancelled"),
             Error::Expired => f.write_str("the sign-in link expired before the browser came back"),
+            Error::Declined => f.write_str("the sign-in was declined in the browser"),
+            Error::CodeExpired => {
+                f.write_str("the code ran out before it was entered; sign in again for a new one")
+            }
             Error::SessionChanged => f.write_str("the account session changed during the call"),
             Error::NotSignedIn => f.write_str("this machine is not signed in to an account"),
             Error::SignedOut => f.write_str("this machine was signed out of the account"),
@@ -265,6 +281,8 @@ pub struct SignedOut {
 #[derive(Clone)]
 pub struct Client {
     issuer: String,
+    /// The client id every request is made as.
+    client_id: &'static str,
     http: Arc<dyn Http>,
     store: AccountStore,
     endpoints: Arc<Mutex<Option<Arc<Endpoints>>>>,
@@ -279,15 +297,37 @@ impl Client {
     /// http on a loopback address. The address is kept as a URL writes it,
     /// with a lowercase scheme and host and a path of at least `/`, which
     /// is how the issuer writes its identifier, and every `iss` it sends is
-    /// compared with it as written.
+    /// compared with it as written. It signs in as the app,
+    /// [`CLIENT_ID`].
     pub fn new(
         issuer: &str,
+        http: impl Http + 'static,
+        store: AccountStore,
+    ) -> Result<Self, Error> {
+        Self::as_client(issuer, CLIENT_ID, http, store)
+    }
+
+    /// A client of the issuer at `issuer`, as [`Client::new`] makes one,
+    /// that signs in as the daemon, [`REMOTE_CLIENT_ID`], with a device
+    /// code; see [`Client::sign_in_with_code`].
+    pub fn remote(
+        issuer: &str,
+        http: impl Http + 'static,
+        store: AccountStore,
+    ) -> Result<Self, Error> {
+        Self::as_client(issuer, REMOTE_CLIENT_ID, http, store)
+    }
+
+    fn as_client(
+        issuer: &str,
+        client_id: &'static str,
         http: impl Http + 'static,
         store: AccountStore,
     ) -> Result<Self, Error> {
         let issuer = discovery::check_issuer(issuer)?;
         Ok(Client {
             issuer: issuer.into(),
+            client_id,
             http: Arc::new(http),
             store,
             endpoints: Arc::new(Mutex::new(None)),
@@ -297,6 +337,11 @@ impl Client {
 
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The client id this client signs in as.
+    pub fn client_id(&self) -> &'static str {
+        self.client_id
     }
 
     /// The store the sign-in keeps its tokens in.
@@ -349,9 +394,16 @@ impl Client {
         let redirect_uri = loopback.redirect_uri();
         let secrets = oauth::Secrets::new();
 
-        let pushed = oauth::push(&*self.http, &endpoints, &redirect_uri, &secrets, options)?;
+        let pushed = oauth::push(
+            &*self.http,
+            &endpoints,
+            self.client_id,
+            &redirect_uri,
+            &secrets,
+            options,
+        )?;
         let lifetime = pushed.lifetime.min(LINK_LIFETIME);
-        open(&endpoints.authorize_link(&pushed.request_uri));
+        open(&endpoints.authorize_link(self.client_id, &pushed.request_uri));
 
         let pages = endpoints.pages.clone();
         let expected = loopback::Expected {
@@ -372,20 +424,49 @@ impl Client {
         };
 
         let issued = now();
-        let answer = oauth::redeem(&*self.http, &endpoints, &code, &redirect_uri, &secrets)
-            .map_err(Refusal::into_error)?;
+        let answer = oauth::redeem(
+            &*self.http,
+            &endpoints,
+            self.client_id,
+            &code,
+            &redirect_uri,
+            &secrets,
+        )
+        .map_err(Refusal::into_error)?;
+        self.keep(
+            &endpoints,
+            answer,
+            Some(&secrets.nonce),
+            issued,
+            now(),
+            options.only_account,
+        )
+    }
+
+    /// Checks the tokens a sign-in redeemed and keeps them: the ID token
+    /// against the issuer, this client and `nonce` at `now`, and the device
+    /// id from the access token. The machine enters the account the ID
+    /// token names, the tokens and profile are saved to it, and a refresh
+    /// token they replace is revoked. When `only_account` names another
+    /// account, the new refresh token is revoked and nothing is kept.
+    fn keep(
+        &self,
+        endpoints: &Endpoints,
+        answer: TokenAnswer,
+        nonce: Option<&str>,
+        issued: u64,
+        now: u64,
+        only_account: Option<Id>,
+    ) -> Result<SignedIn, Error> {
         let id_token = answer
             .id_token
             .as_deref()
             .ok_or(Error::Invalid("no ID token"))?;
-        let claims = oauth::check_id_token(id_token, &self.issuer, &secrets.nonce, now())?;
+        let claims = oauth::check_id_token(id_token, &self.issuer, self.client_id, nonce, now)?;
         let device = oauth::device_of(&answer.access, &claims.account)?;
-        if options
-            .only_account
-            .is_some_and(|only| only != claims.account)
-        {
+        if only_account.is_some_and(|only| only != claims.account) {
             if let Some(refresh) = answer.refresh.as_ref() {
-                let _ = oauth::revoke(&*self.http, &endpoints, refresh);
+                let _ = oauth::revoke(&*self.http, endpoints, self.client_id, refresh);
             }
             return Err(Error::OtherAccount);
         }
@@ -408,7 +489,7 @@ impl Client {
         // taken back with the store unlocked, within one call's timeout, and
         // one the issuer does not take back lapses there.
         if let Some(replaced) = replaced {
-            let _ = oauth::revoke(&*self.http, &endpoints, &replaced);
+            let _ = oauth::revoke(&*self.http, endpoints, self.client_id, &replaced);
         }
         Ok(SignedIn {
             account: claims.account,
@@ -491,14 +572,14 @@ impl Client {
             return Err(Error::Network(ASLEEP.into()));
         }
         let mut attempt = 1;
-        let mut answer = oauth::refresh(&*self.http, endpoints, &refresh);
+        let mut answer = oauth::refresh(&*self.http, endpoints, self.client_id, &refresh);
         if let Err(refusal @ Refusal::Network(_)) = &answer {
             refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
             attempt = 2;
             if self.store.asleep() {
                 refreshes::note(home, Some(attempt), refreshes::Outcome::Asleep);
             } else {
-                answer = oauth::refresh(&*self.http, endpoints, &refresh);
+                answer = oauth::refresh(&*self.http, endpoints, self.client_id, &refresh);
                 if let Err(refusal) = &answer {
                     refreshes::note(home, Some(attempt), refreshes::Outcome::Refused(refusal));
                 }
@@ -697,7 +778,9 @@ impl Client {
                 let refresh = session.refresh_token();
                 if let Some(refresh) = refresh {
                     if let Ok(endpoints) = self.endpoints() {
-                        answer.revoked = oauth::revoke(&*self.http, &endpoints, &refresh).is_ok();
+                        answer.revoked =
+                            oauth::revoke(&*self.http, &endpoints, self.client_id, &refresh)
+                                .is_ok();
                     }
                 }
             }
