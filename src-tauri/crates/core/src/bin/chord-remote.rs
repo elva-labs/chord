@@ -326,12 +326,17 @@ fn sign_in(args: impl Iterator<Item = String>) {
     }
 }
 
-/// `sign-out`: removes the service, which stops the daemon and its
-/// sessions, and signs out of the account.
+/// `sign-out`: stops the daemon and its sessions, removes the service, and
+/// signs out of the account.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn sign_out() {
     use chord_core::remote_service::System;
     let home = home_or_exit();
+    // Asked over its socket, the daemon stops its sessions before it ends;
+    // the service manager would only send it a signal.
+    if let Err(error) = chord_core::daemon::stop(&home) {
+        eprintln!("the daemon could not be stopped: {error}");
+    }
     match with_service(&home, |setup| setup.uninstall(&System)) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => eprintln!("the service could not be removed: {error}"),
@@ -418,6 +423,13 @@ fn update(args: impl Iterator<Item = String>) {
             {
                 println!("the new build starts with the next restart");
                 return;
+            }
+            // Asked over its socket, whichever daemon runs stops its
+            // sessions and ends. The service is then restarted, so the new
+            // build runs even where a daemon of the old one was waiting for
+            // the lock; nothing runs in it yet for the restart to cut off.
+            if let Err(error) = chord_core::daemon::stop(&home) {
+                fail(error);
             }
             match with_service(&home, |setup| setup.restart(&System)) {
                 Ok(Ok(())) => println!("restarted the service"),
