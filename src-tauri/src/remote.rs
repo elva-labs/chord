@@ -685,7 +685,7 @@ impl Remotes {
     fn open_first(&self, host: &str, keep: bool) -> Result<Arc<Connection>, String> {
         // The host may come out of a path the window keeps, and a path is
         // not trusted to be a name rather than a flag for ssh.
-        ssh::check_name(host, "host")?;
+        check_host(host)?;
         let fresh = Arc::new(Mutex::new(()));
         // Held from before the host is entered, so a caller that finds it
         // opening waits for this dial to end.
@@ -804,10 +804,7 @@ impl Remotes {
     /// is tried now; one let go of that does not open is tried again from
     /// then on, as a lost one is.
     pub fn connect(&self, host: &str) -> Result<Value, String> {
-        match chord_core::remote_path::machine_of(host) {
-            Some(machine) => check_machine(machine)?,
-            None => ssh::check_name(host, "host")?,
-        }
+        check_host(host)?;
         let known = self
             .hosts
             .lock()
@@ -1428,16 +1425,29 @@ fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>, restart: b
     (Err(error), heard)
 }
 
+/// Checks a host key: `chord://` and a machine id for one of the account's
+/// machines, or an ssh name for any other.
+fn check_host(host: &str) -> Result<(), String> {
+    if !chord_core::remote_path::is_relay(host) {
+        return ssh::check_name(host, "host");
+    }
+    match chord_core::remote_path::machine_of(host) {
+        Some(machine) => check_machine(machine),
+        None => Err("no machine id given".into()),
+    }
+}
+
 /// A machine id as one of the account's machines names itself: letters,
-/// digits and dashes.
+/// digits and dashes, not starting with a dash.
 fn check_machine(machine: &str) -> Result<(), String> {
-    if machine
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    if !machine.starts_with('-')
+        && machine
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
     {
         Ok(())
     } else {
-        Err("a machine id can only have letters, digits and -".into())
+        Err("a machine id can only have letters, digits and -, and cannot start with -".into())
     }
 }
 
@@ -2821,6 +2831,24 @@ mod standing_tests {
             Err("lab is not connected.".to_string())
         );
         assert_eq!(opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_machine_of_the_account_opens_by_its_chord_host() {
+        let fake = Fake::default();
+        fake.others
+            .lock()
+            .unwrap()
+            .insert("chord://m-1".into(), VecDeque::from([Plan::Answers]));
+        let remotes = Remotes::with(Box::new(fake));
+        let opened = remotes.connect("chord://m-1").unwrap();
+        assert_eq!(opened["host"], "chord://m-1");
+        assert!(remotes.connection("chord://m-1").is_ok());
+        for crafted in ["chord://", "chord://../etc", "chord://m 1", "chord://-m"] {
+            assert!(remotes.connect(crafted).is_err(), "{crafted}");
+            assert!(remotes.connection(crafted).is_err(), "{crafted}");
+        }
+        remotes.forget("chord://m-1");
     }
 
     #[test]
