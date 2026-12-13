@@ -119,7 +119,7 @@ if [ "$mode" = "jobs" ]; then
   echo "Gate"
   $words && echo "Words"
   $frontend && echo "Frontend"
-  $frontend && echo "Browser tests (1 to 4 of 4)"
+  $frontend && echo "Browser tests (chromium 1 to 4 of 4, webkit 1 of 1)"
   $rust && echo "Core (Linux, macOS)"
   $rust && echo "Daemon (musl)"
   if $rust || $frontend; then echo "Real app (Linux)"; fi

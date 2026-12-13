@@ -158,14 +158,16 @@ jobs:
       - run: npm ci
       - run: node scripts/chord-words.mjs --check
 
-  # The browser tests take a quarter of an hour on one runner, so they run
-  # as four parts side by side, each a share of the same suite. They run in
-  # the Playwright image, which carries the browsers and their system
-  # libraries, so nothing is fetched from an apt mirror. The image tag must
-  # equal the Playwright version package-lock.json resolves; the first step
-  # fails when they differ, so bump the tag with @playwright/test.
+  # The browser tests take most of an hour on one runner, so each browser
+  # project runs in parts side by side, each part a share of that project's
+  # tests on two workers. The counts give every part about the same time.
+  # They run in the Playwright image, which carries the browsers and their
+  # system libraries, so nothing is fetched from an apt mirror. The image
+  # tag must equal the Playwright version package-lock.json resolves; the
+  # first step fails when they differ, so bump the tag with
+  # @playwright/test.
   browser:
-    name: Browser tests (${{ matrix.part }} of 4)
+    name: Browser tests (${{ matrix.project }} ${{ matrix.part }} of ${{ matrix.of }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     needs: gate
@@ -176,7 +178,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        include:
+          - { project: chromium, part: 1, of: 4 }
+          - { project: chromium, part: 2, of: 4 }
+          - { project: chromium, part: 3, of: 4 }
+          - { project: chromium, part: 4, of: 4 }
+          - { project: webkit, part: 1, of: 1 }
     steps:
       - uses: actions/checkout@v7
       - name: Image matches the locked Playwright version
@@ -192,13 +199,13 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run test:e2e -- --shard=${{ matrix.part }}/4
+      - run: npm run test:e2e -- --project=${{ matrix.project }} --shard=${{ matrix.part }}/${{ matrix.of }}
         env:
           CI: true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: playwright-report-${{ matrix.part }}
+          name: playwright-report-${{ matrix.project }}-${{ matrix.part }}
           path: playwright-report
           retention-days: 7
 
