@@ -1,8 +1,9 @@
 //! Projects on other machines.
 //!
 //! A path that starts with `ssh://host` belongs to a core on `host`, reached
-//! over ssh running the daemon there; so does a pty id that starts the same
-//! way. The window never learns the difference: every command routes by its
+//! over ssh running the daemon there, and one that starts with
+//! `chord://<machine id>` to a core on one of the account's machines,
+//! reached through the relay; so does a pty id that starts the same way. The window never learns the difference: every command routes by its
 //! path or id, results and events come back with the host put back on, and
 //! a connection opens the first time a host is named.
 //!
@@ -28,8 +29,6 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::ssh;
-
-pub const SCHEME: &str = "ssh://";
 
 /// The daemon stopped a session or closed a terminal for being idle with
 /// nobody attached: `{ id, kind, limit }`.
@@ -97,46 +96,7 @@ const WAKE_LOOK: Duration = Duration::from_millis(250);
 /// to have worked.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-/// Where a path or a pty id points.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Route {
-    Local(String),
-    /// `rest` is the path on the host, or the pty id there.
-    Remote {
-        host: String,
-        rest: String,
-    },
-}
-
-pub fn route(value: &str) -> Route {
-    let Some(after) = value.strip_prefix(SCHEME) else {
-        return Route::Local(value.to_string());
-    };
-    let end = after.find(['/', '#']).unwrap_or(after.len());
-    let host = after[..end].to_string();
-    let tail = &after[end..];
-    let rest = tail.strip_prefix('#').unwrap_or(tail).to_string();
-    Route::Remote { host, rest }
-}
-
-/// A path on the host, as the window sees it.
-///
-/// The result always routes to `host` with a path there, whatever the host
-/// sent: a path that does not start with `/` is put under the root, so it
-/// can neither run on into the host's name, as `en/srv` after `box` would
-/// name `boxen`, nor be read as a pty id, as `#pty-1` would.
-pub fn with_host(host: &str, path: &str) -> String {
-    if path.is_empty() || path.starts_with('/') {
-        format!("{SCHEME}{host}{path}")
-    } else {
-        format!("{SCHEME}{host}/{path}")
-    }
-}
-
-/// A pty id on the host, as the window sees it.
-pub fn with_host_id(host: &str, id: &str) -> String {
-    format!("{SCHEME}{host}#{id}")
-}
+pub use chord_core::remote_path::{route, with_host, with_host_id, Route};
 
 fn put_back(payload: &mut Value, key: &str, qualify: impl Fn(&str) -> String) {
     if let Some(text) = payload.get(key).and_then(Value::as_str) {
@@ -573,6 +533,9 @@ impl Reach for AppReach {
     }
 
     fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
+        if let Some(machine) = chord_core::remote_path::machine_of(host) {
+            return open_relay(&self.app, machine, connection, restart);
+        }
         // A paired machine has the daemon, since the daemon made the token,
         // and its key can run nothing else; a host from the ssh
         // configuration gets the daemon put there when it is missing, until
@@ -841,7 +804,10 @@ impl Remotes {
     /// is tried now; one let go of that does not open is tried again from
     /// then on, as a lost one is.
     pub fn connect(&self, host: &str) -> Result<Value, String> {
-        ssh::check_name(host, "host")?;
+        match chord_core::remote_path::machine_of(host) {
+            Some(machine) => check_machine(machine)?,
+            None => ssh::check_name(host, "host")?,
+        }
         let known = self
             .hosts
             .lock()
@@ -1462,6 +1428,19 @@ fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>, restart: b
     (Err(error), heard)
 }
 
+/// A machine id as one of the account's machines names itself: letters,
+/// digits and dashes.
+fn check_machine(machine: &str) -> Result<(), String> {
+    if machine
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        Ok(())
+    } else {
+        Err("a machine id can only have letters, digits and -".into())
+    }
+}
+
 /// Whether ssh's complaint is the network, not the machine: nothing
 /// answered, or nothing there to answer.
 fn unreachable(error: &str) -> bool {
@@ -1520,9 +1499,54 @@ fn open_at(
     if let Err(error) = connection.reopen(&mut command) {
         return (Err(error), None);
     }
-    // The first exchange proves the daemon is there and agrees a protocol.
     // An ssh that could not get in has said why on stderr, and that is the
     // error.
+    greet(host, connection, restart)
+}
+
+/// Opens a connection to one of the account's machines through the relay:
+/// a session to the device that is that machine now, and the hello over
+/// it. The answer has to name the machine, since a device id can be
+/// handed on when a machine signs in again.
+fn open_relay(
+    app: &AppHandle,
+    machine: &str,
+    connection: &Arc<Connection>,
+    restart: bool,
+) -> Opened {
+    let relay = app.state::<Arc<crate::relay::Relay>>();
+    let core = app.state::<Arc<chord_core::Core>>();
+    let name = relay.name(machine);
+    let client = match relay.client(app, &core) {
+        Ok(client) => client,
+        Err(error) => return (Err(format!("{name}: {error}")), None),
+    };
+    let device = match client.device_of(machine) {
+        Ok(device) => device,
+        Err(error) => return (Err(format!("{name}: {error}")), None),
+    };
+    match client.open(device) {
+        Ok(carried) => connection.reopen_carried(carried),
+        Err(error) => return (Err(format!("{name}: {error}")), None),
+    }
+    let (answer, seen) = greet(&name, connection, restart);
+    let answer = answer.and_then(|said| {
+        if said["machine"].as_str() == Some(machine) {
+            client.machines().learn(machine, device);
+            Ok(said)
+        } else {
+            connection.close();
+            Err(format!(
+                "{name}: the device that was this machine is another machine now; open it again from Open a project on another machine"
+            ))
+        }
+    });
+    (answer, seen)
+}
+
+/// The first exchange over a connection just opened: it proves the daemon
+/// is there and agrees a protocol. `host` names the machine in errors.
+fn greet(host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
     let answer = connection.hello(introduction(restart), HELLO);
     let said = answer.clone().unwrap_or(Value::Null);
     let about = connection.about().unwrap_or(Value::Null);

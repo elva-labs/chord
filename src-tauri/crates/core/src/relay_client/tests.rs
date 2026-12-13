@@ -242,6 +242,7 @@ mod through_the_broker {
         host: Machine,
         client: RelayClient,
         handle: Option<Handle>,
+        changes: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     impl Drop for World {
@@ -288,10 +289,17 @@ mod through_the_broker {
             status.json()["state"] == "connected"
         });
 
+        let changes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let client = RelayClient::start(
             Arc::new(fake(&desktop, "desktop-token", broker.port, state, devices)),
             vec![Carrier::PlainTcp],
             map_path(scratch.path()),
+            Arc::new({
+                let changes = Arc::clone(&changes);
+                move || {
+                    changes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }),
         );
         World {
             _broker: broker,
@@ -299,6 +307,7 @@ mod through_the_broker {
             host,
             client,
             handle: Some(handle),
+            changes,
         }
     }
 
@@ -330,6 +339,8 @@ mod through_the_broker {
             world.client.standing() == Standing::Connected
         });
         world.heard_host();
+        // Connecting and hearing the host were each told.
+        assert!(world.changes.load(std::sync::atomic::Ordering::SeqCst) >= 2);
 
         assert_eq!(world.client.identify(world.host.id).unwrap(), MACHINE);
         assert_eq!(world.client.machines().device(MACHINE), Some(world.host.id));

@@ -116,13 +116,21 @@ pub struct RelayClient {
 impl RelayClient {
     /// Starts the client for `account` on a thread of its own, trying
     /// `carriers` in turn, and keeping the machine map at `map`.
-    pub fn start(account: Arc<dyn HostAccount>, carriers: Vec<Carrier>, map: PathBuf) -> Self {
+    /// `changed` runs whenever where the relay stands or what was heard of
+    /// a device changes.
+    pub fn start(
+        account: Arc<dyn HostAccount>,
+        carriers: Vec<Carrier>,
+        map: PathBuf,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (events, receiver) = mpsc::channel();
         run::start(
             account,
             carriers,
             Arc::clone(&shared),
+            changed,
             events.clone(),
             receiver,
         );

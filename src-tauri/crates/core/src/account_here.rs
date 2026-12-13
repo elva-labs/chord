@@ -901,6 +901,13 @@ impl AccountHere {
         }
     }
 
+    /// The sign-in client of the account on this machine, which reads its
+    /// tokens and the API, for whatever else talks to the account as this
+    /// machine.
+    pub fn sign_in_client(&self) -> Result<Client, String> {
+        Ok(self.inner.wiring()?.client.clone())
+    }
+
     /// The account on this machine as it is now.
     pub fn overview(&self) -> Overview {
         self.inner.overview()

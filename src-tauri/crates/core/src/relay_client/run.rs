@@ -64,6 +64,7 @@ pub(super) fn start(
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
     shared: Arc<Mutex<Shared>>,
+    changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event>,
     receiver: mpsc::Receiver<Event>,
 ) {
@@ -74,6 +75,7 @@ pub(super) fn start(
                 account,
                 carriers,
                 shared,
+                changed,
                 events,
                 receiver,
                 me: None,
@@ -128,6 +130,7 @@ struct Running {
     account: Arc<dyn HostAccount>,
     carriers: Vec<Carrier>,
     shared: Arc<Mutex<Shared>>,
+    changed: Arc<dyn Fn() + Send + Sync>,
     events: mpsc::Sender<Event>,
     receiver: mpsc::Receiver<Event>,
     me: Option<Identity>,
@@ -188,7 +191,15 @@ impl Running {
     }
 
     fn stand(&self, standing: Standing) {
-        lock(&self.shared).standing = Some(standing);
+        let differs = {
+            let mut shared = lock(&self.shared);
+            let differs = shared.standing.as_ref() != Some(&standing);
+            shared.standing = Some(standing);
+            differs
+        };
+        if differs {
+            (self.changed)();
+        }
     }
 
     /// Reads the account, the relay's state and the device list, connects,
@@ -428,8 +439,15 @@ impl Running {
         match header.kind {
             FrameKind::Here => self.here(from, header.counter, body),
             FrameKind::Gone => {
-                if let Some(heard) = lock(&self.shared).heard.get_mut(&from) {
-                    heard.online = false;
+                let went = match lock(&self.shared).heard.get_mut(&from) {
+                    Some(heard) if heard.online => {
+                        heard.online = false;
+                        true
+                    }
+                    _ => false,
+                };
+                if went {
+                    (self.changed)();
                 }
             }
             FrameKind::Accept => self.accepted(from, header.session, body, now),
@@ -464,15 +482,16 @@ impl Running {
         ) else {
             return;
         };
-        lock(&self.shared).heard.insert(
-            from,
-            Heard {
-                openable: here.flags & here_flags::OPENABLE != 0,
-                online: true,
-                protocol: here.protocol,
-                chord_version: here.chord_version,
-            },
-        );
+        let heard = Heard {
+            openable: here.flags & here_flags::OPENABLE != 0,
+            online: true,
+            protocol: here.protocol,
+            chord_version: here.chord_version,
+        };
+        let before = lock(&self.shared).heard.insert(from, heard.clone());
+        if before.as_ref() != Some(&heard) {
+            (self.changed)();
+        }
     }
 
     /// Sends `device` an `open`, when the account lets it be opened.
@@ -665,6 +684,7 @@ impl Running {
         for heard in lock(&self.shared).heard.values_mut() {
             heard.online = false;
         }
+        (self.changed)();
     }
 
     /// Publishes what the pace lets go at `now`, in order.
