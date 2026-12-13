@@ -152,6 +152,13 @@ impl Host {
         &self.me
     }
 
+    /// The ASPKs this machine trusts, the latest first, once it followed
+    /// a new account key. Open sessions go on; peers read from now on are
+    /// verified under the latest.
+    pub fn set_aspks(&mut self, aspks: Vec<SigningPublicKey>) {
+        self.me.aspks = aspks;
+    }
+
     /// The devices with a session open here, with how many each has.
     pub fn attached(&self) -> Vec<(Id, usize)> {
         let mut counts: HashMap<Id, usize> = HashMap::new();

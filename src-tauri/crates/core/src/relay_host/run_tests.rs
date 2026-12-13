@@ -2,7 +2,7 @@
 // daemon of its own: a device of the account connects as a client with its
 // own connection, opens the host, and talks to the daemon's hub through it.
 
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,7 +41,10 @@ const MACHINE: &str = "machine-under-test";
 struct FakeAccount {
     device: Id,
     keys: DeviceKeys,
-    aspk: SigningPublicKey,
+    aspk: Mutex<SigningPublicKey>,
+    /// The ASPK a chain of rotation statements leads to, which following
+    /// the account's keys takes up.
+    rotated: Mutex<Option<SigningPublicKey>>,
     port: u16,
     devices: DeviceList,
     removals: Vec<RemovalStatement>,
@@ -53,8 +56,15 @@ impl HostAccount for FakeAccount {
             account: account(),
             device: self.device,
             keys: DeviceKeys::from_secrets(&self.keys.secrets()),
-            aspks: vec![self.aspk.clone()],
+            aspks: vec![self.aspk.lock().unwrap().clone()],
         })
+    }
+
+    fn follow_keys(&self) -> Result<(), Unready> {
+        if let Some(rotated) = self.rotated.lock().unwrap().take() {
+            *self.aspk.lock().unwrap() = rotated;
+        }
+        Ok(())
     }
 
     fn token(&self, _stale: Option<&str>) -> Result<Token, Unready> {
@@ -154,7 +164,8 @@ fn hosting(removed: bool) -> (Hosting, Handle) {
     let fake = FakeAccount {
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
-        aspk: ask.public(),
+        aspk: Mutex::new(ask.public()),
+        rotated: Mutex::new(None),
         port: broker.port,
         devices: listed(&[&host, &client, &remover]),
         removals,
@@ -362,7 +373,8 @@ fn reading(host: &Machine, devices: DeviceList, removals: Vec<RemovalStatement>)
     FakeAccount {
         device: host.id,
         keys: DeviceKeys::from_secrets(&host.keys.secrets()),
-        aspk: ask(1).public(),
+        aspk: Mutex::new(ask(1).public()),
+        rotated: Mutex::new(None),
         port: 0,
         devices,
         removals,
@@ -419,23 +431,69 @@ fn a_head_another_device_holds_stays_wanted_until_the_log_reaches_it() {
 }
 
 #[test]
-fn kept_removals_are_read_again_under_another_account_signing_key() {
+fn kept_removals_carry_across_a_chain_of_rotations_and_not_across_a_reset() {
     use crate::account_crypto::removals::RemovalLog;
 
+    let (one, two, three) = (ask(1).public(), ask(2).public(), ask(3).public());
     let scratch = Scratch::new("relay-host-kept-removals");
     let path = super::removals_path(scratch.path());
     let log = RemovalLog::from_parts(vec![chord_account_wire::Fixed::from([7u8; 32])], [id(0x77)]);
-    super::save_removals(&path, &account(), &ask(1).public(), &log).unwrap();
+    super::save_removals(&path, &account(), &[two.clone(), one.clone()], &log).unwrap();
     assert_eq!(
-        super::load_removals(&path, &account(), &ask(1).public()),
-        log
+        super::load_removals(&path, &account()),
+        Some((log, vec![two.clone(), one.clone()]))
     );
+    assert_eq!(super::load_removals(&path, &id(0x99)), None);
+
+    let held = [two.clone(), one.clone()];
+    // Verified under the ASPK trusted now.
+    assert_eq!(super::carried(&held, Some(&two), &two), Some(held.to_vec()));
+    // A chain led from the ASPK they were verified under to a new one.
     assert_eq!(
-        super::load_removals(&path, &account(), &ask(2).public()),
-        RemovalLog::default()
+        super::carried(&held, Some(&two), &three),
+        Some(vec![three.clone(), two.clone(), one.clone()])
     );
-    assert_eq!(
-        super::load_removals(&path, &id(0x99), &ask(1).public()),
-        RemovalLog::default()
-    );
+    // Another ASPK with no chain from theirs, as after a reset.
+    assert_eq!(super::carried(&held, Some(&one), &three), None);
+    assert_eq!(super::carried(&held, None, &three), None);
+    assert_eq!(super::carried(&[], Some(&two), &two), None);
+}
+
+#[test]
+fn after_a_rotation_the_host_takes_devices_certified_under_the_new_key() {
+    use crate::account_crypto::removals::RemovalLog;
+
+    let (old, new) = (ask(1), ask(2));
+    let host = machine(0x40, &old);
+    let client = machine(0xc1, &old);
+    // The same device keys, certified again under the new ASPK.
+    let recertified = |m: &Machine| Machine {
+        id: m.id,
+        keys: DeviceKeys::from_secrets(&m.keys.secrets()),
+        certificate: crate::account_crypto::device::certify(
+            &new,
+            &account(),
+            &m.id,
+            &m.keys.dsk_public(),
+            &m.keys.dxk_public(),
+            UNIX,
+        ),
+    };
+    let list = listed(&[&recertified(&host), &recertified(&client)]);
+    let fake = reading(&host, list, Vec::new());
+    *fake.rotated.lock().unwrap() = Some(new.public());
+
+    let (me, before) = super::run::follow(&fake).unwrap();
+    assert_eq!(before, Some(old.public()));
+    assert_eq!(me.aspks, vec![new.public()]);
+    let (peers, _) =
+        super::read_peers(&fake, &me, RemovalLog::default(), &mut Default::default()).unwrap();
+    assert!(peers.allowed(&client.id).is_ok());
+
+    // Before following, the same list holds no device the host may take.
+    let stale = reading(&host, listed(&[&recertified(&client)]), Vec::new());
+    let me = stale.identity().unwrap();
+    let (peers, _) =
+        super::read_peers(&stale, &me, RemovalLog::default(), &mut Default::default()).unwrap();
+    assert!(peers.allowed(&client.id).is_err());
 }

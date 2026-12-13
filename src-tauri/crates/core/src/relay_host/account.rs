@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 use crate::account_api::Error as ApiError;
 use crate::account_crypto::device::DeviceKeys;
 use crate::account_crypto::wire::{DeviceList, Id, RelayConfig, RemovalPage};
+use crate::account_keys::{self, Keys};
 use crate::account_signin::{Client, Error as SignInError};
 
 use super::{HostAccount, Identity, Token, Unready};
@@ -77,6 +78,26 @@ impl HostAccount for ClientAccount {
             .map_err(api_unready)
     }
 
+    fn follow_keys(&self) -> Result<(), Unready> {
+        let account = *self
+            .client
+            .store()
+            .load()
+            .map_err(|error| Unready::Failed(error.to_string()))?
+            .ok_or(Unready::SignedOut)?
+            .id();
+        let (_, api, _) = self.client.account_snapshot().map_err(api_unready)?;
+        match account_keys::ask(&api, self.client.store(), &account) {
+            Ok(Keys::Held | Keys::Made) => Ok(()),
+            Ok(Keys::NotHeld(_) | Keys::None | Keys::Gone) => Err(Unready::Failed(
+                "the account was reset on another machine; sign this machine out and in again"
+                    .into(),
+            )),
+            Err(account_keys::Error::Api(error)) => Err(api_unready(error)),
+            Err(error) => Err(Unready::Failed(error.to_string())),
+        }
+    }
+
     fn removed_here(&self) -> Vec<Id> {
         self.client
             .store()
@@ -111,9 +132,10 @@ fn signin_unready(error: SignInError) -> Unready {
 
 fn api_unready(error: ApiError) -> Unready {
     match error {
-        ApiError::NotSignedIn | ApiError::SignedOut | ApiError::SignedOutEverywhere => {
-            Unready::SignedOut
-        }
+        ApiError::NotSignedIn
+        | ApiError::SignedOut
+        | ApiError::SignedOutEverywhere
+        | ApiError::DeviceRemoved => Unready::SignedOut,
         ApiError::SignIn(error) => signin_unready(error),
         other => Unready::Failed(other.to_string()),
     }
