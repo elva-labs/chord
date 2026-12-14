@@ -3,6 +3,10 @@
 //! through `SSH_ASKPASS`, and gets the secret only for a password prompt,
 //! with the run's own token, from under the run's shell, and once. The
 //! value is never in the command's environment.
+//!
+//! With `CHORD_REAL_SSH` set, one more test logs in with the real `ssh`
+//! client to a throwaway `sshd` in a container on localhost, run by
+//! `podman` or by the program `CHORD_CONTAINER` names.
 
 #![cfg(unix)]
 
@@ -31,6 +35,12 @@ impl Sink for Heard {
 /// A core's secrets holding the canary for the session `tok`, with the
 /// askpass wrapper pointed at the helper built with these tests.
 fn holding(home: &Path) -> Arc<Secrets> {
+    holding_value(home, CANARY)
+}
+
+/// A core's secrets holding `value` as `SSH_PASSWORD` for the session
+/// `tok`.
+fn holding_value(home: &Path, value: &str) -> Arc<Secrets> {
     let secrets = Arc::new(Secrets::new(home, Arc::new(Heard::default())));
     secrets.set_helper(env!("CARGO_BIN_EXE_chord-remote").into());
     let asked = secrets
@@ -47,7 +57,7 @@ fn holding(home: &Path) -> Arc<Secrets> {
         )
         .unwrap();
     secrets
-        .give("k-1", Some(Zeroizing::new(CANARY.to_string())))
+        .give("k-1", Some(Zeroizing::new(value.to_string())))
         .unwrap();
     asked.recv().unwrap();
     secrets
@@ -237,4 +247,139 @@ fn askpass_without_a_run_prints_nothing_and_fails() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
+}
+
+/// A container running `sshd` with password logins for the user `lab`,
+/// removed when this is dropped.
+struct Sshd {
+    runtime: String,
+    name: String,
+}
+
+impl Sshd {
+    /// Starts the container with `password` for `lab`, handed over in the
+    /// runtime's environment rather than on its command line, and waits
+    /// until `sshd` listens.
+    fn start(password: &str) -> Sshd {
+        let runtime = std::env::var("CHORD_CONTAINER").unwrap_or_else(|_| "podman".into());
+        let name = format!("chord-sshd-{}", uuid::Uuid::new_v4().simple());
+        let script = "set -e\n\
+            apk add --no-cache openssh-server >/dev/null\n\
+            ssh-keygen -A >/dev/null\n\
+            adduser -D lab\n\
+            echo \"lab:$LAB_PASSWORD\" | chpasswd\n\
+            unset LAB_PASSWORD\n\
+            exec /usr/sbin/sshd -D -e -o PasswordAuthentication=yes \
+            -o KbdInteractiveAuthentication=no -o PermitRootLogin=no";
+        let status = std::process::Command::new(&runtime)
+            .args(["run", "-d", "--rm", "--name", &name])
+            .args(["-p", "127.0.0.1::22", "-e", "LAB_PASSWORD"])
+            .args([SSHD_IMAGE, "sh", "-c", script])
+            .env("LAB_PASSWORD", password)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap_or_else(|e| panic!("could not run {runtime}: {e}"));
+        assert!(status.success(), "{runtime} run failed");
+        let sshd = Sshd { runtime, name };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sshd.log().contains("Server listening") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "sshd never listened: {}",
+                sshd.log()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        sshd
+    }
+
+    /// The port on localhost that reaches the container's sshd.
+    fn port(&self) -> u16 {
+        let output = std::process::Command::new(&self.runtime)
+            .args(["port", &self.name, "22"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.lines()
+            .find_map(|line| line.trim().rsplit(':').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no port for sshd: {text}"))
+    }
+
+    /// What sshd has written so far.
+    fn log(&self) -> String {
+        let output = std::process::Command::new(&self.runtime)
+            .args(["logs", &self.name])
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(&self.runtime)
+            .args(["rm", "-f", "-t", "0", &self.name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// The image the throwaway sshd runs in.
+const SSHD_IMAGE: &str = "docker.io/library/alpine:3.25";
+
+/// The options that keep `ssh` off the user's own configuration, keys,
+/// agent and known hosts, so the password is the only way in.
+const SSH_OPTIONS: &str = "-F /dev/null -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
+    -o PubkeyAuthentication=no -o PreferredAuthentications=password \
+    -o IdentityAgent=none -o LogLevel=ERROR -o ConnectTimeout=20";
+
+#[test]
+fn real_openssh_logs_in_with_the_password_through_askpass() {
+    if std::env::var_os("CHORD_REAL_SSH").is_none() {
+        eprintln!("skipped: set CHORD_REAL_SSH to log in to a throwaway sshd");
+        return;
+    }
+    let password = format!("c4n4ry-{}", uuid::Uuid::new_v4().simple());
+    let sshd = Sshd::start(&password);
+    let port = sshd.port();
+    let home = Scratch::new("askpass-real-ssh");
+    let bin = Scratch::new("askpass-real-ssh-bin");
+    let secrets = holding_value(&home, &password);
+
+    // Without the password, the same login is refused.
+    let refused = std::process::Command::new("ssh")
+        .args(SSH_OPTIONS.split_whitespace())
+        .args(["-o", "BatchMode=yes", "-p", &port.to_string()])
+        .args(["lab@127.0.0.1", "true"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "logged in with no password");
+
+    // The command writes down its environment, then puts a wrapper in front
+    // of the askpass Chord gave it that notes each prompt ssh asks with.
+    let dir = bin.display();
+    let command = format!(
+        "env > '{dir}/env'\n\
+         printf '#!/bin/sh\\nprintf \"%s\\\\n\" \"$1\" >> \"%s/asked\"\\nexec \"%s\" \"$@\"\\n' '%s' '{dir}' \"$SSH_ASKPASS\" > '{dir}/askpass'\n\
+         chmod +x '{dir}/askpass'\n\
+         SSH_ASKPASS='{dir}/askpass' ssh {SSH_OPTIONS} -p {port} lab@127.0.0.1 'echo logged in as $(whoami)'"
+    );
+    let answer = run_command(&secrets, &bin, &command);
+    assert_eq!(answer, "logged in as lab\nexit 0", "{}", sshd.log());
+    assert!(!answer.contains(&password));
+
+    let asked = std::fs::read_to_string(bin.join("asked")).unwrap();
+    assert_eq!(asked.lines().count(), 1, "{asked}");
+    assert!(asked.contains("password:"), "{asked}");
+    let env = std::fs::read_to_string(bin.join("env")).unwrap();
+    assert!(!env.contains(&password), "the value is in the environment");
+    assert!(env.contains("SSH_ASKPASS_REQUIRE=force"));
+    assert!(sshd.log().contains("Accepted password for lab"));
 }
