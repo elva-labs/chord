@@ -66,7 +66,7 @@ const WRITTEN: &[(&str, i64, &str, &str, &str)] = &[
         "runs",
         1,
         "as released",
-        "e347327e43aa9696",
+        "ba0a0d82b7b95d79",
         "2a735e37e3d55a3f",
     ),
     (
@@ -279,10 +279,15 @@ fn a_run_released_before_is_read_and_goes_on() {
 #[test]
 fn a_store_whose_allowances_name_no_grant_gets_one_for_each_click() {
     let released = beta_22();
-    for (change, version) in [
-        (WITHOUT_GRANTS, 1),
-        (GRANTS_BY_HAND, 1),
-        (WITHOUT_GRANTS, 0),
+    // The third click given after the column was added by hand, by a build
+    // that numbers a grant from the highest, which was 0.
+    let click_since =
+        format!("{GRANTS_BY_HAND}UPDATE allowed_rounds SET grant_of = 1 WHERE id = 3;");
+    for (change, version, named) in [
+        (WITHOUT_GRANTS, 1, [1, 1, 3]),
+        (GRANTS_BY_HAND, 1, [1, 1, 3]),
+        (WITHOUT_GRANTS, 0, [1, 1, 3]),
+        (click_since.as_str(), 1, [2, 2, 1]),
     ] {
         let made = format!("{released}{change}PRAGMA user_version = {version};");
         let (_dir, file) = kept("store-grants", &made);
@@ -296,7 +301,7 @@ fn a_store_whose_allowances_name_no_grant_gets_one_for_each_click() {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(grants, [1, 1, 3], "{change}");
+        assert_eq!(grants, named, "{change}");
         assert_eq!(user_version(&conn).unwrap(), 1);
         write_and_read_every_table(&conn);
     }
@@ -745,4 +750,3 @@ fn no_migration_is_changed_and_each_new_one_is_written_down() {
         assert_eq!(written, known.migrations.len(), "none is taken away");
     }
 }
-

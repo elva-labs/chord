@@ -199,6 +199,8 @@ impl Notes {
     /// Opens the store in the core's home, made the first time.
     pub fn open(home: &Path) -> Result<Self, String> {
         let dir = folder(home);
+        #[cfg(test)]
+        crate::scratch::own_store(&dir);
         make_folder(&dir)?;
         let file = dir.join(FILE);
         // Made the user's alone before SQLite opens it: its journal files

@@ -790,7 +790,7 @@
     </div>
     {#if whyOpen}
       <div class="because">
-        <p>Its gates stay closed until it can be read, so a push or a pull request is refused.</p>
+        <p>Until it can be read, nothing passes its gates: this session's pushes, pull requests and the sessions it starts are refused, and its goal waits.</p>
         <p class="raw" data-testid="gate-line-unread-detail">{unreadWhy}</p>
         <button type="button" class="quiet copy" onclick={() => void copyWords(unreadWhy!)} data-testid="gate-line-unread-copy"
           ><Icon name={copied ? "check" : "copy"} size={12} /><span aria-live="polite">{copied ? "Copied" : "Copy details"}</span></button

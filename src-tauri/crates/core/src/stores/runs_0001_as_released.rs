@@ -219,14 +219,17 @@ const INDEXES: &str = "
 
 /// Names the grant of each allowance that names none, as 0. The allowances
 /// of one click were given on one gate at one time, and the first of them
-/// by id names their grant, so each click counts once and no two count as
-/// one.
+/// by id names their grant, counted on from the highest grant the store
+/// holds, `?1`. So each click counts once, no two count as one, and none is
+/// taken for a grant given since: a build that names grants numbers a new
+/// one from the highest, so in a store whose column was added by hand with
+/// 0 for its rows, the clicks after it were numbered from 1.
 const NAME_GRANTS: &str = "
-    UPDATE allowed_rounds SET grant_of =
+    UPDATE allowed_rounds SET grant_of = ?1 +
         (SELECT MIN(a.id) FROM allowed_rounds a
          WHERE a.lead = allowed_rounds.lead AND a.gate = allowed_rounds.gate
              AND a.run_at = allowed_rounds.run_at AND a.at = allowed_rounds.at)
-    WHERE grant_of = 0;
+    WHERE grant_of = 0
 ";
 
 pub fn run(conn: &Connection) -> rusqlite::Result<()> {
@@ -235,5 +238,10 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
         remake(conn, table, made, fill)?;
     }
     conn.execute_batch(INDEXES)?;
-    conn.execute_batch(NAME_GRANTS)
+    let highest: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(grant_of), 0) FROM allowed_rounds",
+        [],
+        |row| row.get(0),
+    )?;
+    conn.execute(NAME_GRANTS, [highest]).map(|_| ())
 }

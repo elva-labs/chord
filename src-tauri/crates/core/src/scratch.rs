@@ -74,10 +74,12 @@ fn own_home() {
 }
 
 /// Cuts every git this process starts off from the caller's repository and
-/// config, every shell off from the developer's own, and the process off
-/// from the developer's home. It runs once, before the first scratch folder
-/// or test core is made, so any test that runs git, reads the environment,
-/// starts a shell or makes a core in no home it names has had it done.
+/// config, every shell off from the developer's own, every `chord-remote`
+/// off from the system keychain, and the process off from the developer's
+/// home. It runs once, before the first scratch folder or test core is made
+/// and before the environment is first read, so any test that runs git,
+/// reads the environment, starts a shell or makes a core in no home it
+/// names has had it done.
 /// Discovery cannot climb out of the temp folder, where every scratch folder
 /// lives.
 ///
@@ -109,10 +111,23 @@ pub fn isolate() {
         std::env::set_var("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         std::env::remove_var("SHELL");
         std::env::remove_var("ENV");
+        std::env::set_var(crate::account_store::keychain::FILES_ONLY_VAR, "1");
         if !runs_the_users_own() {
             own_home();
         }
     });
+}
+
+/// Panics where a test would open one of Chord's own stores in `dir` outside
+/// the temp folder. Even a run that keeps the user's home, as the checks
+/// against the user's own agents do, never opens the stores of the Chord the
+/// user works in, which the code under test would give its own schema.
+pub fn own_store(dir: &Path) {
+    assert!(
+        dir.starts_with(std::env::temp_dir()),
+        "a test opened a store of Chord's outside the temp folder: {}",
+        dir.display()
+    );
 }
 
 /// A folder of the caller's own. Dropping it removes the folder and whatever
@@ -204,5 +219,23 @@ mod tests {
             Some(home.clone().into_os_string())
         );
         assert!(std::env::var_os(crate::adapter::USER_HOME_VAR).is_none());
+    }
+
+    #[test]
+    fn a_chord_remote_a_test_starts_never_asks_the_system_keychain() {
+        isolate();
+        assert!(crate::account_store::keychain::files_only());
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the temp folder")]
+    fn no_test_opens_the_run_store_of_a_home_outside_the_temp_folder() {
+        let _ = crate::run::Runs::open(Path::new("/chord-no-such-home"));
+    }
+
+    #[test]
+    #[should_panic(expected = "outside the temp folder")]
+    fn no_test_opens_the_notes_of_a_home_outside_the_temp_folder() {
+        let _ = crate::notes::Notes::open(Path::new("/chord-no-such-home"));
     }
 }

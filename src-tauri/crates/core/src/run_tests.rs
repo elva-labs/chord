@@ -2110,6 +2110,17 @@ pub(crate) fn agents_switched(home: &Path, on: bool) {
 }
 
 #[test]
+fn a_store_that_cannot_be_read_holds_no_start_while_agents_are_off() {
+    let home = Scratch::new("run-unread-paused");
+    let dir = folder(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(FILE), "not a store of any kind").unwrap();
+    assert!(test_start_held(home.path(), "lead", false).is_err());
+    agents_switched(home.path(), false);
+    assert_eq!(test_start_held(home.path(), "lead", false), Ok(None));
+}
+
+#[test]
 fn a_run_holds_nothing_while_agents_are_off_and_holds_again_once_on() {
     let (home, _dir) = started("paused", SHIP_WITH_CHECKS, &[("dev", "Developer", false)]);
     let holds = |home: &Path| {
@@ -5584,6 +5595,62 @@ fn a_store_whose_allowances_name_no_grant_counts_each_click_once() {
         third[0].grant > named[3],
         "a new click is a grant of its own"
     );
+    for tree_dir in trees {
+        let _ = std::fs::remove_dir_all(&tree_dir);
+    }
+}
+
+#[test]
+fn a_grant_named_by_hand_as_0_is_never_taken_for_one_given_since() {
+    let (home, dir) = started("allow-by-hand", QUICK_FIX, &[("rev", "Reviewer", true)]);
+    let trees = developers(home.path(), &dir, &["one", "two"]);
+    let asked_round = |round: &str| {
+        for (tree_dir, name) in trees.iter().zip(["one", "two"]) {
+            write(
+                tree_dir,
+                &format!("src/{name}.rs"),
+                &format!("// {round}\n"),
+            );
+            asked_in(home.path(), tree_dir).unwrap();
+        }
+    };
+    for round in 1..=ROUNDS {
+        asked_round(&round.to_string());
+    }
+    for click in 0..3 {
+        assert_eq!(allowed(home.path(), 1).unwrap().len(), 2);
+        asked_round(&format!("click {click}"));
+    }
+    let counted = || -> Vec<u32> {
+        change_gate(home.path())
+            .folders
+            .iter()
+            .map(|f| f.allowed)
+            .collect()
+    };
+    assert_eq!(counted(), [3, 3]);
+    // As a store would be whose column was added by hand with 0 for the
+    // rows of the first two clicks, and whose third click a build that does
+    // not name grants numbered after them, as 1.
+    let old = Connection::open(folder(home.path()).join(FILE)).unwrap();
+    old.execute_batch(
+        "UPDATE allowed_rounds SET at = at + 60 WHERE grant_of = 2;
+         UPDATE allowed_rounds SET at = at + 120, grant_of = 1 WHERE grant_of = 3;
+         UPDATE allowed_rounds SET grant_of = 0 WHERE grant_of = 1 AND id <= 2;
+         UPDATE allowed_rounds SET grant_of = 0 WHERE grant_of = 2;
+         DROP TABLE migrations",
+    )
+    .unwrap();
+    let grants: Vec<i64> = old
+        .prepare("SELECT grant_of FROM allowed_rounds ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(grants, [0, 0, 0, 0, 1, 1]);
+
+    assert_eq!(counted(), [3, 3], "three clicks are three grants");
     for tree_dir in trees {
         let _ = std::fs::remove_dir_all(&tree_dir);
     }
