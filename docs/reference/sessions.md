@@ -1292,8 +1292,9 @@ is started as it. Picked before the first message, the run starts again as
 it at once; after, the run starts again on the same conversation before
 the next message goes, and the thread says so. A session started as such
 an agent elsewhere, by the palette, another session or a plugin, terminals
-included, starts as it, and so does every later run of the session. While the session reads only, the mode chip says
-Reads only with a lock ahead of it, and its title names the mode behind it and says that file
+included, starts as it, and so does every later run of the session.
+While the session reads only, the mode chip says Reads only with a lock
+ahead of it, and its title names the mode behind it and says that file
 edits are refused, the agent is told to change nothing, and a command it
 runs is left to the mode; picking a mode there ends it. See
 [sessions in Chord](../integrated.md#the-mode-a-session-starts-in) for what

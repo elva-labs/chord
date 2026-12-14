@@ -162,19 +162,23 @@ test("a mode added where there is no room is picked over the plus and takes the 
   expect(await oneLine(page)).toEqual(["attach", "model-chip", "mode-chip", "more-chip", "send"]);
 });
 
-test("keeps the mode and cuts only the model's name while a turn runs and a message is written", async ({ page }) => {
-  for (const harness of ["claude-code", "codex", "antigravity"] as const) {
+for (const [harness, mode] of [
+  ["claude-code", "bypassPermissions"],
+  ["codex", "untrusted, workspace-write"],
+  ["antigravity", "accept-edits"],
+] as const)
+  test(`keeps ${harness}'s mode while a turn runs and a message is written`, async ({ page }) => {
     await open(page, harness, 1000);
-    const mode = harness === "codex" ? "untrusted, workspace-write" : harness === "antigravity" ? "accept-edits" : "bypassPermissions";
     await agent(page, `f.configure("${H}", { effort: "high", mode: "${mode}" }); f.startTurn("${H}");`);
     await part(page, "composer-input").fill("and also the tests");
     await expect(part(page, "stop")).toBeVisible();
     expect(await oneLine(page)).toEqual(["attach", "model-chip", "mode-chip", "more-chip", "stop", "send"]);
-  }
-  const name = part(page, "model-chip").locator(".text");
-  expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-  await expect(part(page, "model-chip")).toHaveAttribute("title", /^Gemini 4 Neon\./);
-});
+    if (harness !== "antigravity") return;
+    // The model's name is what is cut, and its tooltip says it whole.
+    const name = part(page, "model-chip").locator(".text");
+    expect(await name.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    await expect(part(page, "model-chip")).toHaveAttribute("title", /^Gemini 4 Neon\./);
+  });
 
 for (const width of [1440, 1000, 800])
   test(`opens every menu of the row inside the composer at ${width}`, async ({ page }) => {
@@ -201,25 +205,24 @@ test("auto-resume's menu, opened from its own chip, keeps inside a narrow compos
   await inside(page, page.getByTestId("resume-menu"));
 });
 
-test("says each harness's mode in a word with an icon, and warns only of one that asks nothing", async ({ page }) => {
-  const colour = (page: Page) => part(page, "mode-chip").locator(".ic").evaluate((el) => getComputedStyle(el).color);
-  for (const [harness, modes] of [
-    ["claude-code", [["plan", "Plan"], ["acceptEdits", "Edits"], ["auto", "Auto"], ["bypassPermissions", "Bypass"]]],
-    ["codex", [["untrusted, workspace-write", "Ask first"], ["auto", "Auto"], ["auto-review", "Auto review"], ["full-access", "Full access"]]],
-    ["antigravity", [["plan", "Plan"], ["accept-edits", "Edits"], ["auto", "Auto"]]],
-  ] as const) {
+for (const [harness, modes] of [
+  ["claude-code", [["plan", "Plan"], ["acceptEdits", "Edits"], ["auto", "Auto"], ["bypassPermissions", "Bypass"]]],
+  ["codex", [["untrusted, workspace-write", "Ask first"], ["auto", "Auto"], ["auto-review", "Auto review"], ["full-access", "Full access"]]],
+  ["antigravity", [["plan", "Plan"], ["accept-edits", "Edits"], ["auto", "Auto"]]],
+] as const)
+  test(`says ${harness}'s mode in a word with an icon, and warns only of one that asks nothing`, async ({ page }) => {
+    const colour = () => part(page, "mode-chip").locator(".ic").evaluate((el) => getComputedStyle(el).color);
     await open(page, harness, 1440);
     const calm = new Set<string>();
     for (const [mode, word] of modes) {
       await agent(page, `f.configure("${H}", { mode: "${mode}" });`);
       await expect(part(page, "mode-chip")).toHaveText(word);
       await expect(part(page, "mode-chip").locator(".ic svg")).toBeVisible();
-      if (word === "Bypass" || word === "Full access") expect(calm).not.toContain(await colour(page));
-      else calm.add(await colour(page));
+      if (word === "Bypass" || word === "Full access") expect(calm).not.toContain(await colour());
+      else calm.add(await colour());
     }
     expect(calm.size).toBe(1);
-  }
-});
+  });
 
 test("lists the modes from the narrowest, each with its whole name and a line", async ({ page }) => {
   await open(page, "claude-code", 1440);

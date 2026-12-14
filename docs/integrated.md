@@ -381,59 +381,63 @@ that changes nothing, a shield for one that asks or keeps to some bound, and
 a warning for one that runs anything unasked, which is Bypass permissions
 and Codex's Full access. Its title has the whole name.
 
-The composer's chips are the model, the effort and the mode,
-in that order, and after them going on and the workflow. The model's chip is always there. The effort's is there
-whenever the session has an effort, because the harness names no default
-effort. The mode's, the workflow's and going on's show while their value is
-away from the default: a mode that asks before anything changes, no
-workflow, going on off. At the default a chip is behind the `+` chip (with
-agents and teams on, the workflow's is not offered there), and it goes
-again once the value is back at the default and the pointer and the
-keyboard have left the chip row; while either is in the row, or a menu of
-it is open, no chip is taken away, so nothing moves under the pointer. The
-one exception is the workflow's with agents and teams on: once the workflow
-is left it has nothing to pick, so it goes at once. The model's says
-Default before the model's name while no model is chosen for the session, which then runs on the one the harness's
-own configuration names. In a Codex session given none, picking the model
-Codex already runs on chooses nothing, and the chip still says Default;
-picking it back after another model chooses it, and the chip names it
-alone, though the session runs on the same model as before. So Default
-means that no model was chosen, not that the session runs on the
-configured one. The effort's chip is there only while the model takes an
-effort, lists the efforts the harness says that model takes, from the least
-to the most and each with the line the harness gives for it, Codex's own
-words for ultra among them, and always names the one the status bar
-names. It shows the level alone, such as High. The agent pane's header
-names the model by the same name the model's chip uses, never its id. An
-effort set with the harness's own command is shown but is not the one a
-new session starts on; only a pick on the chip or the status bar is.
+The composer's chips are the model, the effort and the mode, in that
+order, and after them going on and the workflow. The model's chip is
+always there. The effort's is there whenever the session has an effort,
+because the harness names no default effort. The mode's, the workflow's
+and going on's show while their value is away from the default: a mode
+that asks before anything changes, no workflow, going on off. At the
+default a chip is behind the `+` chip (with agents and teams on, the
+workflow's is not offered there), and it goes again once the value is
+back at the default and the pointer and the keyboard have left the chip
+row; while either is in the row, or a menu of it is open, no chip is
+taken away, so nothing moves under the pointer. The one exception is the
+workflow's with agents and teams on: once the workflow is left it has
+nothing to pick, so it goes at once. The model's says Default before the
+model's name while no model is chosen for the session, which then runs
+on the one the harness's own configuration names. In a Codex session
+given none, picking the model Codex already runs on chooses nothing, and
+the chip still says Default; picking it back after another model chooses
+it, and the chip names it alone, though the session runs on the same
+model as before. So Default means that no model was chosen, not that the
+session runs on the configured one. The effort's chip is there only
+while the model takes an effort, lists the efforts the harness says that
+model takes, from the least to the most and each with the line the
+harness gives for it, Codex's own words for ultra among them, and always
+names the one the status bar names. It shows the level alone, such as
+High. The agent pane's header names the model by the same name the
+model's chip uses, never its id. An effort set with the harness's own
+command is shown but is not the one a new session starts on; only a pick
+on the chip or the status bar is.
 
-The chips keep to one line at every width, with Send at its end. What the
-line has no room for goes behind the `+` chip, which then says how many
-settings it holds, and comes back when there is room again. A chip is never
-cut: it is whole in the row or behind the `+`. They go in this order: first a chip
-there only while the row is in use, then going on, what the context takes,
-the effort, the workflow and the agent. After those the model's name is cut
-short, and only then does the mode go, so the model and the mode stay
-longest. A switch that is a harness's own goes before all that are set. What the context takes is a share, such as
-42%, with the tokens in its title; it is not counted, and behind the `+` it
-is the last line of the menu. The words for a model the next turn runs on,
-and the folder a command runs in, stand on a line over the row while it has
-no room for them.
+The chips keep to one line at every width, with Send at its end. What
+the line has no room for goes behind the `+` chip, which then says how
+many settings it holds, and comes back when there is room again. A chip
+is never cut: it is whole in the row or behind the `+`. They go in this
+order: first a chip there only while the row is in use, then going on,
+what the context takes, the effort, the workflow and the agent. After
+those the model's name is cut short, and only then does the mode go, so
+the model and the mode stay longest. A switch that is a harness's own
+goes before all that are set. What the context takes is a share, such as
+42%, with the tokens in its title; it is not counted, and behind the `+`
+it is the last line of the menu. The words for a model the next turn
+runs on, and the folder a command runs in, stand on a line over the row
+while it has no room for them.
 
-Going on after a limit, and a workflow while agents and teams are off, sit
-behind one `+` chip on the composer while they are at their default; each
-shows as a chip of its own once set. With agents and teams on the `+` offers
-no workflow, and the workflow's chip shows only for a session that follows
-one, to leave it. The `+` opens a menu of what it holds. The settings there
-is no room for come first, then the ones that can be added to the row, the
-mode among them, each with what it stands at, and then, under a rule, what
-opens something: a goal and a review. Picking a setting opens its menu,
-from its chip where the row has room for that and from the `+` otherwise.
-Every menu of the row keeps inside the composer. The composer's box says `Message` and the harness's name until
-something is typed. Mode, effort and going on keep their shortcuts, and a
-change by shortcut to a value away from the default shows the chip. Every
-chip stays a stop on Tab.
+Going on after a limit, and a workflow while agents and teams are off,
+sit behind one `+` chip on the composer while they are at their default;
+each shows as a chip of its own once set. With agents and teams on the
+`+` offers no workflow, and the workflow's chip shows only for a session
+that follows one, to leave it. The `+` opens a menu of what it holds.
+The settings there is no room for come first, then the ones that can be
+added to the row, the mode among them, each with what it stands at, and
+then, under a rule, what opens something: a goal and a review. Picking a
+setting opens its menu, from its chip where the row has room for that
+and from the `+` otherwise. Every menu of the row keeps inside the
+composer. The composer's box says `Message` and the harness's name until
+something is typed. Mode, effort and going on keep their shortcuts, and
+a change by shortcut to a value away from the default shows the chip.
+Every chip stays a stop on Tab.
 
 A thread gives its messages no time each. A quiet time stands between them
 where more than five minutes passed, or the day changed, before the next
