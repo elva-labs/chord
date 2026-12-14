@@ -1414,6 +1414,31 @@ function keptTeam(resumedFrom: string | null, token: string): string | null {
   return kept?.token === token ? (kept.team ?? null) : null;
 }
 
+/** Drops what this machine keeps of the sessions of a project on a path
+    kept from ssh: the project's sessions, their tokens, workflows and
+    names. Their records were on that machine, which nothing reaches. */
+export function forgetLeftover(project: string) {
+  const ids = new Set([
+    ...(sessions.mine[project] ?? []),
+    ...Object.entries(sessions.tokens)
+      .filter(([, kept]) => kept.project === project)
+      .map(([id]) => id),
+    ...Object.entries(sessions.workflows)
+      .filter(([, kept]) => kept.project === project)
+      .map(([id]) => id),
+  ]);
+  delete sessions.mine[project];
+  for (const id of ids) {
+    delete sessions.tokens[id];
+    delete sessions.workflows[id];
+    delete sessions.names[id];
+    delete sessions.own[id];
+    delete sessions.placeholders[id];
+  }
+  saveKept();
+  scheduleSessionStoreMirror(["mine", "names", "own", "placeholders", "tokens"]);
+}
+
 function saveTokens() {
   dirtyMirror.delete("tokens");
   try {

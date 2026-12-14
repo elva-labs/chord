@@ -327,6 +327,30 @@ describe("projects kept from ssh", () => {
     expect(stored().open).toEqual(["/p/one", "/p/two"]);
   });
 
+  it("take what this machine kept of their sessions with them when removed", async () => {
+    const other = "/p/one";
+    store([other, KEPT], other);
+    sessions.mine = { [KEPT]: ["c1"], [other]: ["c2"] };
+    sessions.tokens = {
+      c1: { token: "t1", project: KEPT },
+      c3: { token: "t3", project: KEPT },
+      c2: { token: "t2", project: other },
+    };
+    sessions.names = { c1: "Lab work", c3: "More lab", c2: "Here" };
+    sessions.own = { c1: true, c2: true };
+    sessions.workflows = { c1: { workflow: null, told: null, project: KEPT } };
+    await restore();
+    removeLeftover(KEPT);
+    await Promise.resolve();
+    expect(sessions.mine).toEqual({ [other]: ["c2"] });
+    expect(Object.keys(sessions.tokens)).toEqual(["c2"]);
+    expect(sessions.names).toEqual({ c2: "Here" });
+    expect(sessions.own).toEqual({ c2: true });
+    expect(sessions.workflows).toEqual({});
+    expect(JSON.parse(localStorage.getItem("chord.mine")!)).toEqual({ [other]: ["c2"] });
+    expect(Object.keys(JSON.parse(localStorage.getItem("chord.tokens")!))).toEqual(["c2"]);
+  });
+
   it("leave the front to another project", async () => {
     store([KEPT, "/p/one"], KEPT);
     await restore();

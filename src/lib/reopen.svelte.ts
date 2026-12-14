@@ -25,7 +25,7 @@ import {
   type Session,
 } from "$lib/sessions.svelte";
 import { takeUp as takeUpShell, takingUpShell, terminals } from "$lib/terminals.svelte";
-import { hostOf, isRemote } from "$lib/remote.svelte";
+import { hostOf, isFromSsh, isRemote } from "$lib/remote.svelte";
 import {
   isOpen,
   restoredInFront,
@@ -199,6 +199,7 @@ function isKeptShell(entry: unknown): entry is KeptShell {
   return (
     typeof project === "string" &&
     hostOf(project) !== null &&
+    !isFromSsh(project) &&
     (owner === null || typeof owner === "string") &&
     typeof ptyId === "string" &&
     isRemote(ptyId)

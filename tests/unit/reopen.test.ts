@@ -455,6 +455,18 @@ describe("shells on another machine", () => {
     expect(terminals.all).toEqual([]);
   });
 
+  it("kept from ssh are neither taken up nor kept on record", async () => {
+    const SSH = { project: "ssh://ada@lab/srv/x", owner: null, ptyId: "ssh://ada@lab#pty-3" };
+    localStorage.setItem("chord.remoteShells", JSON.stringify([SSH, { project: R, owner: null, ptyId: PTY }]));
+    takenUp.away.add(PTY);
+    stop = reopen();
+    expect(terminals.all.map((shell) => shell.project)).toEqual([R]);
+    expect(await launchShell(terminals.all[0].key, 80, 24, () => {})).toBe(false);
+    flushSync();
+    expect(JSON.parse(localStorage.getItem("chord.remoteShells")!)).toEqual([{ project: R, owner: null, ptyId: PTY }]);
+    expect(takenUp.ids).not.toContain(SSH.ptyId);
+  });
+
   it("wait for a machine out of reach, kept on record, and are shown again once it is back", async () => {
     localStorage.setItem("chord.remoteShells", JSON.stringify([{ project: R, owner: null, ptyId: PTY }]));
     takenUp.away.add(PTY);

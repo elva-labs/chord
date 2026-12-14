@@ -12,6 +12,7 @@ import {
   byKey,
   closeProject,
   ensureSessionStore,
+  forgetLeftover,
   ownerGone,
   create,
   select,
@@ -501,6 +502,7 @@ export function close(path: string) {
 export function removeLeftover(path: string) {
   workspace.leftover = workspace.leftover.filter((kept) => kept !== path);
   forgetProject(path);
+  forgetLeftover(path);
   save();
 }
 
