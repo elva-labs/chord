@@ -2110,6 +2110,17 @@ pub(crate) fn agents_switched(home: &Path, on: bool) {
 }
 
 #[test]
+fn a_store_that_cannot_be_read_holds_no_start_while_agents_are_off() {
+    let home = Scratch::new("run-unread-paused");
+    let dir = folder(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(FILE), "not a store of any kind").unwrap();
+    assert!(test_start_held(home.path(), "lead", false).is_err());
+    agents_switched(home.path(), false);
+    assert_eq!(test_start_held(home.path(), "lead", false), Ok(None));
+}
+
+#[test]
 fn a_run_holds_nothing_while_agents_are_off_and_holds_again_once_on() {
     let (home, _dir) = started("paused", SHIP_WITH_CHECKS, &[("dev", "Developer", false)]);
     let holds = |home: &Path| {

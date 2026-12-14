@@ -4248,11 +4248,10 @@ pub fn start_held(
     caller: &str,
     reads_only: bool,
 ) -> Result<Option<String>, String> {
-    if reads_only {
+    if reads_only || paused(registry, home) {
         return Ok(None);
     }
-    let held = state_of(home, caller)?.and_then(|state| state.building_held());
-    Ok(held.filter(|_| !paused(registry, home)))
+    Ok(state_of(home, caller)?.and_then(|state| state.building_held()))
 }
 
 /// Whether the session a token names leads a run that holds: one that has
