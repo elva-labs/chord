@@ -22,6 +22,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 
+use crate::newer_keys::{self, Place};
+
 /// The file what is held is kept in, in the workbench's directory.
 const FILE: &str = "rewound.json";
 
@@ -39,7 +41,7 @@ struct Cut {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "newer_keys::list")]
     cuts: Vec<Cut>,
 }
 
@@ -131,14 +133,16 @@ impl Held {
         let Some(folder) = file.parent() else {
             return;
         };
-        let Ok(text) = serde_json::to_vec(&Kept {
+        let kept = Kept {
             cuts: cuts.to_vec(),
-        }) else {
+        };
+        let places: &[Place] = &[&[], &["cuts", "#session"]];
+        let Ok(text) = newer_keys::kept(file, places, &kept) else {
             return;
         };
         let temporary = folder.join(format!(".{FILE}.{}", std::process::id()));
         let written = std::fs::create_dir_all(folder)
-            .and_then(|()| std::fs::write(&temporary, text))
+            .and_then(|()| std::fs::write(&temporary, text.to_string()))
             .and_then(|()| std::fs::rename(&temporary, file));
         if written.is_err() {
             let _ = std::fs::remove_file(&temporary);
@@ -190,5 +194,38 @@ mod tests {
         std::fs::write(home.join(".chord").join(FILE), "not json").unwrap();
         assert_eq!(Held::new(Some(&home)).at("s-1", Some("leaf")), None);
         assert_eq!(Held::new(None).at("s-1", Some("leaf")), None);
+    }
+
+    #[test]
+    fn a_file_a_newer_version_wrote_keeps_what_is_not_known_here() {
+        let home = Scratch::new("rewound-newer");
+        let file = home.join(".chord").join(FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let odd = serde_json::json!({ "session": "s-3", "at": { "turn": 4 } });
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "sweep": 7,
+                "cuts": [
+                    { "session": "s-1", "at": "a", "leaf": "b", "why": "asked" },
+                    { "session": "s-2", "at": "c", "leaf": "d", "why": "asked" },
+                    odd
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let held = Held::new(Some(&home));
+        assert_eq!(held.at("s-1", Some("b")).as_deref(), Some("a"));
+        held.release("s-2");
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "sweep": 7,
+                "cuts": [{ "session": "s-1", "at": "a", "leaf": "b", "why": "asked" }, odd]
+            })
+        );
     }
 }

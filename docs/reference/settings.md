@@ -1209,9 +1209,13 @@ in the settings, by another window, or by an edit to the file itself, which
 reaches an open window at once. A value in the file that the app does not
 know is passed over and the default stands for it in the window, and the file
 keeps it as written until that setting is chosen. A field that is not a
-setting at all is kept in the file as written and not shown.
+setting at all is kept in the file as written and not shown. So is a key that
+the app does not know inside a setting it does, such as one a newer version
+wrote in an account or a shortcut: every save keeps it, until the account or
+the shortcut it belongs to is taken away.
 
-The keys, the hooks, the accounts, the themes, the backgrounds, the cards' shares and the workflows are read one
+The keys, the hooks, the accounts, the themes, the backgrounds, the cards' shares, the workflows, what each harness's new
+sessions start on and the harnesses whose sessions run integrated are read one
 entry at a time. An entry that does not read, a shortcut that is not a key, a
 choice that is neither on nor off, an account with a directory that is not a
 path, a theme with a colour that is not hex, a background with a colour past the

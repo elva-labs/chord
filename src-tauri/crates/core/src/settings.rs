@@ -13,6 +13,11 @@
 //! left out, and the default stands for it. A change is checked strictly:
 //! one bad value refuses the whole change, and says which.
 //!
+//! A file a newer version wrote keeps what this one does not know through
+//! every save. An entry, a value or a whole field that is not used is set
+//! aside and written back; see [`UnreadEntry`]. A key inside a table or an
+//! entry that is used stays in the file alone; see [`NEWER`].
+//!
 //! The user's own stylesheet sits beside the file, and is watched with it;
 //! what it may hold is in [`crate::styles`], and whether it is laid over
 //! the app's is a setting like the rest.
@@ -42,6 +47,7 @@ use serde_json::{Map, Value};
 use crate::account::Dirs;
 use crate::adapter::Description;
 use crate::events::{self, Sink};
+use crate::newer_keys::{self, Place, EACH};
 use crate::styles::{self, Styles, USER_STYLES_CHANGED};
 use crate::workflow::{self, Workflows};
 
@@ -341,17 +347,54 @@ fn last_chosen(
     last_chosen_among(&registry.harnesses(), value)
 }
 
+const CHOSEN_SHAPE: &str =
+    "lastChosen is a table by harness of the model, the effort and the mode last chosen";
+
 /// The choices a value holds for the harnesses described.
 fn last_chosen_among(
     harnesses: &[Description],
     value: &Value,
 ) -> Result<BTreeMap<String, Chosen>, String> {
-    const SHAPE: &str =
-        "lastChosen is a table by harness of the model, the effort and the mode last chosen";
-    let table = value.as_object().ok_or(SHAPE)?;
+    let table = value.as_object().ok_or(CHOSEN_SHAPE)?;
     if table.len() > MOST_CHOSEN {
         return Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"));
     }
+    table
+        .iter()
+        .map(|(agent, entry)| Ok((agent.clone(), chosen(harnesses, agent, entry)?)))
+        .collect()
+}
+
+/// The choices that read, each harness's on their own; the rest are unread.
+fn last_chosen_lenient(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> BTreeMap<String, Chosen> {
+    let mut kept = BTreeMap::new();
+    let Some(table) = value.as_object() else {
+        unused(unread, "lastChosen", "", "", CHOSEN_SHAPE.into(), value);
+        return kept;
+    };
+    let harnesses = registry.harnesses();
+    for (agent, entry) in table {
+        let read = if kept.len() >= MOST_CHOSEN {
+            Err(format!("lastChosen names {MOST_CHOSEN} harnesses at most"))
+        } else {
+            chosen(&harnesses, agent, entry)
+        };
+        match read {
+            Ok(chosen) => {
+                kept.insert(agent.clone(), chosen);
+            }
+            Err(reason) => unused(unread, "lastChosen", "", agent, reason, entry),
+        }
+    }
+    kept
+}
+
+/// What one harness's entry of the choices holds, or why it will not do.
+fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chosen, String> {
     let line = |text: &Value| -> Result<Option<String>, String> {
         match text {
             Value::Null => Ok(None),
@@ -362,36 +405,29 @@ fn last_chosen_among(
             {
                 Ok(Some(text.clone()))
             }
-            _ => Err(SHAPE.into()),
+            _ => Err(CHOSEN_SHAPE.into()),
         }
     };
-    let mut chosen = BTreeMap::new();
-    for (agent, entry) in table {
-        if agent.is_empty() || agent.chars().count() > LONGEST_CHOSEN {
-            return Err(SHAPE.into());
-        }
-        let entry = entry.as_object().ok_or(SHAPE)?;
-        let none = Value::Null;
-        let field = |name: &str| line(entry.get(name).unwrap_or(&none));
-        let mode = field("mode")?;
-        if let Some(mode) = &mode {
-            if !carried_over(harnesses, agent, mode) {
-                return Err(format!(
-                    "{mode:?} is not a mode a new {agent} session begins in"
-                ));
-            }
-        }
-        chosen.insert(
-            agent.clone(),
-            Chosen {
-                model: field("model")?,
-                effort: field("effort")?,
-                mode,
-                reviewer: field("reviewer")?,
-            },
-        );
+    if agent.is_empty() || agent.chars().count() > LONGEST_CHOSEN {
+        return Err(CHOSEN_SHAPE.into());
     }
-    Ok(chosen)
+    let entry = entry.as_object().ok_or(CHOSEN_SHAPE)?;
+    let none = Value::Null;
+    let field = |name: &str| line(entry.get(name).unwrap_or(&none));
+    let mode = field("mode")?;
+    if let Some(mode) = &mode {
+        if !carried_over(harnesses, agent, mode) {
+            return Err(format!(
+                "{mode:?} is not a mode a new {agent} session begins in"
+            ));
+        }
+    }
+    Ok(Chosen {
+        model: field("model")?,
+        effort: field("effort")?,
+        mode,
+        reviewer: field("reviewer")?,
+    })
 }
 
 /// A login kept apart from the others: for each harness, a directory of its
@@ -1132,6 +1168,23 @@ const TABLES: &[&str] = &[
     "workflows",
     "agents",
     "teams",
+    "lastChosen",
+    "integrated",
+];
+
+/// The tables and entries of the file a later version could add a key to,
+/// that would otherwise lose it here. A field that is not a setting is an
+/// [`UnreadEntry`], as is an entry with a key its setting does not take, and
+/// the agents and the teams hold the keys not known here themselves.
+const NEWER: &[Place] = &[
+    &["keys", EACH],
+    &["keys", EACH, "first"],
+    &["keys", EACH, "then"],
+    &["hooks"],
+    &["accounts"],
+    &["accounts", "list", EACH],
+    &["workflows"],
+    &["lastChosen", EACH],
 ];
 
 /// Whether the settings hold again the entry an unread one stands for. A
@@ -1144,6 +1197,8 @@ fn holds(settings: &Settings, entry: &UnreadEntry) -> bool {
         ("themes", "") if !name.is_empty() => settings.themes.contains_key(name),
         ("backgrounds", "") if !name.is_empty() => settings.backgrounds.contains_key(name),
         ("cards", "") if !name.is_empty() => settings.cards.contains_key(name),
+        ("lastChosen", "") if !name.is_empty() => settings.last_chosen.contains_key(name),
+        ("integrated", "") if entry.at.is_some() => settings.integrated.contains(name),
         ("hooks", "overrides") => settings.hooks.overrides.contains_key(name),
         ("accounts", "list") => settings.accounts.list.contains_key(name),
         ("accounts", "overrides") => settings.accounts.overrides.contains_key(name),
@@ -1630,6 +1685,36 @@ fn integrated(registry: &crate::adapter::Registry, value: &Value) -> Result<Vec<
         .collect())
 }
 
+/// The harnesses named that can run integrated; the rest are unread, each
+/// where it stands in the list.
+fn integrated_lenient(
+    registry: &crate::adapter::Registry,
+    value: &Value,
+    unread: &mut Vec<UnreadEntry>,
+) -> Vec<String> {
+    let Some(list) = value.as_array() else {
+        if let Err(reason) = integrated(registry, value) {
+            unused(unread, "integrated", "", "", reason, value);
+        }
+        return Vec::new();
+    };
+    let mut named = Vec::new();
+    for (at, entry) in list.iter().enumerate() {
+        match integrated(registry, &Value::Array(vec![entry.clone()])) {
+            Ok(_) => named.push(entry.clone()),
+            Err(reason) => unread.push(UnreadEntry {
+                field: "integrated".into(),
+                section: String::new(),
+                name: entry.as_str().unwrap_or_default().into(),
+                reason,
+                entry: entry.clone(),
+                at: Some(at),
+            }),
+        }
+    }
+    integrated(registry, &Value::Array(named)).unwrap_or_default()
+}
+
 /// Sets one field from a value, or says why the value will not do. A name
 /// the settings do not have is refused too, so a misspelling is not lost.
 /// A palette is checked against the themes the settings hold, so it is set
@@ -1692,7 +1777,11 @@ fn set_field(
         "wordWrap" => settings.word_wrap = value.as_bool().ok_or("wordWrap is true or false")?,
         "ownCompactAt" => settings.own_compact_at = compact_at(field, value)?,
         "startedCompactAt" => settings.started_compact_at = compact_at(field, value)?,
-        "lastChosen" => settings.last_chosen = last_chosen(registry, value)?,
+        "lastChosen" => {
+            let before = settings.clone();
+            settings.last_chosen = last_chosen(registry, value)?;
+            mend(&before, settings, "lastChosen");
+        }
         "terminalFont" => settings.terminal_font = one_of(field, value, TERMINAL_FONTS)?,
         "interfaceFont" => settings.interface_font = one_of(field, value, INTERFACE_FONTS)?,
         "keys" => {
@@ -1732,7 +1821,11 @@ fn set_field(
             mend(&before, settings, "teams");
         }
         "pastSessions" => settings.past_sessions = one_of(field, value, PAST_SESSIONS)?,
-        "integrated" => settings.integrated = integrated(registry, value)?,
+        "integrated" => {
+            let before = settings.clone();
+            settings.integrated = integrated(registry, value)?;
+            mend(&before, settings, "integrated");
+        }
         "inactiveAfter" => settings.inactive_after = one_of(field, value, INACTIVE_AFTER)?,
         other => return Err(format!("there is no setting called {other}")),
     }
@@ -1848,6 +1941,10 @@ fn parse_with(
             settings.backgrounds = backgrounds_lenient(value, &mut unread);
         } else if field == "cards" {
             settings.cards = cards_lenient(value, &mut unread);
+        } else if field == "lastChosen" {
+            settings.last_chosen = last_chosen_lenient(registry, value, &mut unread);
+        } else if field == "integrated" {
+            settings.integrated = integrated_lenient(registry, value, &mut unread);
         } else if field == "agents" {
             settings.agents = agents_lenient(registry, value, &mut unread);
         } else if field == "teams" {
@@ -1979,12 +2076,13 @@ fn handed_over(registry: &crate::adapter::Registry, held: &Value) -> Result<Sett
     Ok(settings)
 }
 
-/// Whether an unread entry is a single value, or a choice of every
-/// project's, which a window that could not read it holds only as the
-/// default.
+/// Whether an unread entry is a single value, a whole field that is not the
+/// shape it should be, or a choice of every project's, which a window that
+/// could not read it holds only as the default.
 fn is_choice(entry: &UnreadEntry) -> bool {
     entry.section.is_empty()
-        && (entry.name == "everywhere" || !TABLES.contains(&entry.field.as_str()))
+        && entry.at.is_none()
+        && (entry.name.is_empty() || entry.name == "everywhere")
 }
 
 /// Writes an unread entry back where the file had it.
@@ -2024,7 +2122,7 @@ fn put_back(fields: &mut Map<String, Value>, entry: &UnreadEntry) {
 
 /// The settings as the file holds them, with the workflows that are not
 /// used written back where they stood.
-fn render(settings: &Settings) -> String {
+fn for_file(settings: &Settings) -> Value {
     let mut value = serde_json::to_value(settings).unwrap_or(Value::Null);
     if let Some(fields) = value.as_object_mut() {
         fields.insert("workflows".into(), workflow::for_file(&settings.workflows));
@@ -2044,8 +2142,33 @@ fn render(settings: &Settings) -> String {
             put_back(fields, entry);
         }
     }
+    value
+}
+
+/// The text of the settings file, written over one that held `earlier`: the
+/// settings, and the keys of `earlier` this version does not know, at
+/// [`NEWER`].
+fn render_over(
+    registry: &crate::adapter::Registry,
+    earlier: Option<&str>,
+    settings: &Settings,
+) -> String {
+    let mut value = for_file(settings);
+    let earlier = earlier.and_then(|text| {
+        let file = serde_json::from_str::<Value>(text).ok()?;
+        Some((file, for_file(&parse(registry, text)?)))
+    });
+    if let Some((file, read)) = earlier {
+        newer_keys::keep(NEWER, &file, &read, &mut value);
+    }
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     format!("{text}\n")
+}
+
+/// The text of a settings file written where there was none.
+#[cfg(test)]
+fn render(settings: &Settings) -> String {
+    render_over(&crate::adapter::Registry::default(), None, settings)
 }
 
 /// Where a write to the settings file lands: the file itself, or what a
@@ -2141,6 +2264,10 @@ pub struct Store {
     /// Whether the windows were told the file is gone and none has handed
     /// its settings over yet. A change is not laid over the defaults then.
     gone: AtomicBool,
+    /// The text of the last whole file, whose keys not known here the next
+    /// write keeps. The windows are not sent those, so a file that went
+    /// missing has them from here when a window hands its settings over.
+    whole: Mutex<Option<String>>,
     /// Told each time new settings are announced, with the write lock held,
     /// so each must return at once and must not call the store. Each is
     /// kept under the number [`Store::listen`] answered with.
@@ -2177,6 +2304,7 @@ impl Store {
             writing: Mutex::new(()),
             existed: AtomicBool::new(false),
             gone: AtomicBool::new(false),
+            whole: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
             next_listener: AtomicU64::new(0),
         }
@@ -2259,6 +2387,9 @@ impl Store {
                 self.found_there();
                 let found = parse(&self.registry, &text)
                     .map_or(Found::Unreadable, |s| Found::Whole(Box::new(s)));
+                if let (Found::Whole(_), Ok(mut whole)) = (&found, self.whole.lock()) {
+                    *whole = Some(text.clone());
+                }
                 (found, Some(text))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Found::Missing, None),
@@ -2563,7 +2694,12 @@ impl Store {
         before_move: &mut dyn FnMut(),
     ) -> Result<bool, String> {
         let path = target_of(&self.path);
-        let staged = stage(&path, &render(next))?;
+        // Where the file went missing, the last whole one is written over.
+        let earlier = seen
+            .clone()
+            .or_else(|| self.whole.lock().ok().and_then(|whole| whole.clone()));
+        let text = render_over(&self.registry, earlier.as_deref(), next);
+        let staged = stage(&path, &text)?;
         before_move();
         let now = std::fs::read_to_string(&self.path).ok();
         if now != *seen {
@@ -2576,6 +2712,9 @@ impl Store {
             }
         } else {
             commit(&staged, &path)?;
+        }
+        if let Ok(mut whole) = self.whole.lock() {
+            *whole = Some(text);
         }
         self.found_there();
         self.announce(next);
@@ -2708,6 +2847,10 @@ fn concerns(event: &notify::Result<notify::Event>, path: &Path) -> bool {
         .iter()
         .any(|touched| touched.file_name() == name)
 }
+
+#[cfg(test)]
+#[path = "settings/newer_tests.rs"]
+mod newer_tests;
 
 #[cfg(test)]
 mod tests {

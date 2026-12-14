@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{adapter, env};
+use crate::{adapter, env, newer_keys};
 
 /// How long a program has to answer: to say its version, or whether the
 /// developer tools or a keychain item are there. A program that takes
@@ -467,8 +467,8 @@ fn write_welcome(home: &Path, welcome: &Welcome) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(text) = serde_json::to_string(welcome) {
-        let _ = std::fs::write(&path, text);
+    if let Ok(note) = newer_keys::kept(&path, &[&[]], welcome) {
+        let _ = std::fs::write(&path, note.to_string());
     }
 }
 
@@ -989,5 +989,22 @@ mod tests {
         std::fs::write(&settings, "{}").unwrap();
         assert!(!welcome_due(&home));
         assert!(ask_due(&home));
+    }
+
+    #[test]
+    fn a_note_a_newer_version_wrote_keeps_the_keys_not_known_here() {
+        let home = Scratch::new("setup-welcome-newer");
+        let path = welcome_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"seen":false,"asked":false,"tour":{"step":3}}"#).unwrap();
+        assert!(welcome_due(&home));
+        welcome_seen(&home);
+        ask_answered(&home);
+        let note: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            note,
+            serde_json::json!({ "seen": true, "asked": true, "tour": { "step": 3 } })
+        );
     }
 }
