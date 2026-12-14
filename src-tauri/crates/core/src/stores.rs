@@ -354,8 +354,11 @@ fn back_up(file: &Path) -> Result<(), String> {
         conn.busy_timeout(BUSY).map_err(|e| e.to_string())?;
         conn.execute("VACUUM INTO ?1", params![part.to_string_lossy()])
             .map_err(|e| e.to_string())?;
-        // SQLite does not sync what VACUUM INTO writes.
-        std::fs::File::open(&part)
+        // SQLite does not sync what VACUUM INTO writes. Windows flushes
+        // only a file opened for writing.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&part)
             .and_then(|written| written.sync_all())
             .map_err(|e| e.to_string())?;
         // A journal left beside the backup before would be played into
