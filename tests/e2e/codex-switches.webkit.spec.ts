@@ -80,6 +80,15 @@ test("adds each switch from the plus as a chip of its own, with its icon and val
   await expect(part(page, "summary-chip")).toHaveText("Detailed");
   for (const key of ["speed", "summary"]) await expect(part(page, `${key}-chip`).locator(".ic svg")).toBeVisible();
   await expect(part(page, "speed-chip")).toHaveAttribute("title", "Speed: Fast. 2x speed, increased usage");
+  // Kept for new Codex sessions.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const writes = (window as unknown as { __settingsWrites?: { lastChosen?: unknown }[] }).__settingsWrites ?? [];
+        return writes.at(-1)?.lastChosen;
+      }),
+    )
+    .toEqual({ codex: { agentSettings: { speed: "priority", summary: "detailed" } } });
   const row = await oneLine(page);
   expect(row).toContain("speed-chip");
   expect(row).toContain("summary-chip");
@@ -98,6 +107,7 @@ test("says web search applies from the next start until it does", async ({ page 
   const chip = part(page, "search-chip");
   await expect(chip).toHaveText("Live");
   await expect(chip).toHaveAttribute("title", /From the session's next start$/);
+  await expect(chip).toHaveClass(/\bdim\b/);
   await chip.click();
   await expect(page.getByTestId("search-menu")).toContainText("From the session's next start");
 });

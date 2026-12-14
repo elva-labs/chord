@@ -3828,7 +3828,14 @@ export async function installFakeCore(
                   (entry) =>
                     typeof entry !== "object" ||
                     entry === null ||
-                    Object.values(entry).some((one) => one !== null && typeof one !== "string"),
+                    Object.entries(entry).some(([name, one]) =>
+                      name === "agentSettings"
+                        ? typeof one !== "object" ||
+                          one === null ||
+                          Array.isArray(one) ||
+                          Object.values(one).some((setting) => typeof setting !== "string")
+                        : one !== null && typeof one !== "string",
+                    ),
                 )
               )
                 throw new Error("lastChosen is a table by harness of the model, the effort and the mode last chosen");

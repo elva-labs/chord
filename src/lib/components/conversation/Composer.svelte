@@ -1886,7 +1886,7 @@
         set: away[setting.key],
         offered: true,
         disabled: !ready,
-        dim: setting.held !== undefined,
+        dim: setting.held !== undefined || setting.later !== undefined,
         data: { "data-value": setting.value },
       });
     }
@@ -3247,7 +3247,7 @@
   }
 
   /* A setting whose value does not apply now, as Fast on a model without
-     it: greyed, its tooltip says why. */
+     it or a web search from the next start: greyed, its tooltip says why. */
   .chip.dim .text,
   .chip.dim .ic {
     opacity: 0.55;

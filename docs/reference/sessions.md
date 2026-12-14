@@ -1314,7 +1314,8 @@ a globe and Live. Where the row has no room, the chip goes behind the plus
 like the others, which counts it and lists it with its value. A value that
 does not apply now, such as Fast on a model without it, is drawn greyed and
 its tooltip and menu say why; a web search changed after the session
-started says it applies from the session's next start. Back at its
+started is greyed the same way and says it applies from the session's
+next start. Back at its
 default, a chip goes once the pointer and the keyboard leave the row. The
 value picked is kept for the conversation and, once Codex has taken it,
 for new Codex sessions, but for a session under a Codex profile.
