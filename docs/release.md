@@ -2,25 +2,35 @@
 
 ## What CI runs
 
-A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. Skipped jobs count as passed for `CI passed`. The merge queue, a push to main, a manual run and the release always run everything.
+A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. Skipped jobs count as passed for `CI passed`. The merge queue, a manual run and the release always run everything.
 
 The full run is the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
 screenshot of the window kept as an artifact, and the core's format, lint
 and tests on Linux and macOS. Pull requests merge through the merge queue,
 which runs the same again on each group on top of main, with the core on
-Windows as well, before the group lands; a push to main and a release run
-the core on Windows too, with its tests split into two halves that run
-side by side on two runners. The queue requires one check, `CI passed`,
+Windows as well, before the group lands; a release runs the core on
+Windows too, with its tests split into two halves that run side by side on
+two runners. The browser tests run in parts side by side, the Chromium
+tests split over several runners and the WebKit tests on their own, each
+part on two workers. The queue requires one check, `CI passed`,
 which fails when any job failed or was cancelled. The core's tests run under
 cargo-nextest, each test in its own process with a time limit, so a test
 that hangs is killed and named in the log and a failure does not hide the
 others. The driver tier on Windows takes far longer, so it runs before
 every release, where a failure stops the build, or on request from the
-Actions tab. Every push to main also checks that the organisation's
-signing secrets reach this repository, so a grant lost on the organisation
-side fails the next push and not the next release; pull requests skip that
+Actions tab. The queue also checks that the organisation's signing
+secrets reach this repository, so a grant lost on the organisation side
+fails the next merge and not the next release; pull requests skip that
 check, since a fork never sees secrets.
+
+A push to main runs no tests, since the queue has already tested that
+exact commit. It lints the core and builds its tests on Linux, macOS and
+Windows, builds the real app and the daemon, and installs the frontend's
+packages, then saves the caches that pull requests and the queue restore. A cache saved
+by a queue run is readable only from its own short-lived branch, so these
+builds on main are what keep the caches current. `CI passed` on a push to
+main says that those builds succeeded.
 [Testing](testing.md) says what each tier covers.
 
 ## Cutting a release
