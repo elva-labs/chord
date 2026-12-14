@@ -4051,6 +4051,9 @@ export interface Core {
   /** Where the middle of the sessions pane's header is, in CSS pixels
       from the window's top, for the platform's own controls to sit on. */
   controlsCentre(centre: number): Promise<void>;
+  /** Opens the system's emoji palette, which puts what is chosen where the
+      keyboard is. Only macOS has one an app can open. */
+  emojiPalette(): Promise<void>;
   /** Where the cursor is, in CSS pixels from the window's top left, as the
       window itself knows it, outside the page too; null when it cannot
       say. */
@@ -5128,6 +5131,7 @@ const tauriCore: Core = {
 
   openAppMenu: () => invoke("app_menu"),
   controlsCentre: (centre) => invoke("controls_centre", { centre }),
+  emojiPalette: () => invoke("emoji_palette"),
   async cursorInWindow() {
     const at = await invoke<[number, number] | null>("cursor_in_window");
     return at === null ? null : { x: at[0], y: at[1] };
@@ -5825,6 +5829,7 @@ const detachedCore: Core = {
   async windowControl() {},
   async openAppMenu() {},
   async controlsCentre() {},
+  async emojiPalette() {},
   async cursorInWindow() {
     return null;
   },

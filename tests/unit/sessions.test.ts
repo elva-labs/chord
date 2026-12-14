@@ -629,6 +629,7 @@ describe("labels", () => {
 
   it("keeps a long first line whole up to the length a name keeps, and cuts it after", () => {
     expect(firstWords("a".repeat(NAME_LENGTH))).toBe("a".repeat(NAME_LENGTH));
+    expect(firstWords("a".repeat(NAME_LENGTH - 2) + "🤔".repeat(9))).toBe(`${"a".repeat(NAME_LENGTH - 2)}…`);
     const words = firstWords("a".repeat(NAME_LENGTH + 20))!;
     expect(words).toHaveLength(NAME_LENGTH);
     expect(words.endsWith("…")).toBe(true);
