@@ -117,7 +117,11 @@ const _: () = assert!(PROTOCOL_OLDEST <= PROTOCOL);
 /// number from the first row's on, and after that every number of the last
 /// four releases. Releases up to `UNNUMBERED_LAST` have no protocol
 /// numbers and no row.
-pub const RELEASES: &[(&str, u32)] = &[("1.0.0-beta.21", 1), ("1.0.0-beta.22", 1)];
+pub const RELEASES: &[(&str, u32)] = &[
+    ("1.0.0-beta.21", 1),
+    ("1.0.0-beta.22", 1),
+    ("1.0.0-beta.23", 1),
+];
 
 /// The last release from before protocol numbers, which knows no `hello`.
 pub const UNNUMBERED_LAST: &str = "1.0.0-beta.20";
