@@ -464,11 +464,8 @@ pub fn ask_answered(home: &Path) {
 
 fn write_welcome(home: &Path, welcome: &Welcome) {
     let path = welcome_path(home);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(note) = newer_keys::kept(&path, &[&[]], welcome) {
-        let _ = std::fs::write(&path, note.to_string());
+        let _ = crate::hook::write_whole(&path, &note.to_string());
     }
 }
 

@@ -1436,7 +1436,7 @@ fn write_state(root: &Path, stored: &Stored) -> Result<(), String> {
     let text = newer_keys::kept(&path, &[&[], &["sources", "#id"]], stored)
         .and_then(|kept| serde_json::to_string_pretty(&kept))
         .map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("could not write the plugin state: {e}"))
+    crate::hook::write_whole(&path, &text)
 }
 
 /// Where the sessions plugins started are kept, beside the sources.
@@ -7150,19 +7150,20 @@ run = ["sh", "main.sh"]
 
         // The state cannot be written, so the remote goes back.
         let (home, _) = home_fetched_from(&old, "plugins-fails-write-home");
-        let path = crate::home::dir(&home).join("plugins/state.json");
-        let mut mode = std::fs::metadata(&path).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o444);
-        std::fs::set_permissions(&path, mode).unwrap();
-        let readonly = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .is_err();
+        let folder = crate::home::dir(&home).join("plugins");
+        let set_mode = |bits| {
+            let mut mode = std::fs::metadata(&folder).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, bits);
+            std::fs::set_permissions(&folder, mode).unwrap();
+        };
+        set_mode(0o555);
+        let readonly = std::fs::File::create(folder.join("probe")).is_err();
         Plugins::with_known(
             &home,
             Arc::new(Recorder::default()),
             labs_list(&new, &[&old]),
         );
+        set_mode(0o755);
         if readonly {
             assert_eq!(state_of(&home)["sources"][0]["location"], old);
             assert_eq!(remote_of(&home), old);

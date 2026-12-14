@@ -36,13 +36,9 @@ impl HostingSettings {
 
     /// Keeps the settings at `path`, whole or not at all.
     pub fn write(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let partial = path.with_extension("json.partial");
         let kept = crate::newer_keys::kept(path, &[&[]], self)?;
-        std::fs::write(&partial, serde_json::to_vec_pretty(&kept)?)?;
-        std::fs::rename(partial, path)
+        crate::hook::write_whole(path, &serde_json::to_string_pretty(&kept)?)
+            .map_err(std::io::Error::other)
     }
 }
 

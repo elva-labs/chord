@@ -9,6 +9,9 @@
 //!
 //! The keys stay in the file. They are not part of what is read from it, so
 //! nothing that is sent what was read is sent them.
+//!
+//! A key this build stops reading is one it does not know, and is kept. To
+//! retire a key, a build goes on reading it and writes it as absent.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -174,6 +177,27 @@ mod tests {
                 json!({ "by": { "a": {}, "odd": {} } })
             ),
             json!({ "by": { "a": { "x": 1 }, "odd": {} } })
+        );
+    }
+
+    #[test]
+    fn a_key_read_and_written_as_absent_goes_and_one_not_read_stays() {
+        #[derive(Serialize, Deserialize)]
+        struct Note {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            retired: Option<u8>,
+            seen: bool,
+        }
+        let dir = crate::scratch::Scratch::new("newer-keys-retired");
+        let path = dir.path().join("note.json");
+        std::fs::write(&path, r#"{"retired":3,"seen":false,"later":1}"#).unwrap();
+        let next = Note {
+            retired: None,
+            seen: true,
+        };
+        assert_eq!(
+            kept(&path, &[&[]], &next).unwrap(),
+            json!({ "seen": true, "later": 1 })
         );
     }
 

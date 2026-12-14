@@ -169,6 +169,18 @@ fn an_entry_taken_away_goes_whole() {
 }
 
 #[test]
+fn a_save_goes_through_with_the_file_open_elsewhere() {
+    let newer = from_a_newer_version();
+    let (_home, store) = store_with("open", &newer);
+    let held = std::fs::File::open(store.path()).unwrap();
+    store.set(&json!({ "appearance": "dark" })).unwrap();
+    drop(held);
+    let file = file_of(&store);
+    assert_eq!(file["appearance"], "dark");
+    assert_eq!(lost(&newer, &file), [""; 0]);
+}
+
+#[test]
 fn a_window_is_not_sent_the_keys_kept_inside_the_tables() {
     let (_home, store) = store_with("sent", &from_a_newer_version());
     let sent = serde_json::to_string(&store.set(&json!({ "chime": true })).unwrap()).unwrap();

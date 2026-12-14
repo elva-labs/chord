@@ -197,6 +197,21 @@ mod tests {
     }
 
     #[test]
+    fn a_file_open_elsewhere_is_written_over() {
+        let home = Scratch::new("rewound-open");
+        let file = home.join(".chord").join(FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"cuts":[{"session":"s-1","at":"a","leaf":"b"}]}"#).unwrap();
+        let open = std::fs::File::open(&file).unwrap();
+        let held = Held::new(Some(&home));
+        held.release("s-1");
+        drop(open);
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({ "cuts": [] }));
+    }
+
+    #[test]
     fn a_file_a_newer_version_wrote_keeps_what_is_not_known_here() {
         let home = Scratch::new("rewound-newer");
         let file = home.join(".chord").join(FILE);
