@@ -339,6 +339,9 @@ struct IntegratedStartParams {
     /// agent rather than picked for this session.
     #[serde(default)]
     last_chosen: crate::api::LastChosen,
+    /// The agent's own settings the session starts on, by key.
+    #[serde(default)]
+    agent_settings: crate::integrated::AgentValues,
     /// What the session that asked for this one says of it, for a session
     /// the start tool starts.
     #[serde(default)]
@@ -581,6 +584,7 @@ struct IntegratedReplyParams {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct IntegratedConfigureParams {
     id: String,
     #[serde(default)]
@@ -591,6 +595,9 @@ struct IntegratedConfigureParams {
     effort: Option<String>,
     #[serde(default)]
     reads_only: Option<bool>,
+    /// The agent's own settings to change, by key.
+    #[serde(default)]
+    agent: crate::integrated::AgentValues,
 }
 
 #[derive(Deserialize)]
@@ -1208,6 +1215,7 @@ fn run(
                 p.account,
                 fork,
                 p.harness_agent.as_deref(),
+                p.agent_settings,
             )?;
             core.started("integrated", &started.id, p.about);
             value(started)
@@ -1293,6 +1301,7 @@ fn run(
                 p.mode.as_deref(),
                 p.effort.as_deref(),
                 p.reads_only,
+                &p.agent,
             )?)
         }
         "integrated_snapshot" => {

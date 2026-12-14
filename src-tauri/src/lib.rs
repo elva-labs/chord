@@ -378,7 +378,9 @@ async fn integrated_start(
     fork: Option<chord_core::api::ForkFrom>,
     forked: Option<chord_core::api::UnsaidFork>,
     harness_agent: Option<String>,
+    agent_settings: Option<chord_core::integrated::AgentValues>,
 ) -> Result<Value, String> {
+    let agent_settings = agent_settings.unwrap_or_default();
     let core = Arc::clone(&core);
     let remotes = Arc::clone(&remotes);
     // The session forked runs on the same machine as the fork, which knows
@@ -426,11 +428,12 @@ async fn integrated_start(
                 .map(chord_core::api::Forking::From)
                 .or(forked.clone().map(chord_core::api::Forking::Again)),
             harness_agent.as_deref(),
+            agent_settings.clone(),
         )?),
         Route::Remote { host, rest } => {
             let started = remotes.connection(&host)?.call(
                 "integrated_start",
-                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "about": remote::about_outward(about, &rest) }),
+                json!({ "agent": agent, "project": rest, "cwd": cwd, "session": session, "token": token, "model": model, "mode": mode, "effort": effort, "configDir": config_dir, "profile": profile, "instructions": instructions, "startOnly": start_only.unwrap_or(false), "afresh": afresh.unwrap_or(false), "compactAt": compact_at, "cacheTtl": cache_ttl, "readsOnly": reads_only, "starter": starter, "madeWorktree": made_worktree.unwrap_or(false), "pluginStart": plugin_start, "team": team, "again": again.unwrap_or(false), "fromHere": from_here.unwrap_or(false), "lastChosen": last_chosen.unwrap_or_default(), "joining": joining, "wrapUpAt": wrap_up_at, "account": account, "fork": fork.as_ref().map(|fork| json!({ "run": fork.run, "message": fork.message })), "forked": forked, "harnessAgent": harness_agent, "agentSettings": agent_settings, "about": remote::about_outward(about, &rest) }),
             )?;
             let id = started["id"].as_str().ok_or("no session id")?;
             let id = with_host_id(&host, id);
@@ -717,6 +720,7 @@ async fn integrated_reply(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn integrated_configure(
     core: State<'_, Arc<Core>>,
@@ -726,8 +730,10 @@ async fn integrated_configure(
     mode: Option<String>,
     effort: Option<String>,
     reads_only: Option<bool>,
+    agent: Option<chord_core::integrated::AgentValues>,
 ) -> Result<Value, String> {
-    let named = json!({ "model": model, "mode": mode, "effort": effort, "readsOnly": reads_only });
+    let agent = agent.unwrap_or_default();
+    let named = json!({ "model": model, "mode": mode, "effort": effort, "readsOnly": reads_only, "agent": agent });
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
@@ -745,6 +751,7 @@ async fn integrated_configure(
                 mode.as_deref(),
                 effort.as_deref(),
                 reads_only,
+                &agent,
             )
         },
     )

@@ -789,6 +789,7 @@ impl Drive {
             reads_only: false,
             home: None,
             start: &NO_START,
+            agent: &crate::integrated::NO_AGENT_SETTINGS,
         };
         adjust(&mut launch);
         let log = Arc::new(Mutex::new(Log::default()));

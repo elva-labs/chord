@@ -3486,6 +3486,9 @@ impl Driver for Stream {
             Control::SignIn { .. } => {
                 return Err("Claude Code signs in to its MCP servers from /mcp".into());
             }
+            Control::SetAgentSetting { key, .. } => {
+                return Err(format!("Claude Code has no setting {key:?}"));
+            }
         };
         Ok(Sending::Request { line, key })
     }

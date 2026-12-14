@@ -83,6 +83,80 @@
     "type": "state"
   },
   {
+    "settings": [
+      {
+        "choices": [
+          {
+            "description": "The usual speed and use of your plan",
+            "name": "Standard",
+            "value": "default"
+          }
+        ],
+        "default": "default",
+        "key": "speed",
+        "name": "Speed",
+        "value": "default"
+      },
+      {
+        "choices": [
+          {
+            "description": "As much of its thinking as Codex finds useful",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "A short summary of its thinking",
+            "name": "Concise",
+            "value": "concise"
+          },
+          {
+            "description": "A fuller summary of its thinking",
+            "name": "Detailed",
+            "value": "detailed"
+          },
+          {
+            "description": "No thinking shown",
+            "name": "None",
+            "value": "none"
+          }
+        ],
+        "default": "auto",
+        "key": "summary",
+        "name": "Summary",
+        "value": "auto"
+      },
+      {
+        "choices": [
+          {
+            "description": "Codex does not search",
+            "name": "Off",
+            "value": "disabled"
+          },
+          {
+            "description": "OpenAI's index of the web, with no live fetch",
+            "name": "Cached",
+            "value": "cached"
+          },
+          {
+            "description": "Fetches a live page only where the index allows it",
+            "name": "Indexed",
+            "value": "indexed"
+          },
+          {
+            "description": "Searches and reads the live web",
+            "name": "Live",
+            "value": "live"
+          }
+        ],
+        "default": "cached",
+        "key": "search",
+        "name": "Web search",
+        "value": "cached"
+      }
+    ],
+    "type": "agentSettings"
+  },
+  {
     "error": null,
     "images": [],
     "message": "00000000-0000-4000-8000-000000000001",

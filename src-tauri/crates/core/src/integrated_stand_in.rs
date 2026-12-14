@@ -278,6 +278,7 @@ fn start_tapped(
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     if records {
         launch.config_dir = Some(&config);
@@ -399,6 +400,7 @@ impl Harness {
             reads_only: again.settings.reads_only,
             home: None,
             start: &crate::adapter::NO_START,
+            agent: &crate::integrated::NO_AGENT_SETTINGS,
         };
         super::start(
             self.recorder.clone(),
@@ -1176,10 +1178,28 @@ fn the_model_the_mode_and_the_effort_change_on_request() {
     .join("\n");
     let h = start("model", &scenario);
     h.until_type("ready");
-    let settings = configure(&h.sessions, &h.id, Some("sonnet"), None, None, None).unwrap();
+    let settings = configure(
+        &h.sessions,
+        &h.id,
+        Some("sonnet"),
+        None,
+        None,
+        None,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(settings.model.as_deref(), Some("claude-sonnet"));
     assert_eq!(
-        configure(&h.sessions, &h.id, Some("no-such"), None, None, None).unwrap_err(),
+        configure(
+            &h.sessions,
+            &h.id,
+            Some("no-such"),
+            None,
+            None,
+            None,
+            &Default::default()
+        )
+        .unwrap_err(),
         "Model 'no-such' not found"
     );
     let settings = configure(
@@ -1189,6 +1209,7 @@ fn the_model_the_mode_and_the_effort_change_on_request() {
         Some("acceptEdits"),
         Some("low"),
         None,
+        &Default::default(),
     )
     .unwrap();
     assert_eq!(
@@ -1198,6 +1219,7 @@ fn the_model_the_mode_and_the_effort_change_on_request() {
             mode: Some("acceptEdits".into()),
             effort: Some("low".into()),
             reads_only: false,
+            agent: Default::default(),
         }
     );
     let configured: Vec<Value> = h
@@ -1212,7 +1234,16 @@ fn the_model_the_mode_and_the_effort_change_on_request() {
     assert_eq!(configured[2]["effort"], "low");
 
     // Reading only is the core's own: settled here, told once.
-    let settings = configure(&h.sessions, &h.id, None, None, None, Some(true)).unwrap();
+    let settings = configure(
+        &h.sessions,
+        &h.id,
+        None,
+        None,
+        None,
+        Some(true),
+        &Default::default(),
+    )
+    .unwrap();
     assert!(settings.reads_only);
     let told: Vec<Value> = h
         .events()
@@ -2262,6 +2293,7 @@ fn a_missing_agent_explains_itself() {
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let error = super::start(
         Arc::new(Recorder::default()),
@@ -2306,6 +2338,7 @@ fn real_claude_holds_a_short_turn() {
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let started = super::start(
         recorder.clone(),
