@@ -3647,7 +3647,7 @@ mod tests {
             .filter(|tool| tool["annotations"]["readOnlyHint"] == true)
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(marked, ["show", "diff", "present"]);
+        assert_eq!(marked, show::READ_ONLY_TOOLS);
     }
 
     fn first(home: &Path) -> Request {

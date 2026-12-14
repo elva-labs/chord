@@ -849,9 +849,11 @@ beside its name, description and input schema:
 
 A plugin runs with the user's privileges already, so the app takes it at
 its word. The tool is listed to the agent as read-only, the way the app's own
-viewer tools are, which lets Claude Code run it in plan mode. A session that
-reads only leaves it to the mode, as it does the app's own tools that stay
-inside the app, and a Codex conversation runs it without asking. A tool that
+viewer tools are, and a Claude Code or Codex session in Chord runs it
+without asking in every mode, plan mode included and whether the session
+reads only or not, as
+[the conversation view says](integrated.md#the-mode-a-session-starts-in). A deny
+rule of the user's own for it still holds. A tool that
 says nothing, or anything but `true`, is one that may change things and is
 asked about as the user's approval policy says. Once the plugin has greeted,
 its row in the settings says how many of its tools only read: "2 tools of

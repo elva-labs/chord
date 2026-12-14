@@ -312,6 +312,12 @@ pub const CONTAINED_TOOLS: &[&str] = &[
     "gates",
 ];
 
+/// The workbench's own tools the tool server lists with `readOnlyHint`:
+/// they only change what the viewer shows. A session where the workbench's
+/// server is attached runs them without asking, in every mode, as it does a
+/// plugin's tool that says it only reads.
+pub const READ_ONLY_TOOLS: &[&str] = &["show", "diff", "present"];
+
 /// The workbench's tools a team's lead delegates with: it starts its
 /// members, writes to them and stops them. A lead that reads only leaves a
 /// start to the mode, as the run holds what it starts: the team's agents
@@ -342,6 +348,13 @@ fn own_tool(name: &str) -> Option<&str> {
 /// workbench's.
 pub fn contained_tool(name: &str) -> bool {
     own_tool(name).is_some_and(|tool| CONTAINED_TOOLS.contains(&tool))
+}
+
+/// Whether a tool, as the harness names it, is one of the workbench's
+/// [`READ_ONLY_TOOLS`]. See [`own_tool`] for when the name is the
+/// workbench's.
+pub fn read_only_tool(name: &str) -> bool {
+    own_tool(name).is_some_and(|tool| READ_ONLY_TOOLS.contains(&tool))
 }
 
 /// Whether a tool, as the harness names it, is a running plugin's on the
