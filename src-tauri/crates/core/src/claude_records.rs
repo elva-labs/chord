@@ -73,8 +73,9 @@ impl Records for ClaudeCodeRecords {
     }
 
     /// Whole where the transcript folders could not be read, missing where
-    /// they hold no transcript of it, whole with notes off, and otherwise
-    /// judged and briefed as it stands at the point it is held at.
+    /// they hold no transcript of it or Claude Code has made none yet,
+    /// whole with notes off, and otherwise judged and briefed as it stands
+    /// at the point it is held at.
     fn going_on(
         &self,
         ctx: &RecordsCtx,

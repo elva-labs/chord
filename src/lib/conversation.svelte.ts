@@ -966,6 +966,33 @@ export class Conversation {
     this.undoable(false);
   }
 
+  /**
+   * This run answered nothing, and the session starts again as if it had
+   * not been: the messages sent in it, its turns and the notes the agent
+   * made leave the thread, and what is from before it stays. Answers the
+   * messages that left, in the order sent, the ones that never stood in
+   * the thread among them.
+   */
+  unsaid(): Message[] {
+    this.#changed();
+    const after = this.began?.after ?? null;
+    const from = after === null ? 0 : this.entries.findIndex((entry) => entry.key === after) + 1;
+    const gone = new Set<string>(this.order.filter((id) => this.messages[id]?.placed === false));
+    for (const entry of this.entries.slice(from)) if (entry.kind === "user") gone.add(entry.message);
+    const left = this.order.flatMap((id) => (gone.has(id) && this.messages[id] !== undefined ? [{ ...this.messages[id] }] : []));
+    this.entries = this.entries.filter(
+      (entry, at) => at < from || (entry.kind !== "user" && entry.kind !== "agent" && entry.kind !== "note"),
+    );
+    this.order = this.order.filter((id) => !gone.has(id));
+    this.messages = Object.fromEntries(Object.entries(this.messages).filter(([id]) => !gone.has(id)));
+    const drawn = new Set(this.entries.flatMap((entry) => (entry.kind === "agent" ? [entry.turn] : [])));
+    this.turns = Object.fromEntries(Object.entries(this.turns).filter(([, turn]) => drawn.has(turn.id)));
+    this.current = null;
+    this.stoppedAt = null;
+    this.#before = null;
+    return left;
+  }
+
   /** The session starts again after it ended: what ended it is over, and
       the thread goes on under it. */
   resumed() {

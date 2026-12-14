@@ -2332,6 +2332,212 @@ describe("an integrated session behind its row", () => {
     expect(fake.calls.map((call) => call.method)).toEqual(["start", "stop", "start"]);
   });
 
+  /** A core too old to tell that nothing is stored, as another machine's
+      may be: it finds every conversation and resumes it whole. */
+  function coreThatCannotTell(stored: Record<string, unknown> = {}) {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.goingOn = async (options: { session: string }) =>
+      stored[options.session] ?? { context: null, idle: null, goesOn: false, briefing: null };
+  }
+  const startsOf = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+  const sendsOf = () => fake.calls.flatMap((call) => (call.method === "send" ? [call] : []));
+  /** A message's turn refused for want of a sign-in, as Claude Code does. */
+  function refusesTurn(handle: string) {
+    fake.startTurn(handle);
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    fake.emit(handle, { type: "text", block: "b-refused", parent: null, text: "Not logged in · Please run /login", done: true });
+    fake.endTurn(handle, "failed", "Not logged in", 0);
+  }
+
+  it.each(["claude-code", "codex", "antigravity"] as const)(
+    "starts a %s conversation never signed in afresh, whatever the core says, and puts its message back",
+    async (agent) => {
+      coreThatCannotTell();
+      const row = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
+      await launch(row.key);
+      const key = row.key;
+      const id = byKey(key)!.id;
+      send(key, "Count the files");
+      refusesTurn(handleOf(key)!);
+      await startAgain(key);
+      expect(startsOf()).toHaveLength(2);
+      expect(startsOf()[1].session).toBeUndefined();
+      if (id !== null) expect(byKey(key)!.id).not.toBe(id);
+      expect(linkFor(key).draft).toBe("Count the files");
+      expect(sendsOf()).toHaveLength(1);
+      // Nothing of the refused run stands in the thread.
+      expect(conversationOf(key).entries).toEqual([]);
+      expect(conversationOf(key).order).toEqual([]);
+      expect(conversationOf(key).notLoggedIn).toBe(false);
+    },
+  );
+
+  it("starts afresh each time it is tried again, with every message back in the order sent", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    await startAgain(key);
+    send(key, "First");
+    refusesTurn(handleOf(key)!);
+    send(key, "Second");
+    refusesTurn(handleOf(key)!);
+    linkFor(key).draft = "Third";
+    await startAgain(key);
+    expect(startsOf().map((start) => start.session)).toEqual([undefined, undefined, undefined]);
+    expect(linkFor(key).draft).toBe("First\n\nSecond\n\nThird");
+  });
+
+  it("sends the first prompt and another session's message again once signed in", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ prompt: "Build the importer" });
+    refusesTurn(handle);
+    send(key, "And test it", [], "lead-token");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(sendsOf().map((call) => call.text)).toEqual(["Build the importer", "And test it", "Build the importer", "And test it"]);
+    expect(sendsOf().at(-1)!.id).toBe(handleOf(key));
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes on where it was when signed out partway through", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    fake.turn(handle, "There are 12.");
+    send(key, "And the folders");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf().at(-1)!.session).toBe(id);
+    expect(agentTexts(conversationOf(key))[0]).toBe("There are 12.");
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes on where it was when the refused run ended while the window was away, as it may have been answered", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    refusesTurn(handle);
+    endedAway(key);
+    await resume(key);
+    expect(startsOf()).toHaveLength(2);
+    expect(startsOf()[1].session).toBe(id);
+    expect(linkFor(key).draft).toBe("");
+    expect(sendsOf()).toHaveLength(1);
+  });
+
+  it("goes back to the conversation it went on from where the fresh run was never signed in", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    const COLD = { context: 400_000, idle: 7_200, goesOn: true, briefing };
+    coreThatCannotTell({ "old-conversation": COLD });
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(wentOn(key)).toMatchObject({ from: "old-conversation" });
+    expect(linkFor(key).draft).toBe("Go on");
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+  });
+
+  /** Antigravity CLI turning a run down as it opens: it says so and ends,
+      and is never ready. */
+  function refusesOpening(handle: string) {
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Antigravity CLI is not signed in." });
+    fake.end(handle, false);
+  }
+
+  it("goes on from the conversation before it where Antigravity CLI is refused as it opens", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    coreThatCannotTell({ "old-conversation": { context: 400_000, idle: 7_200, goesOn: true, briefing } });
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    const key = row.key;
+    expect(startsOf()[0].session).toBeUndefined();
+    send(key, "Go on");
+    refusesOpening(handleOf(key)!);
+    expect(byKey(key)!.id).toBe("old-conversation");
+    for (let tries = 0; tries < 2; tries += 1) {
+      await startAgain(key);
+      expect(wentOn(key)).toMatchObject({ from: "old-conversation", briefing });
+      expect(linkFor(key).draft).toBe("Go on");
+      refusesOpening(handleOf(key)!);
+    }
+    fake.holdReady = false;
+    await startAgain(key);
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    expect(lineage()[byKey(key)!.id!]).toBe("old-conversation");
+  });
+
+  it("resumes the conversation before it whole where Antigravity CLI is refused as it opens it", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, "old-conversation", "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    refusesOpening(handleOf(row.key)!);
+    await startAgain(row.key);
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+  });
+
+  it("puts back what was sent to a new Antigravity CLI session refused as it opens", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, null, null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "Count the files");
+    refusesOpening(handleOf(row.key)!);
+    expect(byKey(row.key)!.id).toBeNull();
+    await startAgain(row.key);
+    expect(startsOf()[1].session).toBeUndefined();
+    expect(linkFor(row.key).draft).toBe("Count the files");
+    expect(conversationOf(row.key).order).toEqual([]);
+  });
+
+  it("sends a first prompt and another session's message again where Antigravity CLI was refused as it opened", async () => {
+    coreThatCannotTell();
+    fake.holdReady = true;
+    const row = create(PROJECT, null, "antigravity", null, "Build the importer", null, null, undefined, "integrated");
+    await launch(row.key);
+    send(row.key, "And test it", [], "lead-token");
+    refusesOpening(handleOf(row.key)!);
+    fake.holdReady = false;
+    await startAgain(row.key);
+    expect(sendsOf().slice(2)).toMatchObject([
+      { id: handleOf(row.key), text: "Build the importer" },
+      { id: handleOf(row.key), text: "And test it" },
+    ]);
+    expect(linkFor(row.key).draft).toBe("");
+  });
+
+  it.each([
+    "claude ended with code 1: No conversation found with session ID: old-conversation",
+    "Codex could not resume the thread old-conversation: Model provider `corp` not found",
+    "Antigravity CLI does not have this conversation: Resource not found",
+  ])("resumes a conversation again whatever its agent said of it, where the core cannot tell: %s", async (said) => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    fake.emit(handle, { type: "error", kind: "agent", message: said });
+    fake.end(handle, false);
+    await resume(key);
+    expect(startsOf().map((start) => start.session)).toEqual(["old-conversation", "old-conversation"]);
+    expect(wentOn(key)).toBeNull();
+  });
+
+  it("asks after a conversation never answered as after any, opened from the past sessions", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf()[1].session).toBeUndefined();
+    await started({ resumedFrom: id });
+    expect(startsOf()[2].session).toBe(id);
+  });
+
   it("fails with the core's reason when the start fails otherwise", async () => {
     const session = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
     (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__.integratedStart =

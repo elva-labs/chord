@@ -62,8 +62,8 @@ another Claude Code session. The account's configuration directory is set
 when the session runs under an account of the user's own. Nothing that
 signs in is passed: no token and no key. A session under an account that is
 not signed in says so as an error, and the user signs in from the pane,
-which runs `claude auth login` for the account, or by running it in a
-terminal. Chord never signs in unasked and never holds the credentials; see
+which runs `claude auth login` for the account, in a shell on the other
+machine for a session there, or by running it in a terminal. Chord never signs in unasked and never holds the credentials; see
 [sessions in Chord](reference/sessions.md#sessions-in-chord).
 
 A session that follows a workflow is started as a terminal one is, with

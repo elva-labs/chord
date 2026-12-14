@@ -2301,6 +2301,10 @@ export async function installFakeCore(
         },
         onSessionEnded: async (handler: (event: { id: string; code: number | null; clean: boolean }) => void) => {
           endedHandlers.add(handler);
+          // A test ends a shell the way it says through `__endPty`.
+          (window as unknown as { __endPty?: typeof handler }).__endPty = (event) => {
+            for (const told of endedHandlers) told(event);
+          };
           return () => endedHandlers.delete(handler);
         },
         // A test tells the window an agent's minted id through `__identify`.

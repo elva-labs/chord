@@ -27,7 +27,7 @@ import { unsent, type Sent } from "$lib/mention";
 import { mentionedIn, mentionsOf } from "$lib/mentioned.svelte";
 import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
-import { leftOut, leftOutOf, senderOf, sentAt, sentBy, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
+import { leftOut, leftOutOf, senderOf, sentAt, sentBy, sentFrom, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
 import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
@@ -88,6 +88,7 @@ import {
   identified,
   judgeAtFigure,
   lostAt,
+  neverAnswered,
   rejoinedRun,
   replacedBy,
   spoke,
@@ -285,6 +286,26 @@ export class Link {
   attaching: Promise<boolean> | null = null;
   /** The first prompt was sent, for a session started with one. */
   prompted = false;
+  /** The message that carried the first prompt. */
+  promptMessage: string | null = null;
+  /** The run behind the row began a conversation, resuming and forking
+      none, and this window has heard all of it. */
+  beganIt = false;
+  /** The id that run gave the conversation it began, once it has: one
+      refused as it opens gives none, and the row still goes by the
+      conversation before it. */
+  announced: string | null = null;
+  /** The agent has answered something in the run behind the row: said a
+      word, used a tool or asked. Its refusal of a turn for want of a
+      sign-in is no answer. */
+  answered = false;
+  /** The turn was refused for want of a sign-in. */
+  refused = false;
+  /** The note on the agent picked that a message carried, and which. */
+  agentTold: { message: string; note: string } | null = null;
+  /** Messages another session, a plugin or Chord sent that a run never
+      signed in left unanswered: the next run is sent them once it is up. */
+  owed: { text: string; images: IntegratedImage[]; from: string }[] = [];
   /** The run behind the row is being started again under the workflow
       just picked. The session counts as ready meanwhile: a message sent
       waits for the new run, and a change of model or mode is made on it. */
@@ -512,6 +533,31 @@ function isWork(body: IntegratedEventBody): boolean {
   }
 }
 
+/** Follows the id the run gives the conversation it began, and whether it
+    has answered anything. */
+function heardAnswer(link: Link, body: IntegratedEventBody) {
+  switch (body.type) {
+    case "ready":
+      if (link.beganIt) link.announced = body.sessionId;
+      break;
+    case "turnStarted":
+      link.refused = false;
+      break;
+    case "text":
+    case "thinking":
+    case "toolStarted":
+    case "plan":
+    case "permissionAsked":
+    case "questionAsked":
+    case "compacted":
+      if (!link.refused) link.answered = true;
+      break;
+    case "error":
+      if (body.kind === "notLoggedIn") link.refused = true;
+      break;
+  }
+}
+
 function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (body.type === "rewound") {
     wentBack(key, link, body);
@@ -528,6 +574,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
   if (backRun !== undefined) link.commandsBack.delete(backRun.id);
   const granting = body.type === "answered" && body.choice === "allowSession" ? grantOf(link, body.request) : null;
   link.conversation.apply(body);
+  heardAnswer(link, body);
   const reviewing = link.conversation.reviewing;
   if (reviewing === null) reviewingNow.delete(key);
   else if (reviewingNow.get(key) !== reviewing) reviewingNow.set(key, reviewing);
@@ -962,14 +1009,18 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   // and one nothing was said in yet forks it again.
   const fork = forks.start(key);
   const forked = fork === null ? forks.again(key) : null;
+  // A run that went on from notes starts fresh, unless the row follows
+  // that fresh run itself, taken up again before its briefing went.
+  const from = went === null || went.id === starting.resumedFrom ? (starting.resumedFrom ?? undefined) : undefined;
+  link.beganIt = from === undefined && fork === null && forked === null;
+  link.announced = null;
+  link.answered = false;
+  link.refused = false;
   const started = await core().integratedStart({
     agent: starting.agent,
     project: starting.project,
     cwd: starting.startIn ?? undefined,
-    // A run that went on from notes starts fresh, unless the row follows
-    // that fresh run itself, taken up again before its briefing went.
-    session:
-      went === null || went.id === starting.resumedFrom ? (starting.resumedFrom ?? undefined) : undefined,
+    session: from,
     token: starting.token,
     model: starting.model ?? undefined,
     mode,
@@ -991,6 +1042,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...(forked === null ? {} : { forked }),
   });
   link.busy = false;
+  if (link.beganIt) link.announced = started.sessionId;
   if (run.fromHere === true) startedFromHere(starting.token);
   const owed = keepOwedTeamLine(starting.token);
   if (owed !== null) link.conversation.teamLine(owed.text, owed.at);
@@ -1047,8 +1099,10 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
   rememberWorkflow(row);
   if (row.prompt !== null && !link.prompted && link.handle !== null) {
     link.prompted = true;
-    send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
+    link.promptMessage = send(key, row.prompt, [], starterOf(key) ?? pluginMarkFor(key));
   }
+  // A run refused as it came up has ended already: the next is sent them.
+  if (link.handle !== null) for (const one of link.owed.splice(0)) send(key, one.text, one.images, one.from);
 }
 
 /** Says in the conversation that a lead's start leads none of its team,
@@ -1718,9 +1772,9 @@ export function cancelSignIn(key: string) {
     .catch(() => {});
 }
 
-/** Starts a session that is not signed in again, on its own
-    conversation: a run still up under the account it could not use is
-    stopped first. */
+/** Starts a session that is not signed in again, on its own conversation
+    where it holds anything: a run still up under the account it could not
+    use is stopped first. */
 export async function startAgain(key: string): Promise<void> {
   const link = links.get(key);
   if (link === undefined || link.busy) return;
@@ -1737,14 +1791,52 @@ export async function startAgain(key: string): Promise<void> {
   await resume(key);
 }
 
+/**
+ * The run behind the row began a conversation, ended at the sign-in and
+ * answered nothing. Where it gave that conversation an id, the id holds
+ * nothing to go on with, and the next start passes over it. One refused as
+ * it opened gave none: the row still goes by the conversation before it,
+ * if any, which is taken up as ever. What was sent to the run is not lost
+ * either way. The user's own words go back to the composer, as words no
+ * run came up for do, for the user to send once signed in. A first prompt
+ * is sent by the next run as by any first one, and so is what another
+ * session, a plugin or Chord sent, whose composer nobody looks at.
+ */
+function startsOver(key: string, session: Session, link: Link) {
+  if (!link.conversation.notLoggedIn || !link.beganIt || link.answered) return;
+  if (session.id !== null && session.id === link.announced) neverAnswered(key, session.id);
+  const left = link.conversation.unsaid();
+  for (const said of left) {
+    toldBy.get(said.id)?.();
+    toldBy.delete(said.id);
+    lineBack(session.token, said.id);
+    if (link.agentTold?.message === said.id) agentAheadBack(key, link.agentTold.note);
+  }
+  settleNotes(key, link);
+  for (const said of left.reverse()) {
+    if (said.id === link.promptMessage) {
+      link.prompted = false;
+      continue;
+    }
+    const from = sentFrom(said.id);
+    if (from === null) restore(key, { ...said, placed: true }, "end");
+    else {
+      const text = unsent(spoken(said.text, false).text, mentionsOf(said.id)).draft;
+      link.owed.unshift({ text, images: ownImages(said.text, said.images), from });
+    }
+  }
+}
+
 /** Starts a row that ended or failed again, resuming its conversation when
-    it has one. What the window drew of it stays, and goes on. */
+    it has one, or anew where its only run never got past the sign-in. What
+    the window drew of it stays, and goes on. */
 export async function resume(key: string): Promise<void> {
   const session = byKey(key);
   if (session === null || session.kind !== "integrated") return;
   const link = linkFor(key);
   if (link.handle !== null || link.busy) return;
   if (kept.has(key) && (await tookUpKept(key))) return;
+  startsOver(key, session, link);
   if (session.id !== null) {
     const conversation = link.conversation;
     const said = conversation.order.length > 0 || Object.keys(conversation.turns).length > 0;
@@ -1845,6 +1937,9 @@ export function reattach(key: string, handle: string, spoken = true): Promise<Re
     link.busy = true;
     byHandle.set(handle, key);
     link.held = claim(handle);
+    // What the run said while the window was away is not known here.
+    link.beganIt = false;
+    link.announced = null;
     try {
       const snapshotting = core().integratedSnapshot(handle);
       // What it said before goes above what is heard meanwhile; for a fork
@@ -1987,6 +2082,9 @@ export function endedAway(key: string) {
     turn that was cut off stops working, and the thread stops where it
     stood, as nothing here heard how the turn went. */
 function endedThere(session: Session, link: Link) {
+  // What the run said while the window was away is not known here.
+  link.beganIt = false;
+  link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
   ended(session, link, null, false);
@@ -2229,6 +2327,7 @@ export function send(
       line === null ? null : line.length > NAME_LENGTH ? `${line.slice(0, NAME_LENGTH - 1)}…` : line;
     if (title !== null && !nameTaken(title, key) && !reservedName(title)) namedForNow(key, title);
   }
+  if (agent !== null) link.agentTold = { message: id, note: agent };
   const missed = (error: unknown) => {
     link.conversation.sendFailed(id, refusedWhy(link, session.project, message(error)));
     settleNotes(key, link);
