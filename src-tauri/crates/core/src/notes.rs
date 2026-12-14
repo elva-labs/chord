@@ -11,10 +11,12 @@
 //! by the window. Nothing of them is in the project.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
+
+use crate::stores::{make_own, NOTES};
 
 /// The database's file, in the notes' folder.
 pub const FILE: &str = "notes.db";
@@ -74,9 +76,6 @@ pub const BRIEF_MOST: usize = 4000;
 /// an item is refused, and none is ever dropped to make room.
 pub const ITEMS_MOST: usize = 12;
 pub const ITEM_MOST: usize = 200;
-
-/// How long a write waits for another session's write to finish.
-const BUSY: Duration = Duration::from_secs(5);
 
 /// One note as it is kept.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -204,42 +203,9 @@ impl Notes {
         let file = dir.join(FILE);
         // Made the user's alone before SQLite opens it: its journal files
         // take the database's permissions.
-        if !file.exists() {
-            write_own(&file, "")
-                .map_err(|e| format!("the notes could not be kept in {}: {e}", dir.display()))?;
-        }
-        let conn = Connection::open(file).map_err(failed)?;
-        conn.busy_timeout(BUSY).map_err(failed)?;
-        // Several sessions' tool servers write at once, each a moment.
-        let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS briefs (
-                owner TEXT PRIMARY KEY,
-                text TEXT NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS notes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                owner TEXT NOT NULL,
-                title TEXT NOT NULL,
-                summary TEXT NOT NULL,
-                body TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                replaces INTEGER,
-                replaced_by INTEGER,
-                reads INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS notes_by_owner ON notes (owner, id);
-            CREATE TABLE IF NOT EXISTS items (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                owner TEXT NOT NULL,
-                text TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                closed INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS items_by_owner ON items (owner, id);",
-        )
-        .map_err(failed)?;
+        make_own(&file)
+            .map_err(|e| format!("the notes could not be kept in {}: {e}", dir.display()))?;
+        let conn = NOTES.open(&file)?;
         Ok(Self { conn })
     }
 
