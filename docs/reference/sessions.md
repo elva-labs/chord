@@ -589,7 +589,7 @@ A subagent's thread is not listed among a project's past sessions.
 
 ## Accounts
 
-With accounts named in the [settings](settings.md#agent-accounts), a project
+With accounts named in the [settings](settings.md#harness-accounts), a project
 runs under one of them, and its header carries the account's name as a tag
 when that is not the harnesses' own. A new session's line in the palette
 then names the account it starts under, and Change asks for the account
