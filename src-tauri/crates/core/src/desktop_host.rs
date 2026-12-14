@@ -36,12 +36,9 @@ impl HostingSettings {
 
     /// Keeps the settings at `path`, whole or not at all.
     pub fn write(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let partial = path.with_extension("json.partial");
-        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(partial, path)
+        let kept = crate::newer_keys::kept(path, &[&[]], self)?;
+        crate::hook::write_whole(path, &serde_json::to_string_pretty(&kept)?)
+            .map_err(std::io::Error::other)
     }
 }
 
@@ -217,5 +214,22 @@ mod tests {
 
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(HostingSettings::read(&path), HostingSettings::default());
+    }
+
+    #[test]
+    fn settings_a_newer_version_wrote_keep_the_keys_not_known_here() {
+        let dir = crate::scratch::Scratch::new("hosting-newer");
+        let path = settings_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"open":true,"keepAwake":true,"hours":[9,17]}"#).unwrap();
+        let mut settings = HostingSettings::read(&path);
+        settings.open = false;
+        settings.write(&path).unwrap();
+        let kept: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            kept,
+            serde_json::json!({ "open": false, "keepAwake": true, "hours": [9, 17] })
+        );
     }
 }

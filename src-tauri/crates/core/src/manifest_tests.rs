@@ -1094,3 +1094,27 @@ fn remove_leaves_a_link_in_the_folder_as_it_is() {
     assert!(said.contains("is a link or not a plain file"), "{said}");
     assert!(folder(&home).join("wren.toml").exists() && outside.is_file());
 }
+
+#[test]
+fn switches_a_newer_version_wrote_keep_the_keys_not_known_here() {
+    let home = Scratch::new("manifest-switches-newer");
+    write(&home, "wren.toml", TERMINAL_ONLY);
+    let path = crate::home::dir(&home).join(SWITCHES);
+    std::fs::write(
+        &path,
+        r#"{ "on": { "kestrel": "aa11", "finch": { "hash": "bb22" } }, "asked": { "wren": 2 } }"#,
+    )
+    .unwrap();
+    // A switch that does not read is off and costs no other.
+    assert_eq!(
+        switches(&home).on,
+        BTreeMap::from([("kestrel".to_string(), "aa11".to_string())])
+    );
+    let listed = listed_hash(&home, "wren.toml");
+    set(&home, "wren.toml", true, Some(&listed), &programs(&home)).unwrap();
+    let kept: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(kept["asked"], serde_json::json!({ "wren": 2 }));
+    assert_eq!(kept["on"]["kestrel"], "aa11");
+    assert_eq!(kept["on"]["wren"], listed);
+}

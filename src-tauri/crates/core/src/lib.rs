@@ -123,6 +123,7 @@ pub mod mcp;
 pub mod media_copies;
 pub mod migrate;
 pub mod network;
+mod newer_keys;
 pub mod notes;
 pub mod page_files;
 pub mod plugins;

@@ -115,6 +115,15 @@ hands them back to it, so a change to either follows three rules. Settings
 and stored state only grow. A version ignores what it does not know in a
 file it reads and does not reject the file. A change to the shape of
 something stored says how the version before it reads the result.
+A version that writes a JSON file it keeps the user's choices or work in
+also keeps the keys it does not know, with their values untouched, at the
+top of the file and inside the tables and entries it reads. Taking an
+entry away takes all of it. A key a version stops reading is one it does
+not know and stays in the file, so a version that retires a key goes on
+reading it and writes it as absent. A list or a table in such a file is read one
+entry at a time, so an entry of a later shape costs that entry and not the
+file. A test holds the settings file as the last releases wrote it, with
+content made up for it, and a change to the shape of a file adds one.
 [The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
 reads the account's changes past kinds of record it does not know, notes

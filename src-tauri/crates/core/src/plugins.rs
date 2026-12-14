@@ -10,6 +10,7 @@
 
 use crate::events::Sink;
 use crate::known::KnownSource;
+use crate::newer_keys;
 use crate::show::{
     Answer, DiffRequest, NotifyRequest, PresentRequest, ShowRequest, ToolRequest, DIFF_REQUEST,
     NOTIFY_REQUEST, PRESENT_REQUEST, SHOW_REQUEST,
@@ -637,7 +638,7 @@ struct StoredSource {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Stored {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "newer_keys::list")]
     sources: Vec<StoredSource>,
 }
 
@@ -1456,9 +1457,11 @@ fn move_to_current_addresses(root: &Path, stored: &mut Stored, known: &[KnownSou
 
 fn write_state(root: &Path, stored: &Stored) -> Result<(), String> {
     std::fs::create_dir_all(root).map_err(|e| format!("could not create {root:?}: {e}"))?;
-    let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
-    std::fs::write(root.join("state.json"), text)
-        .map_err(|e| format!("could not write the plugin state: {e}"))
+    let path = root.join("state.json");
+    let text = newer_keys::kept(&path, &[&[], &["sources", "#id"]], stored)
+        .and_then(|kept| serde_json::to_string_pretty(&kept))
+        .map_err(|e| e.to_string())?;
+    crate::hook::write_whole(&path, &text)
 }
 
 /// Where the sessions plugins started are kept, beside the sources.
@@ -7232,19 +7235,20 @@ run = ["sh", "main.sh"]
 
         // The state cannot be written, so the remote goes back.
         let (home, _) = home_fetched_from(&old, "plugins-fails-write-home");
-        let path = crate::home::dir(&home).join("plugins/state.json");
-        let mut mode = std::fs::metadata(&path).unwrap().permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o444);
-        std::fs::set_permissions(&path, mode).unwrap();
-        let readonly = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .is_err();
+        let folder = crate::home::dir(&home).join("plugins");
+        let set_mode = |bits| {
+            let mut mode = std::fs::metadata(&folder).unwrap().permissions();
+            std::os::unix::fs::PermissionsExt::set_mode(&mut mode, bits);
+            std::fs::set_permissions(&folder, mode).unwrap();
+        };
+        set_mode(0o555);
+        let readonly = std::fs::File::create(folder.join("probe")).is_err();
         Plugins::with_known(
             &home,
             Arc::new(Recorder::default()),
             labs_list(&new, &[&old]),
         );
+        set_mode(0o755);
         if readonly {
             assert_eq!(state_of(&home)["sources"][0]["location"], old);
             assert_eq!(remote_of(&home), old);
@@ -9599,5 +9603,47 @@ commands = ["gh pr create"]
             .marked("src", "github", &serde_json::json!({ "session": "s-1" }));
         assert_eq!(marks()[2]["icon"], serde_json::Value::Null);
         assert_eq!(marks()[2]["word"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_state_a_newer_version_wrote_keeps_what_is_not_known_here() {
+        let home = Scratch::new("plugins-newer-state");
+        let path = crate::home::dir(&home).join("plugins/state.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let source = |id: &str| {
+            serde_json::json!({
+                "id": id, "kind": "dir", "location": "/nowhere", "reference": null,
+                "enabled": ["tide"], "built": {}, "tells": [], "channel": { "name": "early" }
+            })
+        };
+        // A later version's source of a kind this one does not read.
+        let odd = serde_json::json!({ "id": "odd", "kind": { "archive": "zip" } });
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "checked": { "every": 3600 },
+                "sources": [source("shore"), odd, source("reef")]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let plugins = Plugins::with_known(&home, Arc::new(Recorder::default()), Vec::new());
+        let listed: Vec<String> = plugins.stored().into_iter().map(|s| s.id).collect();
+        assert_eq!(listed, ["shore", "reef"]);
+
+        plugins.enable("shore", "tide", false).unwrap();
+        let mut off = source("shore");
+        off["enabled"] = serde_json::json!([]);
+        assert_eq!(
+            state_of(&home),
+            serde_json::json!({
+                "checked": { "every": 3600 },
+                "sources": [off, odd, source("reef")]
+            })
+        );
+
+        // A source taken away goes whole.
+        plugins.remove("reef").unwrap();
+        assert_eq!(state_of(&home)["sources"], serde_json::json!([off, odd]));
     }
 }

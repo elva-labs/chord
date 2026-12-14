@@ -42,6 +42,7 @@ use crate::account_crypto::wire::Id;
 use crate::account_sync::moving::{MovedAway, Took};
 use crate::account_sync::Engine;
 use crate::continue_work::{self, Destination, KeptName, Work, WorkError};
+use crate::newer_keys::{self, EACH};
 use crate::work_snapshot::{self, SnapshotLimits, SnapshotOutcome, DEFAULT_MAX_SNAPSHOT_BYTES};
 
 /// The file in the state folder the moves acted on are written to.
@@ -196,6 +197,40 @@ impl super::AccountHere {
     }
 }
 
+/// The moves acted on as the state folder holds them, by token.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct MovesFile {
+    #[serde(deserialize_with = "newer_keys::table")]
+    entries: BTreeMap<String, Move>,
+}
+
+/// The moves the file at `path` holds. One that does not read costs no
+/// other.
+fn read_moves(path: &Path) -> BTreeMap<String, Move> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<MovesFile>(&bytes).ok())
+        .unwrap_or_default()
+        .entries
+}
+
+/// Writes the moves to the file at `path`, with those that do not read here
+/// as they are, or removes it where none is left.
+fn write_moves(path: &Path, entries: &BTreeMap<String, Move>) {
+    let moves = MovesFile {
+        entries: entries.clone(),
+    };
+    let Ok(kept) = newer_keys::kept(path, &[&[], &[EACH]], &moves) else {
+        return;
+    };
+    if kept.as_object().is_none_or(|kept| kept.is_empty()) {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let _ = crate::hook::write_whole(path, &kept.to_string());
+}
+
 impl Inner {
     fn moved_path(&self) -> PathBuf {
         crate::home::dir(&self.home).join(MOVED_FILE)
@@ -206,23 +241,13 @@ impl Inner {
         let mut slot = self.slot();
         if !slot.moves.read {
             slot.moves.read = true;
-            slot.moves.entries = std::fs::read(self.moved_path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
+            slot.moves.entries = read_moves(&self.moved_path());
         }
         slot
     }
 
     fn write_moves(&self, entries: &BTreeMap<String, Move>) {
-        let path = self.moved_path();
-        if entries.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            return;
-        }
-        if let Ok(text) = serde_json::to_string(entries) {
-            let _ = crate::hook::write_whole(&path, &text);
-        }
+        write_moves(&self.moved_path(), entries);
     }
 
     /// Writes the move of `token` as it stands now. The file is written
