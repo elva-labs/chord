@@ -2,9 +2,9 @@
 
 ## What CI runs
 
-A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests; either one runs the real app on Linux. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. Skipped jobs count as passed for `CI passed`. The merge queue, a manual run and the release always run everything.
+A pull request runs only the jobs its changed files can affect. The gate job lists the files and sorts them into areas: Rust, the frontend, and the text the naming check reads. A change to the core, the app or the files the Rust tests read runs the core and the daemon build; a change to the frontend, its tests or the files they read runs the frontend and browser tests. A change that touches only documentation runs the naming check and nothing else, and a change to the workflows or the scripts, or to a file nobody has classified, runs everything. A pull request that adds or changes tests also runs them twenty times under load, as [testing](testing.md#stress-on-pull-requests) describes. A pull request runs the core's tests on Linux only; on macOS and Windows it stops after the lint, so code only those platforms reject still fails there, and it does not run the real app. Skipped jobs count as passed for `CI passed`. The merge queue, a manual run and the release always run everything, and `CI passed` fails there when a job that must run did not pass, a skipped one included.
 
-The full run is the frontend checks with the unit and
+The full run, which the queue makes, is the frontend checks with the unit and
 browser tiers and the real app through the driver tier on Linux, with a
 screenshot of the window kept as an artifact, and the core's format, lint
 and tests on Linux and macOS. Pull requests merge through the merge queue,
