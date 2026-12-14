@@ -1130,18 +1130,14 @@ the same mark at its end, which a screen reader hears as not heard by the
 starter yet. The pointer resting on it names the starter, which sessions
 and how it hears of them: on its next wait, or with your next message
 where it gets the note. It is the starter's to read, not yours to answer,
-so it marks nothing unread, and it goes once the starter is told. Once Chord has woken the starter, the same place says what woke it, `woken by
-Fix the cache`, or `woken by 3 sessions` when there were more, quietly in
-the line's own colour, and the pointer resting on it says what each of
-them did. It stays through the turn the wake began and after it, and goes
-when you look at the starter once that turn is over, as the line a row was
-left does, or when a turn of yours begins. Short of room it gives way
-before the line beside it, down to "woken by" and the first letters of the
-name, and only then is the line cut; how many sessions woke it is never
-cut. Once Chord has stopped waking the starter, after five wakes
-in a row, the pointer text on its not heard yet mark says so. Short of
-room it gives way before anything else on the line: the words go, then
-the mark and the count, and what the sessions are doing stands, asking
+so it marks nothing unread, and it goes once the starter is told. Once
+Chord has woken the starter, the pointer resting on the line also says what
+each session it was woken for did, until you look at the starter once that
+turn is over or a turn of yours begins; the row itself stays quiet. Once
+Chord has stopped waking the starter, after five wakes in a row, the
+pointer text on its not heard yet mark says so. Short of room that mark
+gives way before anything else on the line: the words go, then the mark
+and the count, and what the sessions are doing stands, asking
 included. On a started session's line the mark is the first thing to go. A
 starter can be folded, from the chevron at the end of its second line or
 with Left on the keyboard, and Right lets them out again: folded, its second

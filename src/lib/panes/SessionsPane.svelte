@@ -1026,20 +1026,14 @@
     return `${shownName(starter)} has not heard: ${news.map((kid) => `${shownName(kid)} ${what(kid)}`).join(", ")}. ${hears}${woken}`;
   }
 
-  /** What a woken starter's row says woke it: the session, by the name its
-      row has now, or had then, or how many sessions when there were more.
-      Short of room the name is cut; the count never is. */
-  function wokenWords(woken: Woken): { name: string | null; count: string | null } {
-    return woken.by.length === 1
-      ? { name: wokenName(woken.by[0]), count: null }
-      : { name: null, count: `${woken.by.length} sessions` };
-  }
-
   function wokenName(by: Woken["by"][number]): string {
     const row = byKey(by.key);
     return row === null ? by.name : shownName(row);
   }
 
+  /** What the sessions a starter was woken for did, for the pointer resting
+      on its line. The row itself says nothing of it: that was the starter's
+      to hear. */
   function wokenTitle(starter: Session, woken: Woken): string {
     const what = (by: Woken["by"][number]) =>
       `${wokenName(by)} ${by.rest === "ended" ? "ended" : by.rest === "permission" ? "asked for permission" : "stopped"}`;
@@ -2421,10 +2415,11 @@
                 ? drawnSubs.some((one) => one.state === "asking")
                 : kids.some(isAsking))}
             class:first-say={news.length > 0}
-            class:shares={!folded && news.length === 0 && woken !== null}
             title={resumesSaid
               ? "Goes on by itself when the usage limit resets"
-              : line}
+              : woken !== null && news.length === 0
+                ? `${line}\n${wokenTitle(session, woken)}`
+                : line}
             data-testid={there !== null
               ? "session-waits-there"
               : owned
@@ -2487,20 +2482,6 @@
                   class:permission={kid.needs === "permission"}
                 ></span>{/each}
             </span>
-          {:else if news.length === 0 && woken !== null}
-            <!-- The workbench woke it, idle, with what the sessions it
-                 started did: which, quietly where the model stands, until
-                 the user looks at it with the wake's turn over, or a turn of
-                 theirs begins. -->
-            {@const words = wokenWords(woken)}
-            <span
-              class="meta woken"
-              class:counted={words.count !== null}
-              title={wokenTitle(session, woken)}
-              data-testid="starter-woken"
-              ><span class="woken-by">{"woken by "}</span
-              >{#if words.name !== null}<span class="woken-name">{words.name}</span>{:else}{words.count}{/if}</span
-            >
           {:else if news.length === 0 && resumes !== null && !resumesSaid}
             <span
               class="meta"
@@ -2515,9 +2496,7 @@
       <!-- The dot says what the agent is doing; the words are for a
            screen reader and for anything reading the row's text. -->
       <span class="state told"
-        >{stateWord(session)}{#if news.length > 0}, {newsWords(news)}{/if}{#if woken !== null}, woken by {wokenWords(
-            woken,
-          ).name ?? wokenWords(woken).count}{/if}{#if stays !== null}, {stays.line}{/if}{#each marks as mark (mark.plugin)}, {markLabel(
+        >{stateWord(session)}{#if news.length > 0}, {newsWords(news)}{/if}{#if stays !== null}, {stays.line}{/if}{#each marks as mark (mark.plugin)}, {markLabel(
             mark,
           )}{/each}</span
       >
@@ -4515,38 +4494,6 @@
   .plugin-mark[data-state="failed"] {
     color: var(--del);
     font-weight: 600;
-  }
-
-  /* What woke a starter gives way before the line beside it, down to
-     "woken by" and the first letters of the name; how many sessions woke
-     it is never cut. Its shrink so outweighs the line's that the line
-     gives not a fraction of a pixel, which would cut its last letter,
-     until the mark is down to its least. */
-  .second .note.shares {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
-  .meta.woken {
-    flex: 0 1000 auto;
-    min-width: calc(13ch + 10px);
-    overflow: hidden;
-    gap: 0;
-  }
-
-  .meta.woken.counted {
-    flex: none;
-  }
-
-  .woken-by {
-    flex: none;
-    white-space: pre;
-  }
-
-  .woken-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* A starter keeps the end of its second line for its chevron. */
