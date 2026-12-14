@@ -23,7 +23,7 @@ Chord moved its folder from `HOME/.agent-workbench` to `HOME/.chord` and left a 
 - `HOME/dev/demo/.codex/hooks.json`: the tool server's old name and the hooks' old paths changed to the new, rules kept as allow, ask or deny
 - `HOME/dev/demo/.codex/config.toml`: the tool server's table renamed, its tools' approvals as they were
 - `HOME/.chord/settings.json`: paths under `HOME/.agent-workbench` now under `HOME/.chord`
-- `HOME/.ssh/authorized_keys`: the pairings' lines run the renamed daemon
+- `HOME/.ssh/authorized_keys`: the keys that only ran Chord's daemon are removed
 - `HOME/.chord/bin/agent-workbench-remote`: removed; the daemon is `chord-remote` beside it
 
 ## TIME

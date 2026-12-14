@@ -1,6 +1,5 @@
-//! The daemon that outlives its connection, through `serve` as ssh runs it
-//! with a hello that asks for the daemon: each test runs its own daemon in
-//! a scratch home, and stops it with `chord-remote stop` when it is done,
+//! The daemon that outlives its connection, through `serve` with a hello
+//! that asks for the daemon: each test runs its own daemon in a scratch home, and stops it with `chord-remote stop` when it is done,
 //! whatever happened.
 #![cfg(unix)]
 // Helpers used only by the unix tests are dead code in a Windows test build, which CI compiles with warnings denied.
@@ -96,7 +95,7 @@ impl Home {
         command
     }
 
-    /// A connection as ssh would make one: `serve`, lines in and out.
+    /// A connection as a desktop makes one: `serve`, lines in and out.
     fn front(&self) -> Front {
         let mut child = self
             .command(&["serve"])
@@ -264,7 +263,7 @@ impl Front {
             .unwrap_or(0)
     }
 
-    /// Closes stdin, as a dropped ssh connection does, and waits for the
+    /// Closes stdin, as a dropped connection does, and waits for the
     /// front to end.
     fn close(mut self) -> ExitStatus {
         drop(self.stdin.take());

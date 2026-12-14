@@ -1,6 +1,6 @@
 //! The daemon that keeps a machine's sessions running between connections.
 //!
-//! `chord-remote serve`, which ssh runs, is a front: it finds the daemon's
+//! `chord-remote serve` is a front: it finds the daemon's
 //! socket, starts the daemon when nothing answers there, and copies bytes
 //! between its own stdio and the socket until either side closes. The
 //! daemon owns the core and its hub, and each connection to its socket is
@@ -659,7 +659,7 @@ pub type StartHost = Box<dyn Fn(&Arc<Served>) -> Option<crate::relay_host::Handl
 /// starts hosting over the relay: a service's daemon starts it once it
 /// serves, any other when asked. It is stopped before the daemon ends.
 pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<StartHost>) -> i32 {
-    // Its own session, so the ssh login's end does not reach it.
+    // Its own session, so the end of the login that started it does not reach it.
     // SAFETY: setsid has no preconditions; it fails only for a process
     // group leader, which is then left as it is.
     unsafe {
@@ -780,7 +780,7 @@ pub fn run_with(registry: crate::adapter::Registry, service: bool, host: Option<
 /// Takes the daemon's lock, waiting while another daemon holds it, and
 /// asks that daemon every [`HOST_ASK_EVERY`] to host over the relay
 /// meanwhile, so the machine stays open to the account's devices while a
-/// daemon an ssh login started runs. One older than this build may not
+/// daemon `serve` started runs. One older than this build may not
 /// know the request, and is not asked.
 fn take_hosting_meanwhile(place: &Place) -> io::Result<Lock> {
     loop {
