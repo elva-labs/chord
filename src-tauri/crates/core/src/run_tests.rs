@@ -360,7 +360,7 @@ fn going_on_waits_on_another_writer_only_for_a_member_on_a_new_id() {
     let at = Instant::now();
     went_on(home.path(), "stranger", FRESH).unwrap();
     went_on(home.path(), "rev", JOINED).unwrap();
-    assert!(at.elapsed() < BUSY / 2, "{:?}", at.elapsed());
+    assert!(at.elapsed() < crate::stores::BUSY / 2, "{:?}", at.elapsed());
     holder.execute_batch("COMMIT").unwrap();
     went_on(home.path(), "rev", FRESH).unwrap();
     assert_eq!(named(home.path(), JOINED).as_deref(), Some("rev"));
@@ -477,7 +477,7 @@ fn a_name_that_fits_no_member_alone_or_a_store_that_cannot_be_read_names_none() 
     // A store a later Chord kept is not read.
     Connection::open(folder(home.path()).join(FILE))
         .unwrap()
-        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA + 1))
+        .execute_batch(&format!("PRAGMA user_version = {}", RUNS.level() + 1))
         .unwrap();
     assert!(member_by_session(home.path(), "lead", FRESH).is_err());
     assert!(!test_leads_member(home.path(), "lead", FRESH));
@@ -1753,7 +1753,7 @@ fn a_store_kept_by_a_later_build_is_not_read() {
     let file = folder(home.path()).join(FILE);
     Connection::open(&file)
         .unwrap()
-        .execute_batch(&format!("PRAGMA user_version = {}", SCHEMA + 1))
+        .execute_batch(&format!("PRAGMA user_version = {}", RUNS.level() + 1))
         .unwrap();
     let refused = Runs::open(home.path()).err().unwrap();
     assert!(refused.contains("kept by a later Chord"), "{refused}");
@@ -5565,7 +5565,8 @@ fn a_store_whose_allowances_name_no_grant_counts_each_click_once() {
     let old = Connection::open(&file).unwrap();
     old.execute_batch(
         "UPDATE allowed_rounds SET at = at + 60 WHERE grant_of = 2;
-         ALTER TABLE allowed_rounds DROP COLUMN grant_of",
+         ALTER TABLE allowed_rounds DROP COLUMN grant_of;
+         DROP TABLE migrations",
     )
     .unwrap();
 
@@ -5588,11 +5589,6 @@ fn a_store_whose_allowances_name_no_grant_counts_each_click_once() {
     assert_eq!(named[0], named[1], "one click is one grant");
     assert_eq!(named[2], named[3], "one click is one grant");
     assert_ne!(named[0], named[2], "two clicks are two");
-    // The same where the column was added with nothing to fill it.
-    old.execute("UPDATE allowed_rounds SET grant_of = 0", [])
-        .unwrap();
-    assert_eq!(grants(), named);
-
     asked_round("once more");
     let third = allowed(home.path(), 1).unwrap();
     assert!(
@@ -5641,7 +5637,8 @@ fn a_grant_named_by_hand_as_0_is_never_taken_for_one_given_since() {
         "UPDATE allowed_rounds SET at = at + 60 WHERE grant_of = 2;
          UPDATE allowed_rounds SET at = at + 120, grant_of = 1 WHERE grant_of = 3;
          UPDATE allowed_rounds SET grant_of = 0 WHERE grant_of = 1 AND id <= 2;
-         UPDATE allowed_rounds SET grant_of = 0 WHERE grant_of = 2",
+         UPDATE allowed_rounds SET grant_of = 0 WHERE grant_of = 2;
+         DROP TABLE migrations",
     )
     .unwrap();
     let grants: Vec<i64> = old

@@ -369,11 +369,14 @@ mod tests {
         // The plan's gate is open as the run begins.
         let read = past_its_gates(registry, home.path(), "lead");
         assert_eq!(read, Err(Wait::Blocked("a gate of its run is open".into())));
-        // A store whose passes a later build reads in a column it lacks:
-        // the run is there, its gates cannot be read.
+        // A store whose gates hold what this build cannot read: the run is
+        // there, its gates cannot be read.
         let store = crate::run::folder(home.path()).join("runs.db");
         let old = rusqlite::Connection::open(&store).unwrap();
-        old.execute_batch("ALTER TABLE passes RENAME COLUMN waived_at TO waived_then")
+        let rounds: i64 = old
+            .query_row("SELECT MAX(rounds) FROM gates", [], |row| row.get(0))
+            .unwrap();
+        old.execute_batch("UPDATE gates SET rounds = 'many'")
             .unwrap();
         let unread = Err(Wait::Blocked("its run cannot be read".into()));
         assert_eq!(past_its_gates(registry, home.path(), "lead"), unread);
@@ -387,7 +390,7 @@ mod tests {
             Ok(Vec::new())
         );
         crate::run::tests::agents_switched(home.path(), true);
-        old.execute_batch("ALTER TABLE passes RENAME COLUMN waived_then TO waived_at")
+        old.execute("UPDATE gates SET rounds = ?1", [rounds])
             .unwrap();
         assert_eq!(past_its_gates(registry, home.path(), "lead"), read);
     }

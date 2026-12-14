@@ -115,6 +115,7 @@ hands them back to it, so a change to either follows three rules. Settings
 and stored state only grow. A version ignores what it does not know in a
 file it reads and does not reject the file. A change to the shape of
 something stored says how the version before it reads the result.
+[The databases](#the-databases) have rules of their own.
 A version that reads past what it does not know, as the account sync
 reads the account's changes past kinds of record it does not know, notes
 what it knew up to where it read, so a later version takes in what was
@@ -129,6 +130,60 @@ tag and is tagged there.
 A manual run of the workflow from a branch whose version carries a suffix
 builds the pre-release bundles as artifacts, which is how a change to this
 is tried out without a tag.
+
+## The databases
+
+The runs of teams and the notes sessions keep are each a database of
+Chord's own, used by every Chord on the machine: the app, its daemon, and
+the tool server of each session. An app that has been updated and a session
+started before it have the same database open, and so do a pre-release and
+the stable app.
+
+A database has a numbered list of migrations, and its tables are what those
+make when run in order on an empty one. Opening it runs those it has not
+had, in one transaction, and records each in a table in the database. Two
+processes that open it at once take turns, and a process that is stopped
+midway leaves it as it was. Before a database with something in it is
+changed, what it held is written beside it under its name with `.backup`
+added, in place of the backup before. A migration that fails changes
+nothing, and the message says so and names the migration.
+
+The tables, columns and indexes are then compared with what the migrations
+make. What is missing is added where that is safe: a table, an index, or a
+column that may be empty or has a default. A database left by an unfinished
+build comes right this way. Any other missing column is named in an error
+when the database is opened. Whatever a database holds beyond what is
+expected is left alone.
+
+To change the tables:
+
+- Add a migration with the next number to the database's list, in a file
+  of its own named for the database, the number and the migration's name.
+  One that has been released is never edited, since a database that had it
+  does not have it again.
+- Only add: a table, an index, or a column that may be empty or has a
+  default. The version before goes on reading and writing the database, and
+  its rows come without the new column, so the code reads a row that has
+  only the default.
+- Look before adding. The database may have been opened by a build from
+  before the migration was finished. A migration changed before its release
+  gets a new name, which makes it run again where the first attempt ran.
+- A change that cannot be made by adding is marked as breaking. It raises
+  the database's `user_version`, and a version that knows only a lower one
+  refuses the database and says a later Chord kept it. Releases up to
+  1.0.0-beta.22 check this for the runs and not for the notes. No other
+  migration raises the number, so it says what a version must know to use
+  the database and not how many migrations have run.
+- When a release changes the tables, keep a copy of the database it makes,
+  with a row in every table, with the ones the tests hold.
+
+The core's tests bring the database of each release that changed its
+tables, the runs since 1.0.0-beta.9 and the notes since 1.0.0-beta.6, to
+the current tables and check that its rows are kept and that every table
+can be written and read. They also hold a digest of each migration and of
+the tables it leaves, so they fail when a migration is edited or the tables
+change without a new one. The failure prints the line to record for a new
+migration.
 
 ## The protocol between the desktop and the daemon
 
