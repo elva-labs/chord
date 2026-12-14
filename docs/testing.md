@@ -99,6 +99,17 @@ something unique to it, never a name fixed in the test. Git run by a test
 reads a home and configuration of its own, never the user's or the
 machine's.
 
+The Rust tests run in a home of their own, made under the temp folder for
+each test binary before its first scratch folder or core, and removed as it
+ends. A core opened without a home being named, and every process a test
+starts, is in that home, so no test opens the stores in the developer's own
+`~/.chord`, which a branch's code would give tables the installed app does
+not know. The ignored tests, run with `--ignored`, and the login to a real
+`sshd` keep the developer's home, since they run the developer's own agents
+and containers. Even those never open Chord's own stores outside the temp folder: a test
+that tries fails. A `chord-remote` a test starts keeps its account in
+files, never in the system keychain.
+
 A child process started by one test holds copies of every file and lock
 open in its process until it replaces itself with the program it runs, so
 for a moment a test can see a lock another test let go of still held. A

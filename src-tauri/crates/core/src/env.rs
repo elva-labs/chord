@@ -39,6 +39,8 @@ static FRESH: RwLock<Option<&'static Environment>> = RwLock::new(None);
 
 /// Resolved at first use and reused until `refresh` reads the shell again.
 pub fn environment() -> &'static Environment {
+    #[cfg(test)]
+    crate::scratch::isolate();
     let fresh = *FRESH
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

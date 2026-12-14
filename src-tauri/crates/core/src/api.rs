@@ -4942,6 +4942,8 @@ fn start_mode(
 /// The user's home: the one Chord names to its daemon where the agent it
 /// runs under has another, else the process's own.
 pub fn home_directory() -> Option<PathBuf> {
+    #[cfg(test)]
+    crate::scratch::isolate();
     std::env::var_os(crate::adapter::USER_HOME_VAR)
         .filter(|home| Path::new(home).is_absolute())
         .or_else(|| std::env::var_os("HOME"))

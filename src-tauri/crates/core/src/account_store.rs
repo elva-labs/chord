@@ -271,7 +271,7 @@ impl AccountStore {
     fn remote_for(home: &Path, purpose: Use) -> Result<Self, Error> {
         let files = keychain::FileKeychain::new(&remote_folder(home))?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
+        if !keychain::files_only() {
             let system = keychain::SystemKeychain::for_service(keychain::remote_service_name());
             let place = choose_remote_place(
                 &files,
