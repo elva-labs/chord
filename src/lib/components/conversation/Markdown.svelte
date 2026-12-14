@@ -92,6 +92,10 @@
       all of them while the text streams. */
   const runs = new Map<HTMLElement, ReturnType<typeof mount>>();
 
+  /** Whether the text has left the page. What is mounted after that is
+      never unmounted, and keeps the conversation it is in. */
+  let gone = false;
+
   /** The code a block's box holds, as written. */
   function codeIn(code: HTMLElement): string {
     return (code.querySelector("pre code")?.textContent ?? "").replace(/\n$/, "");
@@ -106,6 +110,7 @@
     const run = streaming ? undefined : onrun;
     // After the text is drawn again, which can be a turn after this runs.
     void tick().then(() => {
+      if (gone) return;
       for (const stop of node?.querySelectorAll<HTMLElement>("a[href], summary") ?? []) stop.tabIndex = -1;
       for (const [code, copy] of copies)
         if (!code.isConnected || node === null || !node.contains(code)) {
@@ -137,6 +142,7 @@
   });
 
   $effect(() => () => {
+    gone = true;
     for (const copy of copies.values()) void unmount(copy);
     copies.clear();
     for (const mark of runs.values()) void unmount(mark);
