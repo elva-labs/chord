@@ -113,3 +113,40 @@ for (const look of ["modern", "terminal"])
         if (browserName === "webkit") within(runs);
       });
     });
+
+test("stands a button's icon in the middle of the button, in either mode", async ({ page }) => {
+  await open(page, "modern", false);
+  // A button with nothing but one icon in it, and how far that icon is
+  // from the button's middle, by the button's name.
+  const off = () =>
+    page.evaluate(() => {
+      const out: Record<string, number> = {};
+      for (const button of document.querySelectorAll("button")) {
+        if (button.children.length !== 1 || (button.textContent ?? "").trim() !== "") continue;
+        const icon = button.firstElementChild!;
+        if (icon.tagName !== "svg") continue;
+        const a = button.getBoundingClientRect();
+        const b = icon.getBoundingClientRect();
+        if (a.width === 0 || b.width === 0) continue;
+        out[button.dataset.testid ?? button.className] = Math.max(
+          Math.abs(a.left + a.width / 2 - b.left - b.width / 2),
+          Math.abs(a.top + a.height / 2 - b.top - b.height / 2),
+        );
+      }
+      return out;
+    });
+  const centred = (found: Record<string, number>) => {
+    for (const [name, by] of Object.entries(found)) expect(by, `${name} off by ${by}`).toBeLessThanOrEqual(0.5);
+  };
+  const agent = await off();
+  expect(Object.keys(agent)).toEqual(expect.arrayContaining(["project-more", "project-new-session"]));
+  centred(agent);
+
+  await page.locator("section[data-pane='changes']").getByText("lib.rs", { exact: true }).click();
+  await page.keyboard.press("ControlOrMeta+Shift+E");
+  await expect(page.getByTestId("shell")).toHaveAttribute("data-mode", "editing");
+  await expect(page.getByTestId("tree-new-file")).toBeVisible();
+  const editor = await off();
+  expect(Object.keys(editor)).toContain("tree-new-file");
+  centred(editor);
+});

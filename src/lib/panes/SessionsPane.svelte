@@ -3757,6 +3757,7 @@
     height: 30px;
     display: grid;
     place-items: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius);
     background: var(--accent);
@@ -4094,6 +4095,7 @@
     margin-right: calc(var(--row-pad-x) - 6px);
     display: grid;
     place-items: center;
+    padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
     background: none;
