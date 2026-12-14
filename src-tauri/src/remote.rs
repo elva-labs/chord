@@ -966,7 +966,7 @@ impl Remotes {
     }
 
     /// Forgets a host altogether, its connection closed.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn forget(&self, host: &str) {
         let known = {
             let mut hosts = self.hosts.lock().expect("hosts lock");

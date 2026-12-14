@@ -190,6 +190,7 @@ fn prepare(registry: &chord_core::adapter::Registry) {
 
 /// [`unpair`] as a command someone runs does it: quietly, and where
 /// [`chord_core::migrate::on_start`] says so.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn unpair_on_run() {
     if chord_core::migrate::on_start() {
         unpair(false);
