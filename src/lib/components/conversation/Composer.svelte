@@ -3133,15 +3133,18 @@
   .widths {
     position: absolute;
     inset: 0 0 auto;
-    display: flex;
+    display: grid;
+    grid-template-columns: max-content;
+    justify-items: start;
     height: 0;
     overflow: hidden;
     visibility: hidden;
     pointer-events: none;
   }
 
+  /* One on another, so that none lies past the composer's edge. */
   .widths > * {
-    flex: none;
+    grid-area: 1 / 1;
   }
 
   .chip {
