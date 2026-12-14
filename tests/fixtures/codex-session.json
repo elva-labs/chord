@@ -95,6 +95,7 @@
         "default": "default",
         "key": "speed",
         "name": "Speed",
+        "unchosen": "default",
         "value": "default"
       },
       {
@@ -120,10 +121,11 @@
             "value": "none"
           }
         ],
-        "default": "auto",
+        "default": "none",
         "key": "summary",
         "name": "Summary",
-        "value": "auto"
+        "unchosen": "none",
+        "value": "none"
       },
       {
         "choices": [
@@ -151,6 +153,7 @@
         "default": "cached",
         "key": "search",
         "name": "Web search",
+        "unchosen": "cached",
         "value": "cached"
       }
     ],

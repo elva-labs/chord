@@ -5990,6 +5990,8 @@ describe("the agent's own settings a run starts on", () => {
     name: "Speed",
     value: "priority",
     default: "default",
+    unchosen: "default",
+    chosen: "priority",
     choices: [
       { value: "default", name: "Standard", description: null },
       { value: "priority", name: "Fast", description: null },
@@ -6007,6 +6009,32 @@ describe("the agent's own settings a run starts on", () => {
     close(key);
     await started({ resumedFrom: id });
     expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "priority" } });
+  });
+
+  it("keeps a default chosen over an earlier value, and nothing the configuration sets", async () => {
+    const { key, handle } = await started();
+    const id = byKey(key)!.id!;
+    const { chosen: _, ...configured } = SPEED;
+    fake.emit(handle, { type: "agentSettings", settings: [{ ...configured, unchosen: "priority" }] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toHaveLength(1));
+    expect(ranOn(id, "claude-code")?.agentSettings ?? {}).toEqual({});
+    const standard = { ...SPEED, value: "default", chosen: "default" };
+    fake.emit(handle, { type: "agentSettings", settings: [standard] });
+    await vi.waitFor(() => expect(conversationOf(key).agentSettings).toEqual([standard]));
+    fake.end(handle, true);
+    close(key);
+    await started({ resumedFrom: id });
+    expect(starts().at(-1)).toMatchObject({ session: id, agentSettings: { speed: "default" } });
+  });
+
+  it("takes none last chosen for a conversation gone on with that chose none", async () => {
+    adoptLastChosen({ "claude-code": { agentSettings: { speed: "priority" } } });
+    try {
+      await started({ resumedFrom: "never-kept" });
+      expect(starts().at(-1)!.agentSettings).toBeUndefined();
+    } finally {
+      resetLastChosen();
+    }
   });
 
   it("takes those last chosen for the agent on a new session, never on one given a prompt", async () => {

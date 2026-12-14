@@ -1,7 +1,7 @@
 /**
  * The model each conversation last ran on where the window chose it, the
- * effort an integrated run of it ran at, and the agent's own settings it
- * was set to away from their defaults, by the conversation's id, so
+ * effort an integrated run of it ran at, and the agent's own settings
+ * chosen for it, by the conversation's id, so
  * that one taken up again on a row of its own, resumed whole or gone on
  * from its notes, after a restart too, runs on them again unless what
  * takes it up names another. A run on the agent's own default model keeps
@@ -94,8 +94,8 @@ export function keepRun(id: string, agent: HarnessId, model: string | null, effo
   keep(id, { agent, model, effort, agentSettings: was?.agent === agent ? was.agentSettings : {} });
 }
 
-/** The conversation runs on `agent` with its own settings set to
-    `values`, those away from their defaults. */
+/** The conversation runs on `agent` with `values` chosen for the agent's
+    own settings. */
 export function keepRunSettings(id: string, agent: HarnessId, values: AgentValues) {
   const was = read().get(id);
   const same = was?.agent === agent;

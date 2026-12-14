@@ -174,6 +174,13 @@ describe("the agent's own settings kept for new sessions", () => {
     expect(anyChosen("codex")).toBe(false);
   });
 
+  it("keeps Standard over a configuration that says Fast", () => {
+    chooseOwn("codex", "speed", "default", "priority");
+    expect(chosenFor("codex")).toEqual({ agentSettings: { speed: "default" } });
+    chooseOwn("codex", "speed", "priority", "priority");
+    expect(chosenFor("codex")).toEqual({});
+  });
+
   it("takes from the settings only the values that read as short words", () => {
     adoptLastChosen({
       codex: { effort: "high", agentSettings: { speed: "priority", summary: 3, search: "a b" } },

@@ -13,10 +13,14 @@
 //! configuration makes shows as set from the start: Fast is never on
 //! without its chip. Nothing is sent for a setting that was not chosen,
 //! and a chosen speed the model does not offer runs at the standard one.
+//!
+//! Codex keeps a turn's tier and summary with the thread and takes them up
+//! again when it resumes it, so a value chosen is kept and sent even where
+//! it is the default, which is what takes back an earlier one.
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::integrated::{AgentSetting, AgentValues, ModeInfo};
 
@@ -40,7 +44,9 @@ const SUMMARIES: &[(&str, &str, &str)] = &[
     ("detailed", "Detailed", "A fuller summary of its thinking."),
     ("none", "None", "No thinking shown."),
 ];
-const DEFAULT_SUMMARY: &str = "auto";
+/// What the models Codex lists run on where nothing sets a summary. Their
+/// catalog says so, and the protocol does not pass it on.
+const DEFAULT_SUMMARY: &str = "none";
 
 /// Codex's web search modes, in its own words.
 const SEARCHES: &[(&str, &str, &str)] = &[
@@ -80,11 +86,11 @@ pub(crate) struct CodexSettings {
 /// The settings a terminal session starts on, each a `key=value` of
 /// Codex's configuration for `-c`: those Codex has and that read. A tier
 /// is taken as named, since a terminal session's model is not known to
-/// offer it until Codex starts, and the standard one is left to Codex.
+/// offer it until Codex starts.
 pub(crate) fn config(values: &AgentValues) -> Vec<String> {
     let chosen = CodexSettings::new(values).chosen;
     let mut flags = Vec::new();
-    if let Some(speed) = chosen.get(SPEED).filter(|speed| *speed != STANDARD) {
+    if let Some(speed) = chosen.get(SPEED) {
         flags.push(format!("service_tier=\"{speed}\""));
     }
     if let Some(summary) = chosen.get(SUMMARY) {
@@ -150,9 +156,23 @@ impl CodexSettings {
         }
     }
 
-    /// The web search a thread is started with, where one was chosen.
-    pub(crate) fn start_search(&self) -> Option<&str> {
-        self.chosen.get(SEARCH).map(String::as_str)
+    /// What a thread is started, resumed or forked with: the standard
+    /// speed and the summary where they were chosen, so a resumed thread
+    /// does not take up the ones it had before, and the web search. Another
+    /// speed waits for the first turn, once the model is known to offer it.
+    pub(crate) fn start(&self, params: &mut Value, config: &mut Map<String, Value>) {
+        if self
+            .chosen
+            .get(SPEED)
+            .is_some_and(|speed| speed == STANDARD)
+        {
+            params["serviceTier"] = Value::from(STANDARD);
+        }
+        for (key, setting) in [(SUMMARY, "model_reasoning_summary"), (SEARCH, "web_search")] {
+            if let Some(value) = self.chosen.get(key) {
+                config.insert(setting.into(), Value::from(value.as_str()));
+            }
+        }
     }
 
     /// The tiers a model list's page names, kept for each model.
@@ -328,6 +348,8 @@ impl CodexSettings {
             held: (!self.offers(model, &value)).then(|| format!("{model_name} has no {name}")),
             value,
             default: STANDARD.into(),
+            unchosen: self.config_tier.clone().unwrap_or_else(|| STANDARD.into()),
+            chosen: self.chosen.get(SPEED).cloned(),
             choices,
             later: None,
         }
@@ -339,6 +361,11 @@ impl CodexSettings {
             name: "Summary".into(),
             value: self.summary(),
             default: DEFAULT_SUMMARY.into(),
+            unchosen: self
+                .config_summary
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SUMMARY.into()),
+            chosen: self.chosen.get(SUMMARY).cloned(),
             choices: choices(SUMMARIES),
             held: (!reasons).then(|| format!("{model_name} takes no reasoning summary")),
             later: None,
@@ -366,15 +393,25 @@ impl CodexSettings {
                 }
             }
         }
-        let started = self.started_search.as_deref().unwrap_or(DEFAULT_SEARCH);
+        let started = runs(self.started_search.as_deref().unwrap_or(DEFAULT_SEARCH));
+        let until = choices
+            .iter()
+            .find(|choice| choice.value == started)
+            .map_or(started.as_str(), |choice| choice.name.as_str());
+        let later = format!("Applies from the session's next start, {until} until then");
         AgentSetting {
             key: SEARCH.into(),
             name: "Web search".into(),
             value: runs(&raw),
             default: runs(DEFAULT_SEARCH),
+            unchosen: self
+                .config_search
+                .clone()
+                .unwrap_or_else(|| DEFAULT_SEARCH.into()),
+            chosen: self.chosen.get(SEARCH).cloned(),
             choices,
             held: None,
-            later: (raw != started).then(|| "From the session's next start".into()),
+            later: (runs(&raw) != started).then_some(later),
         }
     }
 }

@@ -35,7 +35,37 @@ fn a_start_keeps_only_what_codex_takes() {
         settings.chosen,
         values(&[("speed", "priority"), ("search", "live")])
     );
-    assert_eq!(settings.start_search(), Some("live"));
+    assert_eq!(
+        started_with(&settings),
+        (json!({}), json!({ "web_search": "live" }))
+    );
+}
+
+/// What a thread is started with: the request's own settings, and those of
+/// the thread's configuration.
+fn started_with(settings: &CodexSettings) -> (Value, Value) {
+    let (mut params, mut config) = (json!({}), Map::new());
+    settings.start(&mut params, &mut config);
+    (params, Value::Object(config))
+}
+
+#[test]
+fn a_default_chosen_is_sent_so_a_resumed_thread_leaves_the_earlier_one() {
+    let mut settings = CodexSettings::new(&values(&[("speed", "default"), ("summary", "none")]));
+    settings.read_models(&models());
+    assert_eq!(
+        started_with(&settings),
+        (
+            json!({ "serviceTier": "default" }),
+            json!({ "model_reasoning_summary": "none" })
+        )
+    );
+    let mut params = json!({});
+    settings.put(&mut params, Some("sol"), true);
+    assert_eq!(
+        params,
+        json!({ "serviceTier": "default", "summary": "none" })
+    );
 }
 
 #[test]
@@ -95,10 +125,39 @@ fn fast_from_the_configuration_shows_as_set() {
     let speed = of(&listed, "speed");
     assert_eq!(speed.value, "priority");
     assert_ne!(speed.value, speed.default);
+    // The configuration's is not a choice of the session's, so nothing
+    // keeps Fast on once the configuration no longer has it.
+    assert!(crate::integrated::chosen_values(&listed).is_empty());
+
+    // The standard speed chosen over it is.
+    settings.choose("speed", "default");
+    let listed = settings.listed(Some("sol"), "Sol", true, None);
+    let speed = of(&listed, "speed");
     assert_eq!(
-        crate::integrated::set_values(&listed),
-        values(&[("speed", "priority")])
+        (speed.value.as_str(), speed.unchosen.as_str()),
+        ("default", "priority")
     );
+    assert_eq!(
+        crate::integrated::chosen_values(&listed),
+        values(&[("speed", "default")])
+    );
+}
+
+#[test]
+fn fast_comes_back_with_the_model_that_has_it() {
+    let mut settings = CodexSettings::new(&values(&[("speed", "priority")]));
+    settings.read_models(&models());
+    for (model, tier, held) in [
+        ("sol", "priority", false),
+        ("terra", "default", true),
+        ("sol", "priority", false),
+    ] {
+        let mut params = json!({});
+        settings.put(&mut params, Some(model), true);
+        assert_eq!(params["serviceTier"], tier);
+        let listed = settings.listed(Some(model), model, true, None);
+        assert_eq!(of(&listed, "speed").held.is_some(), held, "{model}");
+    }
 }
 
 #[test]
@@ -120,7 +179,7 @@ fn the_summary_reads_the_configuration() {
     let summary = of(&listed, "summary");
     assert_eq!(
         (summary.value.as_str(), summary.default.as_str()),
-        ("concise", "auto")
+        ("concise", "none")
     );
 }
 
@@ -161,6 +220,22 @@ fn live_search_under_full_access_is_its_default() {
 }
 
 #[test]
+fn a_search_chosen_under_full_access_is_kept_as_chosen() {
+    let mut settings = CodexSettings::new(&values(&[("search", "live")]));
+    settings.started(&json!({}));
+    let listed = settings.listed(None, "Sol", true, Some("full-access"));
+    let search = of(&listed, "search");
+    assert_eq!(search.value, search.default);
+    assert_eq!(search.chosen.as_deref(), Some("live"));
+    // Cached runs as live there too, so nothing waits for the next start.
+    settings.choose("search", "cached");
+    let full = settings.listed(None, "Sol", true, Some("full-access"));
+    assert_eq!(of(&full, "search").later, None);
+    let auto = settings.listed(None, "Sol", true, Some("auto"));
+    assert!(of(&auto, "search").later.is_some());
+}
+
+#[test]
 fn a_search_changed_after_the_start_applies_from_the_next() {
     let mut settings = CodexSettings::new(&values(&[("search", "live")]));
     settings.started(&json!({}));
@@ -171,7 +246,10 @@ fn a_search_changed_after_the_start_applies_from_the_next() {
     settings.choose("search", "disabled");
     let listed = settings.listed(None, "Sol", true, None);
     assert_eq!(of(&listed, "search").value, "disabled");
-    assert!(of(&listed, "search").later.is_some());
+    assert_eq!(
+        of(&listed, "search").later.as_deref(),
+        Some("Applies from the session's next start, Live until then")
+    );
     settings.choose("search", "live");
     assert_eq!(
         of(&settings.listed(None, "Sol", true, None), "search").later,
@@ -194,11 +272,14 @@ fn a_terminal_session_is_given_what_was_chosen_as_configuration() {
             "web_search=\"live\"",
         ]
     );
-    // The standard speed is Codex's own, and what does not read is left out.
-    assert!(super::config(&values(&[
-        ("speed", "default"),
-        ("summary", "verbose"),
-        ("search", "everywhere")
-    ]))
-    .is_empty());
+    // The standard speed stands above a configuration that says Fast, and
+    // what does not read is left out.
+    assert_eq!(
+        super::config(&values(&[
+            ("speed", "default"),
+            ("summary", "verbose"),
+            ("search", "everywhere")
+        ])),
+        ["service_tier=\"default\""]
+    );
 }

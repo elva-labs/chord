@@ -630,8 +630,11 @@ impl From<&crate::adapter::PermissionMode> for ModeInfo {
 
 /// A setting of the agent's own beyond the model, the mode and the effort,
 /// such as Codex's speed. `value` is what the session is set to and
-/// `default` what it runs on when nothing sets it, so a setting shows while
-/// the two differ. `held` says why the value does not apply now, where it
+/// `default` what the agent runs on when nothing sets it, so a setting
+/// shows while the two differ. `chosen` is the value the session was given,
+/// where the start or the user gave one, and `unchosen` what a session
+/// given none runs on, which the user's configuration may move from the
+/// default. `held` says why the value does not apply now, where it
 /// does not, and nothing of it reaches the agent meanwhile. `later` says
 /// when a value set now applies, where that is not the next message.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -641,6 +644,9 @@ pub struct AgentSetting {
     pub name: String,
     pub value: String,
     pub default: String,
+    pub unchosen: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
     pub choices: Vec<ModeInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<String>,
@@ -648,19 +654,20 @@ pub struct AgentSetting {
     pub later: Option<String>,
 }
 
-/// The agent's own settings a session is set to, by key, those away from
-/// their defaults alone.
+/// The agent's own settings a session was given, by key, those the start or
+/// the user chose alone. One chosen at its default is among them: the agent
+/// may keep an earlier value with the conversation.
 pub type AgentValues = BTreeMap<String, String>;
 
 /// No settings of the agent's own, for a start that names none.
 pub static NO_AGENT_SETTINGS: AgentValues = AgentValues::new();
 
-/// The values of `settings` that are away from their defaults.
-pub fn set_values(settings: &[AgentSetting]) -> AgentValues {
+/// The values of `settings` that were chosen for the session, rather than
+/// read from the user's configuration.
+pub fn chosen_values(settings: &[AgentSetting]) -> AgentValues {
     settings
         .iter()
-        .filter(|setting| setting.value != setting.default)
-        .map(|setting| (setting.key.clone(), setting.value.clone()))
+        .filter_map(|setting| Some((setting.key.clone(), setting.chosen.clone()?)))
         .collect()
 }
 
@@ -1655,7 +1662,7 @@ pub struct Settings {
     pub mode: Option<String>,
     pub effort: Option<String>,
     pub reads_only: bool,
-    /// The agent's own settings away from their defaults.
+    /// The agent's own settings chosen for the session.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub agent: AgentValues,
 }
@@ -2119,7 +2126,7 @@ impl Tracker {
             }
             Event::ReadsOnly { on } => self.settings.reads_only = *on,
             Event::AgentSettings { settings } => {
-                self.settings.agent = set_values(settings);
+                self.settings.agent = chosen_values(settings);
                 self.agent_settings.clone_from(settings);
             }
             Event::Commands { commands: now } => {
@@ -5551,19 +5558,21 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_agent_s_own_settings_are_kept_where_away_from_their_defaults() {
-        let setting = |key: &str, value: &str, default: &str| AgentSetting {
+    fn the_agent_s_own_settings_are_kept_where_they_were_chosen() {
+        let setting = |key: &str, value: &str, default: &str, chosen: bool| AgentSetting {
             key: key.into(),
             name: key.into(),
             value: value.into(),
             default: default.into(),
+            unchosen: default.into(),
+            chosen: chosen.then(|| value.into()),
             choices: vec![],
             held: None,
             later: None,
         };
         let (tracker, _) = tracked(vec![
             Event::AgentSettings {
-                settings: vec![setting("speed", "priority", "default")],
+                settings: vec![setting("speed", "priority", "default", true)],
             },
             Event::Configured {
                 model: Some("m".into()),
@@ -5573,8 +5582,9 @@ pub(crate) mod tests {
             },
             Event::AgentSettings {
                 settings: vec![
-                    setting("speed", "priority", "default"),
-                    setting("summary", "auto", "auto"),
+                    // Chosen at the default, and set by the configuration.
+                    setting("speed", "default", "default", true),
+                    setting("summary", "detailed", "none", false),
                 ],
             },
         ]);
@@ -5582,7 +5592,7 @@ pub(crate) mod tests {
         assert_eq!(kept.model.as_deref(), Some("m"));
         assert_eq!(
             kept.agent,
-            AgentValues::from([("speed".to_string(), "priority".to_string())])
+            AgentValues::from([("speed".to_string(), "default".to_string())])
         );
         assert_eq!(tracker.snapshot().agent_settings.len(), 2);
     }

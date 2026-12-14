@@ -2227,10 +2227,7 @@ impl AppServer {
         if let Some(effort) = &self.start_effort {
             config.insert("model_reasoning_effort".into(), json!(effort));
         }
-        // Codex reads web search from the thread's configuration alone.
-        if let Some(search) = self.own.start_search() {
-            config.insert("web_search".into(), json!(search));
-        }
+        self.own.start(&mut params, &mut config);
         // The same settings a terminal session under a workflow is started
         // with, as the tables their names spell.
         if self.start_only {

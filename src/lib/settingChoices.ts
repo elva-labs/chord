@@ -255,7 +255,7 @@ export function ownValueName(setting: AgentSetting): string {
     said as it is kept. */
 export function ownWords(values: AgentValues): string[] {
   const WORDS: Record<string, Record<string, string>> = {
-    speed: { priority: "Fast" },
+    speed: { default: "Standard speed", priority: "Fast" },
     summary: { auto: "Auto summary", concise: "Concise summary", detailed: "Detailed summary", none: "No summary" },
     search: { disabled: "No web search", cached: "Cached search", indexed: "Indexed search", live: "Live search" },
   };
@@ -272,7 +272,7 @@ export function chooseOwn(key: string, setting: AgentSetting, value: string) {
   const session = byKey(key);
   const keep = () => {
     if (session === null || linkOf(key)?.configureError != null || session.profile !== null) return;
-    keepOwnChoice(session.agent, setting.key, value, setting.default);
+    keepOwnChoice(session.agent, setting.key, value, setting.unchosen);
   };
   if (value !== setting.value) void configure(key, { agent: { [setting.key]: value } }).then(keep);
   else keep();

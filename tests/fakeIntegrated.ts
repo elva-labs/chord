@@ -896,12 +896,20 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     const fast = model === "gpt-5-codex";
     const choice = (value: string, name: string, description: string) => ({ value, name, description });
     const search = own.search ?? "cached";
+    const searches = [
+      choice("disabled", "Off", "Codex does not search."),
+      choice("cached", "Cached", full ? "Live while the mode is Full access." : "OpenAI's index, no live fetch."),
+      choice("indexed", "Indexed", "Live pages where the index allows."),
+      choice("live", "Live", "Searches and reads the live web."),
+    ];
     return [
       {
         key: "speed",
         name: "Speed",
         value: speed,
         default: "default",
+        unchosen: "default",
+        chosen: own.speed,
         choices: [
           choice("default", "Standard", "The usual speed and use of your plan."),
           choice("priority", "Fast", "2x speed, increased usage"),
@@ -911,8 +919,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       {
         key: "summary",
         name: "Summary",
-        value: own.summary ?? "auto",
-        default: "auto",
+        value: own.summary ?? "none",
+        default: "none",
+        unchosen: "none",
+        chosen: own.summary,
         choices: [
           choice("auto", "Auto", "As much of its thinking as Codex finds useful."),
           choice("concise", "Concise", "A short summary of its thinking."),
@@ -925,13 +935,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         name: "Web search",
         value: runs(search),
         default: runs("cached"),
-        choices: [
-          choice("disabled", "Off", "Codex does not search."),
-          choice("cached", "Cached", full ? "Live while the mode is Full access." : "OpenAI's index, no live fetch."),
-          choice("indexed", "Indexed", "Live pages where the index allows."),
-          choice("live", "Live", "Searches and reads the live web."),
-        ],
-        ...(search !== started ? { later: "From the session's next start" } : {}),
+        unchosen: "cached",
+        chosen: own.search,
+        choices: searches,
+        ...(runs(search) !== runs(started) ? { later: `Applies from the session's next start, ${searches.find((one) => one.value === runs(started))!.name} until then` } : {}),
       },
     ];
   }
@@ -1419,7 +1426,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
     configure(id, settings) {
       const session = live(id);
       fake.calls.push({ method: "configure", id, settings });
-      const before = session.settings.model;
+      const before = session.settings;
       const next = {
         model: settings.model ?? session.settings.model,
         mode: settings.mode ?? session.settings.mode,
@@ -1438,9 +1445,9 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         if (session.agent !== "codex") throw new Error(`${session.agent} has no setting ${Object.keys(agent)[0]}`);
         session.own = { ...session.own, ...agent };
       }
-      if (session.agent === "codex" && (Object.keys(agent).length > 0 || next.model !== before))
+      if (session.agent === "codex" && (Object.keys(agent).length > 0 || next.model !== before.model || next.mode !== before.mode))
         fake.emit(id, { type: "agentSettings", settings: ownSettings(session) });
-      return { ...session.settings, readsOnly: session.readsOnly, agent: setValues(session) };
+      return { ...session.settings, readsOnly: session.readsOnly, agent: chosenValues(session) };
     },
 
     holds(id) {
@@ -1453,7 +1460,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       return {
         state: (session.state as IntegratedSnapshot["state"] | null) ?? "idle",
         turn: session.turn,
-        settings: { ...session.settings, readsOnly: session.readsOnly, agent: setValues(session) },
+        settings: { ...session.settings, readsOnly: session.readsOnly, agent: chosenValues(session) },
         efforts: [...session.efforts],
         ...(session.agent === "codex" && session.ready !== null ? { agentSettings: ownSettings(session) } : {}),
         ready: session.ready,
@@ -2164,7 +2171,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       model: parent.settings.model ?? undefined,
       mode: parent.settings.mode ?? undefined,
       effort: parent.settings.effort ?? undefined,
-      agentSettings: setValues(parent),
+      agentSettings: chosenValues(parent),
     });
     const id = started.sessionId ?? sessions.get(started.id)!.heldReady!.sessionId;
     transcripts.set(id, JSON.parse(JSON.stringify(written.slice(0, at))) as Written[]);
@@ -2222,15 +2229,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       fake.emit(id, { type: "agentSettings", settings: ownSettings(session) });
   }
 
-  /** The values of a Codex session's own settings away from their
-      defaults, as the core keeps them. */
-  function setValues(session: Session): AgentValues {
-    if (session.agent !== "codex") return {};
-    return Object.fromEntries(
-      ownSettings(session)
-        .filter((setting) => setting.value !== setting.default)
-        .map((setting) => [setting.key, setting.value]),
-    );
+  /** The values chosen for a Codex session's own settings, as the core
+      keeps them. */
+  function chosenValues(session: Session): AgentValues {
+    return session.agent === "codex" ? { ...session.own } : {};
   }
 
   /** Why a session is not at rest, which going back takes, in the core's

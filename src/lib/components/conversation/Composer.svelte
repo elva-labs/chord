@@ -1552,6 +1552,10 @@
   /** The icon that says which setting a chip is. */
   const OWN_ICONS: Record<string, string> = { speed: "bolt", summary: "thought", search: "globe" };
 
+  /** Why, or from when, what a setting is set to does not apply now. */
+  const ownNote = (setting: AgentSetting): string | null =>
+    [setting.held, setting.later].filter((line) => line !== undefined).join(". ") || null;
+
   function pickOwn(setting: AgentSetting, value: string) {
     menu = null;
     chooseOwn(sessionKey, setting, value);
@@ -1722,7 +1726,9 @@
       default. The mode's default is the one that asks before anything
       changes, and reading only is away from it; an agent's, a workflow's
       and going on's are none, none and off. The harness names no default
-      effort, so a model's effort always shows. An agent and a workflow are
+      effort, so a model's effort always shows. One of the agent's own
+      settings that waits for the next start shows at its default too, since
+      the session does not run on it yet. An agent and a workflow are
       not both chosen: either one leaves the other off the plus. */
   let away = $derived<Record<string, boolean>>({
     agent: (working !== null || leading !== null) && workflow === null,
@@ -1730,7 +1736,7 @@
     effort: effort !== null,
     workflow: choosable && workflow !== null,
     resume: resumable && (resumeOn || resumes !== null),
-    ...Object.fromEntries(own.map((setting) => [setting.key, setting.value !== setting.default])),
+    ...Object.fromEntries(own.map((setting) => [setting.key, setting.value !== setting.default || setting.later !== undefined])),
   });
 
   /** Chips kept while the pointer or the keyboard is in the row or a menu
@@ -1777,8 +1783,8 @@
     disabled?: boolean;
     /** It says why it cannot be changed here, and opens nothing. */
     held?: string;
-    /** What it is set to does not apply now: it is drawn greyed. */
-    dim?: boolean;
+    /** Why what it is set to does not apply now: it is drawn greyed. */
+    idle?: string;
     /** Something is under way that it tells of. */
     lit?: boolean;
     data?: Record<string, string | undefined>;
@@ -1879,14 +1885,13 @@
         title: [
           `${setting.name}: ${word}`,
           ...(about === null ? [] : [about.replace(/\.$/, "")]),
-          ...(setting.held === undefined ? [] : [setting.held]),
-          ...(setting.later === undefined ? [] : [setting.later]),
+          ...(ownNote(setting) === null ? [] : [ownNote(setting)]),
         ].join(". "),
         shows: away[setting.key] || (kept[setting.key] ?? false),
         set: away[setting.key],
         offered: true,
         disabled: !ready,
-        dim: setting.held !== undefined || setting.later !== undefined,
+        idle: ownNote(setting) ?? undefined,
         data: { "data-value": setting.value },
       });
     }
@@ -2008,7 +2013,7 @@
       ...tucked.map((chip) => ({
         ...entry(chip, "Set, no room in the row"),
         end: chip.value,
-        about: chip.held ?? null,
+        about: chip.held ?? chip.idle ?? null,
         ...(chip.held !== undefined || chip.disabled ? { off: true } : {}),
       })),
       ...chips
@@ -2093,7 +2098,6 @@
       <button
         class="chip"
         class:lit={chip.lit}
-        class:dim={chip.dim}
         tabindex="0"
         aria-disabled="true"
         aria-label={chip.label}
@@ -2106,7 +2110,7 @@
       <button
         class="chip"
         class:lit={chip.lit}
-        class:dim={chip.dim}
+        class:dim={chip.idle !== undefined}
         tabindex="0"
         onclick={(e) => openMenu(chip.key, e)}
         disabled={chip.disabled}
@@ -2131,7 +2135,7 @@
       label={setting.name}
       heading={setting.name}
       choices={ownChoices(setting)}
-      note={[setting.held, setting.later].filter((line) => line !== undefined).join(". ") || null}
+      note={ownNote(setting)}
       onpick={(value) => pickOwn(setting, value)}
       onclose={closeMenu}
       pointer={byPointer}
@@ -3248,9 +3252,8 @@
 
   /* A setting whose value does not apply now, as Fast on a model without
      it or a web search from the next start: greyed, its tooltip says why. */
-  .chip.dim .text,
-  .chip.dim .ic {
-    opacity: 0.55;
+  .chip.dim:not(:hover) {
+    color: var(--ink-3);
   }
 
   .chip .ic {

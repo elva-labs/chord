@@ -8390,7 +8390,7 @@ fn codex_s_own_settings_start_the_thread_and_go_with_each_turn() {
     assert!(matches!(told[ready + 1], Event::AgentSettings { .. }));
     let listed = own_settings(&told);
     assert_eq!(
-        crate::integrated::set_values(&listed),
+        crate::integrated::chosen_values(&listed),
         chosen,
         "each shows as set"
     );

@@ -640,7 +640,7 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       keepRunMode(session, link);
       break;
     case "agentSettings":
-      if (session.id !== null) keepRunSettings(session.id, session.agent, setValues(body.settings));
+      if (session.id !== null) keepRunSettings(session.id, session.agent, chosenValues(body.settings));
       break;
     case "titled":
       renamed(key, body.title);
@@ -1117,23 +1117,22 @@ function startFailed(key: string, link: Link, error: unknown) {
     the agent's own settings by key. */
 type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
 
-/** The values of the agent's own settings that are away from their
-    defaults. */
-export function setValues(settings: AgentSetting[]): AgentValues {
+/** The values of the agent's own settings chosen for the session, one
+    chosen at its default among them, and none its configuration sets. */
+function chosenValues(settings: AgentSetting[]): AgentValues {
   return Object.fromEntries(
-    settings.filter((setting) => setting.value !== setting.default).map((setting) => [setting.key, setting.value]),
+    settings.flatMap((setting) => (setting.chosen === undefined ? [] : [[setting.key, setting.chosen]])),
   );
 }
 
-/** The agent's own settings a run starts on: those its conversation last
-    ran with where it goes on from one, else for a new session the user
+/** The agent's own settings a run starts on: those chosen for its
+    conversation where it goes on from one, else for a new session the user
     started those last chosen for its agent. A session under a Codex
     profile, whose file says such things, and one another session started
     take none of those kept for the agent. */
 function startAgentSettings(starting: Session): AgentValues {
   const id = starting.id ?? starting.resumedFrom;
-  const ran = id === null ? null : ranOn(id, starting.agent);
-  if (ran !== null) return ran.agentSettings;
+  if (id !== null) return ranOn(id, starting.agent)?.agentSettings ?? {};
   if (carriedFor(starting) === null || starting.profile !== null) return {};
   return chosenFor(starting.agent).agentSettings ?? {};
 }

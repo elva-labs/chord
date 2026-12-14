@@ -28,7 +28,8 @@ export interface Chosen {
   model?: string;
   effort?: string;
   mode?: string;
-  /** The agent's own settings away from their defaults, by key. */
+  /** The agent's own settings, by key, where they are other than what a
+      session given none runs on. */
   agentSettings?: AgentValues;
 }
 
@@ -143,7 +144,8 @@ export function choose(agent: HarnessId, setting: Setting, value: string) {
 }
 
 /** The user set one of the agent's own settings, `key`, to `value` for its
-    sessions; at `fallback`, its default, nothing is kept for it. */
+    sessions; at `fallback`, what a session given none runs on, nothing is
+    kept for it. */
 export function chooseOwn(agent: HarnessId, key: string, value: string, fallback: string) {
   if (!TOKEN.test(key) || !TOKEN.test(value)) return;
   const was = chosenFor(agent);

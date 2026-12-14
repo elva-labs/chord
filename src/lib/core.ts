@@ -789,7 +789,7 @@ export interface IntegratedSettings {
 
 /** What the session runs on and whether it reads only, as the core keeps
     them; `readsOnly` is absent from a core that does not say. `agent`
-    holds the agent's own settings away from their defaults. */
+    holds the agent's own settings chosen for the session. */
 export interface IntegratedRunsOn extends IntegratedSettings {
   readsOnly?: boolean;
   agent?: AgentValues;
@@ -799,8 +799,11 @@ export interface IntegratedRunsOn extends IntegratedSettings {
 export type AgentValues = Record<string, string>;
 
 /** One of the agent's own settings beyond the model, the mode and the
-    effort, such as Codex's speed: what it is set to, what it runs on when
-    nothing sets it, and its choices. `held` says why the value does not
+    effort, such as Codex's speed: what it is set to, what the agent runs
+    on when nothing sets it, and its choices. `chosen` is the value the
+    session was given, where the start or the user gave one, and `unchosen`
+    what a session given none runs on, which the user's configuration may
+    move from the default. `held` says why the value does not
     apply now, and `later` when a value set now applies, where that is not
     the next message. */
 export interface AgentSetting {
@@ -808,6 +811,8 @@ export interface AgentSetting {
   name: string;
   value: string;
   default: string;
+  unchosen: string;
+  chosen?: string;
   choices: { value: string; name: string; description: string | null }[];
   held?: string;
   later?: string;
