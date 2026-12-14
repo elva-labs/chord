@@ -2413,6 +2413,20 @@ describe("an integrated session behind its row", () => {
     expect(linkFor(key).draft).toBe("");
   });
 
+  it("goes on where it was when the refused run ended while the window was away, as it may have been answered", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    refusesTurn(handle);
+    endedAway(key);
+    await resume(key);
+    expect(startsOf()).toHaveLength(2);
+    expect(startsOf()[1].session).toBe(id);
+    expect(linkFor(key).draft).toBe("");
+    expect(sendsOf()).toHaveLength(1);
+  });
+
   it("goes back to the conversation it went on from where the fresh run was never signed in", async () => {
     const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
     const COLD = { context: 400_000, idle: 7_200, goesOn: true, briefing };

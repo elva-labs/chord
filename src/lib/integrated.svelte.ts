@@ -2082,6 +2082,9 @@ export function endedAway(key: string) {
     turn that was cut off stops working, and the thread stops where it
     stood, as nothing here heard how the turn went. */
 function endedThere(session: Session, link: Link) {
+  // What the run said while the window was away is not known here.
+  link.beganIt = false;
+  link.announced = null;
   link.conversation.apply({ type: "state", state: "idle" });
   link.conversation.endedUnheard();
   ended(session, link, null, false);
