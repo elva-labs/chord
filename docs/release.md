@@ -226,9 +226,9 @@ formula's file gone, the new one added and the map naming one for the
 other, and moves the installed formula onto the new name, Cellar, links
 and all. The daemon's binary is then `chord-remote`. What the old daemon
 kept on the machine is moved over by running `chord-remote migrate` there
-once, which the formula's caveats say. The release assets are named `chord-remote-<os>-<arch>`, and an
-install script or formula from before fetches the old name, which only
-releases from before carry.
+once, which the formula's caveats say. The release assets are named
+`chord-remote-<os>-<arch>`, and an install script or formula from before
+fetches the old name, which only releases from before carry.
 
 The beta channel's move is one commit and one push, so that `brew update`
 sees the rename and the removal together:

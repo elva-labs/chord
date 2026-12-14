@@ -289,11 +289,6 @@ daemon was installed: `brew` where Homebrew put it there, `relay` for any
 other build while it hosts over the relay, since `chord-remote update` updates
 it, and `script` otherwise.
 
-A device that asks for a version check, as every device answers for the
-account's sync, is answered that the machine holds no version of any record,
-since `chord-remote` syncs none, and its session is closed. A check is not a
-client of the hub.
-
 ### The idle limit
 
 With nobody connected, an integrated session that is not at work stops once

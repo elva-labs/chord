@@ -80,8 +80,9 @@ jobs:
             gh release create "${GITHUB_REF_NAME}" --draft $prerelease --title "Chord ${GITHUB_REF_NAME}" --notes ""
           fi
 
-  # The daemon for the machines a project can be on, built first so each
-  # app can carry them and put one on a machine that has none.
+  # The daemon for each kind of machine, attached to the release for the
+  # formula and the install script, and built first so the macOS and Linux
+  # apps can carry the one for their own kind.
   daemon:
     name: Daemon (${{ matrix.name }})
     runs-on: ${{ matrix.os }}

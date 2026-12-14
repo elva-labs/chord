@@ -245,8 +245,8 @@ runner leaves.
 
 The driver tier opens its repository as `chord://test/…` with the daemon
 standing in for the machine at the far end of the relay. See
-[remote](remote.md#trying-it-without-a-second-machine). What runs on which machines in CI is in
-[CI and releases](release.md).
+[remote](remote.md#trying-it-without-a-second-machine). What runs on which
+machines in CI is in [CI and releases](release.md).
 
 The daemon that outlives its connection is tested through `serve` with the
 real binary, each test with a daemon of its own in a scratch home, stopped
