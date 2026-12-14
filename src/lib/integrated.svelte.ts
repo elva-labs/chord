@@ -29,10 +29,10 @@ import { reservedName, shown } from "$lib/unseen";
 import { failureOf } from "$lib/turnFailure";
 import { leftOut, leftOutOf, senderOf, sentAt, sentBy, starterOf, typedAs, typedOf, WORKBENCH } from "$lib/senders.svelte";
 import { pluginMarkFor } from "$lib/pluginStarts.svelte";
-import { ranOn } from "$lib/sessionModels";
+import { keepRunSettings, ranOn } from "$lib/sessionModels";
 import { keepMode, modeOf } from "$lib/sessionModes";
 import { modeName as nameOfMode, nextNarrower } from "$lib/modeFit";
-import { heardOffers, modelToStart } from "$lib/lastChosen.svelte";
+import { chosenFor, heardOffers, modelToStart } from "$lib/lastChosen.svelte";
 import { limitEnded, runOver, setHands, settle as settleAutoResume, turnMoved } from "$lib/autoResume.svelte";
 import { modelLabel } from "$lib/models";
 import { capsOf, harnessLabel } from "$lib/harness.svelte";
@@ -150,7 +150,7 @@ import {
 } from "$lib/sessions.svelte";
 import { orchestratorPrompt, startsOnly } from "$lib/workflowInstructions";
 import { workflowNamed } from "$lib/workflows.svelte";
-import type { HarnessId } from "$lib/core";
+import type { AgentSetting, AgentValues, HarnessId } from "$lib/core";
 import { onAgentsSwitched, switches } from "$lib/switches.svelte";
 import { figureChanged, heardRanWith, type RanWith } from "$lib/compactAt.svelte";
 
@@ -639,6 +639,9 @@ function deliver(key: string, link: Link, body: IntegratedEventBody) {
       if (session.id !== null) keepRanOn(session, session.id, body.effort);
       keepRunMode(session, link);
       break;
+    case "agentSettings":
+      if (session.id !== null) keepRunSettings(session.id, session.agent, chosenValues(body.settings));
+      break;
     case "titled":
       renamed(key, body.title);
       break;
@@ -954,6 +957,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
       ? null
       : { model: carried.model, effort: effort ?? null, mode: mode === carried.mode ? carried.mode : null };
   const went = wentOn(key);
+  const agentSettings = startAgentSettings(starting);
   // A fork's start forks the conversation of the session it is a fork of,
   // and one nothing was said in yet forks it again.
   const fork = forks.start(key);
@@ -982,6 +986,7 @@ async function begin(key: string, link: Link, starting: Session, told: Told) {
     ...aboutOf(starting, "integrated"),
     ...run,
     ...(lastChosen === undefined ? {} : { lastChosen }),
+    ...(Object.keys(agentSettings).length === 0 ? {} : { agentSettings }),
     ...(fork === null ? {} : { fork }),
     ...(forked === null ? {} : { forked }),
   });
@@ -1108,8 +1113,29 @@ function startFailed(key: string, link: Link, error: unknown) {
   } else failed(key, message(error));
 }
 
-/** A change of the settings a run is on, and of whether it reads only. */
-type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean };
+/** A change of the settings a run is on, of whether it reads only, and of
+    the agent's own settings by key. */
+type Change = { model?: string; mode?: string; effort?: string; readsOnly?: boolean; agent?: AgentValues };
+
+/** The values of the agent's own settings chosen for the session, one
+    chosen at its default among them, and none its configuration sets. */
+function chosenValues(settings: AgentSetting[]): AgentValues {
+  return Object.fromEntries(
+    settings.flatMap((setting) => (setting.chosen === undefined ? [] : [[setting.key, setting.chosen]])),
+  );
+}
+
+/** The agent's own settings a run starts on: those chosen for its
+    conversation where it goes on from one, else for a new session the user
+    started those last chosen for its agent. A session under a Codex
+    profile, whose file says such things, and one another session started
+    take none of those kept for the agent. */
+function startAgentSettings(starting: Session): AgentValues {
+  const id = starting.id ?? starting.resumedFrom;
+  if (id !== null) return ranOn(id, starting.agent)?.agentSettings ?? {};
+  if (carriedFor(starting) === null || starting.profile !== null) return {};
+  return chosenFor(starting.agent).agentSettings ?? {};
+}
 
 /** What a run is started on, to tell whether the run behind a row is the
     one the row says: the agent, the workflow's instructions and whether
@@ -3579,7 +3605,11 @@ export async function configure(key: string, change: Change, chosen = true) {
     // Made on the new run once it is up, as one asked while the first run
     // starts is.
     if (link.restarting || (link.busy && session?.status === "starting"))
-      link.after = { ...link.after, ...change };
+      link.after = {
+        ...link.after,
+        ...change,
+        ...(change.agent === undefined ? {} : { agent: { ...link.after?.agent, ...change.agent } }),
+      };
     else if (session !== null && unbegun(link, session)) setChosenBeforeStart(link, session, change);
     return;
   }

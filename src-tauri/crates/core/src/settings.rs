@@ -315,6 +315,13 @@ pub struct Chosen {
     /// that reads only the mode begins in Auto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewer: Option<String>,
+    /// The agent's own settings, such as Codex's speed, by key.
+    #[serde(
+        default,
+        rename = "agentSettings",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub agent_settings: BTreeMap<String, String>,
 }
 
 /// How many agents the choices may name, and how long a name or a value
@@ -422,11 +429,25 @@ fn chosen(harnesses: &[Description], agent: &str, entry: &Value) -> Result<Chose
             ));
         }
     }
+    let agent_settings = match entry.get("agentSettings") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(table)) => {
+            let values = table
+                .iter()
+                .map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+                .collect::<Option<BTreeMap<_, _>>>()
+                .ok_or(CHOSEN_SHAPE)?;
+            crate::integrated::agent_values_ok(&values)?;
+            values
+        }
+        Some(_) => return Err(CHOSEN_SHAPE.into()),
+    };
     Ok(Chosen {
         model: field("model")?,
         effort: field("effort")?,
         mode,
         reviewer: field("reviewer")?,
+        agent_settings,
     })
 }
 
@@ -5442,6 +5463,33 @@ mod tests {
         }
         // A harness not described keeps nothing.
         assert!(test_last_chosen(&json!({ "gemini": { "mode": "default" } })).is_err());
+    }
+
+    #[test]
+    fn the_agent_s_own_settings_are_kept_as_short_tokens() {
+        let kept = test_last_chosen(&json!({
+            "codex": { "effort": "high", "agentSettings": { "speed": "priority", "search": "live" } }
+        }))
+        .unwrap();
+        assert_eq!(kept["codex"].agent_settings["speed"], "priority");
+        assert_eq!(
+            serde_json::to_value(&kept["codex"]).unwrap(),
+            json!({ "effort": "high", "agentSettings": { "speed": "priority", "search": "live" } })
+        );
+        for bad in [
+            json!("fast"),
+            json!({ "speed": 1 }),
+            json!({ "speed": "a b" }),
+        ] {
+            let value = json!({ "codex": { "agentSettings": bad } });
+            assert!(test_last_chosen(&value).is_err(), "{value}");
+        }
+        // What none is set for leaves nothing in the file.
+        let none = test_last_chosen(&json!({ "codex": { "effort": "high" } })).unwrap();
+        assert!(serde_json::to_value(&none["codex"])
+            .unwrap()
+            .get("agentSettings")
+            .is_none());
     }
 
     /// The directory an account names for a harness, as the core reads it.

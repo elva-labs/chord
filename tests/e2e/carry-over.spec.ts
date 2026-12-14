@@ -124,3 +124,43 @@ test("the settings say what new sessions start on, and go back to the agent's ow
   });
   expect(stored).toEqual({});
 });
+
+test("the settings list Codex's switches kept for new sessions, and what a terminal starts with", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["codex"],
+    settings: {
+      lastChosen: { codex: { effort: "high", agentSettings: { speed: "priority", summary: "detailed", search: "live" } } },
+    },
+  } as Parameters<typeof installFakeCore>[1]);
+  await page.goto("/");
+  await expect(page.getByTestId("start-agent")).toBeVisible();
+  await page.keyboard.press(`${MOD}+,`);
+  await page.getByTestId("settings-tab-sessions").click();
+  const row = page.locator("[data-testid='chosen'][data-agent='codex']");
+  await expect(row.getByTestId("chosen-line")).toHaveText(
+    "High in conversations · Fast · Detailed summary · Live search",
+  );
+  await expect(row.getByTestId("chosen-terminal")).toHaveText(
+    "In a terminal it starts with Fast, the summary and search. Codex's own /fast changes the speed there.",
+  );
+  await row.getByTestId("chosen-forget").click();
+  await expect(row.getByTestId("chosen-line")).toHaveText("Its own defaults");
+  await expect(row.getByTestId("chosen-terminal")).toHaveCount(0);
+});
+
+test("a terminal Codex is launched on the switches last chosen", async ({ page }) => {
+  await installFakeCore(page, {
+    open: [PROJECT],
+    agents: ["codex"],
+    settings: { lastChosen: { codex: { agentSettings: { speed: "priority" } } } },
+  } as Parameters<typeof installFakeCore>[1]);
+  await page.goto("/");
+  await page.getByTestId("start-agent").click();
+  await startNew(page);
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { __spawns?: Record<string, unknown>[] }).__spawns?.at(-1) ?? null),
+    )
+    .toMatchObject({ agent: "codex", agentSettings: { speed: "priority" } });
+});

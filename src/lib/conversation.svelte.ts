@@ -1,4 +1,5 @@
 import type {
+  AgentSetting,
   By,
   IntegratedCommandState,
   IntegratedEventBody,
@@ -370,6 +371,9 @@ export class Conversation {
   readsOnly = $state(false);
   /** The efforts the model it runs on takes. */
   efforts = $state<string[]>([]);
+  /** The agent's own settings, such as Codex's speed, as the agent last
+      told them; none for an agent that has none. */
+  agentSettings = $state<AgentSetting[]>([]);
   /** The session's state, as its last state event said. */
   state = $state<IntegratedState | null>(null);
   entries = $state<Entry[]>([]);
@@ -800,6 +804,7 @@ export class Conversation {
       this.ready = null;
       this.settings = { model, mode: null, effort: null };
       this.efforts = [];
+      this.agentSettings = [];
     }
     this.state = null;
     this.entries = [];
@@ -906,6 +911,7 @@ export class Conversation {
     if (this.ready === null) {
       this.inheritedModels = copy(from.ready?.models ?? from.inheritedModels);
       this.settings = copy(from.settings);
+      this.agentSettings = copy(from.agentSettings);
     }
     this.entries = [...copy(taken), ...this.entries];
     for (const id of said) {
@@ -1153,6 +1159,9 @@ export class Conversation {
         break;
       case "readsOnly":
         this.readsOnly = event.on;
+        break;
+      case "agentSettings":
+        this.agentSettings = event.settings;
         break;
       case "message":
         this.#message(event, now);
@@ -1479,6 +1488,7 @@ export class Conversation {
     this.settings = { model, mode, effort };
     this.readsOnly = readsOnly ?? false;
     this.efforts = [...snapshot.efforts];
+    this.agentSettings = snapshot.agentSettings ?? [];
     this.state = snapshot.state;
     if (snapshot.turn && this.current === null) this.#adoptTurn();
     else if (!snapshot.turn && this.current !== null) this.#closeTurn(now);

@@ -1,8 +1,8 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import type { HarnessId, Workflow } from "$lib/core";
+import type { AgentSetting, AgentValues, HarnessId, Workflow } from "$lib/core";
 import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
-import { choose as keepChoice } from "$lib/lastChosen.svelte";
+import { choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
 import { modeAbout, standing } from "$lib/modeFit";
 import { modelLabel } from "$lib/models";
 import { byKey, cannotDirect } from "$lib/sessions.svelte";
@@ -229,6 +229,52 @@ export function choose(
       void configure(key, { model: value }).then(keep);
     else keep();
   } else if (value !== conversation.settings[setting]) void configure(key, { [setting]: value }).then(keep);
+  else keep();
+}
+
+/** The choices of one of the agent's own settings, such as Codex's speed:
+    the one it is set to ticked, its default marked. */
+export function ownChoices(setting: AgentSetting): Choice[] {
+  return setting.choices.map((choice) => ({
+    value: choice.value,
+    name: choice.name,
+    about: choice.description,
+    on: choice.value === setting.value,
+    ...(choice.value === setting.default ? { end: "Default" } : {}),
+  }));
+}
+
+/** The name of the choice one of the agent's own settings is set to. */
+export function ownValueName(setting: AgentSetting): string {
+  return setting.choices.find((choice) => choice.value === setting.value)?.name ?? setting.value;
+}
+
+/** Each of the agent's own settings kept for its new sessions, in a few
+    words, for where no session tells their names: Codex's speed, summary
+    and web search, in that order. A value the window has no words for is
+    said as it is kept. */
+export function ownWords(values: AgentValues): string[] {
+  const WORDS: Record<string, Record<string, string>> = {
+    speed: { default: "Standard speed", priority: "Fast" },
+    summary: { auto: "Auto summary", concise: "Concise summary", detailed: "Detailed summary", none: "No summary" },
+    search: { disabled: "No web search", cached: "Cached search", indexed: "Indexed search", live: "Live search" },
+  };
+  const order = Object.keys(WORDS);
+  return Object.entries(values)
+    .sort(([a], [b]) => (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1))
+    .map(([key, value]) => WORDS[key]?.[value] ?? `${key} ${value}`);
+}
+
+/** Sets one of the agent's own settings, such as Codex's speed. Once the
+    agent has taken it, new sessions of the agent start on it, but for a
+    session under a Codex profile, whose file says such settings. */
+export function chooseOwn(key: string, setting: AgentSetting, value: string) {
+  const session = byKey(key);
+  const keep = () => {
+    if (session === null || linkOf(key)?.configureError != null || session.profile !== null) return;
+    keepOwnChoice(session.agent, setting.key, value, setting.unchosen);
+  };
+  if (value !== setting.value) void configure(key, { agent: { [setting.key]: value } }).then(keep);
   else keep();
 }
 

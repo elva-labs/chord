@@ -32,6 +32,7 @@ fn launch_with<'a>(
         reads_only: false,
         home: None,
         start: &crate::adapter::NO_START,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     adjust(&mut launch);
     AppServer::new(&launch)
@@ -306,8 +307,10 @@ fn the_handshake_starts_a_thread_with_the_workbench_s_settings() {
     );
     assert!(start.get("threadId").is_none());
 
-    // Ready waits for all four answers, and says the thread's id.
-    assert_eq!(out.len(), 1, "{out:?}");
+    // Ready waits for all four answers, and says the thread's id, then
+    // Codex's own settings.
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(matches!(out[1], Event::AgentSettings { .. }));
     let Event::Ready {
         session_id,
         model,
@@ -530,8 +533,9 @@ fn signed_out_is_told_after_ready_with_the_claude_driver_s_kind() {
         "no limits to read for an account not signed in"
     );
     assert!(matches!(out[0], Event::Ready { .. }));
+    assert!(matches!(out[1], Event::AgentSettings { .. }));
     assert!(
-        matches!(&out[1], Event::Error { kind: ErrorKind::NotLoggedIn, message } if message.contains("codex login")),
+        matches!(&out[2], Event::Error { kind: ErrorKind::NotLoggedIn, message } if message.contains("codex login")),
         "{out:?}"
     );
 
@@ -542,7 +546,7 @@ fn signed_out_is_told_after_ready_with_the_claude_driver_s_kind() {
         &mut driver,
         json!({"account": null, "requiresOpenaiAuth": false}),
     );
-    assert_eq!(out.len(), 1);
+    assert!(!out.iter().any(|event| matches!(event, Event::Error { .. })));
 }
 
 #[test]
@@ -2594,9 +2598,11 @@ fn model_effort_and_mode_are_settled_here_and_go_with_the_next_turn() {
         other => panic!("{other:?}"),
     };
     let out = configured(driver.control(&Control::SetModel("gpt-b".into())).unwrap());
-    // The effort the new model takes in place of one it does not.
+    // The effort the new model takes in place of one it does not, and
+    // Codex's own settings for the new model.
+    assert!(matches!(out[1], Event::AgentSettings { .. }));
     assert_eq!(
-        out,
+        out[..1],
         [Event::Configured {
             model: Some("gpt-b".into()),
             mode: Some("auto".into()),
@@ -2963,6 +2969,7 @@ fn the_command_runs_the_app_server_under_the_account_s_home() {
         reads_only: false,
         home: None,
         start: &extras,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let prepared = CODEX_APP_SERVER.command(&launch).unwrap();
     assert!(prepared.files.is_empty());
@@ -8315,4 +8322,143 @@ fn a_goal_set_the_core_gave_up_on_is_not_sent_after_its_clear() {
         json!({"id": set[0]["id"], "result": {"goal": codex_goal("active")}}),
     );
     assert!(reading.replies.is_empty());
+}
+
+/// The models with Fast on the first alone.
+fn models_with_tiers() -> Value {
+    let mut listed = models();
+    listed["data"][0]["serviceTiers"] =
+        json!([{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}]);
+    listed["data"][1]["serviceTiers"] = json!([]);
+    listed
+}
+
+fn own_settings(events: &[Event]) -> Vec<crate::integrated::AgentSetting> {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::AgentSettings { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .expect("the settings were told")
+}
+
+fn message_params(driver: &mut AppServer) -> Value {
+    let line: Value = serde_json::from_str(&driver.message(M1, "go", &[]).unwrap()).unwrap();
+    line["params"].clone()
+}
+
+#[test]
+fn codex_s_own_settings_start_the_thread_and_go_with_each_turn() {
+    let chosen: crate::integrated::AgentValues = [
+        ("speed", "priority"),
+        ("summary", "detailed"),
+        ("search", "live"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .collect();
+    let vars = HashMap::new();
+    let mut driver = launch_with(&vars, |launch| launch.agent = &chosen);
+    let opening = written(&driver.opening());
+    let reading = read(
+        &mut driver,
+        json!({"id": opening[0]["id"], "result": {"userAgent": "chord/0.177.4 (Mac OS)"}}),
+    );
+    let writes = written(&reading.writes);
+    let id = |method: &str| writes.iter().find(|l| l["method"] == method).unwrap()["id"].clone();
+    let thread = writes
+        .iter()
+        .find(|l| l["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(thread["params"]["config"]["web_search"], "live");
+    assert!(thread["params"].get("serviceTier").is_none());
+    let mut told = Vec::new();
+    for answer in [
+        json!({"id": id("thread/start"), "result": thread_started()}),
+        json!({"id": id("model/list"), "result": models_with_tiers()}),
+        json!({"id": id("account/read"), "result": {"account": {"type": "chatgpt"}}}),
+        json!({"id": id("config/read"), "result": config()}),
+    ] {
+        told.extend(read(&mut driver, answer).events);
+    }
+    let ready = told
+        .iter()
+        .position(|e| matches!(e, Event::Ready { .. }))
+        .unwrap();
+    assert!(matches!(told[ready + 1], Event::AgentSettings { .. }));
+    let listed = own_settings(&told);
+    assert_eq!(
+        crate::integrated::chosen_values(&listed),
+        chosen,
+        "each shows as set"
+    );
+
+    let params = message_params(&mut driver);
+    assert_eq!(params["serviceTier"], "priority");
+    assert_eq!(params["summary"], "detailed");
+}
+
+#[test]
+fn a_model_without_the_tier_runs_at_the_standard_one_and_says_so() {
+    let mut driver = fresh();
+    handshake(&mut driver, json!({"account": {"type": "chatgpt"}}));
+    driver.own.read_models(&models_with_tiers());
+    let Ok(Sending::Local { events, .. }) = driver.control(&Control::SetAgentSetting {
+        key: "speed".into(),
+        value: "priority".into(),
+    }) else {
+        panic!("set here");
+    };
+    let speed = own_settings(&events)
+        .into_iter()
+        .find(|s| s.key == "speed")
+        .unwrap();
+    assert_eq!((speed.value.as_str(), speed.held), ("priority", None));
+
+    let Ok(Sending::Local { events, .. }) = driver.control(&Control::SetModel("gpt-b".into()))
+    else {
+        panic!("set here");
+    };
+    let speed = own_settings(&events)
+        .into_iter()
+        .find(|s| s.key == "speed")
+        .unwrap();
+    assert_eq!(speed.held.as_deref(), Some("GPT B has no Fast"));
+    assert_eq!(message_params(&mut driver)["serviceTier"], "default");
+}
+
+#[test]
+fn a_setting_codex_does_not_take_is_refused_and_nothing_unchosen_is_sent() {
+    let mut driver = ready();
+    for (key, value) in [("speed", "warp"), ("summary", "loud"), ("colour", "red")] {
+        let control = Control::SetAgentSetting {
+            key: key.into(),
+            value: value.into(),
+        };
+        assert!(driver.control(&control).is_err(), "{key} {value}");
+    }
+    let params = message_params(&mut driver);
+    assert!(params.get("serviceTier").is_none());
+    assert!(params.get("summary").is_none());
+}
+
+#[test]
+fn a_web_search_changed_mid_session_waits_for_the_next_start() {
+    let mut driver = ready();
+    let Ok(Sending::Local { events, .. }) = driver.control(&Control::SetAgentSetting {
+        key: "search".into(),
+        value: "disabled".into(),
+    }) else {
+        panic!("set here");
+    };
+    let search = own_settings(&events)
+        .into_iter()
+        .find(|s| s.key == "search")
+        .unwrap();
+    assert_eq!(search.value, "disabled");
+    assert!(search.later.is_some());
+    let params = message_params(&mut driver);
+    assert!(params.get("config").is_none() && params.get("webSearch").is_none());
 }

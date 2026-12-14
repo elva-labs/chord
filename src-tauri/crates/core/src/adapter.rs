@@ -652,6 +652,10 @@ pub struct CodexStart {
     /// only the variables it is told to, so it is told the server again,
     /// with the session's variables to pass on.
     pub configured: Option<PathBuf>,
+    /// The agent's own settings a terminal session starts on, each a
+    /// `key=value` for `-c`, as [`crate::codex_settings::config`] gives
+    /// them. Empty for none.
+    pub settings: Vec<String>,
 }
 
 static NO_CLAUDE_CODE_START: ClaudeCodeStart = ClaudeCodeStart {
@@ -668,6 +672,7 @@ static NO_CODEX_START: CodexStart = CodexStart {
     profile: Vec::new(),
     trust: None,
     configured: None,
+    settings: Vec::new(),
 };
 
 impl ClaudeCodeStart {
@@ -754,6 +759,9 @@ pub struct TerminalCtx<'a> {
     /// harness that asks its program something before it starts. None where
     /// they are not known.
     pub env: Option<(&'a Path, &'a HashMap<String, String>)>,
+    /// The agent's own settings the session starts on, by key, such as
+    /// Codex's speed, as the user last chose them for new sessions.
+    pub settings: &'a crate::integrated::AgentValues,
 }
 
 /// What a watch of a terminal session is started with, once its process
@@ -1572,6 +1580,7 @@ fn codex_workflow(ctx: &LaunchCtx, windows: bool, script: bool) -> Result<Vec<St
     // The profile's settings come first, so the workbench's own, given
     // after them, win where both name one.
     let mut settings = own.profile.clone();
+    settings.extend(own.settings.iter().cloned());
     // A Codex the interpreter runs asks about the folder itself.
     if let Some(trust) = own.trust.as_ref().filter(|_| !(windows && script)) {
         settings.push(trust.clone());
@@ -2028,13 +2037,19 @@ impl Harness for Codex {
             profile,
             trust: None,
             configured: None,
+            settings: Vec::new(),
         }))
     }
 
-    /// The server its own configuration names, which it is told again.
+    /// The server its own configuration names, which it is told again, and
+    /// the speed, the summary and the web search chosen for new sessions.
+    /// A session under a profile takes those of its profile alone.
     fn terminal_start(&self, start: &mut Start, ctx: TerminalCtx) -> Result<(), String> {
         if let Some(own) = start.get_mut::<CodexStart>() {
             own.configured = ctx.configured.map(Path::to_path_buf);
+            if own.profile.is_empty() {
+                own.settings = crate::codex_settings::config(ctx.settings);
+            }
         }
         Ok(())
     }
@@ -3947,6 +3962,65 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_codex_starts_on_the_settings_chosen_unless_a_profile_says_its_own() {
+        let vars = HashMap::new();
+        let chosen: crate::integrated::AgentValues = [("speed", "priority"), ("search", "live")]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let started = |profile: Vec<String>| {
+            let mut start = Start::new(CodexStart {
+                profile,
+                ..Default::default()
+            });
+            Codex
+                .terminal_start(
+                    &mut start,
+                    TerminalCtx {
+                        instructions: None,
+                        server: None,
+                        configured: None,
+                        write: None,
+                        env: None,
+                        settings: &chosen,
+                    },
+                )
+                .unwrap();
+            let ctx = LaunchCtx {
+                project: Path::new("/tmp"),
+                env: &vars,
+                config_dir: None,
+                session: None,
+                token: None,
+                prompt: None,
+                model: None,
+                mode: None,
+                orchestrator: false,
+                instructions: None,
+                start_only: false,
+                server: None,
+                wakes: false,
+                effort: None,
+                start: &start,
+            };
+            codex_workflow(&ctx, false, false).unwrap()
+        };
+        assert_eq!(
+            started(Vec::new()),
+            [
+                "-c",
+                "service_tier=\"priority\"",
+                "-c",
+                "web_search=\"live\""
+            ]
+        );
+        assert_eq!(
+            started(vec!["model=gpt-6.1-terra".to_string()]),
+            ["-c", "model=gpt-6.1-terra"]
+        );
+    }
+
+    #[test]
     fn codex_is_given_its_profile_s_settings_before_the_workbench_s_own() {
         let vars = HashMap::new();
         let daemon = Path::new("/tmp/chord-remote");
@@ -3958,6 +4032,7 @@ mod tests {
             profile: profile.to_vec(),
             trust: Some("projects={\"/tmp\"={trust_level=\"trusted\"}}".to_string()),
             configured: Some(daemon.to_path_buf()),
+            settings: Vec::new(),
         });
         let ctx = LaunchCtx {
             project: Path::new("/tmp"),

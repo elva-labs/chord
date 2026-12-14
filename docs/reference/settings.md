@@ -340,8 +340,12 @@ the mode the user last chose for it, as
 [sessions in Chord](../integrated.md#what-a-new-session-starts-on) describes, or the
 harness's own defaults where nothing is kept. Codex's Auto review is kept
 as Auto with Codex's reviewer beside it, so a version of Chord that does
-not know Auto review begins in Auto. Each harness's line says what
-it keeps, and Use defaults beside it lets go of all three. Choosing the
+not know Auto review begins in Auto. Codex's line also names the speed,
+the summary and the web search kept for it, and while Codex runs in a
+terminal it says under its name what a terminal session starts with of
+those, and that Codex's own `/fast` changes the speed there. Each
+harness's line says what it keeps, and Use defaults beside it lets go of
+all of it. Choosing the
 harness's own default model on a chip lets go of the model alone. The
 choices are kept by the window as the user makes them, and an agent's
 settings tools refuse them. Whether a Claude Code conversation goes on by

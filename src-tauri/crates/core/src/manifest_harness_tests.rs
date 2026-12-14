@@ -537,6 +537,7 @@ fn a_program_that_is_another_one_is_never_started() {
         reads_only: false,
         home: None,
         start: &start,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let Err(refused) = grok.integrated().unwrap().command(&launch) else {
         panic!("a conversation with another program started");

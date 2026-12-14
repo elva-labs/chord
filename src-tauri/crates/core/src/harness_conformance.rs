@@ -733,6 +733,7 @@ fn conversation(
         reads_only: false,
         home: None,
         start: &own,
+        agent: &crate::integrated::NO_AGENT_SETTINGS,
     };
     let recorder = Arc::new(Recorder::default());
     // A stand-in on a loaded machine can be slow to end once its input
