@@ -930,7 +930,8 @@ same two ways. An image is never fetched: one with a web address shows as a
 link to it, and any other as typed. A mention inside a link is its plain
 `@` word.
 
-A fenced block keeps its lines and scrolls sideways. A message with none of
+A fenced block wraps or keeps its lines and scrolls sideways by the same
+rule as one in a reply, described below. A message with none of
 this reads exactly as typed. Anything unseen in a message, inside code and
 in a link's address too, shows as its marker. A message waiting to be sent,
 one read back after a rewind or a restart, draws the same way; a command

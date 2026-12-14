@@ -205,6 +205,14 @@
     font-size: 0.92em;
   }
 
+  /* A block stands alone in a grid of one column. WebKit lays a grid's
+     item out again once it gains a scroll bar that takes up room, so the
+     block grows by the bar and stays inside the bubble. */
+  .sent :global(.fence) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .sent :global(pre) {
     margin: 0;
     padding: 7px 10px;
@@ -220,6 +228,29 @@
     border-radius: 0;
     background: none;
     white-space: pre;
+  }
+
+  /* A block of prose wraps at the bubble's width; each line hangs its
+     continuation under its own indent and list marker. */
+  .sent :global(pre[data-wrap]) {
+    overflow-x: hidden;
+    tab-size: 8;
+  }
+
+  .sent :global(pre[data-wrap] code) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .sent :global(pre[data-wrap] .line) {
+    display: block;
+    padding-left: var(--hang);
+    text-indent: calc(-1 * var(--hang));
+  }
+
+  /* A box standing in a line takes none of the line's indent. */
+  .sent :global(pre[data-wrap] .secret-pill) {
+    text-indent: 0;
   }
 
   /* The accent alone falls under 4.5 to 1 on the bubble's ground in some
