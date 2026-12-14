@@ -519,7 +519,7 @@ impl Engine {
         mirror.approved = Some(digest.to_string());
         mirror.declined = None;
         locked.drop_pending(kind.kind, id)?;
-        locked.state = state;
+        locked.state = state.into();
         locked.save()?;
         Ok(answered)
     }
@@ -639,7 +639,7 @@ impl Engine {
         mirror.approved = answered.approved.clone();
         mirror.declined = answered.declined.clone();
         locked.keep_pending(kind.kind, id, &answered.waiting)?;
-        locked.state = state;
+        locked.state = state.into();
         locked.save()?;
         Ok(())
     }

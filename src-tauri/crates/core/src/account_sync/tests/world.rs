@@ -414,7 +414,7 @@ impl Machine {
     }
 
     pub fn state(&self) -> State {
-        self.engine.folder().peek().unwrap()
+        State::clone(&self.engine.folder().peek().unwrap())
     }
 
     /// Sets the machine up as the first or as one whose values match.

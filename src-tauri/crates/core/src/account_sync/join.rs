@@ -507,11 +507,11 @@ impl Engine {
 
     /// Whether a part's switch is on.
     pub fn switched_on(&self, part: Part) -> Result<bool, Error> {
-        Ok(switched_on(&self.folder().peek()?, part))
+        Ok(switched_on(&*self.folder().peek()?, part))
     }
 
     fn parts_on(&self) -> Result<Vec<Part>, Error> {
-        Ok(parts_on(&self.folder().peek()?))
+        Ok(parts_on(&*self.folder().peek()?))
     }
 
     fn differ(&self, listing: &Listing) -> Result<Differences, Error> {

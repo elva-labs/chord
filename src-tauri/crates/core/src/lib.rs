@@ -170,6 +170,7 @@ pub mod ssh_leftovers;
 mod stores;
 mod stream_bytes;
 pub mod styles;
+mod tally;
 pub mod team;
 pub mod transcripts;
 pub mod tree_read;

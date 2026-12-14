@@ -307,7 +307,7 @@ impl World {
     }
 
     fn state(&self) -> crate::account_sync::state::State {
-        Folder::new(&self.home, &id(1)).peek().unwrap()
+        Clone::clone(&*Folder::new(&self.home, &id(1)).peek().unwrap())
     }
 
     /// A `look` record as device 3 wrote it, on the account.
@@ -479,6 +479,23 @@ fn signed_out_is_all_the_overview_says_with_no_account() {
             "signedOutEverywhere": null, "pages": "https://chord.elva.land/"
         })
     );
+}
+
+#[test]
+fn an_overview_parses_no_sync_state_that_did_not_change() {
+    let world = World::new(true);
+    world.running();
+    let folder = Folder::new(&world.home, &id(1));
+    let parsed = || crate::tally::reads_under(folder.path());
+    until("the state is kept", || {
+        folder.path().join("sync.json").exists()
+    });
+    // The runner may be writing still, so one look may come to parse it.
+    until("an overview parses nothing", || {
+        let before = parsed();
+        world.here.overview();
+        parsed() == before
+    });
 }
 
 #[test]

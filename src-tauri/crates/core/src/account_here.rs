@@ -1912,7 +1912,14 @@ impl Inner {
         } else {
             None
         };
-        let state = Folder::new(&self.home, &seen.account).peek().ok();
+        // The engine's own folder has the state parsed already.
+        let folder = Folder::new(&self.home, &seen.account);
+        let folder = engine
+            .as_ref()
+            .map(|engine| engine.folder())
+            .filter(|engine| engine.path() == folder.path())
+            .unwrap_or(&folder);
+        let state = folder.peek().ok();
         let switches = state
             .as_ref()
             .map_or_else(Switches::default, |state| Switches {
