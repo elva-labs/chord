@@ -426,6 +426,9 @@ test.describe("the board for any session", () => {
     await page.getByTestId("board-stop-all-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(0);
     await expect(page.getByTestId("board-trees")).toContainText("2 worktrees left behind");
+    // Reading a tree takes a status of all of it, so no other is asked for.
+    const read = await page.evaluate(() => (window as unknown as { __worktreeReads?: string[][] }).__worktreeReads ?? []);
+    expect([...new Set(read.flat())].sort()).toEqual(["bump-the-client", "fix-the-cache"]);
 
     await page.getByTestId("board-clean").click();
     const ask = page.getByTestId("board-clean-ask");
@@ -444,6 +447,33 @@ test.describe("the board for any session", () => {
     // its start left, and goes with it.
     await page.getByTestId("board-revoke").click();
     await expect(page.getByTestId("board-trees")).toBeVisible();
+  });
+
+  test("says what is in a worktree now, after another session was on screen", async ({ page }) => {
+    await begin(page);
+    await startOne(page, { prompt: "Fix the flaky cache test", name: "Fix the cache", worktree: true });
+    await startOne(page, { prompt: "Help", name: "Helper" });
+    await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
+    await toStarter(page);
+    await boardRow(page, "Fix the cache").hover();
+    await boardRow(page, "Fix the cache").getByTestId("board-stop").click();
+    await expect(page.getByTestId("board-trees")).toContainText("1 worktree left behind");
+    await expect(page.getByTestId("board-clean")).toBeEnabled();
+
+    // The helper, in the same checkout, made no worktree. Meanwhile the
+    // one left behind is worked in, which no watcher says.
+    await boardRow(page, "Helper").click();
+    await expect(section(page)).toHaveCount(0);
+    await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: true })]);
+    await toStarter(page);
+    await expect(page.getByTestId("board-clean")).toBeDisabled();
+
+    // And the other way round, once the work is committed.
+    await boardRow(page, "Helper").click();
+    await expect(section(page)).toHaveCount(0);
+    await putTrees(page, [madeTree("fix-the-cache", { merged: true, dirty: false })]);
+    await toStarter(page);
+    await expect(page.getByTestId("board-clean")).toBeEnabled();
   });
 
   test("is walked by the tree's cursor, as its neighbours are", async ({ page }) => {

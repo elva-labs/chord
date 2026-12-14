@@ -4552,8 +4552,10 @@ export interface Core {
       not write that can change what an agent does there. The core makes
       it when asked, and refuses a link or a file in its place. */
   chatsDir(): Promise<ChatsFolder>;
-  /** The worktrees the app made under a project, with what is in them. */
-  worktrees(project: string): Promise<Worktree[]>;
+  /** The worktrees of those names the app made under a project, with what
+      is in them. Each takes a status of the whole tree to read. An older
+      core on another machine answers with every one of them. */
+  worktrees(project: string, names: string[]): Promise<Worktree[]>;
   /** Removes one of those and its branch, and what the hooks put in each
       account's agent state for it. Refused for a tree with uncommitted
       work or a branch with commits the project lacks. */
@@ -5476,7 +5478,7 @@ const tauriCore: Core = {
     invoke<string>("worktree_add", { project, name, accounts }),
   orchestratorDir: () => invoke<string>("orchestrator_dir"),
   chatsDir: () => invoke<ChatsFolder>("chats_dir"),
-  worktrees: (project) => invoke<Worktree[]>("worktrees", { project }),
+  worktrees: (project, names) => invoke<Worktree[]>("worktrees", { project, names }),
   worktreeRemove: (project, name, accounts) =>
     invoke<void>("worktree_remove", { project, name, accounts }),
 

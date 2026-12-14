@@ -860,26 +860,26 @@
       section shows, or the one on screen whose starts made a worktree, so
       the section can show for what they left. */
   let readFor = $derived.by(() => {
-    if (board !== null) return board.key;
-    const session = activeSession();
-    return madeTrees(session) ? session!.key : null;
+    const session = board ?? activeSession();
+    return madeTrees(session) ? session : null;
   });
 
   // What the starts left behind, read while the board or the section is on
   // screen and again whenever one of the sessions comes or goes.
   $effect(() => {
-    if (readFor === null) return;
+    const session = readFor;
+    if (session === null) return;
     liveStarted;
     untrack(() => {
       cleaned = false;
-      void readWorktrees();
+      void readWorktrees(session);
     });
   });
 
-  async function cleanUp(trees: LeftTree[]) {
+  async function cleanUp(session: Session, trees: LeftTree[]) {
     cleaning = true;
     try {
-      await cleanWorktrees(trees);
+      await cleanWorktrees(session, trees);
     } finally {
       cleaning = false;
       cleaned = true;
@@ -960,7 +960,7 @@
     const trees = askedTrees;
     asked = null;
     if (was === null || board === null || was.starter !== board.key) return;
-    if (was.kind === "clean") void cleanUp(trees);
+    if (was.kind === "clean") void cleanUp(board, trees);
     else for (const row of rows) stopRow(row);
     keysBack();
   }

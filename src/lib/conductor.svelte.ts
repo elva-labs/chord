@@ -62,6 +62,7 @@ import {
   unheardReason,
 } from "$lib/harness.svelte";
 import { modelTier, offeredHarnesses } from "$lib/models";
+import { lastSegment } from "$lib/paths";
 import { untrack } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { keepMode } from "$lib/sessionModes";
@@ -3226,7 +3227,7 @@ async function undoStart(key: string, project: string, tree: string | null) {
   close(key);
   if (tree === null) return;
   try {
-    const made = (await core().worktrees(project)).find(
+    const made = (await core().worktrees(project, [lastSegment(tree)])).find(
       (candidate) => candidate.path === tree,
     );
     if (made !== undefined) {
@@ -4001,7 +4002,7 @@ async function bringBack(request: Placed, entry: Gone, line: string): Promise<An
 /** Whether a worktree is still one of the project's. */
 export async function treeStands(project: string, worktree: string): Promise<boolean> {
   try {
-    const trees = await core().worktrees(project);
+    const trees = await core().worktrees(project, [lastSegment(worktree)]);
     return trees.some((tree) => tree.path === worktree);
   } catch {
     // A project that cannot say has no worktrees to resume in.

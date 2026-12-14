@@ -2824,20 +2824,22 @@ async fn worktree_add(
 }
 
 /// The worktrees the workbench has made for the project, with what is in
-/// each of them.
+/// each of them: those of `names`, or all of them without.
 #[tauri::command]
 async fn worktrees(
     core: State<'_, Arc<Core>>,
     remotes: State<'_, Arc<Remotes>>,
     project: String,
+    names: Option<Vec<String>>,
 ) -> Result<Value, String> {
+    let wanted = names.clone();
     routed(
         Arc::clone(&core),
         Arc::clone(&remotes),
         route(&project),
         "worktrees",
-        move |rest| json!({ "project": rest }),
-        move |core, project| core.worktrees(Path::new(project)),
+        move |rest| json!({ "project": rest, "names": names }),
+        move |core, project| core.worktrees(Path::new(project), wanted.as_deref()),
     )
     .await
 }
