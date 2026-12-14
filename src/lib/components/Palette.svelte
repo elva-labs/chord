@@ -560,6 +560,7 @@
     flex: 1;
     min-width: 0;
     font: inherit;
+    height: calc(var(--line-ui) * 1em);
     padding: 0;
     border: 0;
     background: none;

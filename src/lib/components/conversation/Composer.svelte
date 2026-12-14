@@ -2949,7 +2949,6 @@
     background: none;
     font: inherit;
     font-size: var(--conv-size);
-    line-height: normal;
     color: var(--ink);
     overflow-y: auto;
   }

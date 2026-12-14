@@ -473,31 +473,33 @@ test.describe("a long conversation", () => {
     // The question near the top of the view whose bubble the smaller type
     // shrinks the most, measured at both sizes: one of the questions that
     // runs over several lines, which shrinks by a whole line's worth on
-    // each, more than any rounding of the scroll position can hide.
-    const shrinks = async () =>
+    // each, more than any rounding of the scroll position can hide. A
+    // bubble is known by its words: which stand near the top differs from
+    // one measure to the next.
+    const heights = async () =>
       thread.evaluate((node) => {
         const top = node.getBoundingClientRect().top;
-        return [...node.querySelectorAll("[data-testid='user-message'] .bubble")]
-          .filter((one) => one.getBoundingClientRect().bottom > top + 40)
-          .slice(0, 8)
-          .map((one) => one.getBoundingClientRect().height);
+        return [...node.querySelectorAll("[data-testid='user-message'] .bubble")].map((one) => ({
+          words: one.textContent!,
+          height: one.getBoundingClientRect().height,
+          near: one.getBoundingClientRect().bottom > top + 40,
+        }));
       });
     await settled();
-    const large = await shrinks();
+    const large = (await heights()).filter((one) => one.near).slice(0, 8);
     await switchLook(page, "terminal");
     await expect(rows).toHaveCSS("font-size", "12.5px");
     await settled();
-    const small = await shrinks();
+    const small = new Map((await heights()).map((one) => [one.words, one.height]));
     await switchLook(page, "modern");
     await expect(rows).toHaveCSS("font-size", "13.5px");
     await settled();
-    const by = large.map((height, at) => height - (small[at] ?? height));
-    const most = by.indexOf(Math.max(...by));
+    const by = large.map((one) => one.height - (small.get(one.words) ?? one.height));
+    const most = large[by.indexOf(Math.max(...by))].words;
     await thread.evaluate((node, most) => {
-      const top = node.getBoundingClientRect().top;
       [...node.querySelectorAll("[data-testid='user-message'] .bubble")]
-        .filter((one) => one.getBoundingClientRect().bottom > top + 40)
-        [most].setAttribute("data-bubble", "");
+        .find((one) => one.textContent === most)!
+        .setAttribute("data-bubble", "");
     }, most);
     // With the view's top in the bubble's own foot, below what it holds,
     // the bubble is the block at the top and the one the thread keeps.
