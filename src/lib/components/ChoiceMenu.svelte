@@ -111,6 +111,8 @@
   let hovering = $state(false);
   /** Whether what a choice shows beside the menu fits there, once measured. */
   let roomBeside = $state(false);
+  /** Whether a choice can show something beside the menu where it opens. */
+  let opensAside = $derived(aside !== undefined && !end && !below && at === null);
   let menuWidth = $state(0);
   let besideBox = $state<HTMLDivElement | null>(null);
   /** The choice whose aside shows: the marked one while it is marked where
@@ -200,7 +202,7 @@
     // What it can be seen in: the window, less any pane or list that clips it.
     const seen = clipArea(menu);
     room = below ? seen.bottom - holder.bottom - 6 - spare : holder.top - seen.top - 6 - spare;
-    if (aside !== undefined && !end && !below) {
+    if (opensAside) {
       const right = Math.min(seen.right, within?.getBoundingClientRect().right ?? Infinity);
       besideRoom = holder.top - seen.top - 6 - spare;
       roomBeside = holder.left + menu.offsetWidth + 6 + ASIDE_WIDTH <= right && besideRoom >= ASIDE_LEAST;
@@ -313,7 +315,7 @@
             >{/if}</span
         >{/if}</span
     >
-    {#if choice.about}<span class="about" class:under={choice.icon !== undefined} class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
+    {#if choice.about}<span class="about" class:under={choice.icon !== undefined} class:loose={opensAside && asides(choice.value)} class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
   </button>
 {/snippet}
@@ -615,6 +617,13 @@
   }
 
   /* Said by what shows beside the menu, and still read aloud. */
+  /* The line of a choice that can show beside the menu instead wraps in the
+     width the rest of the menu takes, so it never takes the room of what
+     would replace it. */
+  .about.loose {
+    contain: inline-size;
+  }
+
   .about.unseen {
     position: absolute;
     width: 1px;
