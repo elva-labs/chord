@@ -228,6 +228,9 @@ test("a run the core cannot read says so in a box that opens to why, and one rea
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(detail).toHaveText(WHY);
+  await expect(unread).toContainText(
+    "Until it can be read, nothing passes its gates: this session's pushes, pull requests and the sessions it starts are refused, and its goal waits.",
+  );
   expect(await detail.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   const opened = await unread.boundingBox();
   const inside = await detail.boundingBox();
