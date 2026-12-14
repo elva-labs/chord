@@ -84,7 +84,7 @@ test("marks a read session unread from its menu, with its last line, until it is
   const name = (await first.locator(".label").boundingBox())!;
   const note = (await first.getByTestId("session-note").boundingBox())!;
   expect(note.y).toBeGreaterThanOrEqual(name.y + name.height - 1);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
   expect(await said(page)).toEqual(before);
 
   // Unread, the menu offers the way back.
@@ -97,7 +97,7 @@ test("marks a read session unread from its menu, with its last line, until it is
   await first.click();
   await expect(first.locator(".dot")).not.toHaveClass(/unread/);
   await expect(first.getByTestId("session-note")).toHaveCount(0);
-  await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(0);
 });
 
 test("keeps the session on screen unread until the user leaves it and comes back", async ({ page }) => {
@@ -120,14 +120,14 @@ test("keeps the session on screen unread until the user leaves it and comes back
   });
   await second.click();
   await expect(second.locator(".dot")).toHaveClass(/unread/);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
 
   // Away to the other and back.
   await row(page, "session 1").click();
   await expect(second.locator(".dot")).toHaveClass(/unread/);
   await second.click();
   await expect(second.locator(".dot")).not.toHaveClass(/unread/);
-  await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(0);
 });
 
 test("marks an unread session read from its menu", async ({ page }) => {
@@ -145,7 +145,7 @@ test("marks an unread session read from its menu", async ({ page }) => {
   await page.getByTestId("session-menu-read").click();
   await expect(first.locator(".dot")).not.toHaveClass(/unread/);
   await expect(first.getByTestId("session-note")).toHaveCount(0);
-  await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(0);
 });
 
 /** A hook's word on a session, by its id. */
@@ -208,13 +208,13 @@ test("leaves an unread session unread when its project is clicked", async ({ pag
   await expect(agent).toContainText("No session open in other.");
   await hook(page, "session-1", "stop", "First done.");
   await hook(page, "session-2", "stop", "Second done.");
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/2 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(2);
 
   await header(PROJECT).click();
   await expect(agent).toContainText("No session open in demo.");
   await expect(first.locator(".dot")).toHaveClass(/unread/);
   await expect(row(page, "session 2").locator(".dot")).toHaveClass(/unread/);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/2 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(2);
 
   // The keyboard is on the header: Down to a row, Enter opens that one.
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "sessions");
@@ -223,5 +223,5 @@ test("leaves an unread session unread when its project is clicked", async ({ pag
   await expect(page.getByTestId("status-bar")).toHaveAttribute("data-focus", "agent");
   await expect(agent).not.toContainText("No session open");
   await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
 });
