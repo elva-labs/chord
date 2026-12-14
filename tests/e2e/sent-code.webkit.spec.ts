@@ -80,8 +80,13 @@ test("keeps a block inside the bubble when the pane narrows and the block starts
   const sent = await send(page, 1440, "- item\n\n  ```ts\n  " + "const a = 1; ".repeat(4) + "\n  ```");
   const code = sent.locator("pre");
   await expect.poll(() => code.evaluate((pre) => pre.scrollWidth > pre.clientWidth)).toBe(false);
-  await page.setViewportSize({ width: 560, height: 900 });
-  await expect.poll(() => code.evaluate((pre) => pre.scrollWidth > pre.clientWidth)).toBe(true);
+  // Narrower until the block scrolls, wherever the fonts in use put that.
+  const scrolls = () => code.evaluate((pre) => pre.scrollWidth > pre.clientWidth);
+  for (let width = 1400; width >= 400 && !(await scrolls()); width -= 40) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
+  expect(await scrolls()).toBe(true);
   await expect.poll(() => outside(page)).toBeLessThanOrEqual(0.5);
 });
 
