@@ -390,9 +390,9 @@ test.describe("a window loaded while a machine is away, then back", () => {
     await page.keyboard.press("ControlOrMeta+j");
     await expect(page.locator("[data-testid='terminal-row']")).toHaveCount(1);
     await tellRemote(page, dropped(HOST));
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(page.locator("section[data-pane='agent']")).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     const status = page.locator("section[data-pane='terminal'] [data-testid='terminal-status']");
     await expect(status).toContainText("Reconnecting to lab. The shell keeps running there.");
     await expect(status.getByTestId("start-terminal")).toHaveCount(0);
@@ -443,9 +443,9 @@ test.describe("terminals on a machine across a restart", () => {
       (id) => localStorage.setItem("fake.endedPtys", JSON.stringify({ [id]: { code: 1, clean: false } })),
       `${HOST}#pty-1`,
     );
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(page.locator("section[data-pane='agent']")).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     await expect(page.locator("section[data-pane='terminal'] [data-testid='terminal-status']")).toContainText(
       "The shell exited with code 1.",
     );
@@ -459,9 +459,9 @@ test.describe("terminals on a machine across a restart", () => {
     await page.keyboard.press("ControlOrMeta+j");
     const rows = page.locator("[data-testid='terminal-row']");
     await expect(rows).toHaveCount(1);
+    // The panel comes back open, as it was left.
     await page.reload();
-    await expect(pane).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+j");
+    await expect(page.getByTestId("hide-terminal")).toBeVisible();
     await expect(rows).toHaveCount(1);
     await expect.poll(() => reattached(page)).toEqual([`${HOST}#pty-1`]);
     await expect(page.locator("section[data-pane='terminal'] .xterm-rows").first()).toContainText(

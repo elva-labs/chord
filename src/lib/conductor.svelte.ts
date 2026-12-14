@@ -2657,8 +2657,8 @@ function gaveUp(key: string) {
   if (row !== null) row.turnEnd = null;
 }
 
-// A woken starter's mark stays while the turn its wake began runs and
-// after, and goes once a turn begins that the workbench did not start: the
+// What a starter was woken for is kept while the turn its wake began runs
+// and after, and goes once a turn begins that the workbench did not start: the
 // user's, or a line another session sent. Such a turn starts the count of
 // its wakes over.
 onTurn((session) => {
@@ -2670,8 +2670,8 @@ onTurn((session) => {
   delete conductor.wakesInRow[session.key];
 });
 
-/** Lets a woken starter's mark go once the user has looked at it with the
-    turn its wake began over, as looking clears the line a row was left,
+/** Lets what a starter was woken for go once the user has looked at it with
+    the turn its wake began over, as looking clears the line a row was left,
     and with its row. */
 function forgetWoken() {
   for (const key of Object.keys(conductor.woken)) {
@@ -2697,7 +2697,7 @@ export function wakesSpent(session: Session): boolean {
   return spent(session);
 }
 
-/** The starter's mark: the sessions it was woken for, while it is kept. */
+/** The sessions a starter was woken for, while they are kept. */
 export function wokenBy(session: Session): Woken | null {
   return conductor.woken[session.key] ?? null;
 }
