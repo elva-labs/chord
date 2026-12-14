@@ -259,15 +259,11 @@ test.describe("emojis by name", () => {
     await expect(menu(page)).toBeVisible();
   });
 
-  test("has no palette entries off macOS", async ({ page }) => {
+  test("has no palette row off macOS", async ({ page }) => {
     await openIntegrated(page);
     await page.keyboard.type(":tada");
     await expect(menu(page)).toBeVisible();
     await expect(page.getByTestId("emoji-palette")).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await page.getByTestId("more-chip").click();
-    await expect(page.getByTestId("more-menu")).toBeVisible();
-    await expect(page.getByTestId("more-option").filter({ hasText: "Emoji…" })).toHaveCount(0);
   });
 });
 
@@ -297,53 +293,15 @@ test.describe("the system's emoji palette", () => {
     expect(await sent(page)).toEqual([]);
   });
 
-  test("opens from Emoji… under Add in the plus menu, with the keyboard in the box", async ({ page }) => {
-    await openIntegrated(page, { mac: true });
-    await page.keyboard.type("hello");
-    await page.getByTestId("more-chip").click();
-    const entry = page.getByTestId("more-option").filter({ hasText: "Emoji…" });
-    await expect(entry).toBeVisible();
-    await entry.click();
-    await expect(page.getByTestId("more-menu")).toHaveCount(0);
-    await expect(input(page)).toBeFocused();
-    await expect(input(page)).toHaveValue("hello");
-    await expect.poll(() => palettes(page)).toBe(1);
-  });
-
-  test("is asked for only once a frame has passed with the keyboard in the box, when macOS knows of it", async ({
-    page,
-  }) => {
-    await openIntegrated(page, { mac: true });
-    await page.getByTestId("more-chip").click();
-    const entry = page.getByTestId("more-option").filter({ hasText: "Emoji…" });
-    await expect(entry).toBeVisible();
-    await page.evaluate(() => {
-      const w = window as unknown as { __frames?: number; __framesAtAsk?: number };
-      document.querySelector("[data-testid='composer-input']")?.addEventListener("focus", () => {
-        w.__frames = 0;
-        requestAnimationFrame(() => (w.__frames = 1));
-      });
-      let asked = 0;
-      Object.defineProperty(window, "__emojiPalette", {
-        get: () => asked,
-        set: (times: number) => {
-          asked = times;
-          w.__framesAtAsk = w.__frames;
-        },
-      });
-    });
-    await entry.click();
-    await expect.poll(() => palettes(page)).toBe(1);
-    expect(await page.evaluate(() => (window as unknown as { __framesAtAsk?: number }).__framesAtAsk)).toBe(1);
-  });
-
   test("what the palette types lands at the caret", async ({ page }) => {
     await openIntegrated(page, { mac: true });
-    await page.keyboard.type("ab");
+    await page.keyboard.type("a  b");
     await page.keyboard.press("ArrowLeft");
-    await page.getByTestId("more-chip").click();
-    await page.getByTestId("more-option").filter({ hasText: "Emoji…" }).click();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.type(":tad");
+    await rows(page).last().click();
+    await expect.poll(() => palettes(page)).toBe(1);
     await page.keyboard.insertText("😀");
-    await expect(input(page)).toHaveValue("a😀b");
+    await expect(input(page)).toHaveValue("a 😀 b");
   });
 });
