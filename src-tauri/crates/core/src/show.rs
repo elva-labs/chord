@@ -344,6 +344,14 @@ pub fn contained_tool(name: &str) -> bool {
     own_tool(name).is_some_and(|tool| CONTAINED_TOOLS.contains(&tool))
 }
 
+/// Whether a tool, as the harness names it, is a running plugin's on the
+/// workbench's server that the plugin said only reads, which a session
+/// that reads only leaves to the mode as it does [`CONTAINED_TOOLS`]. See
+/// [`own_tool`] for when the name is the workbench's.
+pub fn reading_plugin_tool(home: &std::path::Path, name: &str) -> bool {
+    own_tool(name).is_some_and(|tool| crate::plugins::reading_tool(home, tool))
+}
+
 /// Which of the workbench's [`LEAD_TOOLS`] a tool, as the harness names
 /// it, is, if one. See [`own_tool`] for when the name is the workbench's.
 pub fn lead_tool(name: &str) -> Option<&str> {

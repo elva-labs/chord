@@ -335,6 +335,7 @@ impl Protocol for ClaudeStream {
             .home
             .zip(launch.token)
             .map(|(home, token)| (home.to_path_buf(), token.to_string()));
+        stream.home = launch.home.map(Path::to_path_buf);
         stream.records_at = crate::api::home_directory().map(|home| {
             let dir = launch
                 .config_dir
@@ -673,6 +674,8 @@ struct Stream {
     /// The core's home and the session's token, by which the team's run it
     /// leads or is in is read.
     run: Option<(PathBuf, String)>,
+    /// The core's home, where the running plugins' tools are published.
+    home: Option<PathBuf>,
     /// The usage limit the agent said refused the running turn's last
     /// request: the window used up and when it starts over.
     refused: Option<(Option<LimitKind>, Option<u64>)>,
@@ -1378,6 +1381,7 @@ impl Stream {
             wrap_up_told: false,
             attached: false,
             run: None,
+            home: None,
             refused: None,
             stop_said: StopSaid::default(),
             goal_commands: HashMap::new(),
@@ -2717,11 +2721,11 @@ impl Stream {
     /// that, whether the session reads only or not. While the session reads
     /// only, a tool that edits files is refused; one that only reads, a
     /// command, and the workbench's own tools that change no file and reach
-    /// nothing outside it, where its server is attached, are left to the
-    /// mode, as is a start in a session that leads a team's run, and a send
-    /// or a stop there to a member of that run; and any other is put to the
-    /// user whatever the mode or the allow rules say. Off, every tool is
-    /// left to the mode.
+    /// nothing outside it and the plugins' tools said to only read, where
+    /// its server is attached, are left to the mode, as is a start in a
+    /// session that leads a team's run, and a send or a stop there to a
+    /// member of that run; and any other is put to the user whatever the
+    /// mode or the allow rules say. Off, every tool is left to the mode.
     fn hooked(&self, id: &str, input: &Value) -> Value {
         let tool = input["tool_name"].as_str().unwrap_or_default();
         let handing_over = (tool == "Bash")
@@ -2746,6 +2750,7 @@ impl Stream {
             || crate::agents::READING_TOOLS.contains(&tool)
             || LEFT_TO_MODE.contains(&tool)
             || (self.attached && crate::show::contained_tool(tool))
+            || (self.attached && self.plugin_reads(tool))
             || (self.attached && self.delegates(tool, input))
         {
             json!({})
@@ -2764,6 +2769,13 @@ impl Stream {
     /// team's run that holds: a start, or a send or a stop to a member of
     /// that run, named as the tool server takes it. Read from the run's
     /// store at each call.
+    /// Whether `tool` is a running plugin's that the plugin said only reads.
+    fn plugin_reads(&self, tool: &str) -> bool {
+        self.home
+            .as_deref()
+            .is_some_and(|home| crate::show::reading_plugin_tool(home, tool))
+    }
+
     fn delegates(&self, tool: &str, input: &Value) -> bool {
         let Some((home, token)) = self.run.as_ref() else {
             return false;
@@ -5688,6 +5700,39 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    /// A plugin's tool the plugin said only reads is left to the mode, as the
+    /// workbench's contained tools are; one that said nothing is asked, as is
+    /// either where the workbench's server is not attached.
+    #[test]
+    fn reading_only_leaves_a_plugin_s_tool_that_only_reads_to_the_mode() {
+        let home = crate::scratch::Scratch::new("stream-plugin-reads");
+        let path = crate::plugins::tools_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tool = |name: &str, read_only: bool| {
+            json!({
+                "name": format!("github_{name}"),
+                "description": "",
+                "inputSchema": { "type": "object", "properties": {} },
+                "source": "chord-plugins-1",
+                "plugin": "github",
+                "tool": name,
+                "readOnly": read_only,
+            })
+        };
+        let tools = json!([tool("watch", true), tool("merge", false)]);
+        std::fs::write(&path, tools.to_string()).unwrap();
+        let mut stream = stream();
+        stream.home = Some(home.to_path_buf());
+        stream.control(&Control::SetReadsOnly(true)).unwrap();
+        assert_eq!(decided(&mut stream, "mcp__chord__github_watch"), "ask");
+        stream.attached = true;
+        assert_eq!(decided(&mut stream, "mcp__chord__github_watch"), "");
+        assert_eq!(decided(&mut stream, "mcp__chord__github_merge"), "ask");
+        assert_eq!(decided(&mut stream, "mcp__other__github_watch"), "ask");
+        stream.home = None;
+        assert_eq!(decided(&mut stream, "mcp__chord__github_watch"), "ask");
     }
 
     #[test]

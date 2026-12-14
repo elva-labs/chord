@@ -142,7 +142,7 @@ of a line it sent or told a session; a request to stop.
 
 From the plugin to the app: a greeting with its name and version and the
 full shape of what the manifest declared, the tools with their
-descriptions and input schemas, the sections with their actions, the view
+descriptions, input schemas and whether each only reads, the sections with their actions, the view
 with its width; a section's rows for a project, with its title, its line
 of detail and whether it starts folded, sent whenever they change, for the
 project or for one session in it; its commands for the palette in a
@@ -839,6 +839,23 @@ request log as the app's own do; the core hands it to the plugin's process and
 writes the plugin's answer where the tool server waits for it, so the agent
 sees one server and one round trip. A plugin that does not answer within a
 minute is reported to the agent as such, and the call is over.
+
+A tool that changes nothing says so in the greeting with `"readOnly": true`
+beside its name, description and input schema:
+
+```json
+{ "name": "watch", "description": "Watches a pull request.", "readOnly": true }
+```
+
+A plugin runs with the user's privileges already, so the app takes it at
+its word. The tool is listed to the agent as read-only, the way the app's own
+viewer tools are, which lets Claude Code run it in plan mode. A session that
+reads only leaves it to the mode, as it does the app's own tools that stay
+inside the app, and a Codex conversation runs it without asking. A tool that
+says nothing, or anything but `true`, is one that may change things and is
+asked about as the user's approval policy says. Once the plugin has greeted,
+its row in the settings says how many of its tools only read: "2 tools of
+which 1 only reads".
 
 ## Sections and actions
 

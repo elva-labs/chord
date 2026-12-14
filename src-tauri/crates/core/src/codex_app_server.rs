@@ -1288,6 +1288,8 @@ struct AppServer {
     /// The core's home and the session's token, where a team's run it
     /// leads or is in may hold handing the work over.
     run: Option<(PathBuf, String)>,
+    /// The core's home, where the running plugins' tools are published.
+    home: Option<PathBuf>,
     /// The workbench's [`crate::show::LEAD_TOOLS`] the user's own
     /// configuration gives no approval, for this session's folder, once
     /// `config/read` has said. Only these does a lead's call answer
@@ -2032,6 +2034,7 @@ impl AppServer {
                 .home
                 .zip(launch.token)
                 .map(|(home, token)| (home.to_path_buf(), token.to_string())),
+            home: launch.home.map(Path::to_path_buf),
             unapproved: None,
             next: 0,
             sent: HashMap::new(),
@@ -2249,8 +2252,8 @@ impl AppServer {
             // approval of its own. Its other tools, and the servers the
             // user configured, ask as the approval policy says, and the
             // question docks in the conversation as a permission, but for
-            // the calls a team's lead delegates with, which are answered
-            // here.
+            // the calls a team's lead delegates with and a plugin's tools
+            // said to only read, which are answered here.
             let tools: Map<String, Value> = crate::mcp::RUN_UNASKED
                 .iter()
                 .map(|tool| {
@@ -4312,8 +4315,15 @@ impl AppServer {
                 // the thread and is not offered.
                 let attached =
                     self.tool_server.is_some() && server == crate::adapter::CODEX_SERVER_KEY;
+                // A plugin's tool the plugin said only reads runs as the
+                // server's own tools that read do, without asking.
+                let reading = attached
+                    && self
+                        .home
+                        .as_deref()
+                        .is_some_and(|home| crate::plugins::reading_tool(home, &tool));
                 // A subagent's delegating is the user's to allow.
-                if attached && child.is_none() && self.delegates(&tool, &input) {
+                if reading || (attached && child.is_none() && self.delegates(&tool, &input)) {
                     out.writes.push(
                         json!({ "id": id, "result": { "action": "accept", "content": null } })
                             .to_string(),

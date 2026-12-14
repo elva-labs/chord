@@ -175,12 +175,37 @@ pub struct PublishedTool {
     pub source: String,
     pub plugin: String,
     pub tool: String,
+    /// Whether the plugin said the tool only reads, with `"readOnly": true`
+    /// in its greeting. Plugins run with the user's privileges, so the word
+    /// is taken as given: the tool is listed with MCP's `readOnlyHint` and a
+    /// session that reads only leaves it to the mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// The file the running plugins' tools are listed in, which the tool
 /// server reads as the agent asks.
 pub fn tools_path(home: &Path) -> PathBuf {
     crate::home::dir(home).join("plugin-tools.json")
+}
+
+/// The tools of the plugins running here, as the core published them. No
+/// file, or one that cannot be read, means no plugin is running.
+pub fn published(home: &Path) -> Vec<PublishedTool> {
+    std::fs::read_to_string(tools_path(home))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Whether `name`, as the tool server lists it, is a running plugin's tool
+/// that the plugin said only reads. A name one of the server's own tools
+/// has is the server's, whatever a plugin published under it.
+pub fn reading_tool(home: &Path, name: &str) -> bool {
+    !crate::mcp::own_name(name)
+        && published(home)
+            .iter()
+            .any(|tool| tool.name == name && tool.read_only)
 }
 
 /// A schema for a tool that declared none: arguments of any shape.
@@ -3443,6 +3468,7 @@ impl Inner {
                     source: source.clone(),
                     plugin: plugin.clone(),
                     tool: tool.to_string(),
+                    read_only: declared.get("readOnly") == Some(&serde_json::Value::Bool(true)),
                 });
             }
         }
@@ -5988,6 +6014,65 @@ run = ["sh", "main.sh"]
         };
         plugins.call(request);
         assert!(!crate::show::answer_path(&home, "call-1").exists());
+    }
+
+    /// A tool the greeting says only reads is published as one, and the
+    /// word goes no further: any other value, or none, is a tool that may
+    /// change things, and the plugin runs either way.
+    #[cfg(unix)]
+    #[test]
+    fn publishes_whether_a_plugin_s_tool_only_reads() {
+        let home = Scratch::absent("plugins-reads-home");
+        let dir = source_with(
+            r#"
+[[plugin]]
+name = "echo"
+path = "github"
+description = "Says hello."
+version = "1.0.0"
+run = ["sh", "main.sh"]
+tools = ["look", "poke", "peek"]
+"#,
+            "reads",
+        );
+        std::fs::write(
+            dir.join("github/main.sh"),
+            r#"#!/bin/sh
+echo '{"type":"hello","name":"echo","version":"1.0.0","tools":[{"name":"look","readOnly":true},{"name":"poke"},{"name":"peek","readOnly":"yes","later":{"x":1}}]}'
+while IFS= read -r line; do
+  case "$line" in *'"type":"stop"'*) exit 0;; esac
+done
+"#,
+        )
+        .unwrap();
+        let plugins = plugins_at(&home, Arc::new(Recorder::default()));
+        let added = plugins.add(dir.to_string_lossy().as_ref(), None).unwrap();
+        plugins.enable(&added.id, "echo", true).unwrap();
+        let mut listed = Vec::new();
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            listed = published(&home);
+            if listed.len() == 3 {
+                break;
+            }
+        }
+        let reads: Vec<(&str, bool)> = listed
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.read_only))
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                ("echo_look", true),
+                ("echo_peek", false),
+                ("echo_poke", false)
+            ]
+        );
+        let text = std::fs::read_to_string(tools_path(&home)).unwrap();
+        assert_eq!(text.matches("readOnly").count(), 1, "{text}");
+        assert!(reading_tool(&home, "echo_look"));
+        assert!(!reading_tool(&home, "echo_poke"));
+        plugins.enable(&added.id, "echo", false).unwrap();
     }
 
     #[cfg(unix)]

@@ -4547,6 +4547,64 @@ fn reading_only_leaves_the_workbench_s_contained_tools_unlabelled() {
     }
 }
 
+/// A plugin's tool the plugin said only reads runs without asking on the
+/// workbench's server, reading only or not; one that said nothing, and a
+/// tool of the same name on another server, are asked.
+#[test]
+fn a_plugin_s_tool_that_only_reads_runs_unasked() {
+    let home = crate::scratch::Scratch::new("codex-plugin-reads");
+    let path = crate::plugins::tools_path(&home);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let tool = |name: &str, read_only: bool| {
+        json!({
+            "name": format!("github_{name}"),
+            "description": "",
+            "inputSchema": { "type": "object", "properties": {} },
+            "source": "chord-plugins-1",
+            "plugin": "github",
+            "tool": name,
+            "readOnly": read_only,
+        })
+    };
+    std::fs::write(
+        &path,
+        json!([tool("watch", true), tool("merge", false)]).to_string(),
+    )
+    .unwrap();
+    let server: &'static Path = Box::leak(PathBuf::from("/opt/workbench/chord-remote").into());
+    let at: &'static Path = Box::leak(home.to_path_buf().into());
+    let vars = HashMap::new();
+    let mut driver = launch_with(&vars, |launch| {
+        launch.tool_server = Some(server);
+        launch.home = Some(at);
+    });
+    handshake(
+        &mut driver,
+        json!({"account": null, "requiresOpenaiAuth": false}),
+    );
+    for (n, reads_only) in [(40, false), (50, true)] {
+        driver.control(&Control::SetReadsOnly(reads_only)).unwrap();
+        let reading = read(
+            &mut driver,
+            server_request(
+                n,
+                "mcpServer/elicitation/request",
+                json!({"threadId": THREAD, "serverName": "chord", "message": "Run it?",
+                       "_meta": {"codex_approval_kind": "mcp_tool_call",
+                                 "tool_name": "github_watch", "tool_params": {}}}),
+            ),
+        );
+        assert!(reading.events.is_empty(), "{:?}", reading.events);
+        let answer: Value = serde_json::from_str(&reading.writes[0]).unwrap();
+        assert_eq!(
+            answer,
+            json!({"id": n, "result": {"action": "accept", "content": null}})
+        );
+        assert!(elicited(&mut driver, n + 1, "chord", "github_merge") == reads_only);
+        assert!(elicited(&mut driver, n + 2, "other", "github_watch") == reads_only);
+    }
+}
+
 #[test]
 fn reading_only_labels_a_server_named_chord_that_the_workbench_did_not_attach() {
     let mut driver = launch_with(&HashMap::new(), |_| {});

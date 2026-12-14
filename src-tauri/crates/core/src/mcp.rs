@@ -392,6 +392,25 @@ pub const ASK_AS_POLICY_SAYS: &[&str] = &[
     "github_pr",
 ];
 
+/// The names on [`ASK_AS_POLICY_SAYS`] that are the workbench's own
+/// plugins' tools rather than the server's.
+const PLUGINS_NAMED: &[&str] = &[
+    "todos_list",
+    "todos_add",
+    "todos_finish",
+    "git_status",
+    "git_log",
+    "git_commit",
+    "github_pr",
+];
+
+/// Whether `name` is one of the server's own tools, which a call by that
+/// name reaches whatever a plugin published under it.
+pub fn own_name(name: &str) -> bool {
+    RUN_UNASKED.contains(&name)
+        || (ASK_AS_POLICY_SAYS.contains(&name) && !PLUGINS_NAMED.contains(&name))
+}
+
 /// How long a plugin or the app has to answer a call before the agent is
 /// told it did not. A call that is over is over: the answer is dropped if
 /// it lands.
@@ -484,13 +503,9 @@ fn cancel_where(which: impl Fn(&str) -> bool) {
 /// How often the answer is looked for while the call waits.
 const POLL: Duration = Duration::from_millis(50);
 
-/// The tools of the plugins running here, as the core published them. No
-/// file means no plugin is running.
+/// The tools of the plugins running here, as the core published them.
 fn plugin_tools(home: &Path) -> Vec<PublishedTool> {
-    std::fs::read_to_string(plugins::tools_path(home))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    plugins::published(home)
 }
 
 /// Every tool the agent may call: the app's own first, the conductor's
@@ -514,11 +529,15 @@ fn all_tools(
     }
     switched(&mut listed, settings.notes_on, settings.agents_on);
     for tool in plugin_tools(home) {
-        listed.push(json!({
+        let mut entry = json!({
             "name": tool.name,
             "description": tool.description,
             "inputSchema": tool.input_schema,
-        }));
+        });
+        if tool.read_only && !own_name(&tool.name) {
+            entry["annotations"] = json!({ "readOnlyHint": true });
+        }
+        listed.push(entry);
     }
     listed
 }
@@ -3589,6 +3608,15 @@ mod tests {
                 "todos_list"
             ]
         );
+        let mut named = PLUGINS_NAMED.to_vec();
+        named.sort_unstable();
+        assert_eq!(plugins, named);
+        for name in &own {
+            assert!(own_name(name), "{name}");
+        }
+        for name in PLUGINS_NAMED {
+            assert!(!own_name(name), "{name}");
+        }
         // No plugin's tool runs unasked: what does is the server's own.
         for tool in RUN_UNASKED {
             assert!(own.iter().any(|name| name == tool), "{tool}");
@@ -4454,6 +4482,54 @@ mod tests {
             listed[32]["inputSchema"]["properties"]["state"]["type"],
             "string"
         );
+        assert!(listed[32].get("annotations").is_none());
+    }
+
+    /// A plugin's tool the plugin said only reads is listed read-only, as
+    /// the viewer's tools are; one that said nothing, or that has the name
+    /// of one of the server's own tools, is not.
+    #[test]
+    fn a_plugin_tool_that_only_reads_is_listed_read_only() {
+        let home = home("plugin-reads");
+        let path = plugins::tools_path(&home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let published = |name: &str, tool: &str, read_only: Option<bool>| {
+            let mut entry = json!({
+                "name": name,
+                "description": "",
+                "inputSchema": { "type": "object", "properties": {} },
+                "source": "chord-plugins-1",
+                "plugin": "github",
+                "tool": tool,
+            });
+            if let Some(read_only) = read_only {
+                entry["readOnly"] = json!(read_only);
+            }
+            entry
+        };
+        let tools = json!([
+            published("github_watch", "watch", Some(true)),
+            published("github_merge", "merge", Some(false)),
+            published("github_pr", "pr", None),
+            published("secret_run", "run", Some(true)),
+        ]);
+        std::fs::write(&path, serde_json::to_string(&tools).unwrap()).unwrap();
+        let listed = test_all_tools(&home, None);
+        let hint = |name: &str| {
+            listed
+                .iter()
+                .filter(|tool| tool["name"] == name)
+                .map(|tool| tool["annotations"]["readOnlyHint"] == true)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hint("github_watch"), [true]);
+        assert_eq!(hint("github_merge"), [false]);
+        assert_eq!(hint("github_pr"), [false]);
+        assert!(hint("secret_run").iter().all(|marked| !marked));
+        assert!(plugins::reading_tool(&home, "github_watch"));
+        for name in ["github_merge", "github_pr", "secret_run", "github_none"] {
+            assert!(!plugins::reading_tool(&home, name), "{name}");
+        }
     }
 
     #[test]

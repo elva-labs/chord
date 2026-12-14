@@ -488,8 +488,9 @@ the mode allows. A command it runs is left to the mode, as are the tools
 that watch, read or stop a command running in the background, its tools
 that only read, a subagent, whose own calls are held to the same, and Chord's own tools that change no file of the project and reach nothing
 outside Chord, such as notes, note, sessions, read, wait and
-selection, and the tools of a [team's run](teams.md#the-runs-tools), plan,
-gate_add, keep, hand_over, verdict and gates. A session that leads a team's run while agents
+selection, the tools of a [team's run](teams.md#the-runs-tools), plan,
+gate_add, keep, hand_over, verdict and gates, and a plugin's tools that
+[say they only read](plugins.md#tools). A session that leads a team's run while agents
 are switched on also has start left to the mode, since the run starts only
 its team's agents, and send and stop where the session they name is a
 member of its run. Any other tool is put to the user whatever the mode or
@@ -506,7 +507,8 @@ mode's to answer, as with reading only off, and approving it lets the
 command run outside the sandbox, where it can change files. An ask to
 widen the sandbox, and a server's tool other than Chord's own that
 change no file and reach nothing outside it, reach the user saying the
-session reads only. A Codex lead of a team's run is not asked before the
+session reads only. A plugin's tool that says it only reads runs in a Codex
+conversation without asking, whether the session reads only or not. A Codex lead of a team's run is not asked before the
 start, send and stop its run leaves to it, on the conditions [what a run
 holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and the
 window hears which.
