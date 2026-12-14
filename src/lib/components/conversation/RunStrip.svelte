@@ -67,8 +67,9 @@
    * start where this window read it in that run, and only that its run is
    * not running otherwise. A run the core cannot read, of a lead spoken to
    * whose row says it leads a team or of a session this window read in a
-   * run, is said to be unreadable, with why, where nothing of it was read
-   * before.
+   * run, is said to be unreadable where nothing of it was read before. That
+   * line opens to what it means for the work and the core's own words for
+   * why, with a way to copy them.
    */
   interface Props {
     sessionKey: string;
@@ -125,7 +126,7 @@
   /** Whether ending the run is being asked, and why the core refused it. */
   let ending = $state(false);
   let endRefused = $state<string | null>(null);
-  /** The summary was just copied. */
+  /** A record's summary, or why the run cannot be read, was just copied. */
   let copied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -153,14 +154,16 @@
         ? `The run of ${endedTeam} has ended, so nothing is held. It holds again from this session's next start.`
         : `The run of ${endedTeam} is not running, so nothing is held.`,
   );
-  /** Why the run of a session in a team cannot be read, where nothing of
-      it was read before. */
+  /** Why the run of a session in a team cannot be read, as the core said
+      it, where nothing of it was read before. */
   let unreadWhy = $derived.by(() => {
     const why = unread.of[sessionKey];
     if (run !== null || why === undefined) return null;
     const leads = !conversation.untouched && byKey(sessionKey)?.team != null;
-    return leads || hadRun.has(sessionKey) ? `The team's run cannot be read: ${why}` : null;
+    return leads || hadRun.has(sessionKey) ? why : null;
   });
+  /** Whether why the run cannot be read is shown. */
+  let whyOpen = $state(false);
   let shown = $derived(run?.gates.find((gate) => gate.gate.id === record) ?? null);
 
   const WORDS: Record<GateStanding, string> = {
@@ -423,8 +426,8 @@
       until it has built. */
   let before = $derived(run === null ? 0 : heldBefore(run.run.lead));
 
-  async function copySummary(gate: RunGateState) {
-    await core().copyText(summary(gate));
+  async function copyWords(words: string) {
+    await core().copyText(words);
     copied = true;
     clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => (copied = false), 1500);
@@ -768,14 +771,32 @@
     {/if}
   </div>
 {:else if unreadWhy !== null}
-  <div class="gbox quiet" data-testid="gate-line-unread">
+  <div class="gbox" class:open={whyOpen} data-testid="gate-line-unread">
     <div class="gbar">
-      <span class="toggle still">
+      <button
+        type="button"
+        class="toggle lone"
+        aria-expanded={whyOpen}
+        onclick={() => (whyOpen = !whyOpen)}
+        title={whyOpen ? "Hide why" : "Show why"}
+        data-testid="gate-line-unread-toggle"
+      >
         <span class="shield"><Icon name="shield" size={13} /></span>
-        <b>Gates</b>
-        <span class="why" title={unreadWhy} data-testid="gate-line-unread-why">{unreadWhy}</span>
-      </span>
+        <span class="now" data-testid="gate-line-unread-why">The team's run can't be read</span>
+      </button>
+      <button type="button" class="tg" tabindex="-1" aria-hidden="true" onclick={() => (whyOpen = !whyOpen)}>
+        <Icon name={whyOpen ? "down" : "upc"} size={12} />
+      </button>
     </div>
+    {#if whyOpen}
+      <div class="because">
+        <p>Its gates stay closed until it can be read, so a push or a pull request is refused.</p>
+        <p class="raw" data-testid="gate-line-unread-detail">{unreadWhy}</p>
+        <button type="button" class="quiet copy" onclick={() => void copyWords(unreadWhy!)} data-testid="gate-line-unread-copy"
+          ><Icon name={copied ? "check" : "copy"} size={12} /><span aria-live="polite">{copied ? "Copied" : "Copy details"}</span></button
+        >
+      </div>
+    {/if}
   </div>
 {:else if endedTeam !== null}
   <div class="gbox quiet" data-testid="gate-line-ended">
@@ -783,7 +804,7 @@
       <span class="toggle still">
         <span class="shield"><Icon name="shield" size={13} /></span>
         <b>Gates</b>
-        <span class="why" title={endedWords} data-testid="gate-line-ended-why">{endedWords}</span>
+        <span class="why" data-testid="gate-line-ended-why">{endedWords}</span>
       </span>
     </div>
   </div>
@@ -833,7 +854,7 @@
       <div class="head">
         <span class="gs {shown.standing}"><Icon name={ICONS[shown.standing]} size={14} /></span>
         <h2 id="gate-record-{sessionKey}">{title(shown)}</h2>
-        <button type="button" class="quiet copy" onclick={() => void copySummary(shown!)} data-testid="gate-record-copy"
+        <button type="button" class="quiet copy" onclick={() => void copyWords(summary(shown!))} data-testid="gate-record-copy"
           ><Icon name={copied ? "check" : "copy"} size={12} /><span aria-live="polite">{copied ? "Copied" : "Copy summary"}</span></button
         >
       </div>
@@ -976,6 +997,8 @@
   }
 
   .toggle.still {
+    flex-wrap: nowrap;
+    align-items: baseline;
     cursor: default;
     gap: 8px;
     padding-left: 12px;
@@ -984,6 +1007,45 @@
   .quiet .toggle.still {
     padding-block: 2px;
     color: var(--ink-3);
+  }
+
+  .toggle.lone {
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding-left: 12px;
+  }
+
+  /* Why the run cannot be read: the core's words, whole and to be taken. */
+  .because {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 8px 12px 10px;
+    font-size: var(--conv-small);
+    line-height: 1.45;
+    color: var(--ink-2);
+  }
+
+  .because p {
+    margin: 0;
+  }
+
+  .because .raw {
+    align-self: stretch;
+    max-height: 20vh;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: var(--conv-meta);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+    color: var(--ink);
+  }
+
+  .because .copy {
+    margin-left: 0;
+    padding: 0;
   }
 
   .shield {
@@ -996,10 +1058,11 @@
     font-weight: 500;
   }
 
+  /* Said whole, over as many lines as a narrow column needs. */
   .why {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
     color: var(--ink);
   }
 

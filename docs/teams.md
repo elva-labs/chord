@@ -555,7 +555,8 @@ read it in its run, the line says the run has ended and holds again from
 the session's next start. Where the run cannot be read, the line keeps
 what it last read of it. With nothing read, a lead spoken to whose chip
 names a team, or a session the window read in a run, says on the line that
-the team's run cannot be read and why. End run says, when it asks, that
+the team's run can't be read. The line opens to what that holds and to the
+core's own words for why, with a button that copies them. End run says, when it asks, that
 the run holds again if its lead is started again.
 
 While a lead waits on approvals nobody is reading, the line gives the
