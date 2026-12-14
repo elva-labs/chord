@@ -2759,7 +2759,6 @@ impl Stream {
             || crate::agents::READING_TOOLS.contains(&tool)
             || LEFT_TO_MODE.contains(&tool)
             || (self.attached && crate::show::contained_tool(tool))
-            || (self.attached && self.plugin_reads(tool))
             || (self.attached && self.delegates(tool, input))
         {
             json!({})
