@@ -27,9 +27,8 @@
    *
    * It opens above what holds it, or with `below` under it, from its left edge or with `end` from
    * its right, or at a place the owner gives, where what holds it cuts off
-   * what overflows it. Opened from the right edge it moves as far as it
-   * takes to stay inside the box the owner names, as when what holds it
-   * has wrapped to the left of a narrow row. It is never taller than the
+   * what overflows it. It moves sideways as far as it takes to stay inside
+   * the box the owner names, or where it can be seen. It is never taller than the
    * room between what holds it and the edge it opens toward of where it
    * can be seen, the window less any pane or list that clips it; a
    * list longer than that scrolls inside it, with the choice the keyboard
@@ -57,8 +56,8 @@
     end?: boolean;
     /** It opens under what holds it, as in a page that scrolls. */
     below?: boolean;
-    /** What it stays inside when it opens from the right edge, and what
-        shows beside it must fit inside. */
+    /** What it stays inside, and what shows beside it must fit inside;
+        where it can be seen when not given. */
     within?: HTMLElement | null;
     /** Opened with the pointer: the choice the keyboard is on is marked
         only while the pointer is on it or once a key is pressed, so a
@@ -158,20 +157,23 @@
     return [...(menu?.querySelectorAll<HTMLButtonElement>("[role^='menuitem']") ?? [])];
   }
 
-  /** Opened from the right edge, where its left edge stands from what
-      holds it, once measured. */
+  /** Where its left edge stands from what holds it, once measured. */
   let shift = $state<number | null>(null);
+  /** A menu that narrows as something is typed keeps the width it opened
+      with. */
+  let opened = $state<number | null>(null);
 
-  /** Puts it at the right edge of what holds it, or as near as it can be
-      while inside `within`. */
+  /** Puts it at the edge of what holds it that it opens from, or as near
+      as it can be while inside `within`. */
   function place() {
-    if (!end || menu === null) return;
+    if (menu === null || at !== null) return;
     const holder = menu.parentElement?.getBoundingClientRect();
     if (holder === undefined) return;
     const width = menu.offsetWidth;
-    const room = (within ?? document.documentElement).getBoundingClientRect();
-    const left = Math.max(room.left, Math.min(holder.right - width, room.right - width));
+    const room = within?.getBoundingClientRect() ?? clipArea(menu);
+    const left = Math.max(room.left, Math.min(end ? holder.right - width : holder.left, room.right - width));
     shift = left - holder.left;
+    if (filter) opened ??= width;
   }
 
   /** The width of what shows beside the menu, and the least height it is
@@ -300,7 +302,7 @@
     data-testid={optionTestid}
   >
     <span class="name" class:marked={choice.icon !== undefined || choice.lock || choice.end !== undefined}
-      >{#if choice.icon !== undefined}<Icon name={choice.icon} size={13} />{/if}{#if choice.end !== undefined}<span class="nm"><Plain text={choice.name} /></span>{:else}<Plain
+      >{#if choice.icon !== undefined}<span class="ic" class:warns={choice.warns}><Icon name={choice.icon} size={13} /></span>{/if}{#if choice.end !== undefined}<span class="nm"><Plain text={choice.name} /></span>{:else}<Plain
           text={choice.name}
         />{/if}{#if choice.end !== undefined || choice.lock}<span
           class="end"
@@ -311,7 +313,7 @@
             >{/if}</span
         >{/if}</span
     >
-    {#if choice.about}<span class="about" class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
+    {#if choice.about}<span class="about" class:under={choice.icon !== undefined} class:unseen={roomBeside && asides(choice.value)}><Plain text={choice.about} /></span>{/if}
     {#if choice.on}<span class="tick"><Icon name="check" size={12} /></span>{/if}
   </button>
 {/snippet}
@@ -320,6 +322,7 @@
 <div
   bind:this={menu}
   class="menu"
+  class:fitted={!below && at === null}
   data-card
   class:placed={at !== null}
   class:end
@@ -332,6 +335,7 @@
   bind:offsetWidth={menuWidth}
   style:left={at !== null ? `${at.left}px` : shift !== null ? `${shift}px` : undefined}
   style:right={shift !== null ? "auto" : undefined}
+  style:width={opened !== null ? `${opened}px` : undefined}
   style:bottom={at === null ? undefined : `${at.bottom}px`}
   style:max-height={room === null ? undefined : `${Math.max(room, 96)}px`}
   role="menu"
@@ -343,7 +347,7 @@
   {#if heading !== null}<p class="heading" data-testid="{testid}-heading">{heading}</p>{/if}
   {#each shown as choice, at (choice.value)}
     {@const starts = choice.section !== undefined && shown[at - 1]?.section !== choice.section}
-    {#if choice.rule || starts}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}
+    {#if at > 0 && (choice.rule || starts)}<div class="rule" role="separator" data-testid="{testid}-rule"></div>{/if}
     {#if starts}<p class="heading" data-testid="{testid}-section">{choice.section}</p>{/if}
     {@render entry(choice, actions)}
   {/each}
@@ -424,6 +428,9 @@
   .menu.end {
     left: auto;
     right: 0;
+  }
+
+  .menu.fitted {
     width: max-content;
     max-width: min(330px, calc(var(--conv-width, 100vw) - 32px));
   }
@@ -495,6 +502,10 @@
     overflow: hidden;
   }
 
+  .name:has(.nm):not(:has(.ic)) {
+    align-items: baseline;
+  }
+
   .nm {
     flex: 0 1 auto;
     min-width: 0;
@@ -530,6 +541,21 @@
 
   .menu:focus {
     outline: none;
+  }
+
+  .ic {
+    display: flex;
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .ic.warns {
+    color: var(--dormant);
+  }
+
+  /* Under the name, clear of the icon ahead of it. */
+  .about.under {
+    padding-left: 19px;
   }
 
   .about {

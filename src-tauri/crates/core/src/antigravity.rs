@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapter::{
-    name_session, plain_mode, prepare, program, Caps, Description, Harness, LaunchCtx, Own,
+    name_session, prepare, program, said_mode, Caps, Description, Harness, LaunchCtx, Own,
     PermissionMode, SendNow, Start, StartCtx, Surface, TerminalCtx, Watch, WatchCtx,
 };
 use crate::antigravity_install::{ANTIGRAVITY_INSTALLER, START_VAR};
@@ -130,13 +130,37 @@ pub(crate) const ANTIGRAVITY_MODES: &[PermissionMode] = &[
         standing: 1,
         startable: true,
         kept: true,
-        description: None,
+        description: Some(Cow::Borrowed("Asks before edits and commands")),
         stored_as: None,
     },
-    plain_mode("accept-edits", "Accept edits", 2, true, true),
-    plain_mode("auto", "Auto", 4, true, true),
-    plain_mode("plan", "Plan", 0, true, false),
+    said_mode(
+        "accept-edits",
+        "Accept edits",
+        2,
+        true,
+        true,
+        "Edits files, asks before commands",
+    ),
+    said_mode(
+        "auto",
+        "Auto",
+        4,
+        true,
+        true,
+        "Works in a sandbox, a review checks the rest",
+    ),
+    PLAN,
 ];
+
+/// Plan, the same whatever the user's tool permission.
+const PLAN: PermissionMode = said_mode(
+    "plan",
+    "Plan",
+    0,
+    true,
+    false,
+    "Reads and plans, changes nothing",
+);
 
 /// The user's `toolPermission` setting of Antigravity CLI, which decides
 /// what each of its modes asks.
@@ -257,7 +281,7 @@ const fn flat_modes(
             asks_first: false,
             stored_as: None,
         },
-        plain_mode("plan", "Plan", 0, true, false),
+        PLAN,
     ]
 }
 

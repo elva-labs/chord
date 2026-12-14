@@ -1707,6 +1707,27 @@ pub(crate) const fn plain_mode(
     }
 }
 
+/// A mode as [`plain_mode`] has it, with a line on what it lets a session do.
+pub(crate) const fn said_mode(
+    id: &'static str,
+    label: &'static str,
+    standing: u8,
+    startable: bool,
+    kept: bool,
+    description: &'static str,
+) -> PermissionMode {
+    PermissionMode {
+        id: Cow::Borrowed(id),
+        label: Cow::Borrowed(label),
+        description: Some(Cow::Borrowed(description)),
+        standing,
+        startable,
+        kept,
+        asks_first: false,
+        stored_as: None,
+    }
+}
+
 impl ClaudeCode {
     fn command(&self, ctx: &LaunchCtx, args: &[&str]) -> Result<Surface, String> {
         let binary = self.detect(ctx.env).ok_or_else(|| {

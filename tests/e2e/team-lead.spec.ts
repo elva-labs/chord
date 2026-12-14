@@ -52,7 +52,7 @@ test("lists the teams under the agents, and a team picked starts the session aga
     .toMatchObject({ team: "Ship with checks" });
   const last = (await calls(page)).filter((call) => call.method === "start").at(-1);
   expect(last?.options?.joining).toBeUndefined();
-  await expect(chip(page, "mode")).toHaveText("Reads only · Default");
+  await expect(chip(page, "mode")).toHaveText("Reads only");
 
   // Picked again, the list says it is the one in use; no agent leaves it.
   await chip(page, "agent").click();

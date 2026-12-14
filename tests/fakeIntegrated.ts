@@ -736,12 +736,12 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       goalMetChecked: true,
       caps: CLAUDE_CODE_CAPS,
       modes: [
-        described("default", "Default", 1, { asksFirst: true }),
-        described("acceptEdits", "Accept edits", 2),
-        described("plan", "Plan", 0),
-        described("auto", "Auto", 4),
-        described("dontAsk", "Don't ask", 1),
-        described("bypassPermissions", "Bypass permissions", 5, { startable: false }),
+        described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),
+        described("acceptEdits", "Accept edits", 2, { description: "Edits files, asks before commands" }),
+        described("plan", "Plan", 0, { description: "Reads and plans, changes nothing" }),
+        described("auto", "Auto", 4, { description: "Works alone, a classifier stops risky steps" }),
+        described("dontAsk", "Don't ask", 1, { description: "Refuses what it would have asked about" }),
+        described("bypassPermissions", "Bypass permissions", 5, { startable: false, description: "Runs anything without asking" }),
       ],
     },
     {
@@ -833,10 +833,10 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
       goalMetChecked: false,
       caps: ANTIGRAVITY_CAPS,
       modes: [
-        described("default", "Default", 1, { asksFirst: true }),
-        described("accept-edits", "Accept edits", 2),
-        described("auto", "Auto", 4),
-        described("plan", "Plan", 0),
+        described("default", "Default", 1, { asksFirst: true, description: "Asks before edits and commands" }),
+        described("accept-edits", "Accept edits", 2, { description: "Edits files, asks before commands" }),
+        described("auto", "Auto", 4, { description: "Works in a sandbox, a review checks the rest" }),
+        described("plan", "Plan", 0, { description: "Reads and plans, changes nothing" }),
       ],
     },
   ];
