@@ -31,6 +31,7 @@ export const noopCore = (): Core => {
     windowControl: nothing,
     openAppMenu: nothing,
     controlsCentre: nothing,
+    emojiPalette: nothing,
     cursorInWindow: nothing,
     onFullScreen: listening,
     setBadge: nothing,

@@ -140,6 +140,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::Agent;
 use crate::git;
 use crate::notes::now;
+use crate::stores::{make_own, RUNS};
 use crate::team::{self, Gate, Team, When, MOST_GATES};
 
 /// The database's file, in the runs' folder.
@@ -172,9 +173,6 @@ const RUN_TABLES: [&str; 12] = [
     "runs",
 ];
 
-/// How long a write waits for another session's write to finish.
-const BUSY: Duration = Duration::from_secs(5);
-
 /// The runs' folder in the workbench's directory in the user's home. It
 /// and everything in it are the user's alone.
 pub fn folder(home: &Path) -> PathBuf {
@@ -194,28 +192,8 @@ fn make_folder(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("the run could not be kept in {}: {e}", path.display()))
 }
 
-/// Makes the file the user's alone, unless it is there: another session
-/// may have made it, and its tables, a moment before.
-fn make_own(path: &Path) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
-    }
-}
-
 /// How long an ended run is kept before it is deleted.
 pub const KEPT_ENDED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// The version of the store's tables this build keeps.
-const SCHEMA: i64 = 1;
 
 /// Whether two paths name the same folder, as written or once resolved.
 pub(crate) fn same(a: &Path, b: &Path) -> bool {
@@ -1083,71 +1061,6 @@ pub(crate) fn capitalised(text: &str) -> String {
     }
 }
 
-/// Adds to `table` each of `columns`, a name and its type, it lacks. A
-/// column another Chord added in the meantime counts as added.
-fn gain(conn: &Connection, table: &str, columns: &[(&str, &str)]) -> Result<(), String> {
-    let has = |column: &str| {
-        conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
-            params![table, column],
-            |row| row.get::<_, i64>(0),
-        )
-        .map(|found| found > 0)
-        .map_err(failed)
-    };
-    for (column, kind) in columns {
-        if !has(column)? {
-            let add = format!("ALTER TABLE {table} ADD COLUMN {column} {kind}");
-            if let Err(e) = conn.execute_batch(&add) {
-                if !has(column)? {
-                    return Err(failed(e));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Names the grant of each allowance that names none, by grant 0. The
-/// allowances of one click were given on one gate at one time, and the
-/// first of them by id names their grant, counted on from the highest grant
-/// the store holds. So each click counts once, no two count as one, and
-/// none is taken for a grant given since, as allowances given in a store
-/// whose column was added by hand with 0 for its rows were numbered from 1.
-fn name_grants(conn: &Connection) -> Result<(), String> {
-    let unnamed: bool = conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM allowed_rounds WHERE grant_of = 0)",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(failed)?;
-    if !unnamed {
-        return Ok(());
-    }
-    // Read and written in one write, so no grant given meanwhile by another
-    // process is passed over.
-    let transaction =
-        Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(failed)?;
-    let highest: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(grant_of), 0) FROM allowed_rounds",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(failed)?;
-    conn.execute(
-        "UPDATE allowed_rounds SET grant_of = ?1 +
-             (SELECT MIN(a.id) FROM allowed_rounds a
-              WHERE a.lead = allowed_rounds.lead AND a.gate = allowed_rounds.gate
-                  AND a.run_at = allowed_rounds.run_at AND a.at = allowed_rounds.at)
-         WHERE grant_of = 0",
-        params![highest],
-    )
-    .map_err(failed)?;
-    transaction.commit().map_err(failed)
-}
-
 /// The store, opened for one call.
 pub struct Runs {
     conn: Connection,
@@ -1166,192 +1079,7 @@ impl Runs {
         // take the database's permissions.
         make_own(&file)
             .map_err(|e| format!("the run could not be kept in {}: {e}", dir.display()))?;
-        let conn = Connection::open(file).map_err(failed)?;
-        conn.busy_timeout(BUSY).map_err(failed)?;
-        let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
-        let version: i64 = conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .map_err(failed)?;
-        if version > SCHEMA {
-            return Err(format!(
-                "the runs in {} were kept by a later Chord, and this one cannot read them",
-                dir.display()
-            ));
-        }
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS runs (
-                lead TEXT PRIMARY KEY,
-                team TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                base TEXT,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS members (
-                token TEXT PRIMARY KEY,
-                lead TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                session TEXT,
-                reads_only INTEGER NOT NULL,
-                brief TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                base TEXT
-            );
-            CREATE INDEX IF NOT EXISTS members_by_lead ON members (lead);
-            CREATE TABLE IF NOT EXISTS earlier_sessions (
-                lead TEXT NOT NULL,
-                token TEXT NOT NULL,
-                session TEXT NOT NULL,
-                PRIMARY KEY (token, session)
-            );
-            CREATE INDEX IF NOT EXISTS earlier_sessions_by_lead ON earlier_sessions (lead);
-            CREATE TABLE IF NOT EXISTS gates (
-                lead TEXT NOT NULL,
-                id INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT,
-                rounds INTEGER NOT NULL,
-                added INTEGER NOT NULL,
-                PRIMARY KEY (lead, id)
-            );
-            CREATE TABLE IF NOT EXISTS plans (
-                lead TEXT NOT NULL,
-                version INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                paths TEXT NOT NULL,
-                hash TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                PRIMARY KEY (lead, version)
-            );
-            CREATE TABLE IF NOT EXISTS verdicts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                token TEXT NOT NULL,
-                agent TEXT NOT NULL,
-                agent_version TEXT,
-                seen TEXT NOT NULL,
-                plan INTEGER,
-                brief TEXT NOT NULL,
-                approved INTEGER NOT NULL,
-                findings TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                folder TEXT,
-                base TEXT
-            );
-            CREATE INDEX IF NOT EXISTS verdicts_by_gate ON verdicts (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS waivers (
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                PRIMARY KEY (lead, gate)
-            );
-            CREATE TABLE IF NOT EXISTS waived (
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                covers TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT,
-                PRIMARY KEY (lead, gate)
-            );
-            CREATE TABLE IF NOT EXISTS allowed_rounds (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                folder TEXT,
-                covers TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                grant_of INTEGER NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT
-            );
-            CREATE INDEX IF NOT EXISTS allowed_rounds_by_gate ON allowed_rounds (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS passes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                folder TEXT,
-                approval INTEGER,
-                waived_at INTEGER,
-                verdict INTEGER NOT NULL,
-                allowance INTEGER NOT NULL,
-                carried TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                who TEXT NOT NULL,
-                time TEXT NOT NULL,
-                touches TEXT
-            );
-            CREATE INDEX IF NOT EXISTS passes_by_gate ON passes (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS keeps (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                lead TEXT NOT NULL,
-                gate INTEGER NOT NULL,
-                verdict INTEGER NOT NULL,
-                token TEXT NOT NULL,
-                folder TEXT NOT NULL,
-                seen TEXT NOT NULL,
-                base TEXT,
-                reason TEXT NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS keeps_by_gate ON keeps (lead, gate, id);
-            CREATE TABLE IF NOT EXISTS handed_over (
-                lead TEXT PRIMARY KEY,
-                line TEXT NOT NULL,
-                covers TEXT NOT NULL,
-                run_at INTEGER NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS ended (
-                lead TEXT PRIMARY KEY,
-                at INTEGER NOT NULL
-            );",
-        )
-        .map_err(failed)?;
-        // A store made before verdicts recorded their base or follow-ups
-        // gains the columns; its verdicts read as recorded without them.
-        gain(
-            &conn,
-            "verdicts",
-            &[
-                ("base", "TEXT"),
-                ("follow_ups", "TEXT"),
-                ("tree", "TEXT"),
-                ("tree_base", "TEXT"),
-            ],
-        )?;
-        // A store made before waivers named the run and the gate they were
-        // given in gains the columns. Its waivers name run 0, which no run
-        // began at, so they pass no gate.
-        gain(
-            &conn,
-            "waived",
-            &[
-                ("run_at", "INTEGER NOT NULL DEFAULT 0"),
-                ("who", "TEXT NOT NULL DEFAULT ''"),
-                ("time", "TEXT NOT NULL DEFAULT ''"),
-                ("touches", "TEXT"),
-            ],
-        )?;
-        // A store whose allowances do not name the grant they are part of
-        // gains the column, and its allowances are given their grants.
-        gain(
-            &conn,
-            "allowed_rounds",
-            &[("grant_of", "INTEGER NOT NULL DEFAULT 0")],
-        )?;
-        name_grants(&conn)?;
-        if version < SCHEMA {
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA}"))
-                .map_err(failed)?;
-        }
+        let conn = RUNS.open(&file)?;
         Ok(Self {
             conn,
             home: home.to_path_buf(),

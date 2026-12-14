@@ -19,6 +19,8 @@ const option = (page: Page, name: string) => page.getByTestId("more-option").fil
 
 async function open(page: Page, harness: Harness, width: number) {
   await page.setViewportSize({ width, height: 900 });
+  // The plus holds one more entry on macOS; the row is measured without it.
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { get: () => "Linux x86_64" }));
   await installFakeCore(page, {
     open: [PROJECT],
     ...(harness === "claude-code" ? {} : { agents: [harness], integrable: [harness] }),

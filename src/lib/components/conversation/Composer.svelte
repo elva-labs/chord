@@ -121,6 +121,8 @@
   import { shown } from "$lib/unseen";
   import { actionOf, chordFromEvent } from "$lib/keys.svelte";
   import { isMac } from "$lib/platform";
+  import { byName, closedName, emojiWord, find as findEmoji, LEAST, type Found as EmojiFound } from "$lib/emoji";
+  import { emojis, loadEmojis } from "$lib/emojiList.svelte";
 
   /**
    * Where the user writes to the agent. It takes several lines, files and
@@ -691,6 +693,103 @@
     return `${count} ${count === 1 ? "file" : "files"}`;
   });
 
+  // ---- emojis named after a colon ----
+
+  /** Only macOS has a palette of emojis an app can open. */
+  const palette = isMac();
+  /** The message and the caret as typing last left them. A name that was
+      pasted, recalled or only passed with the caret opens nothing, so the
+      arrows and Enter keep doing what they do in a message. */
+  let typedTo = $state<{ draft: string; caret: number } | null>(null);
+  /** The name being typed, from its colon alone on. */
+  let naming = $derived(
+    !focused ||
+      composing ||
+      shell !== null ||
+      reviewing !== null ||
+      back.phase !== null ||
+      typedTo === null ||
+      typedTo.draft !== link.draft ||
+      typedTo.caret !== caret
+      ? null
+      : emojiWord(link.draft, caret, 0),
+  );
+  let eword = $derived(naming === null || naming.query.length < LEAST || dismissed === link.draft ? null : naming);
+  // The list is read as the first colon that can start a name is typed, so
+  // a window where none is never reads it.
+  $effect(() => {
+    if (naming !== null) untrack(() => void loadEmojis());
+  });
+  /** A row of the emoji menu: an emoji, or the system's palette. */
+  type EmojiRow = { kind: "emoji"; found: EmojiFound } | { kind: "palette" };
+  let emojiRows = $derived.by((): EmojiRow[] => {
+    if (eword === null || emojis.list === null) return [];
+    const found = findEmoji(emojis.list, eword.query);
+    if (found.length === 0) return [];
+    return [...found.map((one): EmojiRow => ({ kind: "emoji", found: one })), ...(palette ? [{ kind: "palette" } as const] : [])];
+  });
+  let emojiMenu = $derived(emojiRows.length > 0);
+  let emojiGroups = $derived([{ label: "", items: emojiRows }]);
+  let emojiMarking = $derived(
+    eword !== null && marked.query === `:${eword.query}`
+      ? Math.min(marked.index, Math.max(0, emojiRows.length - 1))
+      : 0,
+  );
+  let emojiMenuId = $derived(`emojis-${sessionKey.replace(/[^\w-]/g, "_")}`);
+  let emojiAnnounced = $derived(
+    emojiMenu ? `${emojiRows.length - (palette ? 1 : 0)} ${emojiRows.length - (palette ? 1 : 0) === 1 ? "emoji" : "emojis"}` : "",
+  );
+
+  /** Puts the emoji at that place in the menu in the field in place of the
+      name typed, or opens the system's palette in its place. */
+  function emojiAt(index: number) {
+    const row = emojiRows[index];
+    if (row === undefined || eword === null) return;
+    if (row.kind === "palette") {
+      edit(eword.at, eword.end, "");
+      void openPalette();
+      return;
+    }
+    edit(eword.at, eword.end, row.found.item.emoji);
+  }
+
+  /** Opens the system's palette with the keyboard in the message box, where
+      what is chosen goes in. WebKit tells macOS about a field that takes the
+      keyboard with the frame that follows, and the palette opens nowhere
+      without a field, so it is asked for once that frame is out. */
+  async function openPalette() {
+    menu = null;
+    field?.focus();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    await core().emojiPalette();
+  }
+
+  /** A colon that closes a name typed in full makes the emoji of it. The
+      emoji goes in from a task of its own: WebKit undoes what one key did
+      together with the typing it belongs to, so put in from the colon's own
+      event, one undo would take out the whole message. */
+  async function closeName() {
+    if (field === null || shell !== null || field.selectionStart !== field.selectionEnd) return;
+    const head = field.value.slice(0, field.selectionStart);
+    const closed = closedName(head, head.length);
+    if (closed === null) return;
+    await Promise.all([loadEmojis(), new Promise((done) => setTimeout(done, 0))]);
+    const one = emojis.list === null ? undefined : byName(emojis.list, closed.name);
+    // What was typed since stays, after the emoji; anything else that
+    // happened to the message leaves the name as it is.
+    if (one === undefined || composing || field === null || document.activeElement !== field) return;
+    const at = field.selectionStart;
+    if (at !== field.selectionEnd || at < head.length || !field.value.startsWith(head)) return;
+    edit(closed.at, head.length, one.emoji);
+    if (at > head.length) {
+      const back = at - head.length + closed.at + one.emoji.length;
+      field.setSelectionRange(back, back);
+      caret = back;
+      // A name begun meanwhile is still being typed.
+      typedTo = { draft: field.value, caret };
+    }
+  }
+
   /** Puts the file at that place in the menu in the field as a mention, a
       space after it, with the caret there. */
   function mentionAt(index: number) {
@@ -709,12 +808,19 @@
     edit(mword.at, end, `@${path} `);
   }
 
+  /** The message before the last edit made here and where the caret was in
+      it, for undo to put it back: the browser selects the letters that went
+      instead, and the next letter typed would replace them. */
+  let edited: { text: string; caret: number } | null = null;
+
   /** Puts `text` in place of the field's letters from `from` to `to` as
       typing would, so undo and redo take it back and bring it again. A
       field that cannot is given the new message. */
   function edit(from: number, to: number, text: string) {
     if (field !== null) {
       field.focus();
+      edited =
+        field.selectionStart === field.selectionEnd ? { text: field.value, caret: field.selectionStart } : null;
       field.setSelectionRange(from, to);
       let done = false;
       try {
@@ -786,15 +892,27 @@
     beforeCut = e.inputType.startsWith("delete") && field !== null ? field.value : null;
   }
 
-  function oninput() {
+  function oninput(e: Event) {
     const before = beforeCut;
     beforeCut = null;
     if (before !== null && field !== null) {
       const left = cutLeft(before, field.value);
       if (left !== null) edit(left.start, left.end, "");
     }
+    const { inputType = "", data } = e as InputEvent;
+    if (inputType === "historyUndo" && field !== null && edited !== null && field.value === edited.text)
+      field.setSelectionRange(edited.caret, edited.caret);
     seen();
+    typedTo =
+      field !== null && TYPING.test(inputType) && (inputType !== "insertText" || [...(data ?? "")].length <= 1)
+        ? { draft: field.value, caret: field.selectionStart }
+        : null;
+    if (inputType === "insertText" && data === ":") void closeName();
   }
+
+  /** The kinds of input that are typing, as against a paste, a drop, an
+      undo or a recalled message. */
+  const TYPING = /^(insertText|insertCompositionText|insertFromComposition|deleteContent|deleteWord)/;
 
   /** Backspace right after a mention takes all of it out. */
   function takeOut(e: KeyboardEvent): boolean {
@@ -850,7 +968,10 @@
   }
 
   function mark(index: number) {
-    marked = { query: word !== null ? word.query : mword !== null ? `@${mword.query}` : "", index };
+    marked = {
+      query: word !== null ? word.query : mword !== null ? `@${mword.query}` : eword !== null ? `:${eword.query}` : "",
+      index,
+    };
   }
 
   /** Puts the command at that place in the menu in the field, a space
@@ -948,7 +1069,8 @@
 
   /** The keys the `@` menu takes while it is open, as the slash menu's. */
   function fileKey(e: KeyboardEvent): boolean {
-    if (fileMenu === null || e.isComposing || e.keyCode === 229) return false;
+    if (fileMenu === null) return emojiKey(e);
+    if (e.isComposing || e.keyCode === 229) return false;
     const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
     if (e.key === "Escape") {
       e.preventDefault();
@@ -974,6 +1096,31 @@
     if (e.key === "Enter" || e.key === "Tab") {
       e.preventDefault();
       mentionAt(fileMarking);
+      return true;
+    }
+    return false;
+  }
+
+  /** The keys the `:` menu takes while it is open, as the slash menu's. */
+  function emojiKey(e: KeyboardEvent): boolean {
+    if (!emojiMenu || e.isComposing || e.keyCode === 229) return false;
+    const plain = !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      dismissed = link.draft;
+      return true;
+    }
+    if (!plain) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      mark((emojiMarking + step + emojiRows.length) % emojiRows.length);
+      return true;
+    }
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      emojiAt(emojiMarking);
       return true;
     }
     return false;
@@ -1987,7 +2134,7 @@
         .map((chip) => ({ key: chip.key, width: wide(chip.key), set: chip.set })),
       model: { width: wide("model"), least: wide("least") },
       plus: { bare: wide("plus"), counting: wide("counting") },
-      offers: actions || chips.some((chip) => !chip.shows && chip.offered),
+      offers: actions || (palette && shell === null) || chips.some((chip) => !chip.shows && chip.offered),
       context: aside === null ? null : wide(aside),
       after: afterWords === null ? null : wide("after"),
     }),
@@ -2019,6 +2166,7 @@
       ...chips
         .filter((chip) => chip.offered && !tucked.includes(chip) && !inTheRow.includes(chip))
         .map((chip) => entry(chip, "Add")),
+      ...(palette && shell === null ? [{ value: "emoji", name: "Emoji…", about: null, section: "Add" }] : []),
     ];
     const acts: Choice[] = [];
     if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: null });
@@ -2033,6 +2181,10 @@
   );
 
   function pickMore(value: string) {
+    if (value === "emoji") {
+      void openPalette();
+      return;
+    }
     if (value === "goal") {
       menu = null;
       goal?.open("");
@@ -2431,9 +2583,39 @@
         {/if}
       {/snippet}
     </CompletionMenu>
+  {:else if emojiMenu}
+    <CompletionMenu
+      id={emojiMenuId}
+      label="Emojis"
+      groups={emojiGroups}
+      active={emojiMarking}
+      key={(row) => (row.kind === "palette" ? "palette" : row.found.name)}
+      action="insert"
+      onpick={emojiAt}
+      onpoint={mark}
+      testid="emoji-menu"
+    >
+      {#snippet row(one)}
+        {#if one.kind === "palette"}
+          <span class="emoji-name emoji-more" data-testid="emoji-palette">More emojis…</span>
+        {:else}
+          <span class="emoji-name" data-testid="emoji-name"
+            ><span class="glyph" aria-hidden="true">{one.found.item.emoji}</span
+            >{#each pieces(one.found.name, one.found.marks) as piece, at (at)}{#if piece.hit}<b><Plain text={piece.text} /></b
+                >{:else}<Plain text={piece.text} />{/if}{/each}</span
+          >
+        {/if}
+      {/snippet}
+    </CompletionMenu>
   {/if}
   <p class="sr" role="status" data-testid="slash-announce">
-    {back.phase !== null ? backAnnounced : slashMenu !== null ? announced : fileAnnounced}
+    {back.phase !== null
+      ? backAnnounced
+      : slashMenu !== null
+        ? announced
+        : emojiMenu
+          ? emojiAnnounced
+          : fileAnnounced}
   </p>
   {#if link.images.length > 0 || link.files.length > 0 || reading > 0}
     <div class="attached" data-testid="attachments">
@@ -2525,7 +2707,9 @@
           ? menuId
           : fileMenu === "list"
             ? fileMenuId
-            : undefined}
+            : emojiMenu
+              ? emojiMenuId
+              : undefined}
       aria-activedescendant={back.phase === "list" && back.rows.length > 0
         ? rowId(backId, back.marked)
         : back.phase === "choices"
@@ -2534,8 +2718,10 @@
             ? rowId(menuId, marking)
             : fileMenu === "list"
               ? rowId(fileMenuId, fileMarking)
-              : undefined}
-      data-menu={back.phase !== null || slashMenu !== null || fileMenu !== null || menu !== null ? "" : undefined}
+              : emojiMenu
+                ? rowId(emojiMenuId, emojiMarking)
+                : undefined}
+      data-menu={back.phase !== null || slashMenu !== null || fileMenu !== null || emojiMenu || menu !== null ? "" : undefined}
       data-testid="composer-input"
     ></textarea>
     {#if ghost !== null}
@@ -2763,7 +2949,6 @@
     background: none;
     font: inherit;
     font-size: var(--conv-size);
-    line-height: normal;
     color: var(--ink);
     overflow-y: auto;
   }
@@ -2935,6 +3120,38 @@
 
   .file-bin {
     color: var(--ink-3);
+  }
+
+  /* An emoji in the menu: the emoji, then its name with the letters typed
+     marked. */
+  .emoji-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--mono);
+    font-size: calc(var(--row-size) - 0.5px);
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  .emoji-name b {
+    font-weight: 700;
+    color: var(--accent);
+  }
+
+  .emoji-name .glyph {
+    display: inline-block;
+    width: 1.6em;
+    font-family: var(--chrome);
+    font-size: calc(var(--row-size) + 2px);
+    line-height: 1;
+    text-align: center;
+    margin-right: 6px;
+  }
+
+  .emoji-more {
+    font-family: var(--chrome);
+    color: var(--ink-2);
   }
 
   /* A command in the menu: its name with the letters typed marked and its

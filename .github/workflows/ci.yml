@@ -181,6 +181,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node scripts/chord-words.mjs --check
+      - run: node scripts/emojis.mjs --check
 
   # The browser tests take most of an hour on one runner, so each browser
   # project runs in parts side by side, each part a share of that project's
