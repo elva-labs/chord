@@ -1,9 +1,10 @@
 //! The near end of the wire: a core somewhere else, as an object here.
 //!
 //! A [`Connection`] owns what carries the conversation, a process such as
-//! ssh that joins two stdios or a [`Carried`] stream such as a relay
-//! session, and turns its lines back into answers and events. Calls block until their answer comes, which is how
-//! the desktop app's blocking pool likes them. Events go to one callback,
+//! `chord-remote serve` or a [`Carried`] stream such as a relay session,
+//! and turns its lines back into answers and events. Calls block until
+//! their answer comes, which is how the desktop app's blocking pool likes
+//! them. Events go to one callback,
 //! and a pty's bytes to the [`Output`] attached for that pty; bytes that
 //! arrive before anyone has attached wait for them.
 //!
@@ -32,7 +33,7 @@ use crate::protocol::{output_bytes, Message, Request};
 /// cold disk is slow and a wrong guess here turns into a spurious error.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The tail of the process's stderr kept for error messages: what ssh said
+/// The tail of the process's stderr kept for error messages: what it said
 /// is the whole explanation when a connection fails.
 const STDERR_KEEP: usize = 4096;
 

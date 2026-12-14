@@ -535,7 +535,7 @@
   /** The machine a session on another one runs on, by its name. */
   let remote = $derived.by(() => {
     const host = hostOf(session.project);
-    return host === null ? null : host.slice(host.indexOf("@") + 1);
+    return host === null ? null : machineName(host);
   });
 
   /** The sign-in command was copied a moment ago. */

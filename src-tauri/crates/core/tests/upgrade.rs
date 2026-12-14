@@ -373,12 +373,12 @@ fn assert_moved_over(fixture: &Fixture, before: &BTreeMap<PathBuf, String>) {
         format!("[mcp_servers.chord]\ncommand = \"{daemon}\"\nargs = [\"mcp\"]\n\n[mcp_servers.chord.tools.notify]\napproval_mode = \"approve\"\n")
     );
 
-    // The pairing runs the daemon that migrated.
+    // The key that only ran the daemon is gone, and the user's stays.
     assert_eq!(
         read(&home.join(".ssh/authorized_keys")),
         format!(
-            "{OTHER_KEY}\ncommand=\"{} serve\",restrict ssh-ed25519 AAAAPaired chord chord\n",
-            env!("CARGO_BIN_EXE_chord-remote")
+            "{OTHER_KEY}
+"
         )
     );
 
@@ -469,8 +469,8 @@ fn a_move_that_fails_changes_nothing_and_the_next_run_makes_it() {
     assert_moved_over(&fixture, &before);
 }
 
-/// What the install over ssh does before the daemon runs, and what a
-/// process that wrote into `.chord` before the move leaves: the old
+/// What a process that wrote into `.chord` before the move leaves, such
+/// as a daemon installed there: the old
 /// folder's files are the user's and win, and `.chord`'s go aside.
 #[test]
 fn an_install_that_made_the_new_folder_first_is_merged_into() {
@@ -728,4 +728,31 @@ fn the_files_of_a_project_opened_later_are_as_pinned() {
         note_as_written(&fixture.home),
         include_str!("../fixtures/migrate/opened-later-note.txt")
     );
+}
+
+/// A command the user runs removes the key that could only run the daemon,
+/// and leaves the rest of the file.
+#[test]
+fn running_the_daemon_s_own_commands_removes_the_key_chord_authorised() {
+    let scratch = Scratch::new("upgrade-unpair");
+    let home = dunce::canonicalize(&*scratch).unwrap();
+    let authorized = home.join(".ssh/authorized_keys");
+    let chords = "command=\"/opt/homebrew/bin/chord-remote serve\",restrict ssh-ed25519 AAAAPaired chord chord";
+    for args in [&["status"][..], &["migrate"]] {
+        write(&authorized, &format!("{chords}\n{OTHER_KEY}\n"));
+        let run = Command::new(env!("CARGO_BIN_EXE_chord-remote"))
+            .args(args)
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("CHORD_MIGRATE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(read(&authorized), format!("{OTHER_KEY}\n"), "{args:?}");
+    }
 }

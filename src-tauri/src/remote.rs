@@ -1,11 +1,10 @@
 //! Projects on other machines.
 //!
-//! A path that starts with `ssh://host` belongs to a core on `host`, reached
-//! over ssh running the daemon there, and one that starts with
-//! `chord://<machine id>` to a core on one of the account's machines,
-//! reached through the relay; so does a pty id that starts the same way. The window never learns the difference: every command routes by its
-//! path or id, results and events come back with the host put back on, and
-//! a connection opens the first time a host is named.
+//! A path that starts with `chord://<machine id>` belongs to a core on one
+//! of the account's machines, reached through the relay; so does a pty id
+//! that starts the same way. The window never learns the difference: every
+//! command routes by its path or id, results and events come back with the
+//! host put back on, and a connection opens the first time a host is named.
 //!
 //! A connection that goes away is opened again by itself: at once, then
 //! after a wait that grows to [`LONGEST_WAIT`], and at once again when the
@@ -28,7 +27,7 @@ use chord_core::protocol::{self, PROTOCOL, PROTOCOL_OLDEST};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::ssh;
+use crate::remote_files::Files;
 
 /// The daemon stopped a session or closed a terminal for being idle with
 /// nobody attached: `{ id, kind, limit }`.
@@ -74,8 +73,8 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// How often a wait looks at the network.
 const NETWORK_LOOK: Duration = Duration::from_secs(1);
 
-/// How long the first exchange may take: ssh connecting, the daemon
-/// starting, one answer. Past this the machine or the daemon is not there.
+/// How long the first exchange may take: the relay opening a session,
+/// the daemon starting, one answer. Past this the machine or the daemon is not there.
 const HELLO: Duration = Duration::from_secs(30);
 
 /// How long a connection that still counts as connected has to answer
@@ -85,7 +84,7 @@ const WAKE_ANSWER: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const WAKE_ANSWER: Duration = Duration::from_secs(1);
 /// How long after a wake there may be no network yet before the hosts are
-/// left to ssh's own checks.
+/// left to the connection's own checks.
 const WAKE_NETWORK: Duration = Duration::from_secs(30);
 /// How long the network is back before a host is asked to answer.
 #[cfg(not(test))]
@@ -308,7 +307,7 @@ fn strip_host(host: &str, path: &str) -> Option<String> {
     }
 }
 
-/// Session store data returned from a remote core, with `ssh://{host}` put back
+/// Session store data returned from a remote core, with `{host}` put back
 /// on project paths in `mine`, `tombstones` and `tokens`.
 pub fn session_store_data_homeward(host: &str, mut data: Value) -> Value {
     if let Some(mine) = data.get_mut("mine").and_then(Value::as_object_mut) {
@@ -378,7 +377,7 @@ pub fn session_store_update_outcome_homeward(host: &str, mut outcome: Value) -> 
     outcome
 }
 
-/// Session store data sent to a remote core for handover, with `ssh://{host}`
+/// Session store data sent to a remote core for handover, with `{host}`
 /// stripped from project paths and entries for other hosts dropped.
 pub fn session_store_data_remote(host: &str, mut data: Value) -> Value {
     if let Some(mine) = data.get_mut("mine").and_then(Value::as_object_mut) {
@@ -414,7 +413,7 @@ pub fn session_store_data_remote(host: &str, mut data: Value) -> Value {
     data
 }
 
-/// A session store change sent to a remote core, with `ssh://{host}` stripped
+/// A session store change sent to a remote core, with `{host}` stripped
 /// from any `project` field.
 pub fn session_store_change_remote(host: &str, mut change: Value) -> Value {
     if let Some(project) = change.get("project").and_then(Value::as_str) {
@@ -482,7 +481,7 @@ impl Nudge {
                     return true;
                 }
             }
-            if chord_core::pair::network_addresses() != *network {
+            if chord_core::network::network_addresses() != *network {
                 return true;
             }
         }
@@ -524,7 +523,7 @@ trait Reach: Send + Sync {
     fn offline(&self, network: &BTreeSet<std::net::IpAddr>) -> bool;
 }
 
-/// The app's own reach: ssh to the host, the switches stored here, and the
+/// The app's own reach: the relay to the host, the switches stored here, and the
 /// window told through events.
 struct AppReach {
     app: AppHandle,
@@ -536,27 +535,16 @@ impl Reach for AppReach {
     }
 
     fn reopen(&self, host: &str, connection: &Arc<Connection>, restart: bool) -> Opened {
-        if let Some(machine) = chord_core::remote_path::machine_of(host) {
-            return open_relay(&self.app, machine, connection, restart);
+        if let Some(command) = stand_in(host) {
+            return match command.and_then(|mut command| connection.reopen(&mut command)) {
+                Ok(()) => greet(host, connection, restart),
+                Err(error) => (Err(error), None),
+            };
         }
-        // A paired machine has the daemon, since the daemon made the token,
-        // and its key can run nothing else; a host from the ssh
-        // configuration gets the daemon put there when it is missing, until
-        // a daemon there has answered.
-        let files = match files() {
-            Ok(files) => files,
-            Err(error) => return (Err(error), None),
-        };
-        if connection.peer().is_none()
-            && std::env::var_os("CHORD_REMOTE_COMMAND").is_none()
-            && !files.is_saved(host)
-        {
-            let resources = self.app.path().resource_dir().ok();
-            if let Err(error) = ssh::ensure_daemon(host, resources.as_deref()) {
-                return (Err(error), None);
-            }
+        match chord_core::remote_path::machine_of(host) {
+            Some(machine) => open_relay(&self.app, machine, connection, restart),
+            None => (Err(NO_SSH.into()), None),
         }
-        open(host, &files, connection, restart)
     }
 
     fn let_go(&self) -> Vec<String> {
@@ -592,9 +580,9 @@ impl Reach for AppReach {
 }
 
 /// The app's own files for remotes, under the user's home.
-fn files() -> Result<ssh::Files, String> {
+fn files() -> Result<Files, String> {
     let home = chord_core::api::home_directory().ok_or("no home directory")?;
-    Ok(ssh::Files::new(&home))
+    Ok(Files::new(&home))
 }
 
 struct Host {
@@ -655,18 +643,13 @@ impl Remotes {
         })
     }
 
-    /// Returns an already-open connection to `host` without dialing ssh.
+    /// Returns an already-open connection to `host` without opening one.
     pub fn live_connection(&self, host: &str) -> Option<Arc<Connection>> {
         let hosts = self.hosts.lock().expect("hosts lock");
         hosts
             .get(host)
             .filter(|known| known.standing == Standing::Connected && known.connection.is_alive())
             .map(|known| Arc::clone(&known.connection))
-    }
-
-    /// The app's own files for remotes, under the user's home.
-    pub fn files(&self) -> Result<ssh::Files, String> {
-        files()
     }
 
     /// The connection to a host, opened the first time it is named. Opening
@@ -686,8 +669,8 @@ impl Remotes {
     /// host is lost and tried again from then on; otherwise it is
     /// forgotten.
     fn open_first(&self, host: &str, keep: bool) -> Result<Arc<Connection>, String> {
-        // The host may come out of a path the window keeps, and a path is
-        // not trusted to be a name rather than a flag for ssh.
+        // The host may come out of a path the window keeps, which may name
+        // one Chord reached over ssh, or nothing at all.
         check_host(host)?;
         let fresh = Arc::new(Mutex::new(()));
         // Held from before the host is entered, so a caller that finds it
@@ -983,7 +966,8 @@ impl Remotes {
     }
 
     /// Forgets a host altogether, its connection closed.
-    pub fn forget(&self, host: &str) {
+    #[cfg(all(test, unix))]
+    fn forget(&self, host: &str) {
         let known = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             self.reach.keep_let_go(host, false);
@@ -1052,15 +1036,15 @@ impl Remotes {
     /// The system woke: every lost connection is tried again now, and
     /// every one that still counts as connected is asked to answer within
     /// [`WAKE_ANSWER`]. One that does not is closed, which loses it, so
-    /// its tries start at once rather than when ssh notices.
+    /// its tries start at once rather than when the connection notices.
     ///
     /// The asking waits for the network to be back, and for it to have
     /// been back [`WAKE_SETTLE`], since a system says it woke before it
     /// has joined its network; with no network within [`WAKE_NETWORK`],
-    /// nothing is asked, and ssh finds a dead connection itself. A host
-    /// whose daemon does not keep its sessions is not asked, since closing
-    /// its connection would end them. A connection opened again while it
-    /// was asked is not closed for the opening it replaced.
+    /// nothing is asked, and a dead connection is found by its own checks.
+    /// A host whose daemon does not keep its sessions is not asked, since
+    /// closing its connection would end them. A connection opened again
+    /// while it was asked is not closed for the opening it replaced.
     pub fn woke(&self) {
         let mut asked = Vec::new();
         for known in self.hosts.lock().expect("hosts lock").values() {
@@ -1101,7 +1085,10 @@ impl Remotes {
     fn network_within(&self, within: Duration) -> bool {
         let deadline = std::time::Instant::now() + within;
         loop {
-            if !self.reach.offline(&chord_core::pair::network_addresses()) {
+            if !self
+                .reach
+                .offline(&chord_core::network::network_addresses())
+            {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -1112,14 +1099,16 @@ impl Remotes {
     }
 
     /// A host's connection went away. Unless the user let go of it, it is
-    /// tried again until it opens.
+    /// tried again until it opens. An opening's end can be heard after the
+    /// one that took its place connected, so a connection that is alive is
+    /// not lost.
     fn lost(&self, host: &str, reason: &Value) {
         let kept = {
             let mut hosts = self.hosts.lock().expect("hosts lock");
             let Some(known) = hosts.get_mut(host) else {
                 return;
             };
-            if known.standing != Standing::Connected {
+            if known.standing != Standing::Connected || known.connection.is_alive() {
                 return;
             }
             known.standing = Standing::Reconnecting;
@@ -1188,7 +1177,7 @@ impl Remotes {
             let Some((nudge, kept)) = self.reconnecting(host, round) else {
                 return;
             };
-            let network = chord_core::pair::network_addresses();
+            let network = chord_core::network::network_addresses();
             let since = nudge.now();
             if let Some(reason) = failed.take() {
                 let wait = wait_after(tries);
@@ -1398,55 +1387,17 @@ fn tell(app: &AppHandle, host: &str, mut state: Value) {
     let _ = app.emit(REMOTE_STATE, state);
 }
 
-/// Opens a connection to a host. A paired machine is tried at each of
-/// its addresses in turn, the one that reached it last first, and the one
-/// that answers is remembered; a host from the ssh configuration is what
-/// ssh makes of it. Hands back the daemon's answer to the hello.
-fn open(host: &str, files: &ssh::Files, connection: &Arc<Connection>, restart: bool) -> Opened {
-    let Some(saved) = files.saved_target(host) else {
-        return open_at(host, files, None, connection, restart);
-    };
-    if std::env::var_os("CHORD_REMOTE_COMMAND").is_some() {
-        return open_at(host, files, None, connection, restart);
-    }
-    let addresses = saved.addresses();
-    let mut failures = Vec::new();
-    let mut heard = None;
-    for address in &addresses {
-        match open_at(host, files, Some((&saved, address)), connection, restart) {
-            (Ok(opened), seen) => {
-                let _ = files.remember_address(host, address);
-                return (Ok(opened), seen);
-            }
-            (Err(error), seen) => {
-                heard = heard.or(seen);
-                failures.push((address.clone(), error));
-            }
-        }
-    }
-    // Every address said no. One that was refused by the machine itself,
-    // a key or a version, is the reason; addresses that never answered are
-    // the network, and that is said plainly with what helps.
-    if let Some((_, refused)) = failures.iter().find(|(_, error)| !unreachable(error)) {
-        return (Err(refused.clone()), heard);
-    }
-    let tried = addresses.join(", ");
-    let error = format!(
-        "{}: none of its addresses answered on port {} from here ({tried}). The machine is on another network, or the port is closed there. A VPN such as Tailscale on both ends, a port forwarded to it, or a host your ssh configuration knows how to reach all work.",
-        saved.name, saved.port
-    );
-    (Err(error), heard)
-}
+/// What is said of a host Chord reached over ssh.
+const NO_SSH: &str = "Chord no longer uses ssh. Run chord-remote sign-in on that machine, then open the project again from Open a project on another machine";
 
-/// Checks a host key: `chord://` and a machine id for one of the account's
-/// machines, or an ssh name for any other.
+/// Checks a host: `chord://` and a machine id.
 fn check_host(host: &str) -> Result<(), String> {
-    if !chord_core::remote_path::is_relay(host) {
-        return ssh::check_name(host, "host");
+    if host.starts_with(chord_core::remote_path::SSH) {
+        return Err(NO_SSH.into());
     }
     match chord_core::remote_path::machine_of(host) {
         Some(machine) => check_machine(machine),
-        None => Err("no machine id given".into()),
+        None => Err("no machine named".into()),
     }
 }
 
@@ -1462,23 +1413,6 @@ fn check_machine(machine: &str) -> Result<(), String> {
     } else {
         Err("a machine id can only have letters, digits and -, and cannot start with -".into())
     }
-}
-
-/// Whether ssh's complaint is the network, not the machine: nothing
-/// answered, or nothing there to answer.
-fn unreachable(error: &str) -> bool {
-    let lower = error.to_lowercase();
-    [
-        "timed out",
-        "no route",
-        "unreachable",
-        "connection refused",
-        "could not resolve",
-        "name or service not known",
-        "nodename nor servname",
-    ]
-    .iter()
-    .any(|sign| lower.contains(sign))
 }
 
 /// The notes and agents switches stored on this machine, as a machine
@@ -1514,25 +1448,6 @@ fn heard(app: AppHandle, host: String, lost: OnLost) -> chord_core::client::OnEv
             let _ = app.emit(event, homeward(&host, event, payload));
         }
     })
-}
-
-fn open_at(
-    host: &str,
-    files: &ssh::Files,
-    at: Option<(&ssh::Saved, &str)>,
-    connection: &Arc<Connection>,
-    restart: bool,
-) -> Opened {
-    let mut command = match transport(host, files, at) {
-        Ok(command) => command,
-        Err(error) => return (Err(error), None),
-    };
-    if let Err(error) = connection.reopen(&mut command) {
-        return (Err(error), None);
-    }
-    // An ssh that could not get in has said why on stderr, and that is the
-    // error.
-    greet(host, connection, restart)
 }
 
 /// Opens a connection to one of the account's machines through the relay:
@@ -1695,7 +1610,7 @@ enum Greeting {
 fn greeting(host: &str, answer: Result<Value, String>) -> Greeting {
     let answer = match answer {
         Err(error) if protocol::unknown_method(&error) => return Greeting::Older,
-        // The daemon's refusal names no machine; ssh's own errors do.
+        // The daemon's refusal names no machine; the relay's errors do.
         Err(error) if error.starts_with("chord-remote ") => {
             let side = protocol::refused(&error);
             return Greeting::Refused(format!("{host}: {error}"), side);
@@ -1745,64 +1660,19 @@ fn same_version(host: &str, ping: &Value) -> Result<Peer, String> {
     ))
 }
 
-/// `transport`, for a test outside this crate.
-pub fn transport_for_test(host: &str, files: &ssh::Files) -> Command {
-    let saved = files.saved_target(host);
-    let at = saved.as_ref().map(|saved| (saved, saved.host.as_str()));
-    transport(host, files, at).expect("a transport")
-}
-
-/// The process that carries the conversation. ssh, with the user's login
-/// environment so the agent and its keys are the user's own, and the app's
-/// own key for a host the app set up; or, for a test, whatever
-/// `CHORD_REMOTE_COMMAND` names, `{host}` replaced.
-fn transport(
-    host: &str,
-    files: &ssh::Files,
-    at: Option<(&ssh::Saved, &str)>,
-) -> Result<Command, String> {
-    let vars = &env::environment().vars;
-    if let Ok(template) = std::env::var("CHORD_REMOTE_COMMAND") {
-        let parts: Vec<String> = template
-            .split_whitespace()
-            .map(|part| part.replace("{host}", host))
-            .collect();
-        let (program, args) = parts
-            .split_first()
-            .ok_or("CHORD_REMOTE_COMMAND names no program")?;
-        let mut command = Command::new(program);
-        command.args(args).envs(vars);
-        return Ok(command);
-    }
-    let ssh = env::find_on_path(vars, "ssh").ok_or("ssh is not on the PATH")?;
-    let mut command = Command::new(ssh);
-    command
-        .args([
-            "-T",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            // Short enough that trying a machine's addresses in turn is
-            // not a wait; a connection that takes longer is not one.
-            "ConnectTimeout=8",
-            "-o",
-            "ServerAliveInterval=30",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-        ])
-        .args(match at {
-            Some((saved, address)) => files.options_at(saved, address),
-            None => files.options(host),
-        })
-        .args(ssh::target_args(host))
-        // Through the login shell there, so `$HOME` is the user's.
-        .arg(format!(
-            "\"$HOME/{}/{}\" serve",
-            ssh::DAEMON_DIR,
-            ssh::DAEMON_NAME
-        ))
-        .envs(vars);
-    Ok(command)
+/// What carries the conversation in place of the relay where a test names
+/// it in `CHORD_REMOTE_COMMAND`, `{host}` replaced.
+fn stand_in(host: &str) -> Option<Result<Command, String>> {
+    let template = std::env::var("CHORD_REMOTE_COMMAND").ok()?;
+    let mut parts = template
+        .split_whitespace()
+        .map(|part| part.replace("{host}", host));
+    let Some(program) = parts.next() else {
+        return Some(Err("CHORD_REMOTE_COMMAND names no program".into()));
+    };
+    let mut command = Command::new(program);
+    command.args(parts).envs(&env::environment().vars);
+    Some(Ok(command))
 }
 
 #[cfg(test)]
@@ -1812,9 +1682,9 @@ mod tests {
     #[test]
     fn a_running_entry_keeps_its_project_only_where_it_is_a_path_on_that_host() {
         let entry = |project: Value| json!({"id": "int-4", "about": {"kind": "integrated", "project": project}});
-        let kept = running_homeward("box", entry(json!("/srv/api")));
-        assert_eq!(kept["id"], "ssh://box#int-4");
-        assert_eq!(kept["about"]["project"], "ssh://box/srv/api");
+        let kept = running_homeward("chord://box", entry(json!("/srv/api")));
+        assert_eq!(kept["id"], "chord://box#int-4");
+        assert_eq!(kept["about"]["project"], "chord://box/srv/api");
         // Each would name another host, a pty, or nothing on this one.
         for crafted in [
             json!("en/srv/api"),
@@ -1822,24 +1692,27 @@ mod tests {
             json!("@other/srv/api"),
             json!(":2222/srv/api"),
             json!("#int-9"),
-            json!("ssh://other/srv/api"),
+            json!("chord://other/srv/api"),
             json!(""),
             json!(7),
         ] {
-            let dropped = running_homeward("box", entry(crafted.clone()));
+            let dropped = running_homeward("chord://box", entry(crafted.clone()));
             assert_eq!(dropped["about"], Value::Null, "{crafted}");
-            assert_eq!(dropped["id"], "ssh://box#int-4");
+            assert_eq!(dropped["id"], "chord://box#int-4");
         }
-        let hashed = running_homeward("box", entry(json!("/srv/a#1")));
-        assert_eq!(hashed["about"]["project"], "ssh://box/srv/a#1");
+        let hashed = running_homeward("chord://box", entry(json!("/srv/a#1")));
+        assert_eq!(hashed["about"]["project"], "chord://box/srv/a#1");
         assert_eq!(
             route(hashed["about"]["project"].as_str().unwrap()),
             Route::Remote {
-                host: "box".into(),
+                host: "chord://box".into(),
                 rest: "/srv/a#1".into()
             }
         );
-        let unsaid = running_homeward("box", json!({"id": "pty-2", "about": {"kind": "shell"}}));
+        let unsaid = running_homeward(
+            "chord://box",
+            json!({"id": "pty-2", "about": {"kind": "shell"}}),
+        );
         assert_eq!(unsaid["about"], json!({"kind": "shell"}));
     }
 
@@ -1847,7 +1720,7 @@ mod tests {
     fn a_daemon_that_picks_a_protocol_this_app_speaks_is_connected() {
         let answer = json!({"protocol": PROTOCOL, "version": "9.9.9", "resumed": false});
         assert_eq!(
-            greeting("lab", Ok(answer)),
+            greeting("chord://lab", Ok(answer)),
             Greeting::Speaks(Peer {
                 protocol: Some(PROTOCOL),
                 version: "9.9.9".into()
@@ -1858,20 +1731,20 @@ mod tests {
     #[test]
     fn a_daemon_without_a_hello_is_asked_for_its_version_and_must_match() {
         let old = Err("no such method: hello".to_string());
-        assert_eq!(greeting("lab", old), Greeting::Older);
+        assert_eq!(greeting("chord://lab", old), Greeting::Older);
         let ours = json!({"version": env!("CARGO_PKG_VERSION")});
         assert_eq!(
-            same_version("lab", &ours),
+            same_version("chord://lab", &ours),
             Ok(Peer {
                 protocol: None,
                 version: env!("CARGO_PKG_VERSION").into()
             })
         );
-        let error = same_version("lab", &json!({"version": "0.9.0"})).unwrap_err();
+        let error = same_version("chord://lab", &json!({"version": "0.9.0"})).unwrap_err();
         assert_eq!(
             error,
             format!(
-                "lab runs daemon 0.9.0 and this app is {}; update chord-remote there",
+                "chord://lab runs daemon 0.9.0 and this app is {}; update chord-remote there",
                 env!("CARGO_PKG_VERSION")
             )
         );
@@ -1880,38 +1753,38 @@ mod tests {
     #[test]
     fn a_refusal_says_which_side_to_update() {
         // The daemon's own refusal is shown with the machine it came from;
-        // ssh's errors, which name it already, as they are.
+        // The relay's errors, which name it already, as they are.
         let refused = protocol::refusal("2.0.0", [5, 6], [1, 1], protocol::Behind::App);
         assert_eq!(
-            greeting("lab", Err(refused.clone())),
+            greeting("chord://lab", Err(refused.clone())),
             Greeting::Refused(
-                format!("lab: {refused}"),
+                format!("chord://lab: {refused}"),
                 Some(("2.0.0".into(), protocol::Behind::App))
             )
         );
-        let ssh = "ssh: Could not resolve hostname lab".to_string();
+        let relay = "lab: the machine could not be reached".to_string();
         assert_eq!(
-            greeting("lab", Err(ssh.clone())),
-            Greeting::Refused(ssh, None)
+            greeting("chord://lab", Err(relay.clone())),
+            Greeting::Refused(relay, None)
         );
         // A protocol this app does not speak, picked anyway.
         let ahead = json!({"protocol": PROTOCOL + 1, "version": "2.0.0"});
-        let Greeting::Refused(error, side) = greeting("lab", Ok(ahead)) else {
+        let Greeting::Refused(error, side) = greeting("chord://lab", Ok(ahead)) else {
             panic!("a protocol past this app's range is refused");
         };
         assert!(
-            error.starts_with("lab: chord-remote 2.0.0 there"),
+            error.starts_with("chord://lab: chord-remote 2.0.0 there"),
             "{error}"
         );
         assert!(error.ends_with("update this app"), "{error}");
         assert_eq!(side, Some(("2.0.0".into(), protocol::Behind::App)));
         let behind = json!({"protocol": 0, "version": "0.1.0"});
-        let Greeting::Refused(error, side) = greeting("lab", Ok(behind)) else {
+        let Greeting::Refused(error, side) = greeting("chord://lab", Ok(behind)) else {
             panic!("a protocol before this app's range is refused");
         };
         assert!(error.ends_with("update chord-remote there"), "{error}");
         assert_eq!(side, Some(("0.1.0".into(), protocol::Behind::Daemon)));
-        let empty = greeting("lab", Ok(json!({"version": "2.0.0"})));
+        let empty = greeting("chord://lab", Ok(json!({"version": "2.0.0"})));
         assert!(matches!(empty, Greeting::Refused(error, None) if error.contains("no protocol")));
     }
 
@@ -1944,23 +1817,23 @@ mod tests {
     #[test]
     fn a_path_with_a_scheme_names_its_host() {
         assert_eq!(
-            route("ssh://ada@lab/home/ada/repo"),
+            route("chord://lab/home/ada/repo"),
             Route::Remote {
-                host: "ada@lab".into(),
+                host: "chord://lab".into(),
                 rest: "/home/ada/repo".into()
             }
         );
         assert_eq!(
-            route("ssh://lab#pty-3"),
+            route("chord://lab#pty-3"),
             Route::Remote {
-                host: "lab".into(),
+                host: "chord://lab".into(),
                 rest: "pty-3".into()
             }
         );
         assert_eq!(
-            route("ssh://lab"),
+            route("chord://lab"),
             Route::Remote {
-                host: "lab".into(),
+                host: "chord://lab".into(),
                 rest: String::new()
             }
         );
@@ -1968,9 +1841,12 @@ mod tests {
 
     #[test]
     fn puts_the_host_back_where_it_came_off() {
-        assert_eq!(with_host("lab", "/repo"), "ssh://lab/repo");
-        assert_eq!(with_host_id("lab", "pty-1"), "ssh://lab#pty-1");
-        assert_eq!(route(&with_host("ada@lab", "/r")), route("ssh://ada@lab/r"));
+        assert_eq!(with_host("chord://lab", "/repo"), "chord://lab/repo");
+        assert_eq!(with_host_id("chord://lab", "pty-1"), "chord://lab#pty-1");
+        assert_eq!(
+            route(&with_host("chord://lab", "/r")),
+            route("chord://lab/r")
+        );
     }
 
     /// Paths a host might send that, glued onto its name, would name
@@ -1981,7 +1857,7 @@ mod tests {
         "@other/srv",
         ":2222/srv",
         "#pty-9",
-        "ssh://other/srv",
+        "chord://other/srv",
         "../srv",
     ];
 
@@ -1991,7 +1867,7 @@ mod tests {
         };
         match route(text) {
             Route::Remote { host, rest } => {
-                assert_eq!(host, "box", "{text}");
+                assert_eq!(host, "chord://box", "{text}");
                 assert!(rest.starts_with('/'), "{text}");
             }
             Route::Local(_) => panic!("local: {text}"),
@@ -2001,11 +1877,11 @@ mod tests {
     #[test]
     fn a_path_a_host_sends_stays_a_path_on_that_host() {
         for path in CRAFTED {
-            on_box(&Value::String(with_host("box", path)));
+            on_box(&Value::String(with_host("chord://box", path)));
         }
-        assert_eq!(with_host("box", "en/srv"), "ssh://box/en/srv");
-        assert_eq!(with_host("box", "/srv/a#1"), "ssh://box/srv/a#1");
-        assert_eq!(with_host("box", ""), "ssh://box");
+        assert_eq!(with_host("chord://box", "en/srv"), "chord://box/en/srv");
+        assert_eq!(with_host("chord://box", "/srv/a#1"), "chord://box/srv/a#1");
+        assert_eq!(with_host("chord://box", ""), "chord://box");
     }
 
     #[test]
@@ -2015,7 +1891,7 @@ mod tests {
             let path = json!(crafted);
             let files = json!([crafted]);
             let event = homeward(
-                "box",
+                "chord://box",
                 integrated::INTEGRATED_EVENT,
                 json!({"id": "int-1", "type": "rewound", "path": path, "files": files,
                        "changes": [{"path": path, "to": path}]}),
@@ -2028,28 +1904,35 @@ mod tests {
             ] {
                 on_box(found);
             }
-            on_box(&homeward("box", watch::GIT_CHANGED, path.clone()));
-            on_box(&homeward("box", watch::SHOWN_CHANGED, files.clone())[0]);
+            on_box(&homeward("chord://box", watch::GIT_CHANGED, path.clone()));
+            on_box(&homeward("chord://box", watch::SHOWN_CHANGED, files.clone())[0]);
             for kind in [show::SHOW_REQUEST, show::DIFF_REQUEST] {
-                let asked = homeward("box", kind, json!({"path": path, "cwd": path}));
+                let asked = homeward("chord://box", kind, json!({"path": path, "cwd": path}));
                 on_box(&asked["path"]);
                 on_box(&asked["cwd"]);
             }
-            on_box(&homeward("box", show::TERMINAL_REQUEST, json!({"cwd": path}))["cwd"]);
+            on_box(&homeward("chord://box", show::TERMINAL_REQUEST, json!({"cwd": path}))["cwd"]);
             let present = homeward(
-                "box",
+                "chord://box",
                 show::PRESENT_REQUEST,
                 json!({"files": files, "cwd": path}),
             );
             on_box(&present["files"][0]);
             on_box(&present["cwd"]);
-            on_box(&homeward("box", plugins::PLUGIN_START, json!({"project": path}))["project"]);
-            on_box(&files_homeward("box", json!({"files": files}))["files"][0]);
-            let project = project_homeward("box", json!({"path": path, "repository": path}));
+            on_box(
+                &homeward(
+                    "chord://box",
+                    plugins::PLUGIN_START,
+                    json!({"project": path}),
+                )["project"],
+            );
+            on_box(&files_homeward("chord://box", json!({"files": files}))["files"][0]);
+            let project =
+                project_homeward("chord://box", json!({"path": path, "repository": path}));
             on_box(&project["path"]);
             on_box(&project["repository"]);
             let data = session_store_data_homeward(
-                "box",
+                "chord://box",
                 json!({"mine": {crafted: []}, "tombstones": {crafted: []},
                        "tokens": {"t": {"project": path}}}),
             );
@@ -2064,7 +1947,7 @@ mod tests {
             }
             on_box(&data["tokens"]["t"]["project"]);
             let entry = session_store_entry_homeward(
-                "box",
+                "chord://box",
                 json!({"projects": [crafted], "tombstonedIn": [crafted], "token": {"project": path}}),
             );
             on_box(&entry["projects"][0]);
@@ -2075,59 +1958,67 @@ mod tests {
 
     #[test]
     fn events_come_home_with_their_host_on() {
-        let ended = homeward("lab", "session_ended", json!({"id": "pty-1", "code": 0}));
-        assert_eq!(ended["id"], "ssh://lab#pty-1");
+        let ended = homeward(
+            "chord://lab",
+            "session_ended",
+            json!({"id": "pty-1", "code": 0}),
+        );
+        assert_eq!(ended["id"], "chord://lab#pty-1");
         assert_eq!(ended["code"], 0);
         let named = homeward(
-            "lab",
+            "chord://lab",
             "session_identified",
             json!({"ptyId": "pty-2", "sessionId": "s"}),
         );
-        assert_eq!(named["ptyId"], "ssh://lab#pty-2");
+        assert_eq!(named["ptyId"], "chord://lab#pty-2");
         assert_eq!(
-            homeward("lab", "git_changed", json!("/repo")),
-            json!("ssh://lab/repo")
+            homeward("chord://lab", "git_changed", json!("/repo")),
+            json!("chord://lab/repo")
         );
         assert_eq!(
-            homeward("lab", "shown_changed", json!(["/tmp/a.md", "/tmp/b.png"])),
-            json!(["ssh://lab/tmp/a.md", "ssh://lab/tmp/b.png"])
+            homeward(
+                "chord://lab",
+                "shown_changed",
+                json!(["/tmp/a.md", "/tmp/b.png"])
+            ),
+            json!(["chord://lab/tmp/a.md", "chord://lab/tmp/b.png"])
         );
         let integrated = homeward(
-            "lab",
+            "chord://lab",
             "integrated_event",
             json!({"id": "int-1", "type": "toolFinished", "changes": [
                 {"path": "/srv/a.rs", "kind": "update", "to": null},
                 {"path": "/srv/b.rs", "kind": "move", "to": "/srv/c.rs"},
             ]}),
         );
-        assert_eq!(integrated["id"], "ssh://lab#int-1");
-        assert_eq!(integrated["changes"][0]["path"], "ssh://lab/srv/a.rs");
+        assert_eq!(integrated["id"], "chord://lab#int-1");
+        assert_eq!(integrated["changes"][0]["path"], "chord://lab/srv/a.rs");
         assert_eq!(integrated["changes"][0]["to"], Value::Null);
-        assert_eq!(integrated["changes"][1]["to"], "ssh://lab/srv/c.rs");
+        assert_eq!(integrated["changes"][1]["to"], "chord://lab/srv/c.rs");
         let asked = homeward(
-            "lab",
+            "chord://lab",
             "integrated_event",
             json!({"id": "int-1", "type": "permissionAsked", "path": "/srv/b.rs"}),
         );
-        assert_eq!(asked["path"], "ssh://lab/srv/b.rs");
+        assert_eq!(asked["path"], "chord://lab/srv/b.rs");
         let snapshot = snapshot_homeward(
-            "lab",
+            "chord://lab",
             json!({"state": "asking", "requests": [
                 {"type": "permissionAsked", "request": "r1", "path": "/srv/b.rs"},
                 {"type": "questionAsked", "request": "r2"},
             ]}),
         );
-        assert_eq!(snapshot["requests"][0]["path"], "ssh://lab/srv/b.rs");
+        assert_eq!(snapshot["requests"][0]["path"], "chord://lab/srv/b.rs");
         assert_eq!(snapshot["requests"][1]["request"], "r2");
         assert!(snapshot["requests"][1].get("id").is_none());
         let text = homeward(
-            "lab",
+            "chord://lab",
             "integrated_event",
             json!({"id": "int-1", "type": "text", "changes": null}),
         );
         assert_eq!(text["changes"], Value::Null);
         let history = history_homeward(
-            "lab",
+            "chord://lab",
             json!({"cut": false, "items": [
                 {"at": 1, "event": {"type": "toolFinished", "call": "c", "changes": [
                     {"path": "/srv/a.rs", "kind": "update", "to": null},
@@ -2137,42 +2028,42 @@ mod tests {
         );
         assert_eq!(
             history["items"][0]["event"]["changes"][0]["path"],
-            "ssh://lab/srv/a.rs"
+            "chord://lab/srv/a.rs"
         );
         assert_eq!(history["items"][1]["model"], "m");
         assert!(history["items"][1]["event"].get("id").is_none());
-        assert_eq!(history_homeward("lab", Value::Null), Value::Null);
+        assert_eq!(history_homeward("chord://lab", Value::Null), Value::Null);
         let rewound = homeward(
-            "lab",
+            "chord://lab",
             "integrated_event",
             json!({"id": "int-3", "type": "rewound", "message": "m", "conversation": true,
                    "files": ["/srv/a.rs"]}),
         );
-        assert_eq!(rewound["id"], "ssh://lab#int-3");
-        assert_eq!(rewound["files"], json!(["ssh://lab/srv/a.rs"]));
+        assert_eq!(rewound["id"], "chord://lab#int-3");
+        assert_eq!(rewound["files"], json!(["chord://lab/srv/a.rs"]));
         let preview = files_homeward(
-            "lab",
+            "chord://lab",
             json!({"files": ["/srv/a.rs", "/srv/b.rs"], "insertions": 2, "deletions": 0}),
         );
         assert_eq!(
             preview["files"],
-            json!(["ssh://lab/srv/a.rs", "ssh://lab/srv/b.rs"])
+            json!(["chord://lab/srv/a.rs", "chord://lab/srv/b.rs"])
         );
         assert_eq!(preview["insertions"], 2);
         let went = went_back_homeward(
-            "lab",
+            "chord://lab",
             json!({"id": "int-4", "sessionId": "s", "files": ["/srv/a.rs"], "fallback": null, "error": null}),
         );
-        assert_eq!(went["id"], "ssh://lab#int-4");
+        assert_eq!(went["id"], "chord://lab#int-4");
         assert_eq!(went["sessionId"], "s");
-        assert_eq!(went["files"], json!(["ssh://lab/srv/a.rs"]));
+        assert_eq!(went["files"], json!(["chord://lab/srv/a.rs"]));
         let none = went_back_homeward(
-            "lab",
+            "chord://lab",
             json!({"id": null, "sessionId": null, "files": [], "fallback": null, "error": "e"}),
         );
         assert_eq!(none["id"], Value::Null);
         let other = homeward(
-            "lab",
+            "chord://lab",
             "session_event",
             json!({"sessionId": "s", "kind": "stop"}),
         );
@@ -2182,11 +2073,11 @@ mod tests {
     #[test]
     fn a_session_the_idle_limit_stopped_comes_home_with_the_host_on() {
         let stopped = homeward(
-            "lab",
+            "chord://lab",
             IDLE_STOPPED,
             json!({"id": "int-2", "kind": "integrated", "limit": 43200}),
         );
-        assert_eq!(stopped["id"], "ssh://lab#int-2");
+        assert_eq!(stopped["id"], "chord://lab#int-2");
         assert_eq!(stopped["limit"], 43200);
     }
 
@@ -2199,7 +2090,7 @@ mod tests {
     #[test]
     fn a_host_back_with_everything_missed_says_only_what_ended() {
         let told = back(
-            "lab",
+            "chord://lab",
             &json!({"resumed": true, "instance": "i", "seq": 9}),
             true,
             true,
@@ -2207,7 +2098,7 @@ mod tests {
         );
         assert_eq!(
             told,
-            json!({"state": "connected", "resumed": true, "ended": ["ssh://lab#pty-3"]})
+            json!({"state": "connected", "resumed": true, "ended": ["chord://lab#pty-3"]})
         );
     }
 
@@ -2222,15 +2113,15 @@ mod tests {
                 "stopped": [{"id": "int-4", "kind": "integrated", "limit": 43200}],
             },
         });
-        let told = back("lab", &answer, false, true, &[]);
+        let told = back("chord://lab", &answer, false, true, &[]);
         assert_eq!(told["resumed"], false);
         assert_eq!(
             told["sessions"]["integrated"],
-            json!([{"id": "ssh://lab#int-1", "sessionId": "s1"}])
+            json!([{"id": "chord://lab#int-1", "sessionId": "s1"}])
         );
-        assert_eq!(told["sessions"]["stopped"][0]["id"], "ssh://lab#int-4");
+        assert_eq!(told["sessions"]["stopped"][0]["id"], "chord://lab#int-4");
         // Another daemon than the one before runs none of the window's.
-        let other = back("lab", &answer, false, false, &[]);
+        let other = back("chord://lab", &answer, false, false, &[]);
         assert_eq!(other["sessions"]["integrated"], json!([]));
         assert_eq!(other["sessions"]["stopped"], json!([]));
     }
@@ -2238,7 +2129,7 @@ mod tests {
     #[test]
     fn a_conduct_call_comes_home_with_the_host_on_where_it_was_made() {
         let call = homeward(
-            "lab",
+            "chord://lab",
             chord_core::show::CONDUCT_REQUEST,
             json!({
                 "id": "c-1",
@@ -2248,7 +2139,7 @@ mod tests {
                 "session": "s-1"
             }),
         );
-        assert_eq!(call["cwd"], "ssh://lab/srv/api");
+        assert_eq!(call["cwd"], "chord://lab/srv/api");
         assert_eq!(call["tool"], "start");
         assert_eq!(call["session"], "s-1");
     }
@@ -2256,18 +2147,18 @@ mod tests {
     #[test]
     fn a_cancelled_conduct_call_comes_home_with_the_host_on_where_it_was_made() {
         let call = homeward(
-            "lab",
+            "chord://lab",
             chord_core::show::CONDUCT_CANCEL,
             json!({ "id": "c-1", "cwd": "/srv/api" }),
         );
-        assert_eq!(call["cwd"], "ssh://lab/srv/api");
+        assert_eq!(call["cwd"], "chord://lab/srv/api");
         assert_eq!(call["id"], "c-1");
     }
 
     #[test]
     fn a_browser_call_comes_home_with_the_host_on_where_it_was_made() {
         let call = homeward(
-            "lab",
+            "chord://lab",
             chord_core::show::BROWSER_REQUEST,
             json!({
                 "id": "b-1",
@@ -2277,7 +2168,7 @@ mod tests {
                 "session": "s-1"
             }),
         );
-        assert_eq!(call["cwd"], "ssh://lab/srv/api");
+        assert_eq!(call["cwd"], "chord://lab/srv/api");
         assert_eq!(call["tool"], "browser_open");
         assert_eq!(call["arguments"]["url"], "https://example.com");
         assert_eq!(call["session"], "s-1");
@@ -2286,7 +2177,7 @@ mod tests {
     #[test]
     fn a_settings_call_comes_home_with_the_host_on_where_it_was_made() {
         let call = homeward(
-            "lab",
+            "chord://lab",
             chord_core::show::SETTINGS_REQUEST,
             json!({
                 "id": "s-1",
@@ -2296,7 +2187,7 @@ mod tests {
                 "session": "a-1"
             }),
         );
-        assert_eq!(call["cwd"], "ssh://lab/srv/api");
+        assert_eq!(call["cwd"], "chord://lab/srv/api");
         assert_eq!(call["tool"], "settings_change");
         assert_eq!(call["arguments"]["palette"], "amber");
     }
@@ -2304,7 +2195,7 @@ mod tests {
     #[test]
     fn a_secret_ask_comes_home_with_the_host_on_where_it_was_made() {
         let ask = homeward(
-            "lab",
+            "chord://lab",
             chord_core::secrets::SECRET_REQUEST,
             json!({
                 "id": "k-1",
@@ -2314,7 +2205,7 @@ mod tests {
                 "session": "a-1"
             }),
         );
-        assert_eq!(ask["cwd"], "ssh://lab/srv/api");
+        assert_eq!(ask["cwd"], "chord://lab/srv/api");
         assert_eq!(ask["name"], "DB_PASSWORD");
         assert_eq!(ask["why"], "To run the migration");
         assert_eq!(ask["session"], "a-1");
@@ -2324,12 +2215,20 @@ mod tests {
     fn a_secret_s_end_and_the_names_held_come_home_as_they_are() {
         let cancel = json!({ "id": "k-1" });
         assert_eq!(
-            homeward("lab", chord_core::secrets::SECRET_CANCEL, cancel.clone()),
+            homeward(
+                "chord://lab",
+                chord_core::secrets::SECRET_CANCEL,
+                cancel.clone()
+            ),
             cancel
         );
         let changed = json!({ "session": "a-1", "names": ["API_TOKEN", "DB_PASSWORD"] });
         assert_eq!(
-            homeward("lab", chord_core::secrets::SECRETS_CHANGED, changed.clone()),
+            homeward(
+                "chord://lab",
+                chord_core::secrets::SECRETS_CHANGED,
+                changed.clone()
+            ),
             changed
         );
     }
@@ -2337,7 +2236,7 @@ mod tests {
     #[test]
     fn a_plugin_s_rows_come_home_with_their_project_s_host_on() {
         let section = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_SECTION,
             json!({
                 "source": "src-1",
@@ -2349,7 +2248,7 @@ mod tests {
                 "actions": []
             }),
         );
-        assert_eq!(section["project"], "ssh://lab/srv/api");
+        assert_eq!(section["project"], "chord://lab/srv/api");
         assert_eq!(section["section"], "pull-request");
         assert_eq!(section["rows"][0]["id"], "lint");
     }
@@ -2357,7 +2256,7 @@ mod tests {
     #[test]
     fn a_plugin_s_page_and_its_data_come_home_the_same_way() {
         let view = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_VIEW,
             json!({
                 "source": "src-1",
@@ -2368,13 +2267,13 @@ mod tests {
                 "open": true
             }),
         );
-        assert_eq!(view["project"], "ssh://lab/srv/api");
+        assert_eq!(view["project"], "chord://lab/srv/api");
         assert_eq!(view["width"], "full");
         assert_eq!(view["html"], "<h1>Graph</h1>");
         assert_eq!(view["open"], true);
 
         let data = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_VIEW_DATA,
             json!({
                 "source": "src-1",
@@ -2383,14 +2282,14 @@ mod tests {
                 "data": { "rows": 2 }
             }),
         );
-        assert_eq!(data["project"], "ssh://lab/srv/api");
+        assert_eq!(data["project"], "chord://lab/srv/api");
         assert_eq!(data["data"]["rows"], 2);
     }
 
     #[test]
     fn a_plugin_s_mark_web_address_start_send_and_notification_come_home_the_same_way() {
         let mark = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_MARK,
             json!({
                 "source": "src-1",
@@ -2402,12 +2301,12 @@ mod tests {
                 "state": "failed"
             }),
         );
-        assert_eq!(mark["project"], "ssh://lab/srv/api");
+        assert_eq!(mark["project"], "chord://lab/srv/api");
         assert_eq!(mark["session"], "t-1");
         assert_eq!(mark["icon"], "pull-request");
 
         let open = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_OPEN_URL,
             json!({
                 "source": "src-1",
@@ -2416,11 +2315,11 @@ mod tests {
                 "url": "https://example.com/pull/1"
             }),
         );
-        assert_eq!(open["project"], "ssh://lab/srv/api");
+        assert_eq!(open["project"], "chord://lab/srv/api");
         assert_eq!(open["url"], "https://example.com/pull/1");
 
         let palette = homeward(
-            "lab",
+            "chord://lab",
             chord_core::plugins::PLUGIN_PALETTE,
             json!({
                 "source": "src-1",
@@ -2429,7 +2328,7 @@ mod tests {
                 "commands": [{ "id": "overview", "label": "Pull request overview" }]
             }),
         );
-        assert_eq!(palette["project"], "ssh://lab/srv/api");
+        assert_eq!(palette["project"], "chord://lab/srv/api");
         assert_eq!(palette["commands"][0]["label"], "Pull request overview");
 
         for event in [
@@ -2440,7 +2339,7 @@ mod tests {
             chord_core::plugins::PLUGIN_NOTIFY,
         ] {
             let asked = homeward(
-                "lab",
+                "chord://lab",
                 event,
                 json!({
                     "source": "src-1",
@@ -2450,7 +2349,7 @@ mod tests {
                     "session": "s-1"
                 }),
             );
-            assert_eq!(asked["project"], "ssh://lab/srv/api", "{event}");
+            assert_eq!(asked["project"], "chord://lab/srv/api", "{event}");
             assert_eq!(asked["session"], "s-1", "{event}");
         }
     }
@@ -2458,63 +2357,55 @@ mod tests {
     #[test]
     fn a_remote_project_s_paths_do_too() {
         let project = project_homeward(
-            "lab",
+            "chord://lab",
             json!({"name": "repo", "path": "/r", "repository": "/r", "isGit": true}),
         );
-        assert_eq!(project["path"], "ssh://lab/r");
-        assert_eq!(project["repository"], "ssh://lab/r");
+        assert_eq!(project["path"], "chord://lab/r");
+        assert_eq!(project["repository"], "chord://lab/r");
         let plain = project_homeward(
-            "lab",
+            "chord://lab",
             json!({"name": "x", "path": "/x", "repository": null}),
         );
         assert_eq!(plain["repository"], Value::Null);
     }
 
     #[test]
-    fn tells_the_network_from_the_machine_in_ssh_s_complaints() {
-        assert!(unreachable(
-            "ssh: connect to host 10.0.0.5 port 22: Operation timed out"
-        ));
-        assert!(unreachable(
-            "ssh: connect to host lab port 22: Connection refused"
-        ));
-        assert!(unreachable(
-            "ssh: Could not resolve hostname lab: Name or service not known"
-        ));
-        assert!(!unreachable("ada@lab: Permission denied (publickey)."));
-        assert!(!unreachable(
-            "lab runs daemon 0.1.1 and this app is 0.1.2; update chord-remote there"
-        ));
-    }
-
-    #[test]
-    fn the_test_transport_is_whatever_the_variable_names() {
-        let home = chord_core::scratch::Scratch::absent("remote-none");
-        let files = ssh::Files::new(&home);
+    fn the_stand_in_for_the_relay_is_whatever_the_variable_names() {
         std::env::set_var("CHORD_REMOTE_COMMAND", "/bin/echo hello {host}");
-        let command = transport("lab", &files, None).unwrap();
+        let command = stand_in("chord://lab").unwrap().unwrap();
         std::env::remove_var("CHORD_REMOTE_COMMAND");
         assert_eq!(command.get_program(), "/bin/echo");
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
-        assert_eq!(args, ["hello", "lab"]);
+        assert_eq!(args, ["hello", "chord://lab"]);
+    }
+
+    #[test]
+    fn only_a_machine_of_the_account_is_a_host() {
+        assert!(check_host("chord://8d0c5a7e-2f61").is_ok());
+        assert!(check_host("ssh://ada@lab")
+            .unwrap_err()
+            .contains("no longer uses ssh"));
+        for refused in ["", "lab", "chord://", "chord://-o", "chord://a b"] {
+            assert!(check_host(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
     fn session_store_payloads_strip_and_qualify_remote_paths() {
         let outbound = session_store_data_remote(
-            "lab",
+            "chord://lab",
             json!({
                 "version": 1,
                 "mine": {
-                    "ssh://lab/srv/api": ["r1"],
-                    "ssh://other/srv/web": ["o1"]
+                    "chord://lab/srv/api": ["r1"],
+                    "chord://other/srv/web": ["o1"]
                 },
                 "names": { "r1": "API" },
                 "ownNames": ["r1"],
                 "placeholderNames": [],
                 "tokens": {
-                    "r1": { "token": "tok-r", "project": "ssh://lab/srv/api" },
-                    "o1": { "token": "tok-o", "project": "ssh://other/srv/web" }
+                    "r1": { "token": "tok-r", "project": "chord://lab/srv/api" },
+                    "o1": { "token": "tok-o", "project": "chord://other/srv/web" }
                 }
             }),
         );
@@ -2525,32 +2416,35 @@ mod tests {
         );
 
         let change = session_store_change_remote(
-            "lab",
-            json!({ "op": "adopt", "project": "ssh://lab/srv/api", "id": "r2" }),
+            "chord://lab",
+            json!({ "op": "adopt", "project": "chord://lab/srv/api", "id": "r2" }),
         );
         assert_eq!(change["project"], json!("/srv/api"));
 
         let back = homeward(
-            "lab",
+            "chord://lab",
             chord_core::session_store::SESSION_STORE_CHANGED,
             json!({ "data": outbound }),
         );
-        assert_eq!(back["host"], json!("lab"));
-        assert_eq!(back["data"]["mine"], json!({ "ssh://lab/srv/api": ["r1"] }));
+        assert_eq!(back["host"], json!("chord://lab"));
+        assert_eq!(
+            back["data"]["mine"],
+            json!({ "chord://lab/srv/api": ["r1"] })
+        );
         for event in [
             chord_core::goals::GOAL_CHANGED,
             chord_core::goals::GOAL_CLEARED,
         ] {
-            let told = homeward("lab", event, json!({ "conversation": "r1" }));
-            assert_eq!(told, json!({ "conversation": "r1", "host": "lab" }));
+            let told = homeward("chord://lab", event, json!({ "conversation": "r1" }));
+            assert_eq!(told, json!({ "conversation": "r1", "host": "chord://lab" }));
         }
         assert_eq!(
             back["data"]["tokens"]["r1"]["project"],
-            json!("ssh://lab/srv/api")
+            json!("chord://lab/srv/api")
         );
 
         let conflict = session_store_update_outcome_homeward(
-            "lab",
+            "chord://lab",
             json!({
                 "conflict": true,
                 "revision": 4,
@@ -2566,14 +2460,17 @@ mod tests {
                 }
             }),
         );
-        assert_eq!(conflict["entry"]["projects"], json!(["ssh://lab/srv/api"]));
+        assert_eq!(
+            conflict["entry"]["projects"],
+            json!(["chord://lab/srv/api"])
+        );
         assert_eq!(
             conflict["entry"]["tombstonedIn"],
-            json!(["ssh://lab/srv/old"])
+            json!(["chord://lab/srv/old"])
         );
         assert_eq!(
             conflict["entry"]["token"]["project"],
-            json!("ssh://lab/srv/api")
+            json!("chord://lab/srv/api")
         );
     }
 }
@@ -2607,7 +2504,7 @@ mod standing_tests {
 
     #[derive(Default)]
     struct Fake {
-        /// What each opening of "lab" does, in turn.
+        /// What each opening of "chord://lab" does, in turn.
         plans: Mutex<VecDeque<Plan>>,
         /// What each opening of another host does, in turn.
         others: Mutex<HashMap<String, VecDeque<Plan>>>,
@@ -2746,27 +2643,27 @@ mod standing_tests {
     /// wait between them is sat out.
     fn back(remotes: &Remotes) {
         until(|| {
-            remotes.retry("lab");
-            remotes.live_connection("lab").is_some()
+            remotes.retry("chord://lab");
+            remotes.live_connection("chord://lab").is_some()
         });
     }
 
     fn drop_connection(remotes: &Remotes) {
-        remotes.connection("lab").unwrap().close();
+        remotes.connection("chord://lab").unwrap().close();
     }
 
     #[test]
     fn a_connection_gone_as_its_try_ends_is_tried_again() {
         let (remotes, told, opens) = remotes(vec![Plan::Answers, Plan::GoneInTry, Plan::Answers]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         drop_connection(&remotes);
         // Nothing nudges the tries here: retrying is what would find the
         // dead connection otherwise.
-        until(|| remotes.live_connection("lab").is_some());
+        until(|| remotes.live_connection("chord://lab").is_some());
         assert_eq!(opens.load(Ordering::SeqCst), 3);
         assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
-        assert!(remotes.connection("lab").is_ok());
-        remotes.forget("lab");
+        assert!(remotes.connection("chord://lab").is_ok());
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2786,8 +2683,8 @@ mod standing_tests {
         let restarts = Arc::clone(&fake.restarts);
         let told = Arc::clone(&fake.told);
         let remotes = Remotes::with(Box::new(fake));
-        remotes.connection("lab").unwrap();
-        remotes.restart("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
+        remotes.restart("chord://lab").unwrap();
         until(|| {
             told.lock()
                 .unwrap()
@@ -2800,7 +2697,7 @@ mod standing_tests {
         drop_connection(&remotes);
         back(&remotes);
         assert_eq!(*restarts.lock().unwrap(), [false, true, true, false]);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2818,13 +2715,13 @@ mod standing_tests {
         };
         let restarts = Arc::clone(&fake.restarts);
         let remotes = Remotes::with(Box::new(fake));
-        remotes.connection("lab").unwrap();
-        remotes.restart("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
+        remotes.restart("chord://lab").unwrap();
         until(|| restarts.lock().unwrap().len() == 2);
-        remotes.disconnect("lab");
-        remotes.connect("lab").unwrap();
+        remotes.disconnect("chord://lab");
+        remotes.connect("chord://lab").unwrap();
         assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2835,21 +2732,21 @@ mod standing_tests {
         };
         let restarts = Arc::clone(&fake.restarts);
         let remotes = Remotes::with(Box::new(fake));
-        remotes.connection("lab").unwrap();
-        remotes.restart("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
+        remotes.restart("chord://lab").unwrap();
         back(&remotes);
         drop_connection(&remotes);
         back(&remotes);
         assert_eq!(*restarts.lock().unwrap(), [false, true, false]);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
     fn a_restart_of_a_host_not_known_says_so() {
         let (remotes, _, opens) = remotes(vec![]);
         assert_eq!(
-            remotes.restart("lab"),
-            Err("lab is not connected.".to_string())
+            remotes.restart("chord://lab"),
+            Err("chord://lab is not connected.".to_string())
         );
         assert_eq!(opens.load(Ordering::SeqCst), 0);
     }
@@ -2875,10 +2772,10 @@ mod standing_tests {
     #[test]
     fn a_first_opening_already_gone_is_that_call_s_failure() {
         let (remotes, _, _) = remotes(vec![Plan::GoneInTry, Plan::Answers]);
-        assert!(remotes.connection("lab").is_err());
+        assert!(remotes.connection("chord://lab").is_err());
         back(&remotes);
-        assert!(remotes.connection("lab").is_ok());
-        remotes.forget("lab");
+        assert!(remotes.connection("chord://lab").is_ok());
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2888,13 +2785,16 @@ mod standing_tests {
             Plan::Fails("no route to host"),
             Plan::Answers,
         ]);
-        assert_eq!(remotes.connection("lab").err().unwrap(), "no route to host");
+        assert_eq!(
+            remotes.connection("chord://lab").err().unwrap(),
+            "no route to host"
+        );
         // What asks meanwhile is told so, and dials nothing of its own.
         until(|| told.lock().unwrap().iter().any(|state| state["tries"] == 1));
         let before = opens.load(Ordering::SeqCst);
         assert_eq!(
-            remotes.connection("lab").err().unwrap(),
-            "Reconnecting to lab."
+            remotes.connection("chord://lab").err().unwrap(),
+            "Reconnecting to chord://lab."
         );
         assert_eq!(opens.load(Ordering::SeqCst), before);
         {
@@ -2909,9 +2809,9 @@ mod standing_tests {
         // Nothing was shown from it before, so nothing was missed.
         assert_eq!(
             *told.lock().unwrap().last().unwrap(),
-            json!({ "state": "connected", "resumed": true, "ended": [], "host": "lab" })
+            json!({ "state": "connected", "resumed": true, "ended": [], "host": "chord://lab" })
         );
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2921,7 +2821,7 @@ mod standing_tests {
             ..Fake::default()
         };
         fake.others.lock().unwrap().insert(
-            "far".into(),
+            "chord://far".into(),
             vec![
                 Plan::Slow(Duration::from_secs(3), "no route to host"),
                 Plan::Slow(Duration::from_secs(3), "no route to host"),
@@ -2932,12 +2832,12 @@ mod standing_tests {
         let remotes = Remotes::with(Box::new(fake));
         let dialling = std::thread::spawn({
             let remotes = Arc::clone(&remotes);
-            move || remotes.connection("far")
+            move || remotes.connection("chord://far")
         });
         std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
         remotes
-            .connection("lab")
+            .connection("chord://lab")
             .unwrap()
             .call("ping", Value::Null)
             .unwrap();
@@ -2952,14 +2852,14 @@ mod standing_tests {
         std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
         remotes
-            .connection("lab")
+            .connection("chord://lab")
             .unwrap()
             .call("ping", Value::Null)
             .unwrap();
         remotes.states();
         assert!(started.elapsed() < Duration::from_secs(1));
-        remotes.forget("far");
-        remotes.forget("lab");
+        remotes.forget("chord://far");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2970,24 +2870,24 @@ mod standing_tests {
         ]);
         let first = std::thread::spawn({
             let remotes = Arc::clone(&remotes);
-            move || remotes.connection("lab").map(|_| ())
+            move || remotes.connection("chord://lab").map(|_| ())
         });
         std::thread::sleep(Duration::from_millis(100));
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
         let second = std::thread::spawn({
             let remotes = Arc::clone(&remotes);
-            move || remotes.connection("lab")
+            move || remotes.connection("chord://lab")
         });
         // The first dial opened a host forgotten since, so it is not the
         // host's connection, and the second dial's entry is not touched.
         assert!(first.join().unwrap().is_err());
-        assert!(remotes.live_connection("lab").is_none());
+        assert!(remotes.live_connection("chord://lab").is_none());
         let connection = second.join().unwrap().unwrap();
         assert!(Arc::ptr_eq(
-            &remotes.live_connection("lab").unwrap(),
+            &remotes.live_connection("chord://lab").unwrap(),
             &connection
         ));
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -2998,10 +2898,10 @@ mod standing_tests {
         ]);
         let connecting = std::thread::spawn({
             let remotes = Arc::clone(&remotes);
-            move || remotes.connect("lab").map(|_| ())
+            move || remotes.connect("chord://lab").map(|_| ())
         });
         std::thread::sleep(Duration::from_millis(100));
-        assert!(remotes.connection("lab").is_err());
+        assert!(remotes.connection("chord://lab").is_err());
         assert_eq!(connecting.join().unwrap().unwrap_err(), "no route to host");
         until(|| {
             told.lock()
@@ -3010,7 +2910,7 @@ mod standing_tests {
                 .any(|state| state["state"] == "reconnecting")
         });
         back(&remotes);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -3019,14 +2919,14 @@ mod standing_tests {
         let callers: Vec<_> = (0..4)
             .map(|_| {
                 let remotes = Arc::clone(&remotes);
-                std::thread::spawn(move || remotes.connection("lab").map(|_| ()))
+                std::thread::spawn(move || remotes.connection("chord://lab").map(|_| ()))
             })
             .collect();
         for caller in callers {
             caller.join().unwrap().unwrap();
         }
         assert_eq!(opens.load(Ordering::SeqCst), 1);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -3037,9 +2937,9 @@ mod standing_tests {
         };
         let (opens, let_go) = (Arc::clone(&fake.opens), Arc::clone(&fake.let_go));
         let first = Remotes::with(Box::new(fake));
-        first.connection("lab").unwrap();
-        first.disconnect("lab");
-        assert_eq!(*let_go.lock().unwrap(), ["lab"]);
+        first.connection("chord://lab").unwrap();
+        first.disconnect("chord://lab");
+        assert_eq!(*let_go.lock().unwrap(), ["chord://lab"]);
 
         let fake = Fake {
             plans: Mutex::new(vec![Plan::Answers].into()),
@@ -3050,19 +2950,19 @@ mod standing_tests {
         let again = Remotes::with(Box::new(fake));
         let before = opens.load(Ordering::SeqCst);
         assert_eq!(
-            again.connection("lab").err().unwrap(),
-            "Disconnected from lab."
+            again.connection("chord://lab").err().unwrap(),
+            "Disconnected from chord://lab."
         );
         assert_eq!(
             again.states(),
-            [json!({ "state": "disconnected", "host": "lab" })]
+            [json!({ "state": "disconnected", "host": "chord://lab" })]
         );
         assert_eq!(opens.load(Ordering::SeqCst), before);
-        again.retry("lab");
+        again.retry("chord://lab");
         back(&again);
         assert!(let_go.lock().unwrap().is_empty());
-        again.forget("lab");
-        first.forget("lab");
+        again.forget("chord://lab");
+        first.forget("chord://lab");
     }
 
     #[test]
@@ -3072,16 +2972,19 @@ mod standing_tests {
             Plan::Fails("no route to host"),
             Plan::Answers,
         ]);
-        remotes.connection("lab").unwrap();
-        remotes.disconnect("lab");
-        assert_eq!(remotes.connect("lab").unwrap_err(), "no route to host");
+        remotes.connection("chord://lab").unwrap();
+        remotes.disconnect("chord://lab");
+        assert_eq!(
+            remotes.connect("chord://lab").unwrap_err(),
+            "no route to host"
+        );
         {
             let told = told.lock().unwrap();
             let last = told.last().unwrap();
             assert_eq!(last["state"], "reconnecting", "{last}");
         }
         back(&remotes);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -3091,13 +2994,13 @@ mod standing_tests {
             Plan::Slow(Duration::from_millis(500), "slow"),
             Plan::Fails("again"),
         ]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         drop_connection(&remotes);
         // The first run is inside its slow try when the user lets go and
         // connects again.
         std::thread::sleep(Duration::from_millis(150));
-        remotes.disconnect("lab");
-        remotes.retry("lab");
+        remotes.disconnect("chord://lab");
+        remotes.retry("chord://lab");
         until(|| {
             told.lock()
                 .unwrap()
@@ -3114,7 +3017,7 @@ mod standing_tests {
             .collect();
         assert_eq!(waits.len(), 1, "{waits:?}");
         assert_eq!(waits[0]["reason"], "again");
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -3124,8 +3027,8 @@ mod standing_tests {
             Plan::Fails("asleep"),
             Plan::Fails("still asleep"),
         ]);
-        let nudges = || remotes.hosts.lock().unwrap()["lab"].nudge.now();
-        remotes.connection("lab").unwrap();
+        let nudges = || remotes.hosts.lock().unwrap()["chord://lab"].nudge.now();
+        remotes.connection("chord://lab").unwrap();
         drop_connection(&remotes);
         until(|| {
             told.lock()
@@ -3134,7 +3037,7 @@ mod standing_tests {
                 .any(|state| state["reason"] == "asleep" && !state["nextIn"].is_null())
         });
         let waiting = nudges();
-        remotes.there_again("lab");
+        remotes.there_again("chord://lab");
         assert_eq!(nudges(), waiting + 1, "the wait between tries ends");
         until(|| {
             told.lock()
@@ -3143,23 +3046,23 @@ mod standing_tests {
                 .any(|state| state["reason"] == "still asleep" && !state["nextIn"].is_null())
         });
 
-        remotes.disconnect("lab");
+        remotes.disconnect("chord://lab");
         let tried = opens.load(Ordering::SeqCst);
         let let_go = nudges();
-        remotes.there_again("lab");
+        remotes.there_again("chord://lab");
         assert_eq!(nudges(), let_go);
         assert_eq!(
             told.lock().unwrap().last().unwrap()["state"],
             "disconnected"
         );
         assert_eq!(opens.load(Ordering::SeqCst), tried);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
     fn waking_loses_a_connection_that_no_longer_answers() {
         let (remotes, told, _) = remotes(vec![Plan::Silent, Plan::Answers]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         remotes.woke();
         until(|| {
             told.lock()
@@ -3168,29 +3071,29 @@ mod standing_tests {
                 .any(|state| state["state"] == "reconnecting")
         });
         back(&remotes);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
     fn waking_leaves_a_connection_that_answers_alone() {
         let (remotes, told, opens) = remotes(vec![Plan::Answers]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         remotes.woke();
         std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
         assert!(told.lock().unwrap().is_empty());
         assert_eq!(opens.load(Ordering::SeqCst), 1);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 
     #[test]
     fn waking_never_closes_a_machine_that_does_not_keep_its_sessions() {
         let (remotes, told, _) = remotes(vec![Plan::Forgets]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         remotes.woke();
         std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
         assert!(told.lock().unwrap().is_empty());
-        assert!(remotes.live_connection("lab").is_some());
-        remotes.forget("lab");
+        assert!(remotes.live_connection("chord://lab").is_some());
+        remotes.forget("chord://lab");
     }
 
     #[test]
@@ -3201,7 +3104,7 @@ mod standing_tests {
         };
         let (told, offline) = (Arc::clone(&fake.told), Arc::clone(&fake.offline));
         let remotes = Remotes::with(Box::new(fake));
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         offline.store(true, Ordering::SeqCst);
         remotes.woke();
         std::thread::sleep(WAKE_SETTLE + WAKE_ANSWER + Duration::from_millis(500));
@@ -3214,22 +3117,35 @@ mod standing_tests {
                 .any(|state| state["state"] == "reconnecting")
         });
         back(&remotes);
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
+    }
+
+    #[test]
+    fn an_opening_heard_to_end_after_the_next_one_connected_loses_nothing() {
+        let (remotes, told, opens) = remotes(vec![Plan::Answers, Plan::Answers]);
+        remotes.connection("chord://lab").unwrap();
+        remotes.disconnect("chord://lab");
+        remotes.connect("chord://lab").unwrap();
+        on_lost(Arc::downgrade(&remotes), "chord://lab")(&json!("the connection closed"));
+        assert!(remotes.live_connection("chord://lab").is_some());
+        assert_eq!(told.lock().unwrap().last().unwrap()["state"], "connected");
+        assert_eq!(opens.load(Ordering::SeqCst), 2);
+        remotes.forget("chord://lab");
     }
 
     #[test]
     fn a_window_that_starts_later_hears_where_a_host_stands() {
         let (remotes, _, _) = remotes(vec![Plan::Answers, Plan::Answers]);
-        remotes.connection("lab").unwrap();
+        remotes.connection("chord://lab").unwrap();
         assert!(remotes.states().is_empty());
-        remotes.disconnect("lab");
+        remotes.disconnect("chord://lab");
         assert_eq!(
             remotes.states(),
-            [json!({ "state": "disconnected", "host": "lab" })]
+            [json!({ "state": "disconnected", "host": "chord://lab" })]
         );
-        remotes.retry("lab");
+        remotes.retry("chord://lab");
         back(&remotes);
         assert!(remotes.states().is_empty());
-        remotes.forget("lab");
+        remotes.forget("chord://lab");
     }
 }

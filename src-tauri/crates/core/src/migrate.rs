@@ -30,9 +30,9 @@
 //!   named in the note, and the two files a project shares with its team,
 //!   `.claude/settings.json` and `.mcp.json`, have the old server's name
 //!   changed as text in place, with nothing else in them touched.
-//! - **The daemon.** The forced commands pairing wrote into
-//!   `~/.ssh/authorized_keys` run the renamed daemon, with the line's other
-//!   options kept, and the old build is removed once no line runs it.
+//! - **The daemon.** The keys in `~/.ssh/authorized_keys` that only run the
+//!   daemon are removed, as [`crate::ssh_leftovers`] says, and the old build
+//!   is removed once no line runs it.
 //! - **The app's own files** that hold paths into the folder say the new
 //!   path.
 //!
@@ -57,6 +57,7 @@ use crate::account::Dirs;
 use crate::adapter::SERVER_NAME;
 use crate::hook::{self, installers};
 use crate::installer::{Edit, InstallCtx, Installer};
+use crate::ssh_leftovers;
 
 /// The folder's earlier name.
 const OLD_DIR: &str = ".agent-workbench";
@@ -66,8 +67,6 @@ pub(crate) const OLD_SERVER: &str = "agent-workbench";
 pub(crate) const OLD_SERVER_KEY: &str = "agent_workbench";
 /// The daemon's earlier file name.
 const OLD_DAEMON: &str = "agent-workbench-remote";
-/// The comment on the daemon's line in authorized_keys.
-const OLD_KEY_COMMENT: &str = "agent-workbench";
 
 /// The note the migration leaves, in the folder.
 pub const NOTE: &str = "migration.md";
@@ -160,16 +159,14 @@ fn moved_into(new: &Path) -> bool {
 #[cfg(test)]
 pub(crate) fn test_run(
     home: &Path,
-    daemon: Option<&Path>,
     env: &HashMap<String, String>,
 ) -> Result<Option<PathBuf>, String> {
-    run(&crate::adapter::Registry::default(), home, daemon, env)
+    run(&crate::adapter::Registry::default(), home, env)
 }
 
 pub fn run(
     registry: &crate::adapter::Registry,
     home: &Path,
-    daemon: Option<&Path>,
     env: &HashMap<String, String>,
 ) -> Result<Option<PathBuf>, String> {
     if !needed(home) {
@@ -231,10 +228,7 @@ pub fn run(
         project_files(registry, home, folder, &mut changes);
     }
     own_files(home, &new, &mut changes);
-    let daemon = daemon
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| hook::daemon_path(home));
-    let still_run = authorized_keys(home, &daemon, &mut changes);
+    let still_run = authorized_keys(home, &mut changes);
     old_daemon(&new, still_run, &mut changes);
 
     let note = new.join(NOTE);
@@ -754,7 +748,7 @@ fn command_file(command: &str) -> (usize, &str) {
 }
 
 /// Whether a command is a daemon of this app's, under either name.
-fn runs_daemon(command: &str) -> bool {
+pub(crate) fn runs_daemon(command: &str) -> bool {
     let (_, file) = command_file(command);
     let stem = file.strip_suffix(".exe").unwrap_or(file);
     stem == OLD_DAEMON || stem == daemon_stem()
@@ -1253,132 +1247,20 @@ fn own_files(home: &Path, new: &Path, changes: &mut Changes) {
     }
 }
 
-/// Pairings' lines in authorized_keys run the renamed daemon. Says whether
-/// a line still runs the old one, or the file could not be read.
-fn authorized_keys(home: &Path, daemon: &Path, changes: &mut Changes) -> bool {
-    let path = home.join(".ssh").join("authorized_keys");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+/// Takes the lines of authorized_keys that only run Chord's daemon out of
+/// it. Says whether a line left still runs the old one, or the file could
+/// not be read or written.
+fn authorized_keys(home: &Path, changes: &mut Changes) -> bool {
+    let path = ssh_leftovers::authorized_keys(home);
+    match ssh_leftovers::unpair(home) {
+        Ok(true) => changes.add(&path, "the keys that only ran Chord's daemon are removed"),
+        Ok(false) => {}
         Err(error) => {
-            changes.fail(&path, &format!("could not be read: {error}"));
+            changes.fail(&path, &error);
             return true;
         }
-    };
-    let daemons = Daemons::of(home, daemon);
-    let mut changed = false;
-    let lines: Vec<String> = text
-        .lines()
-        .map(|line| match paired_line(line, &daemons) {
-            Some(renamed) => {
-                changed = true;
-                renamed
-            }
-            None => line.to_string(),
-        })
-        .collect();
-    if changed {
-        let mut written = lines.join("\n");
-        if text.ends_with('\n') {
-            written.push('\n');
-        }
-        match hook::write_whole(&path, &written) {
-            Ok(()) => changes.add(&path, "the pairings' lines run the renamed daemon"),
-            Err(error) => {
-                changes.fail(&path, &error);
-                return true;
-            }
-        }
     }
-    lines.iter().any(|line| line.contains(OLD_DAEMON))
-}
-
-/// A line whose forced command serves the daemon under an earlier name or
-/// path, running it as [`Daemons::renamed`] says, with the old comment
-/// renamed. The line's other options are kept as they are.
-fn paired_line(line: &str, daemons: &Daemons) -> Option<String> {
-    let (options, key) = split_options(line)?;
-    let (start, end) = command_option(options)?;
-    let program = options[start..end].strip_suffix(" serve")?;
-    if !runs_daemon(program) {
-        return None;
-    }
-    let renamed = daemons.renamed(program);
-    let words: Vec<&str> = key.split_whitespace().collect();
-    if renamed.is_none() && !words.contains(&OLD_KEY_COMMENT) {
-        return None;
-    }
-    let program = renamed.unwrap_or_else(|| program.to_string());
-    let key = words
-        .iter()
-        .map(|word| {
-            if *word == OLD_KEY_COMMENT {
-                "chord"
-            } else {
-                word
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(format!(
-        "{}{program} serve{} {key}",
-        &options[..start],
-        &options[end..]
-    ))
-}
-
-/// A line of authorized_keys split into its options and the key after
-/// them, at the first space outside quotes. None for a line without
-/// options.
-fn split_options(line: &str) -> Option<(&str, &str)> {
-    let (mut quoted, mut escaped) = (false, false);
-    for (at, c) in line.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '"' => quoted = !quoted,
-            ' ' | '\t' if !quoted => {
-                let options = &line[..at];
-                return options
-                    .contains('=')
-                    .then(|| (options, line[at..].trim_start()));
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Where the value of the `command="…"` option is in a line's options,
-/// whichever place it has among them.
-fn command_option(options: &str) -> Option<(usize, usize)> {
-    let (mut quoted, mut escaped) = (false, false);
-    let mut starts = vec![0];
-    for (at, c) in options.char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '"' => quoted = !quoted,
-            ',' if !quoted => starts.push(at + 1),
-            _ => {}
-        }
-    }
-    const NAME: &str = "command=\"";
-    let start = starts.into_iter().find(|start| {
-        options
-            .get(*start..*start + NAME.len())
-            .is_some_and(|name| name.eq_ignore_ascii_case(NAME))
-    })? + NAME.len();
-    let mut escaped = false;
-    for (at, c) in options[start..].char_indices() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '"' => return Some((start, start + at)),
-            _ => {}
-        }
-    }
-    None
+    std::fs::read_to_string(&path).is_ok_and(|text| text.contains(OLD_DAEMON))
 }
 
 /// Removes the old daemon's build from the folder once nothing it knows of
@@ -1397,7 +1279,7 @@ fn old_daemon(new: &Path, still_run: bool, changes: &mut Changes) {
         if still_run && !name.ends_with(".new") {
             changes.add(
                 &path,
-                "kept, since a line in `~/.ssh/authorized_keys` still runs it; once that line runs `chord-remote` beside it, this file can go",
+                "kept, since a line in `~/.ssh/authorized_keys` still runs it; once that line is gone, this file can go",
             );
             continue;
         }

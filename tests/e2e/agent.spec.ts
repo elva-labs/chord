@@ -419,7 +419,6 @@ async function installFakeCore(page: Page, options: FakeOptions = {}) {
           const w = window as unknown as { __sessionsGone?: string[] };
           (w.__sessionsGone ??= []).push(...tokens);
         },
-        remoteHosts: async () => ({ configured: [], saved: [] }),
         sessionTitle: async (_agent: string, id: string) =>
           fake.codexTitles[id] ?? null,
         onFileDrag: async (handler: (drag: unknown) => void) => {

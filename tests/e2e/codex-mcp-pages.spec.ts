@@ -133,7 +133,7 @@ test.describe("An MCP server Codex's user needs to sign in to again", () => {
   });
 
   test("on another machine says the command to sign in there, the name quoted", async ({ page }) => {
-    await working(page, "ssh://lab/home/ada/dev/demo");
+    await working(page, "chord://lab/home/ada/dev/demo");
     await agent(page, `f.emit("int-1", { type: "mcpSignIn", server: "my docs", state: "needed", login: "codex mcp login 'my docs'" });`);
     await expect(note(page)).toHaveText(
       "The my docs MCP server needs you to sign in again. Run codex mcp login 'my docs' in a terminal on the machine Codex runs on.",

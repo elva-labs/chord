@@ -29,7 +29,7 @@ vi.mock("$lib/core", () => ({
 }));
 
 const A = "/home/ada/dev/one";
-const LAB = "ssh://ada@lab/srv/one";
+const LAB = "chord://lab/srv/one";
 const KEY = "chord.pickedProfiles";
 const fast = { name: "fast", model: "gpt-6.1-terra", effort: "low", provider: null, leftOut: [] };
 

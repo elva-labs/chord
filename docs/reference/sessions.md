@@ -33,8 +33,8 @@ each time the window comes back into view, so a session run in it from a
 terminal wakes it; it is read again as it leaves Inactive.
 
 The pane's title row carries two small buttons at its end: the order the
-projects are listed in, and a menu with Open project, Open remote project,
-for a folder on another machine, and Settings; see [remote](../remote.md).
+projects are listed in, and a menu with Open project, Open a project on
+another machine, for a folder there, and Settings; see [remote](../remote.md).
 Under it sits a
 field, `Go to a session or project` with the shortcut of go to (in the
 terminal look the words take the shortcut's room), which opens

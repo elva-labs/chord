@@ -3,7 +3,7 @@
 //! signed in and registered, the daemon keeps a connection to the relay,
 //! says it lets itself be opened, and takes a session from any device of
 //! its account that may open it. Each session is one client of the
-//! daemon's hub, as a connection over ssh is, so methods, events and
+//! daemon's hub, as a connection through `chord-remote serve` is, so methods, events and
 //! resuming are the same however a client reaches the daemon.
 //!
 //! A device may open this host when the device list the host last read

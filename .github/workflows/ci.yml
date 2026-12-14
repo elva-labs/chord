@@ -1,9 +1,12 @@
 name: CI
 
-# Every push and pull request runs the frontend and the real app on Linux,
-# the core on Linux and macOS (and on Windows, split over two runners,
-# outside pull requests, which run only its lint there), and builds the
-# remote daemon against musl. The real app's Windows job takes far longer,
+# The merge queue runs the frontend and the real app on Linux, the core on
+# Linux and macOS and on Windows (split over two runners), and builds the
+# remote daemon against musl. A pull request runs a lighter set: the same
+# checks and the core's tests on Linux, and on macOS and Windows only the
+# lint, so what only those platforms reject still fails on the pull request.
+# The core's tests on macOS and Windows and the real app on Linux run in the
+# queue and the release only. The real app's Windows job takes far longer,
 # so it runs when the release workflow calls this one before it builds,
 # where a failure blocks the release, or on request from the Actions tab.
 # Pull requests merge through the merge queue, which runs this on each
@@ -34,6 +37,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep the line numbers in backtraces and leave out the
+  # variable and type information nothing in CI reads.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Whether the real app's Windows job runs this time: yes when asked, and
@@ -229,7 +235,9 @@ jobs:
           retention-days: 7
 
   # The core on Linux and macOS: formatted, lint-clean, and its own tests
-  # green. Nothing here needs a display. Windows has its own job below.
+  # green. Nothing here needs a display. Windows has its own job below. A
+  # pull request runs the tests on Linux only; on macOS it stops after the
+  # lint, and the merge queue and the release run the tests there too.
   # A warming run lints and builds the tests without running them, so the
   # cache it saves holds what both the lint and the test build need.
   core:
@@ -265,12 +273,13 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
-      - uses: taiki-e/install-action@v2
+      - if: github.event_name != 'pull_request' || runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
       # Each test runs in its own process under a time limit, so a hung test
       # is killed and named in the log and does not run the job to its timeout.
-      - if: needs.gate.outputs.warm != 'true'
+      - if: needs.gate.outputs.warm != 'true' && (github.event_name != 'pull_request' || runner.os == 'Linux')
         run: cargo nextest run --workspace --profile ci
         working-directory: src-tauri
       - if: needs.gate.outputs.warm == 'true'
@@ -480,14 +489,15 @@ jobs:
 
   # The real binary under WebKitGTK, driven over WebDriver: the pty, the
   # environment capture, git2 and the watcher, with fake agents on PATH.
-  # Linux is where the renderer differs most from the browser tier.
-  # A warming run builds the app and stops there, saving the caches.
+  # Linux is where the renderer differs most from the browser tier. A pull
+  # request does not run it; the merge queue and the release do. A warming
+  # run builds the app and stops there, saving the caches.
   driver:
     name: Real app (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: gate
-    if: needs.gate.outputs.rust == 'true' || needs.gate.outputs.frontend == 'true'
+    if: github.event_name != 'pull_request' && (needs.gate.outputs.rust == 'true' || needs.gate.outputs.frontend == 'true')
     steps:
       - uses: actions/checkout@v7
       - name: Point apt at the Ubuntu archive
@@ -579,9 +589,13 @@ jobs:
         env:
           CI: true
 
-  # The one check the merge queue and pull requests require: every job above
-  # passed, or was skipped by its own condition. On a push to main it says
-  # the warming builds succeeded and their caches are saved.
+  # The one check the merge queue and pull requests require. On a pull
+  # request every job above passed or was skipped by its own condition. In
+  # the merge queue, the release and a manual run, the jobs that always run
+  # there must have passed too: a skip would otherwise let the gate pass
+  # without them. The stress jobs and the Windows lint exist for pull
+  # requests, and the Windows app runs only when asked. On a push to main it
+  # says the warming builds succeeded and their caches are saved.
   passed:
     name: CI passed
     runs-on: ubuntu-24.04
@@ -590,12 +604,25 @@ jobs:
     if: always()
     steps:
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          WARM: ${{ needs.gate.outputs.warm }}
+          OTHER: ${{ needs.gate.outputs.other }}
         run: |
-          echo "Results: $RESULTS"
-          for result in $RESULTS; do
-            case "$result" in
-              success | skipped) ;;
-              *) echo "::error::A job ended $result."; exit 1 ;;
-            esac
-          done
+          results=$(jq -r 'to_entries[] | "\(.key) \(.value.result)"' <<< "$NEEDS")
+          echo "$results"
+          failed=$(awk '$2 != "success" && $2 != "skipped" { print $1 " " $2 }' <<< "$results")
+          if [ -n "$failed" ]; then
+            echo "::error::Jobs that did not pass: $failed"
+            exit 1
+          fi
+          if [ "$EVENT" != "pull_request" ] && [ "$WARM" != "true" ]; then
+            required="gate signing frontend words browser core core-windows account-contract daemon driver"
+            [ "$OTHER" = "true" ] && required="$required driver-windows"
+            for job in $required; do
+              if ! grep -qx "$job success" <<< "$results"; then
+                echo "::error::$job must run here and did not pass."
+                exit 1
+              fi
+            done
+          fi

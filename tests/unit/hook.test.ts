@@ -341,28 +341,28 @@ describe("starting", () => {
     hook.starting = true;
     hook.everywhere = false;
     let release = () => {};
-    state.held["ssh://ada@box/srv/a"] = new Promise<void>((resolve) => {
+    state.held["chord://box/srv/a"] = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const projects = [A, "ssh://ada@box/srv/a", B, "ssh://ada@box/srv/b", "ssh://bob@lab/x"];
+    const projects = [A, "chord://box/srv/a", B, "chord://box/srv/b", "chord://lab/x"];
     startChecks(() => projects);
 
     await vi.waitFor(() => expect(isKnown(A) && isKnown(B)).toBe(true));
-    expect(isKnown("ssh://ada@box/srv/a")).toBe(false);
+    expect(isKnown("chord://box/srv/a")).toBe(false);
     expect(state.calls).toEqual([
       `many:${A},${B}`,
-      "many:ssh://ada@box/srv/a,ssh://ada@box/srv/b",
-      "many:ssh://bob@lab/x",
+      "many:chord://box/srv/a,chord://box/srv/b",
+      "many:chord://lab/x",
     ]);
 
     release();
-    await vi.waitFor(() => expect(isKnown("ssh://ada@box/srv/b")).toBe(true));
+    await vi.waitFor(() => expect(isKnown("chord://box/srv/b")).toBe(true));
   });
 
   it("asks once for a machine whose projects arrive after the local batch", async () => {
     hook.starting = true;
     hook.everywhere = false;
-    const box = (name: string) => `ssh://ada@box/srv/${name}`;
+    const box = (name: string) => `chord://box/srv/${name}`;
     const open = [A, B];
     const arrive: Record<string, () => void> = {};
     const arriving = new Map(
@@ -399,7 +399,7 @@ describe("starting", () => {
   it("leaves projects held back for their machine to its batch when the core's answer differs", async () => {
     hook.starting = true;
     hook.everywhere = false;
-    const box = (name: string) => `ssh://ada@box/srv/${name}`;
+    const box = (name: string) => `chord://box/srv/${name}`;
     const open = [A, box("a")];
     let arriveB = () => {};
     const arriving = new Map([
