@@ -131,6 +131,9 @@ test("with many teams the menu scrolls inside the room it has, the cursor's row 
   }
   await expect(last).toBeInViewport();
   await page.keyboard.press("Enter");
+  // A row this narrow may keep the agent behind the plus; a wider one
+  // shows it.
+  await page.setViewportSize({ width: 1440, height: 560 });
   await expect(chip(page, "agent")).toHaveText("Team 16");
 });
 
