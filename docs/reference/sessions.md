@@ -1470,11 +1470,10 @@ does one in a command for the shell. The emoji itself is sent; an agent's reply 
 in it stays as written.
 
 On macOS the menu ends with More emojis…, which takes the typed name out
-and opens the system's emoji palette, and the plus menu holds Emoji… under
-Add. Both put the keyboard in the message box before the palette opens, so
-what is chosen goes in at the caret, as it does from the palette's own keys,
-Ctrl+Cmd+Space and Fn+E. Windows and Linux have no way for an app to open
-their palette, so neither entry shows there. The emoji data comes from the
+and opens the system's emoji palette. What is chosen there goes in at the
+caret, as it does from the palette's own keys, Ctrl+Cmd+Space and Fn+E.
+Windows and Linux have no way for an app to open their palette, so the row
+does not show there. The emoji data comes from the
 emojibase-data package, under the MIT licence, whose text is kept beside the
 generated list.
 

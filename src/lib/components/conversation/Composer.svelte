@@ -741,27 +741,17 @@
   );
 
   /** Puts the emoji at that place in the menu in the field in place of the
-      name typed, or opens the system's palette in its place. */
+      name typed, or opens the system's palette in its place. The menu leaves
+      the keyboard in the field, where the palette puts what is chosen. */
   function emojiAt(index: number) {
     const row = emojiRows[index];
     if (row === undefined || eword === null) return;
     if (row.kind === "palette") {
       edit(eword.at, eword.end, "");
-      void openPalette();
+      void core().emojiPalette();
       return;
     }
     edit(eword.at, eword.end, row.found.item.emoji);
-  }
-
-  /** Opens the system's palette with the keyboard in the message box, where
-      what is chosen goes in. WebKit tells macOS about a field that takes the
-      keyboard with the frame that follows, and the palette opens nowhere
-      without a field, so it is asked for once that frame is out. */
-  async function openPalette() {
-    menu = null;
-    field?.focus();
-    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    await core().emojiPalette();
   }
 
   /** A colon that closes a name typed in full makes the emoji of it. The
@@ -2166,7 +2156,6 @@
       ...chips
         .filter((chip) => chip.offered && !tucked.includes(chip) && !inTheRow.includes(chip))
         .map((chip) => entry(chip, "Add")),
-      ...(palette && shell === null ? [{ value: "emoji", name: "Emoji…", about: null, section: "Add" }] : []),
     ];
     const acts: Choice[] = [];
     if (goal !== null && !goal.has) acts.push({ value: "goal", name: "Goal…", about: null });
@@ -2181,10 +2170,6 @@
   );
 
   function pickMore(value: string) {
-    if (value === "emoji") {
-      void openPalette();
-      return;
-    }
     if (value === "goal") {
       menu = null;
       goal?.open("");
