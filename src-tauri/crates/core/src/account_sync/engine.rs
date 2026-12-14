@@ -1159,7 +1159,7 @@ impl Engine {
     /// grace period among them. Locked stripes wait until their uploads have
     /// ended, including in another process.
     pub fn pending_delete_streams(&self) -> Result<Vec<Id>, Error> {
-        self.available_delete_streams(self.folder.peek()?.pending_delete_streams)
+        self.available_delete_streams(self.folder.peek()?.pending_delete_streams.clone())
     }
 
     fn available_delete_streams(
@@ -1216,7 +1216,7 @@ impl Engine {
         failed_retry: Option<(Option<u64>, u32)>,
     ) -> Result<(Option<u64>, u32), Error> {
         let mut locked = self.folder.lock()?;
-        let state = &mut locked.state;
+        let state = &mut *locked.state;
         let held = state.stream_delete_not_before.len();
         let pending = &state.pending_delete_streams;
         state
@@ -1481,7 +1481,7 @@ impl Engine {
             }
         };
         let identity_value = serde_json::to_value(identity).expect("ProjectIdentity serializes");
-        let State { clock, records, .. } = &mut locked.state;
+        let State { clock, records, .. } = &mut *locked.state;
         let mirror = records
             .entry(kinds::PROJECT.kind.to_string())
             .or_default()
@@ -1561,7 +1561,7 @@ impl Engine {
             return Ok(None);
         }
         let wanted = Value::Array(never.iter().map(|p| Value::String(p.clone())).collect());
-        let State { clock, records, .. } = &mut locked.state;
+        let State { clock, records, .. } = &mut *locked.state;
         let mirror = records
             .entry(kinds::PROJECT.kind.to_string())
             .or_default()
@@ -1872,7 +1872,7 @@ impl Engine {
             self.go_on()?;
             let (version, body, deleting, gone) = {
                 let mut locked = self.folder.lock()?;
-                let state = &mut locked.state;
+                let state = &mut *locked.state;
                 let blocked = held_newer(state, kind.kind);
                 let State { clock, records, .. } = state;
                 if let Some(mirror) = records
@@ -2107,7 +2107,7 @@ impl Engine {
                 // new times, so no earlier deletion is later than it.
                 let device = self.this_device()?;
                 let mut locked = self.folder.lock()?;
-                let State { clock, records, .. } = &mut locked.state;
+                let State { clock, records, .. } = &mut *locked.state;
                 let mirror = records
                     .entry(kind.kind.to_string())
                     .or_default()
@@ -2147,7 +2147,7 @@ impl Engine {
         let Some(kind) = kinds::find(&record.kind) else {
             return Ok(Taken::Applied(false));
         };
-        if !switched_on(&self.folder.peek()?, kind.part) {
+        if !switched_on(&*self.folder.peek()?, kind.part) {
             return Ok(Taken::Applied(false));
         }
         let skipped = |why| {
@@ -2455,7 +2455,7 @@ impl Engine {
         } else if mirror.gone && mirror.kept {
             locked.drop_pending(kind.kind, id)?;
         }
-        locked.state = state;
+        locked.state = state.into();
         approval::prune(&locked, &ids, &after)?;
         locked.save()?;
         Ok(Some(laid))
@@ -2999,7 +2999,7 @@ impl Engine {
         let item = items::items(kind, &here, &ids)
             .and_then(|items| items.get(id).cloned())
             .ok_or(Error::NotKept)?;
-        let State { clock, records, .. } = &mut locked.state;
+        let State { clock, records, .. } = &mut *locked.state;
         let mirror = records
             .get_mut(kind.kind)
             .and_then(|m| m.get_mut(id))
@@ -3013,7 +3013,7 @@ impl Engine {
     /// Removes a thing kept here from this machine too, as a removal made
     /// here. Nothing is sent, since the account's record is gone already.
     pub fn remove_kept(&self, kind: &str, id: &str, now: u64) -> Result<(), Error> {
-        let kind = Self::kept_one(&self.folder.peek()?, kind, id)?;
+        let kind = Self::kept_one(&*self.folder.peek()?, kind, id)?;
         let ids = self.ids()?;
         let style = self.local.style().ok();
         let plugins = self.local.plugins();
@@ -3095,7 +3095,7 @@ impl Engine {
     /// The names made on this machine and on another apart whose records
     /// met and were merged by field, until [`dismiss_met`](Self::dismiss_met).
     pub fn met(&self) -> Result<Vec<state::Met>, Error> {
-        Ok(self.folder.peek()?.met)
+        Ok(self.folder.peek()?.met.clone())
     }
 
     /// Forgets that the record of `kind` and `id` met another, once the

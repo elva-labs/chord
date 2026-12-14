@@ -2252,7 +2252,8 @@ fn cleanup_does_not_delete_a_stream_adopted_after_candidate_selection() {
         .peek()
         .unwrap()
         .pending_delete_streams
-        .into_iter()
+        .iter()
+        .copied()
         .collect();
     assert!(candidates.contains(&uploaded.stream.unwrap()));
     assert!(publish_conversation_test(&engine, &project, &uploaded));
@@ -2608,7 +2609,8 @@ fn the_delete_retry_waits_for_not_before_and_spares_the_stream_work_names() {
         (vec![first_id, orphan, second_id], Some(now)),
         Vec::new(),
     );
-    let journal = engine.folder().peek().unwrap().pending_delete_streams;
+    let state = engine.folder().peek().unwrap();
+    let journal = &state.pending_delete_streams;
     assert!(fetchable(&engine, &first));
     assert!(journal.contains(&first_id));
     assert!(!journal.contains(&orphan), "an orphan waits for nothing");
