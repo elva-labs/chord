@@ -243,11 +243,10 @@ the run and out again after. When the debugger does not come up, the harness
 reports what the app did and what WebView2 is doing, since the log is all a
 runner leaves.
 
-The remote road is covered twice: the driver tier opens its repository as
-`ssh://test/…` with the daemon standing in for ssh, and a test that runs only
-when asked walks the real road against `sshd` on the local machine. See
-[remote](remote.md). What runs on which machines in CI is in
-[CI and releases](release.md).
+The driver tier opens its repository as `chord://test/…` with the daemon
+standing in for the machine at the far end of the relay. See
+[remote](remote.md#trying-it-without-a-second-machine). What runs on which
+machines in CI is in [CI and releases](release.md).
 
 The daemon that outlives its connection is tested through `serve` with the
 real binary, each test with a daemon of its own in a scratch home, stopped

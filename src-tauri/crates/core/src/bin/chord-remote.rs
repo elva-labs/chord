@@ -2,8 +2,8 @@
 //!
 //! `chord-remote serve` is the core with no window, spoken to over
 //! stdin and stdout: one JSON object a line, requests in, answers and events
-//! out. The desktop app starts it over SSH and drives it exactly as it
-//! drives its own core; nothing on this side knows it is remote.
+//! out, as the desktop drives its own core; nothing on this side knows it
+//! is remote.
 //!
 //! `serve` runs the core itself and ends when stdin does, stopping what it
 //! ran. On Unix, a connection whose hello asks for the daemon with
@@ -178,54 +178,48 @@ fn stop_all(core: &Core) {
     });
 }
 
-/// `connect [--host <address>] [--port <n>]`: pairs this machine with a
-/// desktop by printing a token to paste there.
-fn connect(args: impl Iterator<Item = String>) {
-    let mut host = None;
-    let mut port = 22u16;
-    let mut args = args.peekable();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--host" => host = args.next(),
-            "--port" => {
-                port = match args.next().and_then(|p| p.parse().ok()) {
-                    Some(port) => port,
-                    None => {
-                        eprintln!("--port takes a number");
-                        std::process::exit(2);
-                    }
-                }
-            }
-            other => {
-                eprintln!("connect does not take {other}");
-                std::process::exit(2);
-            }
-        }
+/// What `serve` and the daemon do first, where
+/// [`chord_core::migrate::on_start`] says so: an install under the app's
+/// earlier name is moved over, and the keys in `~/.ssh/authorized_keys`
+/// that could only run the daemon are removed.
+fn prepare(registry: &chord_core::adapter::Registry) {
+    if chord_core::migrate::on_start() && migrate(registry, false) {
+        unpair(false);
     }
+}
+
+/// [`unpair`] as a command someone runs does it: quietly, and where
+/// [`chord_core::migrate::on_start`] says so.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unpair_on_run() {
+    if chord_core::migrate::on_start() {
+        unpair(false);
+    }
+}
+
+/// Removes the keys in `~/.ssh/authorized_keys` that could only run the
+/// daemon, which nothing uses: another machine is reached through the
+/// relay. Says so when asked to, as [`migrate`] does.
+fn unpair(say: bool) -> bool {
     let Some(home) = chord_core::api::home_directory() else {
-        eprintln!("no home directory");
-        std::process::exit(1);
+        return true;
     };
-    match chord_core::pair::connect(&home, &chord_core::pair::own_path(), host, port) {
-        Ok(token) => {
-            let addresses = chord_core::pair::Pairing::decode(&token)
-                .map(|pairing| pairing.addresses().join(", "))
-                .unwrap_or_default();
-            println!("Paste this into Chord, under Remote:");
-            println!();
-            println!("{token}");
-            println!();
-            println!("It reaches this machine at {addresses}, trying each in turn, on port {port}. It holds a key that can run this daemon here and nothing else. To take it back, remove the chord line from ~/.ssh/authorized_keys.");
+    match chord_core::ssh_leftovers::unpair(&home) {
+        Ok(removed) => {
+            if removed && say {
+                println!("removed Chord's keys from ~/.ssh/authorized_keys");
+            }
+            true
         }
         Err(error) => {
-            eprintln!("{error}");
-            std::process::exit(1);
+            eprintln!("removing Chord's keys from ~/.ssh/authorized_keys: {error}");
+            false
         }
     }
 }
 
 /// Moves an install made under the app's earlier name over, when there is
-/// one: the daemon's folder, the pairings and the agents' settings. Says so
+/// one: the daemon's folder and the agents' settings. Says so
 /// when asked to, on stdout, which `serve` keeps for the protocol, and
 /// says whether it went through; why not goes to stderr.
 fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
@@ -239,7 +233,7 @@ fn migrate(registry: &chord_core::adapter::Registry, say: bool) -> bool {
         return true;
     }
     let env = &chord_core::env::environment().vars;
-    match chord_core::migrate::run(registry, &home, Some(&chord_core::pair::own_path()), env) {
+    match chord_core::migrate::run(registry, &home, env) {
         Ok(Some(note)) => {
             if say {
                 println!(
@@ -524,7 +518,7 @@ fn update_on_disk(
 }
 
 /// `daemon [--service]`: the daemon, run by the service with `--service`,
-/// hosting over the relay while the machine is signed in. One an ssh login
+/// hosting over the relay while the machine is signed in. One `serve`
 /// started hosts when the service's daemon, waiting for its lock, asks.
 #[cfg(unix)]
 fn daemon(args: impl Iterator<Item = String>) -> i32 {
@@ -540,9 +534,7 @@ fn daemon(args: impl Iterator<Item = String>) -> i32 {
     }
     let registry =
         chord_core::adapter::Registry::with_manifests(chord_core::api::home_directory().as_deref());
-    if chord_core::migrate::on_start() {
-        migrate(&registry, false);
-    }
+    prepare(&registry);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let host: Option<chord_core::daemon::StartHost> =
         chord_core::api::home_directory().map(|home| -> chord_core::daemon::StartHost {
@@ -583,9 +575,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("serve") => {
-            if chord_core::migrate::on_start() {
-                migrate(&registry, false);
-            }
+            prepare(&registry);
             serve(registry)
         }
         #[cfg(unix)]
@@ -596,23 +586,26 @@ fn main() {
         #[cfg(unix)]
         Some("stop") => stop(),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Some("status") => remote_status(),
+        Some("status") => {
+            unpair_on_run();
+            remote_status()
+        }
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
         Some("status") => status(),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Some("sign-in") => sign_in(args),
+        Some("sign-in") => {
+            unpair_on_run();
+            sign_in(args)
+        }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Some("sign-out") => sign_out(),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        Some("update") => update(args),
-        Some("connect") => {
-            if chord_core::migrate::on_start() {
-                migrate(&registry, true);
-            }
-            connect(args)
+        Some("update") => {
+            unpair_on_run();
+            update(args)
         }
         Some("migrate") => {
-            if !migrate(&registry, true) {
+            if !(migrate(&registry, true) && unpair(true)) {
                 std::process::exit(1);
             }
         }
@@ -643,9 +636,9 @@ fn main() {
                 std::process::exit(status);
             }
             if cfg!(unix) {
-                eprintln!("usage: chord-remote serve | daemon [--service] | sign-in [--key] | sign-out | status | update [--version <tag>] [--channel stable|beta] [--force] | stop | connect [--host <address>] [--port <n>] | migrate | mcp | reports | askpass <prompt> | version");
+                eprintln!("usage: chord-remote serve | daemon [--service] | sign-in [--key] | sign-out | status | update [--version <tag>] [--channel stable|beta] [--force] | stop | migrate | mcp | reports | askpass <prompt> | version");
             } else {
-                eprintln!("usage: chord-remote serve | connect [--host <address>] [--port <n>] | migrate | mcp | reports | version");
+                eprintln!("usage: chord-remote serve | migrate | mcp | reports | version");
             }
             std::process::exit(2);
         }

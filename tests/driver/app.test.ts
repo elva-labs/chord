@@ -1414,7 +1414,7 @@ describe("the real app", () => {
     "opens a project on a remote and runs the agent there",
     async () => {
       const { driver } = app;
-      const remote = `ssh://test${repo}`;
+      const remote = `chord://test${repo}`;
       await openProjects(driver, [remote]);
       await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
       // From the remote project's own +, which opens on its defaults.
@@ -1460,7 +1460,7 @@ describe("the real app", () => {
     "reconnects to a remote whose connection went away and catches its terminal up",
     async () => {
       const { driver, home } = app;
-      const remote = `ssh://test${repo}`;
+      const remote = `chord://test${repo}`;
       const down = join(home, ".remote-down");
       const offs = async () => (await driver.findElements(By.css("[data-testid='session-off']"))).length;
       const times = (text: string, part: string) => text.split(part).length - 1;
@@ -1486,26 +1486,14 @@ describe("the real app", () => {
       } finally {
         rmSync(down, { force: true });
       }
-      // Try now, rather than the wait the tries have grown to. Try now rests
-      // while a try runs, and a click on it then does nothing; a try that
-      // runs as the network comes back may reconnect first, and the line
-      // goes, Try now with it.
-      await driver.wait(
-        async () => {
-          try {
-            const [action] = await driver.findElements(By.css("[data-testid='reach-action']"));
-            if (action === undefined) return (await offs()) === 0;
-            if (!(await action.isEnabled())) return false;
-            await action.click();
-            return true;
-          } catch (e) {
-            if (e instanceof error.StaleElementReferenceError) return false;
-            throw e;
-          }
-        },
-        15_000,
-        "Try now never took a click, and the machine was not back",
-      );
+      // Tried at once, as Try now does, rather than after the wait the
+      // tries have grown to. This window is signed in to no account, so
+      // the line under the project offers the account instead.
+      await driver.executeScript(() => {
+        const ipc = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } })
+          .__TAURI_INTERNALS__;
+        ipc.invoke("remote_retry", { host: "chord://test" }).catch(() => {});
+      });
       await waitForText(driver, "later: done", 30_000);
       await driver.wait(async () => (await offs()) === 0, 30_000, "the window stayed off once the machine was back");
       const caught = await screenText(driver);
@@ -1518,7 +1506,7 @@ describe("the real app", () => {
   );
 
   // Another computer on the same machine: a script says hello to the
-  // daemon the app reaches, as a second Chord app would over ssh. Both
+  // daemon the app reaches, as a second Chord app would. Both
   // write into one terminal and read one ring; the terminal runs at the
   // size of the window used last, which the app says where it is the
   // other's; the host's menu names the other computer. Linux only, as the
@@ -1527,7 +1515,7 @@ describe("the real app", () => {
     "shares a remote terminal with another computer connected to the machine",
     async () => {
       const { driver, home } = app;
-      const remote = `ssh://test${repo}`;
+      const remote = `chord://test${repo}`;
       await openProjects(driver, [remote]);
       await waitForPaneText(driver, SESSIONS, repo.split(/[\\/]/).pop()!);
       await startHere(driver, "Claude Code");
@@ -1575,7 +1563,7 @@ describe("the real app", () => {
         await waitForText(driver, `${sized.rows} ${sized.cols}`);
 
         // The host's menu names the other computer at its top.
-        const row = await located(driver, "[data-row^='project:ssh://'] .project-row");
+        const row = await located(driver, "[data-row^='project:chord://'] .project-row");
         await driver.actions().contextClick(row).perform();
         await driver.wait(
           async () =>

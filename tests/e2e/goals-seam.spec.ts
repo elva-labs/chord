@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { PROJECT, SESSION_STORE_FILE, installFakeCore } from "./fake";
 
 const AGENT = "section[data-pane='agent']";
-const REMOTE = "ssh://lab/home/ada/dev/demo";
+const REMOTE = "chord://lab/home/ada/dev/demo";
 
 /** The fake core's goal requests, run in the page as the window runs them.
     Each answers with what the request gave, or the error it was refused
@@ -131,13 +131,13 @@ test("tells a remote core's goal with its host", async ({ page }) => {
   const remote = { project: REMOTE, conversation: "r1", harness: "antigravity" };
   const set = await ask("goalSet", remote, "ship");
   expect(set.answer).toMatchObject({ engine: "chord" });
-  expect(set.told).toEqual([{ changed: { host: "lab", conversation: "r1", goal: set.answer } }]);
+  expect(set.told).toEqual([{ changed: { host: "chord://lab", conversation: "r1", goal: set.answer } }]);
   expect(await stored(page, REMOTE, "r1")).toEqual(set.answer);
   expect(await stored(page, PROJECT, "r1")).toBeNull();
   const generation = (set.answer as { generation: string }).generation;
   expect(await ask("goalClear", remote, generation)).toEqual({
     answer: true,
-    told: [{ cleared: { host: "lab", conversation: "r1" } }],
+    told: [{ cleared: { host: "chord://lab", conversation: "r1" } }],
   });
 });
 

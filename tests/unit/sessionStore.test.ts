@@ -71,13 +71,13 @@ function backingHost(host: string | null): string | null {
 
 function stripHostPrefix(host: string | null, path: string): string {
   if (host === null) return path;
-  const prefix = `ssh://${host}`;
+  const prefix = `${host}`;
   return path.startsWith(prefix) ? path.slice(prefix.length) : path;
 }
 
 function addHostPrefix(host: string | null, path: string): string {
   if (host === null) return path;
-  return path.startsWith("ssh://") ? path : `ssh://${host}${path}`;
+  return path.startsWith("chord://") ? path : `${host}${path}`;
 }
 
 function toRawData(host: string | null, data: SessionStoreData): SessionStoreData {
@@ -474,8 +474,8 @@ import {
 } from "$lib/sessions.svelte";
 
 const LOCAL = "/repo/local";
-const REMOTE = "ssh://lab/srv/api";
-const REMOTE_ALIAS = "ssh://user@lab/srv/api";
+const REMOTE = "chord://lab/srv/api";
+const REMOTE_ALIAS = "chord://user-lab/srv/api";
 
 beforeEach(() => {
   localStorage.clear();
@@ -542,7 +542,7 @@ describe("core-backed session store", () => {
 
     // Part 2: Remote update commits (v1 -> v2), reply lost, writer B updates (v2 -> v3),
     // live window retries its stale v1 op -> core conflicts, window adopts B silently (no toast).
-    state.byHost.set("lab", {
+    state.byHost.set("chord://lab", {
       version: 1,
       revision: 1,
       mine: { "/srv/api": ["r1"] },
@@ -553,7 +553,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
 
@@ -564,28 +564,28 @@ describe("core-backed session store", () => {
       name: "From A",
       own: true,
     });
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("From A");
-    expect(state.byHost.get("lab")?.versions["r1"]).toBe(2);
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("From A");
+    expect(state.byHost.get("chord://lab")?.versions["r1"]).toBe(2);
 
     // Writer B overwrites r1 on lab (v2 -> v3).
-    applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "From B", own: true }, 2);
-    expect(state.byHost.get("lab")?.versions["r1"]).toBe(3);
+    applyOnHost("chord://lab", REMOTE, { op: "setName", id: "r1", name: "From B", own: true }, 2);
+    expect(state.byHost.get("chord://lab")?.versions["r1"]).toBe(3);
 
     // Clear previous network-error toast and trigger retry via reconnect:
     // retry carries baseVersion 1, conflicts against 3, adopts "From B" with NO toast.
     resetFlash();
-    sessionStoreDisconnected("lab");
+    sessionStoreDisconnected("chord://lab");
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("From B");
     expect(sessions.names["r1"]).toBe("From B");
     expect(flash.text).toBeNull();
     stop2();
   });
 
   it("R4-M2: committed remote edit with lost reply then reload and newer writer conflicts on recovery without reverting", async () => {
-    state.byHost.set("lab", {
+    state.byHost.set("chord://lab", {
       version: 1,
       revision: 1,
       mine: { "/srv/api": ["r1"] },
@@ -596,7 +596,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
 
     loadRemembered();
     await ensureSessionStore(REMOTE);
@@ -605,22 +605,22 @@ describe("core-backed session store", () => {
     // Window 1 renames r1 to "From A" (baseVersion 1); core commits (v2), reply is lost.
     const row = create(REMOTE, "r1", "claude-code", null, null, null, null, null, "integrated");
     await flushSessionStore();
-    const verBeforeRename = state.byHost.get("lab")!.versions["r1"];
+    const verBeforeRename = state.byHost.get("chord://lab")!.versions["r1"];
     state.updateFailAfterCommit = true;
     renamed(row.key, "From A");
     await flushSessionStore();
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("From A");
-    expect(state.byHost.get("lab")?.versions["r1"]).toBe(verBeforeRename + 1);
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("From A");
+    expect(state.byHost.get("chord://lab")?.versions["r1"]).toBe(verBeforeRename + 1);
 
     // Window 1 closes. Writer B commits "From B" (bumping version again).
     reset();
     applyOnHost(
-      "lab",
+      "chord://lab",
       REMOTE,
       { op: "setName", id: "r1", name: "From B", own: true },
       verBeforeRename + 1,
     );
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("From B");
 
     // Window 2 reloads: recovery op is based on baseline version, conflicts against B, drops silently.
     resetFlash();
@@ -628,7 +628,7 @@ describe("core-backed session store", () => {
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("From B");
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("From B");
     expect(sessions.names["r1"]).toBe("From B");
     expect(flash.text).toBeNull();
   });
@@ -685,7 +685,7 @@ describe("core-backed session store", () => {
     await vi.waitFor(() => expect(state.rejectUpdate).not.toBeNull());
 
     // Connection drops and a new connection immediately calls ensureSessionStore while old send is still pending.
-    sessionStoreDisconnected("lab");
+    sessionStoreDisconnected("chord://lab");
     const reconnect = ensureSessionStore(REMOTE);
 
     // Old send now rejects on the dead connection.
@@ -695,7 +695,7 @@ describe("core-backed session store", () => {
 
     // Fresh load ran after old send settled, pending op was delivered, and never two sends at once.
     expect(state.maxConcurrentUpdates).toBe(1);
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r-queued"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1", "r-queued"]);
     expect(sessions.mine[REMOTE]).toEqual(["r1", "r-queued"]);
   });
 
@@ -786,19 +786,19 @@ describe("core-backed session store", () => {
     origSet.mockRestore();
 
     // Disconnect cancels backoff timers.
-    sessionStoreDisconnected("lab");
+    sessionStoreDisconnected("chord://lab");
     state.updateFails = false;
     await vi.advanceTimersByTimeAsync(30000);
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1"]);
 
     // Reconnect delivers the pending op and clears any timer.
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r-cap"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1", "r-cap"]);
   });
 
   it("R3-M1: startup recovery op is never overtaken by an ordinary mutation before or after failure", async () => {
-    state.byHost.set("lab", {
+    state.byHost.set("chord://lab", {
       version: 1,
       revision: 1,
       mine: { "/srv/api": ["r1"] },
@@ -809,7 +809,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     localStorage.setItem(
       "chord.sessionStoreAcked",
       JSON.stringify({
@@ -841,8 +841,8 @@ describe("core-backed session store", () => {
       ["setToken", 0],
       ["adopt", 0],
     ]);
-    expect(state.byHost.get("lab")?.tokens["r1"]?.token).toBe("tok-downgrade");
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r2"]);
+    expect(state.byHost.get("chord://lab")?.tokens["r1"]?.token).toBe("tok-downgrade");
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1", "r2"]);
 
     state.updateFails = true;
     adopt(REMOTE, "r3");
@@ -854,11 +854,11 @@ describe("core-backed session store", () => {
     state.updateFails = false;
     await ensureSessionStoreIfNeeded(REMOTE);
     await flushSessionStore();
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1", "r2", "r3", "r4"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1", "r2", "r3", "r4"]);
   });
 
   it("R3-M4: two routes to one sessions.json merge distinct legacy slices and apply updates independently", async () => {
-    state.hostAlias.set("user@lab", "lab");
+    state.hostAlias.set("chord://user-lab", "chord://lab");
 
     localStorage.setItem(
       "chord.mine",
@@ -880,9 +880,9 @@ describe("core-backed session store", () => {
     await ensureSessionStore(REMOTE_ALIAS);
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["from-lab", "from-user-lab"]);
-    expect(state.byHost.get("lab")?.tokens["from-lab"]?.token).toBe("tok-lab");
-    expect(state.byHost.get("lab")?.tokens["from-user-lab"]?.token).toBe("tok-user-lab");
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["from-lab", "from-user-lab"]);
+    expect(state.byHost.get("chord://lab")?.tokens["from-lab"]?.token).toBe("tok-lab");
+    expect(state.byHost.get("chord://lab")?.tokens["from-user-lab"]?.token).toBe("tok-user-lab");
 
     adopt(REMOTE_ALIAS, "alias-1");
     adopt(REMOTE_ALIAS, "alias-2");
@@ -890,7 +890,7 @@ describe("core-backed session store", () => {
     adopt(REMOTE, "lab-1");
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual([
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual([
       "from-lab",
       "from-user-lab",
       "alias-1",
@@ -1081,22 +1081,22 @@ describe("core-backed session store", () => {
     const stop = await followSessionStore();
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1"]);
 
-    sessionStoreDisconnected("lab");
-    state.unreachable.add("lab");
+    sessionStoreDisconnected("chord://lab");
+    state.unreachable.add("chord://lab");
     adopt(REMOTE, "r2");
     disown(REMOTE, "r1");
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r1"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r1"]);
     expect(sessions.mine[REMOTE]).toEqual(["r2"]);
 
-    state.unreachable.delete("lab");
+    state.unreachable.delete("chord://lab");
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
 
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["r2"]);
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["r2"]);
     expect(sessions.mine[REMOTE]).toEqual(["r2"]);
     expect(localStorage.getItem("chord.sessionStoreOutbox")).toBeNull();
     stop();
@@ -1224,19 +1224,35 @@ describe("core-backed session store", () => {
       ownNames: [],
       tokens: { "loc-1": { token: "tok-loc", project: LOCAL } },
     });
-    expect(state.byHost.has("lab")).toBe(false);
+    expect(state.byHost.has("chord://lab")).toBe(false);
 
     await ensureSessionStore(REMOTE);
     await flushSessionStore();
-    expect(state.byHost.get("lab")?.mine["/srv/api"]).toEqual(["rem-1"]);
-    expect(state.byHost.get("lab")?.names["rem-1"]).toBe("Remote task");
-    expect(state.byHost.get("lab")?.names["rem-child"]).toBe("Remote task");
+    expect(state.byHost.get("chord://lab")?.mine["/srv/api"]).toEqual(["rem-1"]);
+    expect(state.byHost.get("chord://lab")?.names["rem-1"]).toBe("Remote task");
+    expect(state.byHost.get("chord://lab")?.names["rem-child"]).toBe("Remote task");
     expect(state.byHost.get(null)?.names["rem-child"]).toBeUndefined();
     stop();
   });
 
+  it("hands nothing to a machine kept from ssh, and keeps what is stored of it", async () => {
+    const KEPT = "ssh://ada@lab/srv/api";
+    localStorage.setItem("chord.mine", JSON.stringify({ [LOCAL]: ["s1"], [KEPT]: ["old"] }));
+    localStorage.setItem("chord.names", JSON.stringify({ s1: "Here" }));
+    localStorage.setItem("chord.tokens", JSON.stringify({ old: { token: "tok-old", project: KEPT } }));
+
+    loadRemembered();
+    const stop = await followSessionStore();
+    await flushSessionStore();
+
+    expect(state.byHost.get(null)?.mine).toEqual({ [LOCAL]: ["s1"] });
+    expect([...state.byHost.keys()].filter((host) => host?.startsWith("ssh://"))).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("chord.mine") ?? "{}")[KEPT]).toEqual(["old"]);
+    stop();
+  });
+
   it("R5-M1: a later op on a conversation waits for the earlier one and takes its base when sent", async () => {
-    state.byHost.set("lab", {
+    state.byHost.set("chord://lab", {
       version: 1,
       revision: 1,
       mine: { "/srv/api": ["r1"] },
@@ -1247,7 +1263,7 @@ describe("core-backed session store", () => {
       versions: { r1: 1 },
       tombstones: {},
     });
-    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:lab"]));
+    localStorage.setItem("chord.sessionStoreHandedOver", JSON.stringify(["local", "ssh:chord://lab"]));
     loadRemembered();
     const stop = await followSessionStore();
     await ensureSessionStore(REMOTE);
@@ -1265,7 +1281,7 @@ describe("core-backed session store", () => {
     expect(sent).toEqual([["A1", 1]]);
 
     // B commits first, so A1 conflicts; A2 is then sent with the version observed from that conflict.
-    applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "B", own: true }, 1);
+    applyOnHost("chord://lab", REMOTE, { op: "setName", id: "r1", name: "B", own: true }, 1);
     state.releaseUpdate!();
     await flushSessionStore();
 
@@ -1282,7 +1298,7 @@ describe("core-backed session store", () => {
       [2, false],
     ]);
     expect(state.maxConcurrentUpdates).toBe(1);
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("A2");
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("A2");
     expect(sessions.names["r1"]).toBe("A2");
 
     // A failed head superseded by an event before its retry: the next op still takes its base at send.
@@ -1298,8 +1314,8 @@ describe("core-backed session store", () => {
       ["A3", 3],
     ]);
 
-    const c = applyOnHost("lab", REMOTE, { op: "setName", id: "r1", name: "C", own: true }, 3);
-    emitChanged("lab", c.data!);
+    const c = applyOnHost("chord://lab", REMOTE, { op: "setName", id: "r1", name: "C", own: true }, 3);
+    emitChanged("chord://lab", c.data!);
     state.updateFails = false;
     await ensureSessionStoreIfNeeded(REMOTE);
     await flushSessionStore();
@@ -1309,7 +1325,7 @@ describe("core-backed session store", () => {
       ["A3", 3],
       ["A4", 4],
     ]);
-    expect(state.byHost.get("lab")?.names["r1"]).toBe("A4");
+    expect(state.byHost.get("chord://lab")?.names["r1"]).toBe("A4");
     stop();
   });
 

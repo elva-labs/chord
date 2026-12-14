@@ -25,7 +25,7 @@
 
 import { untrack } from "svelte";
 import { core } from "$lib/core";
-import { hostOf } from "$lib/remote.svelte";
+import { hostOf, machineName } from "$lib/remote.svelte";
 import { reconnect } from "$lib/reconnect.svelte";
 import { othersOn } from "$lib/computers.svelte";
 import { anyUnsaved, confirmLeave, editor, leaveRequested } from "$lib/editor.svelte";
@@ -47,7 +47,7 @@ import {
 /** A shell with something running in it, as the question names it. */
 export interface BusyShell {
   label: string;
-  /** The machine it runs on, `user@host`; null for this one. */
+  /** The machine it runs on, `chord://<machine id>`; null for this one. */
   host?: string | null;
   /** What runs in it, the first started first. */
   running: string[];
@@ -247,11 +247,6 @@ function shellsSentence(busy: BusyShell[]): string {
   return `${named}, ${first(two)} in ${two.label}, and something in ${counted(rest.length, "more", "more")}.`;
 }
 
-/** The machine's name as the window shows it: the host without the user. */
-function machineOf(host: string): string {
-  return host.slice(host.indexOf("@") + 1);
-}
-
 /** Names in a list: "a", "a and b", "a, b and c". */
 function listed(names: string[]): string {
   if (names.length <= 1) return names.join("");
@@ -277,13 +272,13 @@ function awayQuestion(
   away: Away[],
 ): { question: string; detail: string; action: string; stopAction?: string } {
   const action = kind === "quit" ? "Quit" : "Close window";
-  const where = listed(away.map((one) => machineOf(one.host)));
+  const where = listed(away.map((one) => machineName(one.host)));
   // What runs on a machine out of reach cannot be stopped from here.
   const out = away.filter((one) => !one.reachable);
   const outSaid =
     out.length === 0
       ? []
-      : [`${listed(out.map((one) => machineOf(one.host)))} ${out.length === 1 ? "is" : "are"} out of reach, so nothing there can be stopped from here.`];
+      : [`${listed(out.map((one) => machineName(one.host)))} ${out.length === 1 ? "is" : "are"} out of reach, so nothing there can be stopped from here.`];
   const stoppable = out.length < away.length;
   const awayCount = away.reduce((sum, one) => sum + one.count, 0);
   const awayWaiting = away.reduce((sum, one) => sum + one.waiting, 0);

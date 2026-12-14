@@ -2362,11 +2362,11 @@ describe("the account's limits", () => {
   });
 
   it("are kept apart for a session on another machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "claude-code", null, null, null, "Work", undefined, "integrated");
     await launch(session.key);
     fake.limits(handleOf(session.key)!, [{ kind: "weekly", percent: 70 }]);
-    expect(limitsOf("ada@build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
+    expect(limitsOf("chord://build", "claude-code", "Work")?.windows[0].kind).toBe("weekly");
     expect(limitsOf(null, "claude-code", "Work")).toBeNull();
   });
 
@@ -2696,10 +2696,10 @@ describe("the model a session runs on", () => {
   });
 
   it("keeps the models a Codex session on another machine lists under that machine", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const session = create(remote, null, "codex", null, null, null, null, undefined, "integrated");
     await launch(session.key);
-    expect(catalogOf("codex", "ada@build", null)?.length).toBeGreaterThan(0);
+    expect(catalogOf("codex", "chord://build", null)?.length).toBeGreaterThan(0);
     expect(catalogOf("codex", null, null)).toBeNull();
   });
 
@@ -2954,7 +2954,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, before.handle)).toBe("failed");
     expect(handleOf(row.key)).toBeNull();
     expect(keptHandle(row.key)).toBe(before.handle);
@@ -2966,7 +2966,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     expect(keptHandle(row.key)).toBe(before.handle);
     // The machine is back: the session it ran all along is the row's.
     seam.integratedSnapshot = snapshot;
-    retakeConversations("lab");
+    retakeConversations("chord://lab");
     await vi.waitFor(() => expect(handleOf(row.key)).toBe(before.handle));
     expect(byKey(row.key)!.status).toBe("running");
     expect(keptHandle(row.key)).toBeNull();
@@ -2982,7 +2982,7 @@ describe("a session on a machine out of reach as the window starts", () => {
     seam.integratedSnapshot = async () => {
       throw "Reconnecting to lab.";
     };
-    const row = reopened("ssh://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
+    const row = reopened("chord://lab/srv/api", "integrated-session-1", "claude-code", null, null, null, "integrated");
     expect(await reattach(row.key, "int-9")).toBe("failed");
     seam.integratedSnapshot = snapshot;
     const startsBefore = fake.calls.filter((call) => call.method === "start").length;
@@ -5282,18 +5282,18 @@ describe("a started Claude Code conversation whose context reached its figure", 
   });
 
   it("tells a run on another machine the figure itself until that machine's core says what a run was told", async () => {
-    const remote = "ssh://ada@build/home/ada/dev/demo";
+    const remote = "chord://build/home/ada/dev/demo";
     const starter = create(PROJECT, "conversation-0", "claude-code", null, null, null, null, undefined, "terminal");
     startedTerminal(starter.key, "pty-7", "conversation-0");
     const row = create(remote, null, "claude-code", null, null, null, null, undefined, "integrated");
     conductor.startedBy[row.key] = byKey(starter.key)!.token;
-    expect(backstopsOn("ada@build")).toBe(false);
+    expect(backstopsOn("chord://build")).toBe(false);
     expect(compactsAt(byKey(row.key)!)).toBe(300_000);
     await launch(row.key);
     expect(starts().at(-1)!.options.compactAt).toBe(300_000);
     expect(starts().at(-1)!.options.wrapUpAt).toBeUndefined();
     // Its core said, so the next start there is told the figure above.
-    expect(backstopsOn("ada@build")).toBe(true);
+    expect(backstopsOn("chord://build")).toBe(true);
     expect(compactsAt(byKey(row.key)!)).toBe(400_000);
     send(row.key, "first", [], "Starter");
     await settled();

@@ -231,7 +231,7 @@ describe("a path as the agent is told of it", () => {
     expect(forAgent("/r/notes.md", "/r", "/r")).toBe("notes.md");
     expect(forAgent("docs/", "/r", "/r")).toBe("docs/");
     expect(forAgent("C:\\r\\src\\a.ts", "C:\\r", "C:\\r")).toBe("src/a.ts");
-    expect(forAgent("lib/b.ts", "ssh://ada@box/r", "ssh://ada@box/r/app")).toBe("/r/lib/b.ts");
+    expect(forAgent("lib/b.ts", "chord://box/r", "chord://box/r/app")).toBe("/r/lib/b.ts");
   });
 });
 

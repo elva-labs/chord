@@ -37,8 +37,9 @@ main says that those builds succeeded.
 
 Releases are GitHub Releases with the bundles attached: `.dmg` for both Mac
 architectures, `.AppImage`, `.deb` and `.rpm` for Linux, `.msi` and an NSIS
-installer for Windows. Every bundle carries the remote daemon for each
-machine kind it can put one on.
+installer for Windows. The macOS and Linux bundles carry the daemon for
+their own kind of machine, which the hooks and the agents' tools run. The
+daemons for other machines are attached beside the bundles.
 
 1. Set the version in `package.json`, `tauri.conf.json` and the Cargo
    manifests of the app and the core, let the lock files follow, add the
@@ -102,12 +103,12 @@ Moving between them is `brew uninstall --cask` of one and
 they are. The same holds for the two daemon formulas.
 
 The suffix is part of the version wherever versions are compared, in the
-order semantic versioning gives: `1.0.0-beta.1` comes before `1.0.0`. The
-desktop puts its own daemon on a machine its ssh reaches when the one there
-is older, so a pre-release app leaves a stable daemon of the same number in
-place and talks to it across the protocol range. A daemon installed by hand
-follows the beta through the beta formula or through the install script
-with `CHORD_VERSION=v1.0.0-beta.1`.
+order semantic versioning gives: `1.0.0-beta.1` comes before `1.0.0`. A
+daemon on another machine keeps a channel of its own, so a pre-release app
+talks to a stable daemon across the protocol range. A daemon follows the
+beta through the beta formula, through the install script with
+`CHORD_VERSION=v1.0.0-beta.1`, or with
+`chord-remote update --channel beta`.
 
 A pre-release runs on the settings and state of the stable version and
 hands them back to it, so a change to either follows three rules. Settings
@@ -143,11 +144,13 @@ not the app's version, and changes by these rules:
 - Changing what a method, an event or a field means or how it is shaped,
   or removing one, raises the number. The side that knows both numbers
   speaks the older one to a peer that knows only that.
-- Each release speaks at least the newest number of the release before it,
-  so an app and a daemon a release apart always connect.
+- Until the first stable release, 1.0.0, each release speaks every number
+  from the one the relay first shipped with, so any two releases that reach
+  each other through the relay connect. From then on each release speaks
+  every number of the last four releases.
 
-The core's tests hold the last rule: the oldest number a build speaks may
-not pass the newest of the last release in the table. They also compare
+The core's tests hold the last rule against a table of the releases and the
+newest number each speaks. They also compare
 the methods the daemon answers with a list kept beside them, so adding or
 removing a method shows in review, where the first two rules are checked.
 
@@ -164,7 +167,7 @@ missing, as workflow artifacts, for trying the workflow out.
 
 - **macOS**: `MACOS_CERTIFICATE` (the Developer ID Application certificate
   as a base64 `.p12`) and `MACOS_CERTIFICATE_PASSWORD` sign the app and
-  the daemons it carries, with `MACOS_SIGN_IDENTITY` naming the identity or,
+  the daemon it carries, with `MACOS_SIGN_IDENTITY` naming the identity or,
   left empty, the one Developer ID Application identity in the certificate;
   `NOTARY_KEY` (an App Store Connect API key, as the PEM or base64 of it),
   `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID` notarize it. These are the
@@ -221,12 +224,11 @@ same way, through `formula_renames.json` at the top of the tap, which
 Homebrew reads as it reads the casks' map: `brew update` sees the old
 formula's file gone, the new one added and the map naming one for the
 other, and moves the installed formula onto the new name, Cellar, links
-and all. The daemon's binary is then `chord-remote`. A machine that was
-paired runs the old binary through its line in `authorized_keys`, so
-`chord-remote migrate` is run there once, which the formula's caveats
-say. The release assets are named `chord-remote-<os>-<arch>`, and an
-install script or formula from before fetches the old name, which only
-releases from before carry.
+and all. The daemon's binary is then `chord-remote`. What the old daemon
+kept on the machine is moved over by running `chord-remote migrate` there
+once, which the formula's caveats say. The release assets are named
+`chord-remote-<os>-<arch>`, and an install script or formula from before
+fetches the old name, which only releases from before carry.
 
 The beta channel's move is one commit and one push, so that `brew update`
 sees the rename and the removal together:

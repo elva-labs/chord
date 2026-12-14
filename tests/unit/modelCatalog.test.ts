@@ -100,13 +100,13 @@ describe("reading Codex's models where no session has listed them", () => {
   });
 
   it("asks for a project on another machine of the Codex there, and names its models from it", async () => {
-    const remote = "ssh://me@box/w";
+    const remote = "chord://box/w";
     heardCatalog("codex", null, null, [{ value: "gpt-6.2-sol", name: "Sol here" }]);
     answer = async () => ({ models: [SOL] });
-    await askCodexCatalog(remote, "me@box");
+    await askCodexCatalog(remote, "chord://box");
     expect(asked.map((one) => one.project)).toEqual([remote]);
-    expect(catalogOf("codex", "me@box", null)?.map((model) => model.name)).toEqual(["GPT-6.2-Sol"]);
-    expect(catalogName("codex", "gpt-6.2-sol", null, "me@box")).toBe("GPT-6.2-Sol");
+    expect(catalogOf("codex", "chord://box", null)?.map((model) => model.name)).toEqual(["GPT-6.2-Sol"]);
+    expect(catalogName("codex", "gpt-6.2-sol", null, "chord://box")).toBe("GPT-6.2-Sol");
     expect(catalogName("codex", "gpt-6.2-sol", null)).toBe("Sol here");
     expect(sessionModelName({ agent: "codex", model: "gpt-6.2-sol", account: null, project: remote })).toBe(
       "GPT-6.2-Sol",
