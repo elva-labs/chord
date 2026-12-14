@@ -2698,6 +2698,13 @@ fn controls_centre(window: tauri::Window, centre: u32) {
     chrome::set_controls_centre(&window, centre);
 }
 
+/// Opens the system's emoji palette on macOS; the window has put the
+/// keyboard in the message box first, and what is chosen goes in there.
+#[tauri::command]
+fn emoji_palette(app: tauri::AppHandle) -> Result<(), String> {
+    chrome::show_emoji_palette(&app)
+}
+
 /// Where the cursor is, in the window's points from the top left of what
 /// it draws: what the page cannot tell once the pointer has left the view,
 /// or stopped where the view hears no move of it, as against the screen's
@@ -4752,6 +4759,7 @@ pub fn run() {
             orchestrator_dir,
             chats_dir,
             controls_centre,
+            emoji_palette,
             cursor_in_window,
             worktree_add,
             worktrees,

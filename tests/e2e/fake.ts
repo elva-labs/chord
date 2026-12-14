@@ -1730,6 +1730,11 @@ export async function installFakeCore(
             window as unknown as { __controlsCentre?: number }
           ).__controlsCentre = centre;
         },
+        // How many times the window asked for the system's emoji palette.
+        emojiPalette: async () => {
+          const w = window as unknown as { __emojiPalette?: number };
+          w.__emojiPalette = (w.__emojiPalette ?? 0) + 1;
+        },
         // Where the window says the cursor is: what a test sets as
         // `__cursor`, where the page hears no move, or nothing.
         cursorInWindow: async () =>

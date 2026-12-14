@@ -24,6 +24,8 @@ run left some. This needs the app run from its
 bundle; a development build shows its notifications as the Terminal's and
 leaves them be.
 
+The system's emoji palette opens from Emoji… in the composer's plus menu and from More emojis…, the last row of the emoji menu, with the keyboard in the message box, where what is chosen goes in at the caret. Windows and Linux have no way for an app to open theirs, so neither entry shows there; the emoji menu itself works on every platform.
+
 ## Linux
 
 WebKitGTK renders the window. Building needs the WebKitGTK development

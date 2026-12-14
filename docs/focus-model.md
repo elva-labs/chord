@@ -480,6 +480,10 @@ reached.
 | <kbd>@</kbd> at the start or after a space | Opens the project's files, where it has a git repository |
 | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Tab</kbd> or <kbd>Enter</kbd>, <kbd>Esc</kbd> in the files menu | As in the slash menu: the file goes in as its path, a space after it |
 | <kbd>Backspace</kbd> right after a mentioned file | Takes the whole mention out |
+| <kbd>:</kbd> and two letters at the start or after whitespace | Opens the emojis whose name or keyword they begin, an exact name first. Never inside code between backticks, so `std::thread`, `12:30` and `key: value` are text |
+| <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>Tab</kbd> or <kbd>Enter</kbd>, <kbd>Esc</kbd> in the emoji menu | As in the slash menu: the emoji goes in where the name was, with nothing after it. With no emoji to list, <kbd>Enter</kbd> sends the message |
+| <kbd>:</kbd> closing a name typed in full | Makes it the emoji; one undo brings the typed name back |
+| <kbd>Ctrl</kbd><kbd>Cmd</kbd><kbd>Space</kbd> or <kbd>Fn</kbd><kbd>E</kbd> on macOS | The system's emoji palette, which puts what is chosen at the caret; the composer leaves both to the system |
 | <kbd>Tab</kbd> | Moves between the thread, the dock's folds and choices, and the composer's controls, in reading order |
 | <kbd>↑</kbd> <kbd>↓</kbd> in the thread | Moves through its folds, steps, links and Copy buttons, and the Send now and Take back of the messages that wait; <kbd>Home</kbd> and <kbd>End</kbd> go to the first and the last of the whole conversation, the last being under what waits, the thread following its foot again after <kbd>End</kbd>, and <kbd>Esc</kbd> goes back to the composer, once find is closed |
 | <kbd>Cmd</kbd><kbd>F</kbd> | Opens find over the thread with the keyboard in its field; with find open, selects the words in it |
@@ -541,7 +545,7 @@ the keyboard, so the pointer and the arrows move one mark, and the keyboard
 going anywhere else, by a shortcut or a press, puts the menu away and stays
 where it went.
 
-The slash menu and the files menu never take the keyboard: the composer
+The slash, files and emoji menus never take the keyboard: the composer
 keeps it and names the marked row to a screen reader, says how many rows
 there are or that none match, and the arrows, <kbd>Tab</kbd>,
 <kbd>Enter</kbd> and <kbd>Esc</kbd> act on the menu only while it is open

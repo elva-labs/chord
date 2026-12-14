@@ -60,6 +60,24 @@ pub fn set_controls_centre(window: &tauri::Window, centre: u32) {
 #[cfg(not(target_os = "macos"))]
 pub fn set_controls_centre(_window: &tauri::Window, _centre: u32) {}
 
+/// Opens the system's character palette, the emoji picker, which puts what
+/// is chosen into the field that has the keyboard. Only macOS has a way for
+/// an app to open it; elsewhere this does nothing.
+#[cfg(target_os = "macos")]
+pub fn show_emoji_palette(app: &tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(mtm).orderFrontCharacterPalette(None);
+        }
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_emoji_palette(_app: &tauri::AppHandle) -> Result<(), String> {
+    Ok(())
+}
+
 /// Points between one button and the next, which is AppKit's own spacing.
 #[cfg(target_os = "macos")]
 const CONTROLS_GAP: f64 = 8.0;
