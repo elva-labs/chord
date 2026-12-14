@@ -33,6 +33,39 @@
     );
   }
 
+  let box = $state<HTMLDivElement | null>(null);
+
+  // WebKit can give a block its scroll bar, one that takes up room, during
+  // the first layout without growing what holds the block, which then runs
+  // out of the bubble. Laying the message out again makes the room. A
+  // block is watched so this also holds when the thread comes into view.
+  $effect(() => {
+    html;
+    const node = box;
+    if (node === null || typeof ResizeObserver === "undefined") return;
+    const blocks = [...node.querySelectorAll<HTMLElement>("pre:not([data-wrap])")];
+    const relay = () => {
+      const barred = blocks.filter((block) => block.offsetHeight > block.clientHeight);
+      if (barred.length === 0) return;
+      const scrolled = barred.map((block) => block.scrollLeft);
+      node.style.display = "none";
+      void node.offsetHeight;
+      node.style.display = "";
+      barred.forEach((block, at) => (block.scrollLeft = scrolled[at]));
+    };
+    // A frame on: the thread watches its own size, which this changes.
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(relay);
+    });
+    for (const block of blocks) observer.observe(block);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  });
+
   /** A mention opens its file, and a link opens in the browser. */
   function onclick(e: MouseEvent) {
     const target = e.target as HTMLElement | null;
@@ -66,7 +99,7 @@
           >{/if}{/if}{/each}</p
   >{:else}<!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="sent" data-find={find} {onclick} data-testid="sent-markdown">{@html html}</div>{/if}
+  <div class="sent" data-find={find} {onclick} bind:this={box} data-testid="sent-markdown">{@html html}</div>{/if}
 
 <style>
   .sent :global(.secret-pill) {
@@ -220,6 +253,29 @@
     border-radius: 0;
     background: none;
     white-space: pre;
+  }
+
+  /* A block of prose wraps at the bubble's width; each line hangs its
+     continuation under its own indent and list marker. */
+  .sent :global(pre[data-wrap]) {
+    overflow-x: hidden;
+    tab-size: 8;
+  }
+
+  .sent :global(pre[data-wrap] code) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .sent :global(pre[data-wrap] .line) {
+    display: block;
+    padding-left: var(--hang);
+    text-indent: calc(-1 * var(--hang));
+  }
+
+  /* A box standing in a line takes none of the line's indent. */
+  .sent :global(pre[data-wrap] .secret-pill) {
+    text-indent: 0;
   }
 
   /* The accent alone falls under 4.5 to 1 on the bubble's ground in some

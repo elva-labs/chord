@@ -2008,7 +2008,7 @@ test.describe("the user's own Markdown", () => {
     "* keep one scan",
     "* share it",
     "Run `npm test`, then read [the notes](https://example.com/notes).",
-    "```",
+    "```js",
     "const scanned = await scan(root, { depth: 12, follow: false, ignore: ['node_modules', 'target'] }); // \u202e",
     "```",
   ].join("\n");

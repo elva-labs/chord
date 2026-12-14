@@ -633,22 +633,37 @@ function hang(line: string): number {
   return width + (marker ? marker[0].length : 0);
 }
 
+/** The language a fence names, or "" when it names none. */
+function languageOf(info: string | undefined): string {
+  return (info ?? "").trim().split(/\s+/)[0].toLowerCase();
+}
+
+/** Whether a fenced block in `lang` holding `text` is prose, which wraps,
+    rather than code or laid-out text, which keeps its lines. */
+function wraps(lang: string, text: string): boolean {
+  return lang === "" ? !drawn(text) : PROSE.has(lang);
+}
+
+/** The lines of a block that wraps, each as `draw` draws it, a block of
+    its own that hangs its continuation lines under its words. The text of
+    them together is still the lines as written, line breaks included. */
+function wrappedLines(text: string, draw: (line: string) => string): string {
+  return text
+    .split("\n")
+    .map((line) => `<span class="line" style="--hang:${hang(line)}ch">${draw(line)}\n</span>`)
+    .join("");
+}
+
 /** Every code block the agent wrote, at the top or in a list or a quote,
     stands in a box of its own that the conversation puts its Copy in. A
-    block of prose wraps at the box's width, each line a block of its own
-    that hangs its continuation lines under its words; the text of the
-    box is still the lines as written, line breaks included. A line that
-    is a command for the user to run is marked for its Run (see `runLine`). */
+    block of prose wraps at the box's width. A line that is a command for
+    the user to run is marked for its Run (see `runLine`). */
 const drawCode = said.code;
 said.code = function (this: typeof said, token) {
-  const lang = (token.lang ?? "").trim().split(/\s+/)[0].toLowerCase();
-  if ((lang !== "" && !PROSE.has(lang)) || (lang === "" && drawn(token.text)))
-    return `<div class="code" data-copy-host="code">${runLines(drawCode.call(this, token))}</div>`;
+  const lang = languageOf(token.lang);
+  if (!wraps(lang, token.text)) return `<div class="code" data-copy-host="code">${runLines(drawCode.call(this, token))}</div>`;
   const named = lang === "" ? "" : ` class="language-${escapeAttribute(lang)}"`;
-  const lines = token.text
-    .split("\n")
-    .map((line) => `<span class="line" style="--hang:${hang(line)}ch">${runLine(escapeAttribute(line))}\n</span>`)
-    .join("");
+  const lines = wrappedLines(token.text, (line) => runLine(escapeAttribute(line)));
   return `<div class="code" data-copy-host="code" data-wrap><pre><code${named}>${lines}</code></pre></div>\n`;
 };
 
@@ -1567,7 +1582,10 @@ sent.text = (token) =>
   "tokens" in token && token.tokens ? sent.parser.parseInline(token.tokens) : reveal(token.text);
 sent.html = ({ text }) => reveal(text);
 sent.codespan = ({ text }) => `<code>${reveal(text)}</code>`;
-sent.code = ({ text }) => `<pre><code>${reveal(text)}</code></pre>\n`;
+sent.code = ({ text, lang }) =>
+  wraps(languageOf(lang), typedBack(text))
+    ? `<pre data-wrap><code>${wrappedLines(text, reveal)}</code></pre>\n`
+    : `<pre><code>${reveal(text)}</code></pre>\n`;
 sent.checkbox = ({ checked }) => reveal(checked ? "[x] " : "[ ] ");
 sent.link = ({ href, title, tokens }) => {
   const text = worded(sent.parser.parseInline(tokens));
