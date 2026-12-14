@@ -67,7 +67,7 @@ test("brings an unread row back unread, with its line, and says nothing of it", 
   await expect(page.locator(ROW)).toHaveCount(2);
   await expect(first.locator(".dot")).toHaveClass(/unread/);
   await expect(first.getByTestId("session-note")).toHaveText(LINE);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
   await expect(row(page, "Beta").locator(".dot")).not.toHaveClass(/unread/);
   expect(await notified(page)).toBe(0);
 
@@ -76,7 +76,7 @@ test("brings an unread row back unread, with its line, and says nothing of it", 
   await expect(first.locator(".dot")).not.toHaveClass(/unread/);
   await page.reload();
   await expect(page.locator(ROW)).toHaveCount(2);
-  await expect(page.getByTestId("waiting-readout")).toHaveCount(0);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(0);
 });
 
 test("brings a mark made by hand back with the line it put back", async ({ page }) => {
@@ -108,7 +108,7 @@ test("keeps the unread row it puts on screen unread until the user leaves it and
   await expect(page.locator(ROW)).toHaveCount(2);
   await expect(page.locator(".session.on")).toContainText("Beta");
   await expect(second.locator(".dot")).toHaveClass(/unread/);
-  await expect(page.getByTestId("waiting-readout")).toHaveText(/1 waiting/);
+  await expect(page.locator(`${ROW} .dot.unread`)).toHaveCount(1);
 
   await row(page, "Alpha").click();
   await expect(second.locator(".dot")).toHaveClass(/unread/);

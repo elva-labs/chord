@@ -144,10 +144,10 @@ the session's folder, after a small icon, then `account:` and the account
 it runs under, shown only once there is more than one account, then
 `profile:` and the [Codex profile](sessions.md#codex-profiles) where the
 session runs under one, with that account's allowance. A rule stands
-between the groups. At the right end stand how many sessions wait for
-you and, just before it, a word in passing, such as a new zoom, so they
-keep their place whatever the figures do. With no session on screen only
-those two remain. The pane that has the keyboard is marked on the pane
+between the groups. At the right end stands a word in passing, such as a
+new zoom, so it keeps its place whatever the figures do. While the
+sessions pane is out of sight, how many sessions wait for you stands
+just after it. With no session on screen only those remain. The pane that has the keyboard is marked on the pane
 itself, the session's state by the dot on
 its row, its folder by its row and its model by the composer's chip and
 the agent pane's header, and the window's mode by the switch in [the
@@ -215,9 +215,9 @@ Short of room, the bar lets its parts go in this order: the words
 `account:` and `profile:`, then every figure but the one nearest its end,
 then the branch, then that figure's reset time. It measures what fits rather than going by
 the window's width, and only after all four is the account's name cut
-short. What waits for you is never cut. The word in
+short. What waits for you, while it is drawn, is never cut. The word in
 passing takes no room in that measure, so nothing gives way for it: where
-the space before what waits is shorter than the word, the word is drawn
+the space before the end of the bar is shorter than the word, the word is drawn
 over the parts before it until it goes.
 
 ## What gives way, in order
@@ -360,7 +360,9 @@ the keyboard in it, unless the session on screen is that project's: then it
 stays, with the keyboard in its agent, and the pane stays out of sight.
 
 What the pane would tell is not lost while it is out of sight. The status
-bar counts the sessions waiting for you, as it always does.
+bar counts the sessions waiting for you. The count is drawn while the
+pane is folded away or in compact mode, and not while the pane is drawn
+open, in its column or peeked, where its rows say it.
 
 Compact mode is a state of its own. The fold the toggle chose and the
 pane's width are left as they were, and stand again when it is turned off,
