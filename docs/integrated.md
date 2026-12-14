@@ -431,15 +431,15 @@ sit behind one `+` chip on the composer while they are at their default;
 each shows as a chip of its own once set. With agents and teams on the
 `+` offers no workflow, and the workflow's chip shows only for a session
 that follows one, to leave it. The `+` opens a menu of what it holds.
-The settings there is no room for come first, then the ones that can be
-added to the row, the mode among them, each with what it stands at, and
-then, under a rule, what opens something: a goal and a review. Picking a
-setting opens its menu, from its chip where the row has room for that
-and from the `+` otherwise. Every menu of the row keeps inside the
-composer. The composer's box says `Message` and the harness's name until
-something is typed. Mode, effort and going on keep their shortcuts, and
-a change by shortcut to a value away from the default shows the chip.
-Every chip stays a stop on Tab.
+The settings there is no room for come first, each with what it stands
+at, then the ones that can be added to the row, the mode among them, by
+name alone, and then, under a rule, what opens something: a goal and a
+review. Picking a setting opens its menu, from its chip where the row
+has room for that and from the `+` otherwise. Every menu of the row
+keeps inside the composer. The composer's box says `Message` and the
+harness's name until something is typed. Mode, effort and going on keep
+their shortcuts, and a change by shortcut to a value away from the
+default shows the chip. Every chip stays a stop on Tab.
 
 A thread gives its messages no time each. A quiet time stands between them
 where more than five minutes passed, or the day changed, before the next

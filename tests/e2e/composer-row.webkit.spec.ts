@@ -137,9 +137,9 @@ test("lists what is behind the plus with its value, then what can be added, then
   const menu = page.getByTestId("more-menu");
   await inside(page, menu);
   await expect(page.getByTestId("more-menu-section")).toHaveText(["Set, no room in the row", "Add"]);
-  await expect(page.getByTestId("more-option").locator(".nm")).toHaveText(["Effort", "Auto-resume", "Agent"]);
-  await expect(page.getByTestId("more-option-end")).toHaveText(["High", "On", "None"]);
-  await expect(page.getByTestId("more-option").last()).toHaveText("Goal…");
+  // One to add says only its name.
+  await expect(page.getByTestId("more-option").locator(".name")).toHaveText([/^Effort\s*High$/, /^Auto-resume\s*On$/, "Agent", "Goal…"]);
+  await expect(page.getByTestId("more-option-end")).toHaveText(["High", "On"]);
   await expect(page.getByTestId("more-menu-rule")).toHaveCount(2);
   await expect(page.getByTestId("more-menu-note")).toHaveText("42% of context, 84k of 200k tokens");
 
@@ -164,7 +164,7 @@ test("a mode added where there is no room is picked over the plus and takes the 
   await expect(part(page, "effort-chip")).toBeVisible();
   await expect(part(page, "mode-chip")).toHaveCount(0);
   await part(page, "more-chip").click();
-  await expect(option(page, "Mode").getByTestId("more-option-end")).toHaveText("Read only");
+  await expect(option(page, "Mode").locator(".name")).toHaveText("Mode");
   await option(page, "Mode").click();
   await inside(page, page.getByTestId("mode-menu"));
   await page.getByTestId("mode-option").filter({ hasText: "Full access" }).click();

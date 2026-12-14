@@ -1953,13 +1953,15 @@
     menu === null || menu === "model" || menu === "more" || inTheRow.some((chip) => chip.key === menu) ? null : menu,
   );
 
-  /** What the plus holds: the settings with no room in the row, those that
-      can be added to it, each with what it stands at, and the actions. */
+  /** What the plus holds: the settings with no room in the row, each with
+      what it stands at, those that can be added to it, by name alone, and
+      the actions. */
   let more = $derived.by((): Choice[] => {
-    const entry = (chip: Chip, section: string) => ({ value: chip.key, name: chip.name, about: null, end: chip.value, section });
+    const entry = (chip: Chip, section: string) => ({ value: chip.key, name: chip.name, about: null, section });
     const list: Choice[] = [
       ...tucked.map((chip) => ({
         ...entry(chip, "Set, no room in the row"),
+        end: chip.value,
         about: chip.held ?? null,
         ...(chip.held !== undefined || chip.disabled ? { off: true } : {}),
       })),
