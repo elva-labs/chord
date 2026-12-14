@@ -2332,6 +2332,128 @@ describe("an integrated session behind its row", () => {
     expect(fake.calls.map((call) => call.method)).toEqual(["start", "stop", "start"]);
   });
 
+  /** A core too old to tell that nothing is stored, as another machine's
+      may be: it finds every conversation and resumes it whole. */
+  function coreThatCannotTell(stored: Record<string, unknown> = {}) {
+    const core = (window as unknown as { __CHORD_CORE__: Record<string, unknown> }).__CHORD_CORE__;
+    core.goingOn = async (options: { session: string }) =>
+      stored[options.session] ?? { context: null, idle: null, goesOn: false, briefing: null };
+  }
+  const startsOf = () => fake.calls.flatMap((call) => (call.method === "start" ? [call.options] : []));
+  const sendsOf = () => fake.calls.flatMap((call) => (call.method === "send" ? [call] : []));
+  /** A message's turn refused for want of a sign-in, as Claude Code does. */
+  function refusesTurn(handle: string) {
+    fake.startTurn(handle);
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    fake.emit(handle, { type: "text", block: "b-refused", parent: null, text: "Not logged in · Please run /login", done: true });
+    fake.endTurn(handle, "failed", "Not logged in", 0);
+  }
+
+  it.each(["claude-code", "codex", "antigravity"] as const)(
+    "starts a %s conversation never signed in afresh, whatever the core says, and puts its message back",
+    async (agent) => {
+      coreThatCannotTell();
+      const row = create(PROJECT, null, agent, null, null, null, null, undefined, "integrated");
+      await launch(row.key);
+      const key = row.key;
+      const id = byKey(key)!.id;
+      send(key, "Count the files");
+      refusesTurn(handleOf(key)!);
+      await startAgain(key);
+      expect(startsOf()).toHaveLength(2);
+      expect(startsOf()[1].session).toBeUndefined();
+      if (id !== null) expect(byKey(key)!.id).not.toBe(id);
+      expect(linkFor(key).draft).toBe("Count the files");
+      expect(sendsOf()).toHaveLength(1);
+      // Nothing of the refused run stands in the thread.
+      expect(conversationOf(key).entries).toEqual([]);
+      expect(conversationOf(key).order).toEqual([]);
+      expect(conversationOf(key).notLoggedIn).toBe(false);
+    },
+  );
+
+  it("starts afresh each time it is tried again, with every message back in the order sent", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    fake.emit(handle, { type: "error", kind: "notLoggedIn", message: "Not logged in" });
+    await startAgain(key);
+    send(key, "First");
+    refusesTurn(handleOf(key)!);
+    send(key, "Second");
+    refusesTurn(handleOf(key)!);
+    linkFor(key).draft = "Third";
+    await startAgain(key);
+    expect(startsOf().map((start) => start.session)).toEqual([undefined, undefined, undefined]);
+    expect(linkFor(key).draft).toBe("First\n\nSecond\n\nThird");
+  });
+
+  it("sends the first prompt and another session's message again once signed in", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ prompt: "Build the importer" });
+    refusesTurn(handle);
+    send(key, "And test it", [], "lead-token");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(sendsOf().map((call) => call.text)).toEqual(["Build the importer", "And test it", "Build the importer", "And test it"]);
+    expect(sendsOf().at(-1)!.id).toBe(handleOf(key));
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes on where it was when signed out partway through", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started();
+    const id = byKey(key)!.id;
+    send(key, "Count the files");
+    fake.turn(handle, "There are 12.");
+    send(key, "And the folders");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(startsOf().at(-1)!.session).toBe(id);
+    expect(agentTexts(conversationOf(key))[0]).toBe("There are 12.");
+    expect(linkFor(key).draft).toBe("");
+  });
+
+  it("goes back to the conversation it went on from where the fresh run was never signed in", async () => {
+    const briefing = `${GOING_ON_HEAD}\nBRIEFING\n${GOING_ON_END}`;
+    const COLD = { context: 400_000, idle: 7_200, goesOn: true, briefing };
+    coreThatCannotTell({ "old-conversation": COLD });
+    const { key, handle } = await started({ resumedFrom: "old-conversation" });
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+    refusesTurn(handle);
+    await startAgain(key);
+    expect(wentOn(key)).toMatchObject({ from: "old-conversation" });
+    expect(linkFor(key).draft).toBe("Go on");
+    send(key, "Go on");
+    expect(sendsOf().at(-1)!.text).toContain("BRIEFING");
+  });
+
+  it.each([
+    (id: string) => ({ type: "error" as const, kind: "process" as const, message: `claude ended with code 1: No conversation found with session ID: ${id}` }),
+    (id: string) => ({ type: "error" as const, kind: "agent" as const, message: `Codex could not resume the thread ${id}: no rollout found for thread id ${id}` }),
+    () => ({ type: "error" as const, kind: "agent" as const, message: "Antigravity CLI does not have this conversation: Resource not found" }),
+  ])("resumes a conversation its agent does not have only once (%#)", async (said) => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ resumedFrom: "gone-for-good" });
+    expect(startsOf()[0].session).toBe("gone-for-good");
+    fake.emit(handle, said("gone-for-good"));
+    fake.end(handle, false);
+    await resume(key);
+    expect(startsOf()).toHaveLength(2);
+    expect(startsOf()[1].session).toBeUndefined();
+    const notes = conversationOf(key).entries.flatMap((entry) => (entry.kind === "note" ? [entry.text] : []));
+    expect(notes.at(-1)).toContain("kept no record of this session's last run, gone-for, so it goes on as a fresh conversation.");
+  });
+
+  it("resumes again a conversation whose run failed for another reason", async () => {
+    coreThatCannotTell();
+    const { key, handle } = await started({ resumedFrom: "still-there" });
+    fake.emit(handle, { type: "error", kind: "process", message: "claude ended with code 1: still-there is in use" });
+    fake.end(handle, false);
+    await resume(key);
+    expect(startsOf().at(-1)!.session).toBe("still-there");
+  });
+
   it("fails with the core's reason when the start fails otherwise", async () => {
     const session = create(PROJECT, null, "claude-code", null, null, null, null, undefined, "integrated");
     (window as unknown as { __CHORD_CORE__: { integratedStart: () => Promise<never> } }).__CHORD_CORE__.integratedStart =

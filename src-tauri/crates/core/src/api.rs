@@ -5702,7 +5702,8 @@ pub(crate) mod tests {
     }
 
     /// A Claude Code conversation is not missing where the account's
-    /// projects folder is not there or cannot be read: it is resumed whole.
+    /// directory is not there, holds nothing of Claude Code's, or has a
+    /// projects folder that cannot be read: it is resumed whole.
     #[test]
     fn a_claude_code_conversation_is_not_missing_where_its_folder_cannot_be_read() {
         let home = Scratch::new("api-claude-unread");
@@ -5722,10 +5723,22 @@ pub(crate) mod tests {
         let absent = judge(&core);
         assert!(!absent.missing);
         assert!(!absent.goes_on);
+        // An empty directory, as a disk that is not mounted leaves, and one
+        // that is something else's.
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        assert!(!judge(&core).missing);
+        std::fs::write(claude.join("notes.txt"), "").unwrap();
+        assert!(!judge(&core).missing);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let projects = home.path().join(".claude").join("projects");
+            let projects = claude.join("projects");
+            // A folder kept on a disk that is not mounted, reached by a link.
+            std::fs::create_dir_all(claude.join("sessions")).unwrap();
+            std::os::unix::fs::symlink(home.path().join("unmounted"), &projects).unwrap();
+            assert!(!judge(&core).missing);
+            std::fs::remove_file(&projects).unwrap();
             std::fs::create_dir_all(&projects).unwrap();
             std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o000)).unwrap();
             let readable = std::fs::read_dir(&projects).is_ok();
@@ -5734,6 +5747,70 @@ pub(crate) mod tests {
             if !readable {
                 assert!(!unread.missing);
             }
+        }
+    }
+
+    /// A Claude Code conversation is missing where Claude Code has run in
+    /// the account's directory and made no projects folder, as a run that
+    /// was never signed in leaves it, for an account of the user's own as
+    /// for Claude Code's own directory.
+    #[test]
+    fn a_claude_code_conversation_is_missing_where_claude_code_ran_and_wrote_none() {
+        let home = Scratch::new("api-claude-signed-out");
+        let core = core_at(&home);
+        let own = home.path().join(".claude");
+        std::fs::create_dir_all(own.join("sessions")).unwrap();
+        let work = home.path().join(".claude-work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".claude.json"), "{}").unwrap();
+        let long = Path::new("/p").join("a".repeat(250));
+        for dir in [None, work.to_str()] {
+            for project in [home.path(), &long] {
+                let judged = core
+                    .taken_up(
+                        "claude-code",
+                        project,
+                        None,
+                        "signed-out",
+                        dir,
+                        "token",
+                        false,
+                    )
+                    .unwrap();
+                assert!(judged.missing);
+                assert!(!judged.goes_on);
+                assert_eq!(judged.briefing, None);
+            }
+        }
+    }
+
+    /// A Codex thread is missing where Codex has run and made neither a
+    /// thread nor a sessions folder, as a run that was never signed in
+    /// leaves it.
+    #[test]
+    fn a_codex_thread_is_missing_where_codex_ran_and_wrote_none() {
+        let home = Scratch::new("api-codex-signed-out");
+        let (codex, _) = codex_account(
+            &home,
+            Some("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL);"),
+        );
+        let sessions = codex.join("sessions");
+        if sessions.exists() {
+            std::fs::remove_dir_all(&sessions).unwrap();
+        }
+        assert!(judged_missing(
+            &core_at(&home),
+            "signed-out",
+            codex.to_str()
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.path().join("unmounted"), &sessions).unwrap();
+            assert!(!judged_missing(
+                &core_at(&home),
+                "signed-out",
+                codex.to_str()
+            ));
         }
     }
 

@@ -1640,8 +1640,22 @@ starts the session again for an account signed in some other way.
 Antigravity CLI signs in only from its own prompt, the same for every
 account, so its pane offers Open in a terminal, which runs `agy` in a
 terminal of the session's; once that terminal closes, the session starts
-again. A session on another machine is never signed in from this one,
-since the browser would open there, so its pane gives only the command.
+again. For a session on another machine the pane offers Open a terminal
+there, which runs the sign-in command for the session's account in a shell
+on that machine, where the user follows what it prints. Once that terminal
+closes, the session starts again if it still waits for a sign-in. Pressed
+while the terminal is open, the button brings it to the front. The command
+is under it to copy, for a terminal of the user's own on that machine, and
+Try again starts the session once it has run there.
+
+Where the run that could not sign in began the conversation and the agent
+answered nothing in it, the conversation holds nothing to go on with, and
+the session starts again on a new one. What the user had written goes back
+to the composer, to be sent once the session is signed in. A first prompt
+the session was started with, and messages from another session, a plugin
+or Chord, are sent again by themselves. A conversation signed out partway
+through, with answers in it, goes on where it was.
+
 Chord never signs in unasked and never holds the credentials: the agent
 writes them into the account's directory itself. A
 session that ended or could not start says why, and Resume starts it again
@@ -2154,13 +2168,27 @@ or for Codex, no thread in its index and no rollout under `sessions/` or
 `archived_sessions/`, or for Antigravity CLI, no record of it in the
 folder the CLI keeps its conversations in or a cleaned conversation whose
 stored database and index entry were both removed even while its readable
-log remains. Claude Code names a project's
+log remains. An account in which nothing was ever said may have no folder
+for conversations yet, since the agent makes it with the first one. The
+core takes that as nothing stored only where the account's directory shows
+the agent has run there: for Claude Code, what it makes each time it
+starts, and for Codex, an index that holds no thread. An account's
+directory that is missing, empty or holds neither, as when its disk is not
+mounted, says nothing either way. Claude Code names a project's
 folder after its path, and where that name runs past 200 characters, by
 its first 200, a dash and a short hash of the path; the core looks under
 both, and where the shortened folder is not there it cannot tell it
 looked in the right place, so it says nothing. A folder it could not
 read says nothing either way, and the conversation is resumed whole as
 before, so the failure shows and the next start can find it.
+
+The window also keeps, until it is closed or reloaded, which conversations
+it knows hold nothing, and passes over them where the core cannot tell, as
+an older one on another machine may not. One is a conversation whose only
+run ended at the sign-in with nothing answered. The other is one the agent
+itself said it does not have, so Resume after that failure does not ask
+for it again. That holds for the account it was looked for under, and ends
+once the core finds the conversation.
 
 Where nothing is stored under the id, the row goes on with the newest
 conversation it went on through that is stored, judged as its own would

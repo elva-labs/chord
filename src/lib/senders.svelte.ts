@@ -117,6 +117,12 @@ export function sessionName(id: string): string | null {
   return row === undefined ? kept(id) : shownName(row);
 }
 
+/** Who sent a message, as `sentBy` was told it: null for the user's own. */
+export function sentFrom(message: string): string | null {
+  load();
+  return senders.byMessage[message] ?? null;
+}
+
 /** Who sent a message: null for the user. A sender the window has no row
     for is named by the name it went by, where that is kept, and otherwise
     as another session: neither its id nor the token the message was sent

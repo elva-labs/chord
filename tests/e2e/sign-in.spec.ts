@@ -126,12 +126,59 @@ test.describe("a session whose account is not signed in", () => {
     expect((await calls(page)).filter((call) => call.method === "start")).toHaveLength(2);
   });
 
-  test("gives only the command for a session on another machine", async ({ page }) => {
-    const gate = await signedOut(page, { project: "chord://devbox/home/ada/dev/demo" });
+  const THERE = "chord://devbox/home/ada/dev/demo";
+
+  test("signs in from a terminal on another machine, and starts afresh once it is closed", async ({ page }) => {
+    const gate = await signedOut(page, { project: THERE, accounts: WORK });
     await expect(gate).toHaveAttribute("data-state", "remote");
-    await expect(gate.locator("h2")).toHaveText("Claude Code is not signed in on devbox");
-    await expect(gate).toContainText("Its browser sign-in would open on devbox.");
-    await expect(gate.getByTestId("login-command")).toHaveText("claude auth login");
+    await expect(gate.locator("h2")).toHaveText("Claude Code is not signed in on devboxWork");
     await expect(gate.getByTestId("login-sign-in")).toHaveCount(0);
+    const command = "CLAUDE_CONFIG_DIR=~/.claude-work claude auth login";
+    await expect(gate.getByTestId("login-command")).toHaveText(command);
+    // The terminal comes first, Try again beside it, the command under both.
+    const open = (await gate.getByTestId("login-terminal").boundingBox())!;
+    const retry = (await gate.getByTestId("login-retry").boundingBox())!;
+    const own = (await gate.getByTestId("login-command").boundingBox())!;
+    expect(open.x + open.width).toBeLessThanOrEqual(retry.x);
+    expect(retry.y).toBe(open.y);
+    expect(own.y).toBeGreaterThan(open.y + open.height);
+
+    await gate.getByTestId("login-terminal").click();
+    // Its shell is the machine's own, and the command runs at its prompt.
+    const written = () => page.evaluate(() => (window as unknown as { __written?: [string, string][] }).__written ?? []);
+    await expect.poll(written).toContainEqual([expect.stringMatching(/^chord:\/\/devbox#/), `${command}\r`]);
+    await expect(gate).toBeVisible();
+    expect((await calls(page)).filter((call) => call.method === "start")).toHaveLength(1);
+    // What is pasted there goes to it, as the code a sign-in asks for.
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "code-from-the-browser");
+      document.activeElement?.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+    });
+    await expect.poll(async () => (await written()).map(([, data]) => data).join("")).toContain("code-from-the-browser");
+
+    await page.getByTestId("close-terminal").first().click();
+    await expect(page.getByTestId("login-gate")).toHaveCount(0);
+    const starts = (await calls(page)).filter((call) => call.method === "start");
+    expect(starts).toHaveLength(2);
+    expect((starts[1].options as { session?: string }).session).toBeUndefined();
+    expect((await calls(page)).map((call) => call.method)).not.toContain("signIn");
+  });
+
+  test("puts back what was sent before another machine was signed in", async ({ page }) => {
+    const gate = await signedOut(page, { project: THERE });
+    await expect(gate.getByTestId("login-command")).toHaveText("claude auth login");
+    await gate.getByTestId("login-retry").click();
+    const composer = page.getByTestId("composer-input");
+    await composer.fill("Count the files");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("thread")).toContainText("Count the files");
+    const again = (await calls(page)).findLast((call) => call.method === "start")!.id as string;
+    await agent(page, `f.startTurn("${again}"); f.emit("${again}", { type: "error", kind: "notLoggedIn", message: "Not logged in" }); f.endTurn("${again}", "failed", "Not logged in");`);
+    await page.getByTestId("login-retry").click();
+    await expect(composer).toHaveValue("Count the files");
+    await expect(page.getByTestId("thread")).not.toContainText("Count the files");
+    const starts = (await calls(page)).filter((call) => call.method === "start");
+    expect(starts.map((call) => (call.options as { session?: string }).session)).toEqual([undefined, undefined, undefined]);
   });
 });

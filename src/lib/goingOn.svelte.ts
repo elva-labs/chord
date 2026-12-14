@@ -216,6 +216,23 @@ export interface Lost {
   notes: boolean;
 }
 
+/** The conversations the window knows hold nothing to go on with, whatever
+    the core says of them, by id: one whose only run ended at the sign-in
+    with nothing answered, or one the agent itself said it does not have,
+    with the account's directory it looked in. */
+const empty = new Map<string, { unanswered: true } | { unanswered: false; dir: string | undefined }>();
+
+/** The conversation's only run could not sign in and answered nothing. */
+export function neverAnswered(id: string) {
+  empty.set(id, { unanswered: true });
+}
+
+/** The row's agent said it has no conversation under the id. It holds for
+    the account it looked under: under another it is looked for again. */
+export function notThere(session: Session, id: string) {
+  empty.set(id, { unanswered: false, dir: dirFor(session.account, session.agent) });
+}
+
 /** What each row's latest start found missing, by row key, until read. */
 const lost: Record<string, Lost> = {};
 
@@ -253,6 +270,11 @@ export interface TakingUp {
  * is, and its run holds the briefing and what it went on from again. The
  * core is asked only whether it is stored: one sent nothing, not even a
  * command, holds nothing, and its briefing is let go.
+ *
+ * An id the window knows holds nothing is taken as missing though the core
+ * cannot tell, or could not be asked: an older one on another machine, or
+ * one that could not look. One whose only run was never answered lost
+ * nothing, and nothing is said of it.
  */
 export async function takeUp(session: Session, how: TakingUp = {}): Promise<string | null> {
   const from = session.resumedFrom;
@@ -260,7 +282,8 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   delete going.runs[session.key];
   delete lost[session.key];
   if (from === null) return null;
-  if (!always && whole.delete(session.key)) {
+  const emptied = knownEmpty(session, from);
+  if (!always && whole.delete(session.key) && emptied === null) {
     logUsage(session, "resume", { from, whole: true, asked: true });
     return from;
   }
@@ -270,6 +293,16 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
     logUsage(session, "resume", { from, whole: true, briefingHeld: true });
     return from;
   };
+  if (emptied !== null && how.running !== true) {
+    const judged = await judge(session, from, always).catch(() => null);
+    // One the agent did not find and the core now reads has turned up.
+    if (emptied.unanswered || judged === null || judged.context === null) {
+      if (kept !== undefined) letGo({ ...kept, id: from });
+      const nothing = { context: null, idle: null, goesOn: false, briefing: null, missing: true };
+      return await takeUpStored(session, from, judged?.missing === true ? judged : nothing, always, emptied);
+    }
+    empty.delete(from);
+  }
   try {
     const judged = await judge(session, from, always);
     // Under an account the window does not know, the core looked in the
@@ -293,7 +326,14 @@ export async function takeUp(session: Session, how: TakingUp = {}): Promise<stri
   }
 }
 
-function judge(session: Session, id: string, always: boolean) {
+/** Why the window knows the id holds nothing for the row, or null. */
+function knownEmpty(session: Session, id: string): { unanswered: boolean } | null {
+  const why = empty.get(id);
+  if (why === undefined) return null;
+  return why.unanswered || why.dir === dirFor(session.account, session.agent) ? why : null;
+}
+
+async function judge(session: Session, id: string, always: boolean): Promise<GoingOn> {
   return core().goingOn({
     agent: session.agent,
     project: session.project,
@@ -347,8 +387,17 @@ export function wentOnAtFigure(session: Session, from: string, judged: GoingOn) 
 }
 
 /** Takes up the newest stored conversation of the chain `missing` ends,
-    or goes on fresh, from the notes `judged` holds, where none is. */
-async function takeUpStored(session: Session, missing: string, judged: GoingOn, always: boolean) {
+    or goes on fresh, from the notes `judged` holds, where none is. `why`
+    is how the window knew the id holds nothing, where the core did not
+    say. One never answered is passed over without a word. */
+async function takeUpStored(
+  session: Session,
+  missing: string,
+  judged: GoingOn,
+  always: boolean,
+  why: { unanswered: boolean } | null = null,
+) {
+  const quiet = why?.unanswered === true;
   const chain = lineageOf(missing);
   const dead = [missing];
   for (const id of chain.slice(0, -1).reverse()) {
@@ -367,7 +416,7 @@ async function takeUpStored(session: Session, missing: string, judged: GoingOn, 
     for (const gone of dead) delete going.lineage[gone];
     save();
     movedOn(missing, id, session.key);
-    lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
+    if (!quiet || dead.length > 1) lost[session.key] = { id: missing, to: id, earlier: true, notes: false };
     // One that could not be judged is resumed whole.
     if (earlier === null) {
       logUsage(session, "resume", { from: id, whole: true, lost: missing, ...(always ? { afterLimit: true } : {}) });
@@ -382,8 +431,9 @@ async function takeUpStored(session: Session, missing: string, judged: GoingOn, 
   const notes = judged.briefing !== null;
   const earlier = chain.length > 1;
   logUsage(session, "resume", { from: missing, whole: false, lost: missing, ...(always ? { afterLimit: true } : {}) });
+  // The agent was asked for it, so the row held more than an id.
+  if (!quiet && (notes || earlier || why !== null)) lost[session.key] = { id: missing, to: null, earlier, notes };
   if (!notes && !earlier) return null;
-  lost[session.key] = { id: missing, to: null, earlier, notes };
   going.runs[session.key] = {
     from: missing,
     context: null,
@@ -697,6 +747,7 @@ export function resetGoingOn() {
   for (const id of Object.keys(going.back)) delete going.back[id];
   for (const key of Object.keys(beforeBack)) delete beforeBack[key];
   whole.clear();
+  empty.clear();
   for (const key of Object.keys(lost)) delete lost[key];
   held = null;
   for (const id of Object.keys(heldAt)) delete heldAt[id];
