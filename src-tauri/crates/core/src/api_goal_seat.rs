@@ -49,6 +49,25 @@ fn desk(
     }
 }
 
+/// The conversations of the members of the run `lead` leads, none where it
+/// leads none, or what its goal waits on first: a gate of the run that is
+/// open, or a run that cannot be read, whose gates have passed nothing.
+fn past_its_gates(home: &Path, lead: &str) -> Result<Vec<String>, Wait> {
+    let state = match crate::run::state(home, lead) {
+        Ok(Some(state)) => state,
+        Ok(None) => return Ok(Vec::new()),
+        Err(_) => return Err(Wait::Blocked("its run cannot be read".into())),
+    };
+    if state.gates.iter().any(|gate| gate.standing.open()) {
+        return Err(Wait::Blocked("a gate of its run is open".into()));
+    }
+    Ok(state
+        .members
+        .into_iter()
+        .filter_map(|member| member.session)
+        .collect())
+}
+
 impl CoreSeat {
     fn run(&self, session: &str) -> Option<Run> {
         self.runs
@@ -102,23 +121,14 @@ impl Seat for CoreSeat {
             SessionState::Idle => {}
         }
         let run = self.run(session);
-        // A gate of the lead's run that is open, and the members of the
-        // run, by their conversations.
         let mut members = Vec::new();
         if let (Some(home), Some(token)) = (
             self.home.as_deref(),
             run.as_ref().and_then(|run| run.token.as_deref()),
         ) {
-            if let Ok(Some(state)) = crate::run::state(home, token) {
-                if state.gates.iter().any(|gate| gate.standing.open()) {
-                    return Some(Wait::Blocked("a gate of its run is open".into()));
-                }
-                members.extend(
-                    state
-                        .members
-                        .into_iter()
-                        .filter_map(|member| member.session),
-                );
+            match past_its_gates(home, token) {
+                Ok(found) => members = found,
+                Err(wait) => return Some(wait),
             }
         }
         let started_here = |id: &str| {
@@ -322,6 +332,19 @@ mod tests {
     use super::*;
     use crate::goals::MOST_TRIES;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_goal_waits_while_its_run_cannot_be_read() {
+        let home = Scratch::new("goal-run-unread");
+        assert_eq!(past_its_gates(home.path(), "lead"), Ok(Vec::new()));
+        let folder = crate::run::folder(home.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("runs.db"), "not a store of any kind").unwrap();
+        assert_eq!(
+            past_its_gates(home.path(), "lead"),
+            Err(Wait::Blocked("its run cannot be read".into()))
+        );
+    }
 
     /// A desk keeping goals in `store`, in order by `lanes`, for a turn's
     /// report.

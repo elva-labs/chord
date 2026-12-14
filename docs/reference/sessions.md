@@ -2369,8 +2369,9 @@ turn as it starts, and a turn's end says the count it ended at; the turn
 is still the last while the count is still that, whether or not Chord
 has yet heard of what moved it on.
 
-A turn, or a goal's start, held back by a session still at work or a gate
-open is kept and taken up once that clears: when another session's turn
+A turn, or a goal's start, held back by a session still at work, a gate
+open or a team's run that cannot be read is kept and taken up once that
+clears: when another session's turn
 or session ends, and every fifteen seconds besides. It is not judged
 while it is held. A message of the user's or a turn that starts drops
 what is held, a start included, since the session has taken up other
