@@ -398,7 +398,7 @@ impl CodexSettings {
             .iter()
             .find(|choice| choice.value == started)
             .map_or(started.as_str(), |choice| choice.name.as_str());
-        let later = format!("Applies from the session's next start, {until} until then");
+        let later = format!("{until} until the session's next start");
         AgentSetting {
             key: SEARCH.into(),
             name: "Web search".into(),

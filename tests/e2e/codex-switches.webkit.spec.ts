@@ -109,10 +109,10 @@ test("says web search applies from the next start until it does", async ({ page 
   await add(page, "Web search", "search", "live");
   const chip = part(page, "search-chip");
   await expect(chip).toHaveText("Live");
-  await expect(chip).toHaveAttribute("title", /Applies from the session's next start, Cached until then$/);
+  await expect(chip).toHaveAttribute("title", /Cached until the session's next start$/);
   await expect(chip).toHaveClass(/\bdim\b/);
   await chip.click();
-  await expect(page.getByTestId("search-menu")).toContainText("Applies from the session's next start, Cached until then");
+  await expect(page.getByTestId("search-menu")).toContainText("Cached until the session's next start");
 
   // Full access searches live whatever the cache setting, so nothing waits.
   await page.keyboard.press("Escape");
@@ -135,7 +135,7 @@ test("keeps a web search put back to its default in the row until the next start
   await part(page, "composer-input").blur();
   await expect(chip).toHaveText("Cached");
   await expect(chip).toHaveClass(/\bdim\b/);
-  await expect(chip).toHaveAttribute("title", /next start, Live until then$/);
+  await expect(chip).toHaveAttribute("title", /Live until the session's next start$/);
 });
 
 test("a switch put back to its default is sent, and an untouched one is not", async ({ page }) => {
@@ -179,7 +179,7 @@ test("puts switches with no room behind the plus, which counts them and lists th
   const names: Record<string, RegExp> = {
     "speed-chip": /Speed\s*Fast/,
     "summary-chip": /Summary\s*Detailed/,
-    "search-chip": /Web search\s*Live\s*Applies from the session's next start, Cached until then/,
+    "search-chip": /Web search\s*Live\s*Cached until the session's next start/,
   };
   for (const id of behind) await expect(page.getByTestId("more-option").filter({ hasText: names[id] })).toBeVisible();
 });

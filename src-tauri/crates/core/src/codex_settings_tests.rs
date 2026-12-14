@@ -248,7 +248,7 @@ fn a_search_changed_after_the_start_applies_from_the_next() {
     assert_eq!(of(&listed, "search").value, "disabled");
     assert_eq!(
         of(&listed, "search").later.as_deref(),
-        Some("Applies from the session's next start, Live until then")
+        Some("Live until the session's next start")
     );
     settings.choose("search", "live");
     assert_eq!(

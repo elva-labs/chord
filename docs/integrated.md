@@ -133,8 +133,7 @@ why. The summary is auto, concise, detailed or none, and also goes with
 each message; a model that does not reason is sent none. Web search is off, cached, indexed or live, and is a
 setting of the thread's configuration, which Codex reads only when the
 thread starts, resumes or forks: a change of it applies from the session's
-next start, and the chip and its menu say so until then, and what it runs
-on meanwhile. Each setting shows against Codex's own default: the standard
+next start, and until then the chip and its menu say what it runs on. Each setting shows against Codex's own default: the standard
 speed, no summary, and a cached search, or a live one in full access. A
 session whose configuration turns Fast on shows the Fast chip from the
 start. Nothing is sent for a setting that was not chosen.

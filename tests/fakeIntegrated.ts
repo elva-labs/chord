@@ -938,7 +938,7 @@ export function fakeIntegrated(options: FakeIntegratedOptions = {}): FakeIntegra
         unchosen: "cached",
         chosen: own.search,
         choices: searches,
-        ...(runs(search) !== runs(started) ? { later: `Applies from the session's next start, ${searches.find((one) => one.value === runs(started))!.name} until then` } : {}),
+        ...(runs(search) !== runs(started) ? { later: `${searches.find((one) => one.value === runs(started))!.name} until the session's next start` } : {}),
       },
     ];
   }
