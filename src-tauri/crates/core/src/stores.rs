@@ -554,3 +554,7 @@ impl Shape {
         missing
     }
 }
+
+#[cfg(test)]
+#[path = "stores/tests.rs"]
+pub(crate) mod tests;
