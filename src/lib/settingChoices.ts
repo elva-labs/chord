@@ -1,5 +1,5 @@
 import type { Conversation } from "$lib/conversation.svelte";
-import type { AgentSetting, HarnessId, Workflow } from "$lib/core";
+import type { AgentSetting, AgentValues, HarnessId, Workflow } from "$lib/core";
 import type { Agent } from "$lib/agents.svelte";
 import { agentEffort, configure, linkOf } from "$lib/integrated.svelte";
 import { choose as keepChoice, chooseOwn as keepOwnChoice } from "$lib/lastChosen.svelte";
@@ -247,6 +247,22 @@ export function ownChoices(setting: AgentSetting): Choice[] {
 /** The name of the choice one of the agent's own settings is set to. */
 export function ownValueName(setting: AgentSetting): string {
   return setting.choices.find((choice) => choice.value === setting.value)?.name ?? setting.value;
+}
+
+/** Each of the agent's own settings kept for its new sessions, in a few
+    words, for where no session tells their names: Codex's speed, summary
+    and web search, in that order. A value the window has no words for is
+    said as it is kept. */
+export function ownWords(values: AgentValues): string[] {
+  const WORDS: Record<string, Record<string, string>> = {
+    speed: { priority: "Fast" },
+    summary: { auto: "Auto summary", concise: "Concise summary", detailed: "Detailed summary", none: "No summary" },
+    search: { disabled: "No web search", cached: "Cached search", indexed: "Indexed search", live: "Live search" },
+  };
+  const order = Object.keys(WORDS);
+  return Object.entries(values)
+    .sort(([a], [b]) => (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1))
+    .map(([key, value]) => WORDS[key]?.[value] ?? `${key} ${value}`);
 }
 
 /** Sets one of the agent's own settings, such as Codex's speed. Once the

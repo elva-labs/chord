@@ -121,7 +121,7 @@
   import { anyChosen, chosenFor, forget as forgetChosen } from "$lib/lastChosen.svelte";
   import { modelLabel } from "$lib/models";
   import { modeName } from "$lib/modeFit";
-  import { effortName } from "$lib/settingChoices";
+  import { effortName, ownWords } from "$lib/settingChoices";
   import Switch from "$lib/components/Switch.svelte";
   import Icon from "$lib/components/conversation/Icon.svelte";
   import BackgroundPicker from "$lib/components/BackgroundPicker.svelte";
@@ -559,8 +559,23 @@
           ? `${effortName(kept.effort)} in conversations`
           : effortName(kept.effort),
       kept.mode === undefined ? null : modeName(agent, kept.mode),
+      ...ownWords(kept.agentSettings ?? {}),
     ].filter((part) => part !== null);
     return parts.length === 0 ? "Its own defaults" : parts.join(" · ");
+  }
+
+  /** What a terminal session of the agent starts with of its own settings
+      kept for it, where it runs in a terminal and any is kept. */
+  function terminalNote(agent: HarnessId): string | null {
+    const own = chosenFor(agent).agentSettings ?? {};
+    if (kindFor(agent) !== "terminal" || Object.keys(own).length === 0) return null;
+    const named = [
+      own.speed === undefined ? null : ownWords({ speed: own.speed })[0],
+      own.summary === undefined ? null : "the summary",
+      own.search === undefined ? null : "search",
+    ].filter((part) => part !== null);
+    const list = named.length < 2 ? named.join("") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+    return `In a terminal it starts with ${list}.${own.speed === undefined ? "" : ` ${harnessLabel(agent)}'s own /fast changes the speed there.`}`;
   }
 
   function dirsLine(name: string): string {
@@ -1132,7 +1147,9 @@
                   <div class="s-wrap" data-testid="chosen-list">
                     {#each listedInSettings() as id (id)}
                       <div class="s-row" data-testid="chosen" data-agent={id}>
-                        <span class="s-name">Start {harnessLabel(id)} on</span>
+                        <span class="s-name"
+                          >Start {harnessLabel(id)} on{#if terminalNote(id) !== null}<small data-testid="chosen-terminal">{terminalNote(id)}</small>{/if}</span
+                        >
                         <div class="s-ctl">
                           <span class="s-value" data-testid="chosen-line">{chosenLine(id)}</span>
                           {#if anyChosen(id)}
