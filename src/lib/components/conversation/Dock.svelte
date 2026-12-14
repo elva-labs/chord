@@ -920,86 +920,88 @@
       error={asking_.error}
     >
       <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <div class="questions body" onkeydown={(e) => onQuestionKey(e, questions)}>
+      <div class="asked body" onkeydown={(e) => onQuestionKey(e, questions)}>
         <!-- Why Send is dim, for those who cannot reach it while it is. -->
         <span class="why" id="send-why-{sessionKey}" data-testid="question-send-why">{offersSend(questions) ? (waitingOn(questions) ?? "") : ""}</span>
-        {#each questions as question, at (at)}
-          <div class="question" data-testid="question">
-            <p class="ask">
-              {#if question.header}<span class="chip"><Plain text={question.header} /></span>{/if}<Plain
-                text={question.question}
-              />{#if question.optional}<span class="optional" data-testid="question-optional">Optional</span>{/if}
-            </p>
-            {#if question.options.length > 0}
-              <!-- svelte-ignore a11y_interactive_supports_focus -->
-              {@const now = direct(questions)}
-              <div
-                class="options"
-                role={now ? "group" : question.multiple ? "group" : "radiogroup"}
-                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
-                aria-describedby="send-why-{sessionKey}"
-                onkeydown={onOptionsKey}
-              >
-                {#each question.options as option, index (option.label)}
-                  {@const on = (picked[at] ?? []).includes(option.label)}
-                  {#if now}
-                    <button
-                      class="option answer"
-                      tabindex={index === 0 ? 0 : -1}
-                      aria-disabled={takes(asking_) ? undefined : "true"}
-                      aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
-                      data-option
-                      data-testid="question-option"
-                      onclick={() => pick(at, option.label, questions)}
-                    >
-                      <AskKey n={index + 1} />
-                      <span class="label"><Plain text={option.label} /></span>
-                      {#if option.description}<span class="hint"><Plain text={option.description} /></span>{/if}
-                    </button>
-                  {:else}
-                    <button
-                      class="option"
-                      class:on
-                      role={question.multiple ? "checkbox" : "radio"}
-                      aria-checked={on}
-                      tabindex={index === 0 ? 0 : -1}
-                      aria-disabled={takes(asking_) ? undefined : "true"}
-                      data-option
-                      data-testid="question-option"
-                      onclick={() => pick(at, option.label, questions)}
-                    >
-                      <span class="box" class:round={!question.multiple}>{#if on}<Icon name="check" size={10} />{/if}</span>
-                      <span class="label"><Plain text={option.label} /></span>
-                      {#if option.description}<span class="hint"><Plain text={option.description} /></span>{/if}
-                    </button>
-                  {/if}
-                {/each}
-              </div>
-            {/if}
-            {#if question.secret}
-              <input
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-                bind:value={own[at]}
-                oninput={(e) => typed(at, e)}
-                placeholder="Type the answer; it is not shown"
-                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
-                aria-describedby="send-why-{sessionKey}"
-                data-testid="question-secret"
-              />
-            {:else if question.other}
-              <input
-                bind:value={own[at]}
-                oninput={(e) => typed(at, e)}
-                placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
-                aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
-                aria-describedby="send-why-{sessionKey}"
-                data-testid="question-words"
-              />
-            {/if}
-          </div>
-        {/each}
+        <div class="questions">
+          {#each questions as question, at (at)}
+            <div class="question" data-testid="question">
+              <p class="ask">
+                {#if question.header}<span class="chip"><Plain text={question.header} /></span>{/if}<Plain
+                  text={question.question}
+                />{#if question.optional}<span class="optional" data-testid="question-optional">Optional</span>{/if}
+              </p>
+              {#if question.options.length > 0}
+                <!-- svelte-ignore a11y_interactive_supports_focus -->
+                {@const now = direct(questions)}
+                <div
+                  class="options"
+                  role={now ? "group" : question.multiple ? "group" : "radiogroup"}
+                  aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                  aria-describedby="send-why-{sessionKey}"
+                  onkeydown={onOptionsKey}
+                >
+                  {#each question.options as option, index (option.label)}
+                    {@const on = (picked[at] ?? []).includes(option.label)}
+                    {#if now}
+                      <button
+                        class="option answer"
+                        tabindex={index === 0 ? 0 : -1}
+                        aria-disabled={takes(asking_) ? undefined : "true"}
+                        aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+                        data-option
+                        data-testid="question-option"
+                        onclick={() => pick(at, option.label, questions)}
+                      >
+                        <AskKey n={index + 1} />
+                        <span class="label"><Plain text={option.label} /></span>
+                        {#if option.description}<span class="hint"><Plain text={option.description} /></span>{/if}
+                      </button>
+                    {:else}
+                      <button
+                        class="option"
+                        class:on
+                        role={question.multiple ? "checkbox" : "radio"}
+                        aria-checked={on}
+                        tabindex={index === 0 ? 0 : -1}
+                        aria-disabled={takes(asking_) ? undefined : "true"}
+                        data-option
+                        data-testid="question-option"
+                        onclick={() => pick(at, option.label, questions)}
+                      >
+                        <span class="box" class:round={!question.multiple}>{#if on}<Icon name="check" size={10} />{/if}</span>
+                        <span class="label"><Plain text={option.label} /></span>
+                        {#if option.description}<span class="hint"><Plain text={option.description} /></span>{/if}
+                      </button>
+                    {/if}
+                  {/each}
+                </div>
+              {/if}
+              {#if question.secret}
+                <input
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  bind:value={own[at]}
+                  oninput={(e) => typed(at, e)}
+                  placeholder="Type the answer; it is not shown"
+                  aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                  aria-describedby="send-why-{sessionKey}"
+                  data-testid="question-secret"
+                />
+              {:else if question.other}
+                <input
+                  bind:value={own[at]}
+                  oninput={(e) => typed(at, e)}
+                  placeholder={question.options.length > 0 ? "Or answer in your own words" : "Your answer"}
+                  aria-label={question.optional ? `${markers(question.question)}, optional` : markers(question.question)}
+                  aria-describedby="send-why-{sessionKey}"
+                  data-testid="question-words"
+                />
+              {/if}
+            </div>
+          {/each}
+        </div>
       </div>
     </AskCard>
   {/if}
@@ -1350,15 +1352,34 @@
     min-width: 180px;
   }
 
-  .questions {
-    gap: 10px;
+  .asked {
+    container-type: inline-size;
     margin-left: var(--indent);
   }
 
+  /* One set of columns for the whole card, so the options' marks, names
+     and descriptions each line up from one question to the next. */
+  .questions {
+    display: grid;
+    grid-template-columns: auto fit-content(34%) minmax(0, 1fr);
+    column-gap: 9px;
+    row-gap: 18px;
+  }
+
+  .question,
+  .options,
+  .option {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+
   .question {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    row-gap: 6px;
+  }
+
+  .question > :not(.options) {
+    grid-column: 1 / -1;
   }
 
   .ask {
@@ -1386,28 +1407,26 @@
     white-space: nowrap;
   }
 
+  /* On a line of its own, so every line of the question starts where its
+     first one does. */
   .chip {
-    display: inline-block;
-    margin-right: 7px;
+    display: block;
+    width: fit-content;
+    margin-bottom: 3px;
     padding: 0 6px;
     border-radius: var(--radius-tag);
     background: var(--accent-soft);
     color: var(--accent);
     font-size: var(--label-size);
     line-height: 17px;
-    vertical-align: 1px;
   }
 
   .options {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    row-gap: 2px;
   }
 
   .option {
-    display: flex;
     align-items: baseline;
-    gap: 8px;
     padding: 4px 8px;
     border: 0;
     border-radius: var(--radius-sm);
@@ -1428,17 +1447,25 @@
     box-shadow: inset 0 0 0 1px var(--divider, var(--rule));
   }
 
-  .option.answer :global(.key) {
-    align-self: center;
-  }
-
   .options:has(.answer) {
-    gap: 4px;
+    row-gap: 4px;
   }
 
+  /* An option with no description gives its name the whole row. */
+  .label:last-child {
+    grid-column: 2 / -1;
+  }
+
+  .label,
+  .hint {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Beside the first line of the option's name. */
   .box {
-    flex: none;
-    align-self: center;
+    align-self: start;
+    margin-top: calc((1lh - 14px) / 2);
     display: grid;
     place-items: center;
     width: 14px;
@@ -1460,6 +1487,18 @@
   .hint {
     color: var(--ink-2);
     font-size: var(--conv-meta);
+  }
+
+  /* With no room for two columns, an option's description goes under its
+     name. */
+  @container (max-width: 560px) {
+    .questions {
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+
+    .hint {
+      grid-column: 2;
+    }
   }
 
   input {
