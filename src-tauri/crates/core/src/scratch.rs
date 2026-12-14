@@ -4,7 +4,7 @@
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Once, OnceLock};
 
 /// What a test isolates beyond the variables that name a repository, which
 /// the core's own list holds: the config an identity and a caller's settings
@@ -41,11 +41,51 @@ fn is_isolated(name: &str) -> bool {
 
 static ISOLATE: Once = Once::new();
 
+/// The home this process's tests run in, while it runs.
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether this run is one of the checks against the user's own agents,
+/// logins and containers, which are found in the user's home: the ignored
+/// tests, run by asking for them alone, and the login through a real sshd.
+fn runs_the_users_own() -> bool {
+    std::env::args_os().any(|arg| arg == "--ignored")
+        || std::env::var_os("CHORD_REAL_SSH").is_some()
+}
+
+/// Gives this process, and what it starts, a home of its own under the temp
+/// folder, removed again as the process ends.
+fn own_home() {
+    let home = HOME.get_or_init(|| {
+        std::env::temp_dir().join(format!("chord-test-{}", uuid::Uuid::new_v4().simple()))
+    });
+    std::fs::create_dir_all(home).unwrap();
+    std::env::set_var(crate::adapter::HOME_VAR, home);
+    #[cfg(unix)]
+    {
+        extern "C" fn remove() {
+            if let Some(home) = HOME.get() {
+                let _ = std::fs::remove_dir_all(home);
+            }
+        }
+        // SAFETY: the handler takes nothing and unwinds nowhere, and what it
+        // reads is never freed.
+        unsafe { libc::atexit(remove) };
+    }
+}
+
 /// Cuts every git this process starts off from the caller's repository and
-/// config, and every shell off from the developer's own. It runs once, before
-/// the first scratch folder or test core is made, so any test that runs git,
-/// reads the environment or starts a shell has had it done. Discovery cannot
-/// climb out of the temp folder, where every scratch folder lives.
+/// config, every shell off from the developer's own, and the process off
+/// from the developer's home. It runs once, before the first scratch folder
+/// or test core is made, so any test that runs git, reads the environment,
+/// starts a shell or makes a core in no home it names has had it done.
+/// Discovery cannot climb out of the temp folder, where every scratch folder
+/// lives.
+///
+/// The home matters most: a core made with no home named takes this
+/// process's, and the stores it opens there gain the tables of the code
+/// under test, which on a developer's machine would be the Chord they work
+/// in. Only a run that asks for the checks against the user's own agents
+/// keeps the user's home.
 ///
 /// With no `SHELL`, the core asks no login shell for the environment and
 /// takes this process's own, and on Unix the shell it starts for a terminal
@@ -69,6 +109,9 @@ pub fn isolate() {
         std::env::set_var("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         std::env::remove_var("SHELL");
         std::env::remove_var("ENV");
+        if !runs_the_users_own() {
+            own_home();
+        }
     });
 }
 
@@ -145,5 +188,21 @@ mod tests {
         }
         assert!(!is_isolated("GIT_SSH_COMMAND"));
         assert!(!is_isolated("PATH"));
+    }
+
+    #[test]
+    fn a_core_made_in_no_home_named_is_in_one_of_this_runs_own() {
+        let home = crate::api::home_directory().unwrap();
+        if runs_the_users_own() {
+            return;
+        }
+        assert!(home.starts_with(std::env::temp_dir()), "{}", home.display());
+        assert!(crate::run::folder(&home).starts_with(HOME.get().unwrap()));
+        // What a test starts is in it too.
+        assert_eq!(
+            std::env::var_os(crate::adapter::HOME_VAR),
+            Some(home.clone().into_os_string())
+        );
+        assert!(std::env::var_os(crate::adapter::USER_HOME_VAR).is_none());
     }
 }
