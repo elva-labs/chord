@@ -743,18 +743,21 @@
     if (row === undefined || eword === null) return;
     if (row.kind === "palette") {
       edit(eword.at, eword.end, "");
-      openPalette();
+      void openPalette();
       return;
     }
     edit(eword.at, eword.end, row.found.item.emoji);
   }
 
   /** Opens the system's palette with the keyboard in the message box, where
-      what is chosen goes in. */
-  function openPalette() {
+      what is chosen goes in. WebKit tells macOS about a field that takes the
+      keyboard with the frame that follows, and the palette opens nowhere
+      without a field, so it is asked for once that frame is out. */
+  async function openPalette() {
     menu = null;
     field?.focus();
-    void core().emojiPalette();
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    await core().emojiPalette();
   }
 
   /** A colon that closes a name typed in full makes the emoji of it. The
@@ -2128,7 +2131,7 @@
 
   function pickMore(value: string) {
     if (value === "emoji") {
-      openPalette();
+      void openPalette();
       return;
     }
     if (value === "goal") {

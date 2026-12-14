@@ -310,6 +310,33 @@ test.describe("the system's emoji palette", () => {
     await expect.poll(() => palettes(page)).toBe(1);
   });
 
+  test("is asked for only once a frame has passed with the keyboard in the box, when macOS knows of it", async ({
+    page,
+  }) => {
+    await openIntegrated(page, { mac: true });
+    await page.getByTestId("more-chip").click();
+    const entry = page.getByTestId("more-option").filter({ hasText: "Emoji…" });
+    await expect(entry).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as unknown as { __frames?: number; __framesAtAsk?: number };
+      document.querySelector("[data-testid='composer-input']")?.addEventListener("focus", () => {
+        w.__frames = 0;
+        requestAnimationFrame(() => (w.__frames = 1));
+      });
+      let asked = 0;
+      Object.defineProperty(window, "__emojiPalette", {
+        get: () => asked,
+        set: (times: number) => {
+          asked = times;
+          w.__framesAtAsk = w.__frames;
+        },
+      });
+    });
+    await entry.click();
+    await expect.poll(() => palettes(page)).toBe(1);
+    expect(await page.evaluate(() => (window as unknown as { __framesAtAsk?: number }).__framesAtAsk)).toBe(1);
+  });
+
   test("what the palette types lands at the caret", async ({ page }) => {
     await openIntegrated(page, { mac: true });
     await page.keyboard.type("ab");
