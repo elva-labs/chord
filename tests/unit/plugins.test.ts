@@ -290,6 +290,39 @@ describe("a plugin", () => {
     expect(summary({ ...github(), tools: [], palette: ["a", "b"] })).toBe(
       "1 section, 2 palette commands, a wide view, runs node",
     );
+    const greeted = (tools: unknown[]) => ({
+      ...github(),
+      hello: { name: "github", version: "0.2.0", tools, sections: [], view: null },
+    });
+    const [first, second] = github().tools;
+    expect(summary(greeted([{ name: first, readOnly: true }]))).toBe(
+      "2 tools of which 1 only reads, 1 section, a wide view, runs node",
+    );
+    expect(
+      summary(
+        greeted([
+          { name: first, readOnly: true },
+          { name: second, readOnly: true },
+        ]),
+      ),
+    ).toBe("2 tools that only read, 1 section, a wide view, runs node");
+    expect(
+      summary({
+        ...greeted([{ name: first, readOnly: true }]),
+        tools: [first],
+      }),
+    ).toBe("1 tool that only reads, 1 section, a wide view, runs node");
+    // Only a true said of a tool the manifest declares counts.
+    expect(
+      summary(
+        greeted([
+          { name: first, readOnly: "yes" },
+          { name: "other", readOnly: true },
+          "watch",
+          null,
+        ]),
+      ),
+    ).toBe("2 tools, 1 section, a wide view, runs node");
     expect(
       stateLabel({ ...github(), state: "failed", detail: "needs node" }),
     ).toBe("failed: needs node");

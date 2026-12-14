@@ -511,6 +511,16 @@ start, send and stop its run leaves to it, on the conditions [what a run
 holds](teams.md#what-a-run-holds) gives. Reading only can be turned on and off while the session runs, and the
 window hears which.
 
+In a Claude Code or Codex session in Chord, Chord's own tools that only
+change what the viewer shows, show, diff and present, and a plugin's tool
+that [says it only reads](plugins.md#tools) run without asking in every
+mode, whether the session reads only or not.
+Chord allows them itself in Claude Code, which would otherwise ask about
+every server's tool in its default mode, and a Codex conversation runs
+them without asking. A deny rule of the user's own for one of them still
+holds: Claude Code takes a denied tool off the agent's list before Chord
+is asked.
+
 ## What a new session starts on
 
 A new session the user starts, in Chord or in a terminal, starts on the
