@@ -163,7 +163,7 @@
     { name: "sessions", label: "Sessions" },
     { name: "agents", label: "Agents" },
     { name: "setup", label: "Setup" },
-    { name: "accounts", label: "Agent accounts" },
+    { name: "accounts", label: "Harness accounts" },
     { name: "machines", label: "Remote machines" },
     { name: "plugins", label: "Plugins" },
     { name: "keys", label: "Keys" },
@@ -290,7 +290,7 @@
       as they close. */
   onMount(() => forgetAnswered);
 
-  /** Opened on the Agent accounts tab, from a card that needs one. */
+  /** Opened on the Harness accounts tab, from a card that needs one. */
   onMount(() => {
     if (!settings.accounts) return;
     settings.accounts = false;

@@ -628,7 +628,7 @@ moved the same way. Antigravity CLI has no such variable; only the
 home moves its folder. So on macOS its variable is `HOME`, an account's
 directory for it is the home it runs under, and its folder is `.gemini`
 under that home, with the user's home given back to the commands its agent
-runs, as [accounts](reference/settings.md#agent-accounts) describes.
+runs, as [accounts](reference/settings.md#harness-accounts) describes.
 Elsewhere no account names a directory for it and every session of it runs
 on the login of the user's own home. The past sessions a project lists are
 read from the same directory. The core is given directories rather than names, so a
@@ -647,7 +647,7 @@ alone. They are read only from an account without `directories`, which is
 what an earlier version leaves when it saves the file. That save keeps only
 those two keys, so a directory for any other harness is lost then. An entry
 for a harness this version does not know is kept as written. The
-[settings reference](reference/settings.md#agent-accounts) says which key to edit
+[settings reference](reference/settings.md#harness-accounts) says which key to edit
 by hand.
 
 ### Codex profiles

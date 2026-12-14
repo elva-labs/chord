@@ -311,7 +311,7 @@ it is a home of its own: a conversation under the account runs `agy acp`
 with `HOME` set to it, reads its mode from the settings there, and lists
 its models, reads its limits and its past conversations under it. Its
 commands get the user's home back through a zsh startup folder of Chord's,
-as [accounts](reference/settings.md#agent-accounts) describes with what an
+as [accounts](reference/settings.md#harness-accounts) describes with what an
 account does and does not share. Elsewhere every project runs on the one
 login of the user's own home, whatever account it is on. The user signs in
 by running `agy`, or `HOME=<directory> agy` for an account, in a terminal;

@@ -152,7 +152,7 @@ test.describe("the Chord account page", () => {
     const foot = await box(page.getByTestId("settings-foot"));
     const chord = await box(page.getByTestId("settings-tab-chordAccount"));
     const last = await box(page.getByTestId("settings-tab-notifications"));
-    await expect(page.getByTestId("settings-tab-accounts")).toHaveText("Agent accounts");
+    await expect(page.getByTestId("settings-tab-accounts")).toHaveText("Harness accounts");
     expect(Math.abs(foot.x - nav.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(foot.x + foot.width - (nav.x + nav.width))).toBeLessThanOrEqual(1.5);
     expect(nav.y + nav.height - (foot.y + foot.height)).toBeLessThanOrEqual(1);
