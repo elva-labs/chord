@@ -33,7 +33,7 @@ import { lastSegment } from "$lib/paths";
 import { isChatsFolder } from "$lib/chats.svelte";
 import { activeShown, isLive, shownName, sessions, since, statusLabel, type Session } from "$lib/sessions.svelte";
 import { shown } from "$lib/unseen";
-import { projectLabel, watchRoot, workspace } from "$lib/workspace.svelte";
+import { projectLabel, workspace } from "$lib/workspace.svelte";
 import { drawnWith } from "$lib/projects.svelte";
 import { secretWaits } from "$lib/secrets.svelte";
 
@@ -237,20 +237,12 @@ export function removable(trees: LeftTree[]): LeftTree[] {
   return trees.filter((tree) => tree.merged && !tree.dirty);
 }
 
-/** The last read of the worktrees left behind: which trees it was for,
-    null once something may have changed in them since, the read under way
+/** The read of the worktrees left behind that is under way or was the last,
     and the session whose trees it is to go on with. */
-const reads: { of: string | null; going: Promise<void> | null; next: Session | null } = {
-  of: null,
-  going: null,
+const reads: { last: Promise<void>; next: Session | null } = {
+  last: Promise.resolve(),
   next: null,
 };
-
-/** Something changed in a project on screen, so what was read of the
-    worktrees left behind may not hold: the next read asks again. */
-export function worktreesMoved(): void {
-  reads.of = null;
-}
 
 /** The trees the session's starts made in the open projects that no live
     session is running in, by project. */
@@ -263,52 +255,38 @@ function standingFor(session: Session): Map<string, string[]> {
   return standing;
 }
 
-const asKey = (standing: Map<string, string[]>) => JSON.stringify([...standing]);
-
-/** Reads the worktrees the session's starts left behind, and nothing when
-    they are the ones read last and nothing changed since. One read runs at
-    a time: asked for meanwhile, it goes on once more when it is done, for
-    the session asked for last. */
+/** Reads the worktrees the session's starts left behind, every time it is
+    asked: a checkout's watcher hears nothing of the worktrees inside it.
+    One read runs at a time: asked for meanwhile, it goes on once more when
+    it is done, for the session asked for last. */
 export function readWorktrees(session: Session): Promise<void> {
-  // A tree that was in use and is free again holds what was done in it.
-  if (reads.of !== asKey(standingFor(session))) reads.of = null;
   reads.next = session;
-  reads.going ??= readOn().finally(() => {
-    reads.going = null;
-  });
-  return reads.going;
+  if (!leftBehind.loading) reads.last = readOn();
+  return reads.last;
 }
 
+/** Reads until nothing more is asked for. With nothing to ask the core it
+    ends before it returns, so it says itself that it is done. */
 async function readOn(): Promise<void> {
   leftBehind.loading = true;
   try {
     while (reads.next !== null) {
       const session = reads.next;
       reads.next = null;
-      const standing = standingFor(session);
-      const of = asKey(standing);
-      if (reads.of === of) continue;
-      reads.of = of;
       const found: LeftTree[] = [];
-      let sure = true;
-      for (const [project, names] of standing) {
+      for (const [project, names] of standingFor(session)) {
         try {
           for (const tree of await core().worktrees(project, names))
             if (names.includes(tree.name) && !inUse(tree.path)) found.push({ ...tree, project });
         } catch {
-          // A project that cannot say is passed over, and asked again.
-          sure = false;
+          // A project that cannot say is passed over.
         }
-        // Only the checkout on screen is watched, so another's changes
-        // are not heard of.
-        if (project !== watchRoot()) sure = false;
       }
       const made = treesMadeBy(session.token).map((tree) => treeKey(tree.project, lastSegment(tree.path)));
       leftBehind.trees = [
         ...leftBehind.trees.filter((left) => !made.includes(treeKey(left.project, left.name))),
         ...found,
       ];
-      if (!sure) reads.of = null;
     }
   } finally {
     leftBehind.loading = false;
@@ -330,7 +308,6 @@ export async function cleanWorktrees(session: Session, trees: LeftTree[]): Promi
       // The tree grew work between the read and the removal. It stays.
     }
   }
-  worktreesMoved();
   await readWorktrees(session);
 }
 

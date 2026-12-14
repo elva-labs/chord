@@ -94,7 +94,6 @@
     stopAllQuestion,
     stopOneQuestion,
     treesFor,
-    worktreesMoved,
     worktreeLine,
     type LeftTree,
   } from "$lib/orchestrator.svelte";
@@ -657,10 +656,7 @@
     // does not say what changed, only that something did: re-reading status is
     // cheap, and being right beats diffing two states.
     core()
-      .onGitChanged(() => {
-        worktreesMoved();
-        refresh();
-      })
+      .onGitChanged(() => refresh())
       .then((unlisten) => offs.push(unlisten));
     // A file the viewer shows from outside the tree, or one the tree
     // watcher ignores, changed: the viewer reads it again.
@@ -682,7 +678,6 @@
       // A checkout held for another project or session is let go.
       if (workspace.viewing !== null && workspace.viewing.root !== watching) unfollow();
       clear();
-      worktreesMoved();
       if (watching === null) return;
       watch(watching);
       refresh();

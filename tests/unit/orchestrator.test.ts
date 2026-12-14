@@ -32,7 +32,6 @@ import {
   summaryLine,
   treesFor,
   worktreeLine,
-  worktreesMoved,
   type LeftTree,
 } from "$lib/orchestrator.svelte";
 import { conductor, resetConductor, treesMadeBy } from "$lib/conductor.svelte";
@@ -153,7 +152,6 @@ beforeEach(() => {
   fake.written = [];
   fake.reads = [];
   fake.held = null;
-  worktreesMoved();
   leftBehind.trees = [];
   leftBehind.loading = false;
   resetChats(CHATS);
@@ -472,34 +470,55 @@ describe("the worktrees the starts left behind", () => {
     expect(leftBehind.trees).toEqual([]);
   });
 
-  it("reads them again only once something changed", async () => {
-    const starter = maker({ [A]: ["one", "two"] });
-    fake.trees[A] = [tree(A, "one"), tree(A, "two", { dirty: true })];
+  it("reads what was done in a tree while another session was on screen", async () => {
+    const starter = maker({ [A]: ["one"] });
+    const other = live(A, "pty-other", "sid-other");
+    fake.trees[A] = [tree(A, "one")];
     await readWorktrees(starter);
-    await readWorktrees(starter);
-    expect(fake.reads).toHaveLength(1);
+    expect(removable(leftBehind.trees)).toHaveLength(1);
 
-    worktreesMoved();
+    await readWorktrees(other);
+    fake.trees[A] = [tree(A, "one", { dirty: true })];
     await readWorktrees(starter);
-    expect(fake.reads).toHaveLength(2);
+    expect(removable(leftBehind.trees)).toEqual([]);
 
-    // A session ran in one of them: what it left there is read.
-    const again = create(A, null, "claude-code", `${A}/.worktrees/one`);
+    // Committed and merged in a terminal, then removed there.
+    fake.trees[A] = [tree(A, "one")];
     await readWorktrees(starter);
-    expect(fake.reads[2]).toEqual([A, ["two"]]);
-    expect(names(leftBehind.trees)).toEqual(["two"]);
-    again.status = "exited";
+    expect(removable(leftBehind.trees)).toHaveLength(1);
+    fake.trees[A] = [];
     await readWorktrees(starter);
-    expect(fake.reads[3]).toEqual([A, ["one", "two"]]);
-    expect(names(leftBehind.trees)).toEqual(["one", "two"]);
+    expect(leftBehind.trees).toEqual([]);
   });
 
-  it("reads again the trees of a project it hears no changes of", async () => {
-    const starter = maker({ [A]: [], [B]: ["three"] });
-    fake.trees[B] = [tree(B, "three")];
+  it("lets go of a tree taken up again while another session was on screen", async () => {
+    const starter = maker({ [A]: ["one"] });
+    const other = live(A, "pty-other", "sid-other");
+    conductor.trees[other.token] = [{ project: A, path: tree(A, "two").path }];
+    create(A, null, "claude-code", tree(A, "two").path);
+    fake.trees[A] = [tree(A, "one"), tree(A, "two")];
     await readWorktrees(starter);
+    expect(names(leftBehind.trees)).toEqual(["one"]);
+
+    // Every tree of either is in use, so neither has one to ask for.
+    await readWorktrees(other);
+    const again = create(A, null, "claude-code", tree(A, "one").path);
     await readWorktrees(starter);
-    expect(fake.reads).toHaveLength(2);
+    expect(leftBehind.trees).toEqual([]);
+
+    // What the session left there is read once it has ended.
+    again.status = "exited";
+    fake.trees[A] = [tree(A, "one", { dirty: true })];
+    await readWorktrees(starter);
+    expect(leftBehind.trees.map((left) => left.dirty)).toEqual([true]);
+  });
+
+  it("reads for a session asked for right after one with nothing to read", async () => {
+    const starter = maker({ [A]: ["one"] });
+    const other = live(A, "pty-other", "sid-other");
+    fake.trees[A] = [tree(A, "one")];
+    await Promise.all([readWorktrees(other), readWorktrees(starter)]);
+    expect(names(leftBehind.trees)).toEqual(["one"]);
   });
 
   it("runs one read at a time, and one more for all that was asked meanwhile", async () => {
@@ -509,7 +528,6 @@ describe("the worktrees the starts left behind", () => {
     fake.held = new Promise<void>((resolve) => (release = resolve));
     const all = [readWorktrees(starter)];
     for (let n = 0; n < 5; n++) {
-      worktreesMoved();
       all.push(readWorktrees(starter));
     }
     expect(fake.reads).toHaveLength(1);
