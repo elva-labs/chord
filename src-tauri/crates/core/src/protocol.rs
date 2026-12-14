@@ -756,6 +756,15 @@ struct WorktreeParams {
     accounts: Vec<Dirs>,
 }
 
+/// The worktrees asked for by name, or every one when it names none, as an
+/// older window asks.
+#[derive(Deserialize)]
+struct WorktreesParams {
+    project: PathBuf,
+    #[serde(default)]
+    names: Option<Vec<String>>,
+}
+
 #[derive(Deserialize)]
 struct SelectionParams {
     selection: Option<crate::selection::Selection>,
@@ -798,11 +807,6 @@ impl GoalParams {
             .as_deref()
             .ok_or_else(|| "name the setting of the goal the request is for".to_string())
     }
-}
-
-#[derive(Deserialize)]
-struct ProjectParams {
-    project: PathBuf,
 }
 
 /// A project and the user's accounts, for what is written into each
@@ -1827,8 +1831,8 @@ fn run(
             value(core.worktree_add(&p.project, &p.name, &p.accounts)?)
         }
         "worktrees" => {
-            let p: ProjectParams = parse(params)?;
-            value(core.worktrees(&p.project)?)
+            let p: WorktreesParams = parse(params)?;
+            value(core.worktrees(&p.project, p.names.as_deref())?)
         }
         "worktree_remove" => {
             let p: WorktreeParams = parse(params)?;

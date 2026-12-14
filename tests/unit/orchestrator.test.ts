@@ -32,6 +32,7 @@ import {
   summaryLine,
   treesFor,
   worktreeLine,
+  worktreesMoved,
   type LeftTree,
 } from "$lib/orchestrator.svelte";
 import { conductor, resetConductor, treesMadeBy } from "$lib/conductor.svelte";
@@ -65,6 +66,10 @@ const fake = {
   trees: {} as Record<string, Worktree[]>,
   removed: [] as string[],
   written: [] as [string, string][],
+  /** Each read of worktrees asked for: the project and the names. */
+  reads: [] as [string, string[]][],
+  /** What every read waits for before it answers. */
+  held: null as Promise<void> | null,
 };
 
 vi.mock("$lib/core", () => ({
@@ -72,10 +77,12 @@ vi.mock("$lib/core", () => ({
     async write(ptyId: string, data: string) {
       fake.written.push([ptyId, data]);
     },
-    async worktrees(project: string) {
+    async worktrees(project: string, names: string[]) {
+      fake.reads.push([project, names]);
+      await fake.held;
       const trees = fake.trees[project];
       if (trees === undefined) throw new Error("not a repository");
-      return trees;
+      return trees.filter((tree) => names.includes(tree.name));
     },
     // The core parts with a tree that has nothing in it and nothing of its
     // own, and refuses the rest.
@@ -144,6 +151,9 @@ beforeEach(() => {
   fake.trees = {};
   fake.removed = [];
   fake.written = [];
+  fake.reads = [];
+  fake.held = null;
+  worktreesMoved();
   leftBehind.trees = [];
   leftBehind.loading = false;
   resetChats(CHATS);
@@ -418,15 +428,30 @@ describe("the worktrees the starts left behind", () => {
     expect(removable([])).toEqual([]);
   });
 
-  it("reads every open project and leaves out the trees in use", async () => {
-    workspace.open.push(repo(A), repo(B));
-    fake.trees[A] = [tree(A, "one"), tree(A, "two")];
-    fake.trees[B] = [tree(B, "three")];
+  /** A session in A whose starts made those trees, by project. */
+  function maker(trees: Record<string, string[]>): Session {
+    const starter = live(A, "pty-maker", "sid-maker");
+    conductor.trees[starter.token] = Object.entries(trees).flatMap(([project, made]) =>
+      made.map((name) => ({ project, path: tree(project, name).path })),
+    );
+    for (const project of Object.keys(trees)) workspace.open.push(repo(project));
+    workspace.active = A;
+    return starter;
+  }
+
+  it("reads only the trees its starts made and leaves out the ones in use", async () => {
+    const starter = maker({ [A]: ["one", "two"], [B]: ["three"] });
+    fake.trees[A] = [tree(A, "one"), tree(A, "two"), tree(A, "users-own")];
+    fake.trees[B] = [tree(B, "three"), tree(B, "theirs")];
     // A session running in one of them is a tree that is not left behind.
     create(A, null, "claude-code", `${A}/.worktrees/one`);
 
-    await readWorktrees();
+    await readWorktrees(starter);
 
+    expect(fake.reads).toEqual([
+      [A, ["two"]],
+      [B, ["three"]],
+    ]);
     expect(names(leftBehind.trees)).toEqual(["two", "three"]);
     expect(leftBehind.trees[0].project).toBe(A);
     expect(leftBehind.trees[1].project).toBe(B);
@@ -435,28 +460,98 @@ describe("the worktrees the starts left behind", () => {
     // A session that has ended holds nothing: its tree is left behind.
     const gone = create(A, null, "claude-code", `${A}/.worktrees/two`);
     gone.status = "exited";
-    await readWorktrees();
+    await readWorktrees(starter);
     expect(names(leftBehind.trees)).toEqual(["two", "three"]);
   });
 
-  it("passes over a project the core cannot answer for", async () => {
-    workspace.open.push(repo(A), repo(B));
+  it("asks nothing for a session whose starts made no tree", async () => {
+    const starter = maker({ [A]: [] });
+    fake.trees[A] = [tree(A, "theirs")];
+    await readWorktrees(starter);
+    expect(fake.reads).toEqual([]);
+    expect(leftBehind.trees).toEqual([]);
+  });
+
+  it("reads them again only once something changed", async () => {
+    const starter = maker({ [A]: ["one", "two"] });
+    fake.trees[A] = [tree(A, "one"), tree(A, "two", { dirty: true })];
+    await readWorktrees(starter);
+    await readWorktrees(starter);
+    expect(fake.reads).toHaveLength(1);
+
+    worktreesMoved();
+    await readWorktrees(starter);
+    expect(fake.reads).toHaveLength(2);
+
+    // A session ran in one of them: what it left there is read.
+    const again = create(A, null, "claude-code", `${A}/.worktrees/one`);
+    await readWorktrees(starter);
+    expect(fake.reads[2]).toEqual([A, ["two"]]);
+    expect(names(leftBehind.trees)).toEqual(["two"]);
+    again.status = "exited";
+    await readWorktrees(starter);
+    expect(fake.reads[3]).toEqual([A, ["one", "two"]]);
+    expect(names(leftBehind.trees)).toEqual(["one", "two"]);
+  });
+
+  it("reads again the trees of a project it hears no changes of", async () => {
+    const starter = maker({ [A]: [], [B]: ["three"] });
     fake.trees[B] = [tree(B, "three")];
-    await readWorktrees();
+    await readWorktrees(starter);
+    await readWorktrees(starter);
+    expect(fake.reads).toHaveLength(2);
+  });
+
+  it("runs one read at a time, and one more for all that was asked meanwhile", async () => {
+    const starter = maker({ [A]: ["one"] });
+    fake.trees[A] = [tree(A, "one")];
+    let release = () => {};
+    fake.held = new Promise<void>((resolve) => (release = resolve));
+    const all = [readWorktrees(starter)];
+    for (let n = 0; n < 5; n++) {
+      worktreesMoved();
+      all.push(readWorktrees(starter));
+    }
+    expect(fake.reads).toHaveLength(1);
+    release();
+    await Promise.all(all);
+    expect(fake.reads).toHaveLength(2);
+  });
+
+  it("keeps what another session's starts left while it reads", async () => {
+    const starter = maker({ [A]: ["one"] });
+    fake.trees[A] = [tree(A, "one")];
+    leftBehind.trees = [
+      { ...tree(A, "theirs"), project: A },
+      // Committed since it was last read.
+      { ...tree(A, "one", { dirty: true }), project: A },
+    ];
+    await readWorktrees(starter);
+    expect(names(leftBehind.trees)).toEqual(["theirs", "one"]);
+    expect(leftBehind.trees[1].dirty).toBe(false);
+  });
+
+  it("passes over a project the core cannot answer for, and asks it again", async () => {
+    const starter = maker({ [A]: ["one"], [B]: ["three"] });
+    fake.trees[B] = [tree(B, "three")];
+    await readWorktrees(starter);
     expect(names(leftBehind.trees)).toEqual(["three"]);
+    fake.trees[A] = [tree(A, "one")];
+    await readWorktrees(starter);
+    expect(names(leftBehind.trees)).toEqual(["one", "three"]);
   });
 
   it("removes what can go and reads what is left", async () => {
-    workspace.open.push(repo(A));
+    const starter = maker({ [A]: ["clean", "working", "ahead"] });
     fake.trees[A] = [
       tree(A, "clean"),
       tree(A, "working", { dirty: true }),
       tree(A, "ahead", { merged: false }),
     ];
-    await readWorktrees();
+    await readWorktrees(starter);
     expect(leftBehind.trees).toHaveLength(3);
 
-    await cleanWorktrees(leftBehind.trees);
+    await cleanWorktrees(starter, leftBehind.trees);
 
     expect(fake.removed).toEqual(["clean"]);
     expect(names(leftBehind.trees)).toEqual(["working", "ahead"]);
@@ -685,14 +780,15 @@ describe("the board for any session", () => {
 
   it("cleans up only the worktrees it is given, and forgets whose they were", async () => {
     workspace.open.push(repo(A));
-    fake.trees[A] = [tree(A, "mine"), tree(A, "theirs")];
-    conductor.trees["tok-1"] = [{ project: A, path: tree(A, "mine").path }];
-    await readWorktrees();
+    fake.trees[A] = [tree(A, "mine"), tree(A, "later")];
+    const starter = live(A, "pty-1", "sid-1");
+    conductor.trees[starter.token] = ["mine", "later"].map((name) => ({ project: A, path: tree(A, name).path }));
+    await readWorktrees(starter);
 
-    await cleanWorktrees(leftBehind.trees.filter((left) => left.name === "mine"));
+    await cleanWorktrees(starter, leftBehind.trees.filter((left) => left.name === "mine"));
 
     expect(fake.removed).toEqual(["mine"]);
-    expect(names(leftBehind.trees)).toEqual(["theirs"]);
-    expect(treesMadeBy("tok-1")).toEqual([]);
+    expect(names(leftBehind.trees)).toEqual(["later"]);
+    expect(treesMadeBy(starter.token).map((made) => made.path)).toEqual([tree(A, "later").path]);
   });
 });

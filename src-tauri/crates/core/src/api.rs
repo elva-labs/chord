@@ -4822,9 +4822,13 @@ impl Core {
 
     /// The worktrees the workbench has made for the project, each saying
     /// whether it holds work the project does not and whether anything in
-    /// it is uncommitted.
-    pub fn worktrees(&self, project: &Path) -> Result<Vec<git::Worktree>, String> {
-        git::worktrees(project)
+    /// it is uncommitted: those of `names`, or all of them without.
+    pub fn worktrees(
+        &self,
+        project: &Path,
+        names: Option<&[String]>,
+    ) -> Result<Vec<git::Worktree>, String> {
+        git::worktrees(project, names)
     }
 
     /// Takes one of those worktrees away, and its branch with it. Refuses

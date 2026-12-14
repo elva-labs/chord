@@ -426,6 +426,9 @@ test.describe("the board for any session", () => {
     await page.getByTestId("board-stop-all-ask-confirm").click();
     await expect(boardRows(page)).toHaveCount(0);
     await expect(page.getByTestId("board-trees")).toContainText("2 worktrees left behind");
+    // Reading a tree takes a status of all of it, so no other is asked for.
+    const read = await page.evaluate(() => (window as unknown as { __worktreeReads?: string[][] }).__worktreeReads ?? []);
+    expect([...new Set(read.flat())].sort()).toEqual(["bump-the-client", "fix-the-cache"]);
 
     await page.getByTestId("board-clean").click();
     const ask = page.getByTestId("board-clean-ask");

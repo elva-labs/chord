@@ -192,7 +192,7 @@ async function checkoutOf(project: string, root: string): Promise<boolean> {
   if (sessions.all.some((session) => session.project === project && session.worktree === root))
     return true;
   try {
-    const trees = await core().worktrees(info.repository ?? project);
+    const trees = await core().worktrees(info.repository ?? project, [lastSegment(root)]);
     return trees.some((tree) => tree.path === root);
   } catch {
     return false;

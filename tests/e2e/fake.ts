@@ -2528,12 +2528,15 @@ export async function installFakeCore(
           return { dir: chatsFolder, foreign: chatsForeign };
         },
         // The worktrees a test has put under a project, in __worktrees by
-        // project; removing one takes it out of the list.
-        worktrees: async (project: string) => {
+        // project, and what was asked for, in __worktreeReads; removing one
+        // takes it out of the list.
+        worktrees: async (project: string, names: string[]) => {
           const w = window as unknown as {
             __worktrees?: Record<string, { name: string }[]>;
+            __worktreeReads?: string[][];
           };
-          return w.__worktrees?.[project] ?? [];
+          (w.__worktreeReads ??= []).push(names);
+          return (w.__worktrees?.[project] ?? []).filter((tree) => names.includes(tree.name));
         },
         worktreeRemove: async (project: string, name: string) => {
           const w = window as unknown as {

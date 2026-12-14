@@ -151,7 +151,7 @@ fn variables_naming_another_repository_do_not_misdirect_the_core() {
 
     let tree = chord_core::git::worktree_add(&project, "review").unwrap();
     assert!(Path::new(&tree).join("project.txt").exists());
-    let listed = chord_core::git::worktrees(&project).unwrap();
+    let listed = chord_core::git::worktrees(&project, None).unwrap();
     assert!(listed.iter().any(|worktree| worktree.name == "review"));
     chord_core::git::worktree_remove(&project, "review").unwrap();
 
