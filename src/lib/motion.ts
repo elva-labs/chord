@@ -15,7 +15,7 @@
  */
 
 import { cubicOut } from "svelte/easing";
-import type { FlipParams } from "svelte/animate";
+import type { AnimationConfig } from "svelte/animate";
 import type { TransitionConfig } from "svelte/transition";
 
 /** How long a pane takes to fold, open, leave or arrive, in milliseconds. */
@@ -41,7 +41,13 @@ export function rowFade(_node: Element): TransitionConfig {
   };
 }
 
-/** How a row moves when a row above it goes. */
-export function rowMove(): FlipParams {
-  return { duration: reduced() ? 0 : ROW_MOTION, easing: cubicOut };
+/** How a row moves when a row above it goes: straight up or down, whole. A
+    change of the pane's width or of the rows' inset takes hold at once. */
+export function rowMove(_node: Element, { from, to }: { from: DOMRect; to: DOMRect }): AnimationConfig {
+  const far = from.top - to.top;
+  return {
+    duration: reduced() || far === 0 ? 0 : ROW_MOTION,
+    easing: cubicOut,
+    css: (_t, u) => `transform: translateY(${u * far}px)`,
+  };
 }

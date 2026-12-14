@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 
 use crate::adapter::{
-    plain_mode, Caps, Description, PermissionMode, ProfileWords, SendNow, TurnSource,
+    said_mode, Caps, Description, PermissionMode, ProfileWords, SendNow, TurnSource,
     CLAUDE_CONFIG_VAR,
 };
 
@@ -29,14 +29,49 @@ const CLAUDE_CODE_MODES: &[PermissionMode] = &[
         standing: 1,
         startable: true,
         kept: true,
-        description: None,
+        description: Some(Cow::Borrowed("Asks before edits and commands")),
         stored_as: None,
     },
-    plain_mode("acceptEdits", "Accept edits", 2, true, true),
-    plain_mode("plan", "Plan", 0, true, false),
-    plain_mode("auto", "Auto", 4, true, true),
-    plain_mode("dontAsk", "Don't ask", 1, true, true),
-    plain_mode("bypassPermissions", "Bypass permissions", 5, false, false),
+    said_mode(
+        "acceptEdits",
+        "Accept edits",
+        2,
+        true,
+        true,
+        "Edits files, asks before commands",
+    ),
+    said_mode(
+        "plan",
+        "Plan",
+        0,
+        true,
+        false,
+        "Reads and plans, changes nothing",
+    ),
+    said_mode(
+        "auto",
+        "Auto",
+        4,
+        true,
+        true,
+        "Works alone, a classifier stops risky steps",
+    ),
+    said_mode(
+        "dontAsk",
+        "Don't ask",
+        1,
+        true,
+        true,
+        "Refuses what it would have asked about",
+    ),
+    said_mode(
+        "bypassPermissions",
+        "Bypass permissions",
+        5,
+        false,
+        false,
+        "Runs anything without asking",
+    ),
 ];
 
 pub const CLAUDE_CODE_HARNESS: Description = Description {

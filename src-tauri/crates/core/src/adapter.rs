@@ -1687,18 +1687,20 @@ fn with_prompt<'a>(ctx: &LaunchCtx<'a>, mut args: Vec<&'a str>) -> Vec<&'a str> 
 
 pub struct ClaudeCode;
 
-/// A mode with no description, kept under its own id where it is kept.
-pub(crate) const fn plain_mode(
+/// A mode kept under its own id where it is kept, with a line on what it
+/// lets a session do.
+pub(crate) const fn said_mode(
     id: &'static str,
     label: &'static str,
     standing: u8,
     startable: bool,
     kept: bool,
+    description: &'static str,
 ) -> PermissionMode {
     PermissionMode {
         id: Cow::Borrowed(id),
         label: Cow::Borrowed(label),
-        description: None,
+        description: Some(Cow::Borrowed(description)),
         standing,
         startable,
         kept,
@@ -2106,9 +2108,16 @@ pub(crate) const MADE_UP_HARNESS: Description = Description {
             description: None,
             stored_as: None,
         },
-        plain_mode("auto_edit", "Auto edit", 2, true, true),
-        plain_mode("plan", "Plan", 0, true, false),
-        plain_mode("yolo", "YOLO", 5, false, false),
+        said_mode(
+            "auto_edit",
+            "Auto edit",
+            2,
+            true,
+            true,
+            "Edits files without asking",
+        ),
+        said_mode("plan", "Plan", 0, true, false, "Changes nothing"),
+        said_mode("yolo", "YOLO", 5, false, false, "Asks nothing"),
     ]),
 };
 

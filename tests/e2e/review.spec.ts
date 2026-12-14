@@ -450,7 +450,7 @@ test("the plus offers Review beside Goal, opening the same picker", async ({ pag
   await open(page);
   await page.locator("[data-testid='more-chip']:visible").click();
   const offered = page.getByTestId("more-option").filter({ hasText: "Review" });
-  await expect(offered).toContainText("Codex reviews changes, a branch or a commit");
+  await expect(offered).toHaveText("Review…");
   await offered.click();
   await expect(picker(page)).toBeVisible();
   await expect(picker(page)).toContainText("esc close");
